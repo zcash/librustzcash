@@ -9,7 +9,7 @@ use std::{
 use assert_matches::assert_matches;
 use incrementalmerkletree::{Hashable, Level, Position, frontier::Frontier};
 use rand::{Rng, RngExt};
-use secrecy::Secret;
+use secrecy::{ExposeSecret, Secret};
 use shardtree::error::ShardTreeError;
 use subtle::ConditionallySelectable;
 
@@ -133,7 +133,6 @@ use {
         prelude::*,
         test_runner::{Config as ProptestConfig, TestRunner},
     },
-    secrecy::ExposeSecret,
     std::str::FromStr,
     transparent::bundle::{OutPoint, TxOut},
     zcash_keys::keys::transparent::{
@@ -4512,6 +4511,56 @@ pub fn spend_succeeds_to_t_addr_zero_change<T: ShieldedPoolTester>(
         st.create_proposed_transactions::<Infallible, _, Infallible, _>(account.usk(), OvkPolicy::Sender, &proposal),
         Ok(txids) if txids.len() == 1
     );
+}
+
+/// Checks that a restored wallet attributes an outgoing transparent payment to
+/// the account that spent the shielded note, before and after mining.
+pub fn z_to_t_account_detection<T: ShieldedPoolTester, Dsf: DataStoreFactory>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+    recipient: TransparentAddress,
+    amount: Zatoshis,
+) where
+    Dsf::DataStore: Reset,
+{
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let seed = Secret::new(st.test_seed().unwrap().expose_secret().clone());
+    let account = st.get_account();
+    let birthday = account.birthday();
+    // Leave enough for the fee and a non-dust change output.
+    let value = (amount + Zatoshis::const_from_u64(COIN)).unwrap();
+    let (funding_height, _, _) = st.add_a_single_note_checking_balance(value);
+    let txid = st.spend_to(&Address::Transparent(recipient), amount);
+    let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
+    let (mined_height, _) = st.generate_next_block_including(txid);
+
+    // Discard sent outputs recorded at creation. Only the funding note is
+    // known when the restored wallet first sees the full transaction.
+    st.reset();
+    let (exp_account, _) = st
+        .wallet_mut()
+        .create_account("restored", &seed, birthday, None)
+        .unwrap();
+    st.scan_cached_blocks(funding_height, 1);
+    let network = *st.network();
+    decrypt_and_store_transaction(&network, st.wallet_mut(), &tx, None).unwrap();
+
+    let pending = st.get_tx_from_history(txid).unwrap().unwrap();
+    assert_eq!(pending.account_id(), &exp_account);
+    assert_eq!(pending.sent_note_count(), 1);
+    assert_eq!(pending.mined_height(), None);
+    assert!(pending.has_change());
+
+    st.scan_cached_blocks(mined_height, 1);
+    let mined = st.get_tx_from_history(txid).unwrap().unwrap();
+    assert_eq!(mined.account_id(), &exp_account);
+    assert_eq!(mined.sent_note_count(), 1);
+    assert_eq!(mined.mined_height(), Some(mined_height));
+    assert!(mined.has_change());
+
+    let fee = mined.fee_paid().unwrap();
+    let exp_balance = (value - amount - fee).unwrap();
+    assert_eq!(st.get_total_balance(exp_account), exp_balance);
 }
 
 pub fn change_note_spends_succeed<T: ShieldedPoolTester>(
