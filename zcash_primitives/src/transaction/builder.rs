@@ -14,6 +14,8 @@ use zcash_protocol::{
 };
 use zcash_script::{op, opcode::PushValue, script};
 
+#[cfg(feature = "circuits")]
+use crate::transaction::zip248;
 use crate::transaction::{
     Transaction, TxVersion, coinbase,
     components::orchard::bundle_version_for_branch,
@@ -34,7 +36,7 @@ use {
     },
     ::sapling::prover::{OutputProver, SpendProver},
     ::transparent::builder::TransparentSigningSet,
-    alloc::{boxed::Box, vec::Vec},
+    alloc::vec::Vec,
 };
 
 #[cfg(feature = "transparent-inputs")]
@@ -338,9 +340,14 @@ pub enum BuildConfig {
         orchard_padding: BundlePadding,
         ironwood_padding: BundlePadding,
     },
-    Coinbase {
-        miner_data: Option<PushValue>,
-    },
+    /// Builds a coinbase transaction.
+    ///
+    /// A coinbase transaction at `TxVersion::V7` must carry a ZIP 248 coinbase
+    /// bundle. The builder cannot yet populate a coinbase bundle (block height,
+    /// subsidy, lockbox, miner data, and value pool deltas), so V7 coinbase
+    /// builds are rejected rather than silently producing a non-coinbase
+    /// transaction. Coinbase builds remain available at [`TxVersion::V6`].
+    Coinbase { miner_data: Option<PushValue> },
 }
 
 impl BuildConfig {
@@ -906,6 +913,20 @@ impl<P, U> Builder<P, U> {
             ));
         }
 
+        // A V7 coinbase transaction must carry a ZIP 248 coinbase bundle, whose
+        // fields (block height, subsidy, lockbox, miner data, and value pool
+        // deltas) this builder does not yet populate. Rejecting the combination
+        // here prevents `build` and `build_for_pczt` from silently constructing
+        // a non-coinbase V7 transaction.
+        #[cfg(zcash_unstable = "nu8")]
+        if self.build_config.is_coinbase() && version == TxVersion::V7 {
+            return Err(Error::TargetIncompatible(
+                self.consensus_branch_id,
+                version,
+                None,
+            ));
+        }
+
         #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         if self.zip233_amount != Zatoshis::ZERO && !version.has_zip233(self.consensus_branch_id) {
             return Err(Error::TargetIncompatible(
@@ -941,6 +962,8 @@ impl<P, U> Builder<P, U> {
             let ironwood_branch = match self.consensus_branch_id {
                 BranchId::Nu6_3 => true,
                 BranchId::Nu7 => true,
+                #[cfg(zcash_unstable = "nu8")]
+                BranchId::Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 BranchId::NuTachyon => true,
                 _ => false,
@@ -963,6 +986,11 @@ impl<P, U> Builder<P, U> {
     /// Validates that the proposed version supports all features required by
     /// the inputs and outputs already added to the builder. Returns
     /// [`Error::TargetIncompatible`] if validation fails.
+    ///
+    /// A [`BuildConfig::Coinbase`] builder rejects `TxVersion::V7`: the
+    /// builder cannot yet populate the ZIP 248 coinbase bundle that a V7
+    /// coinbase transaction requires. Coinbase builds remain available at
+    /// [`TxVersion::V6`].
     ///
     /// The same validation is performed at build time to catch inputs/outputs
     /// added after this call.
@@ -1582,6 +1610,11 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             };
         }
 
+        // Captured before the builder is consumed: only the v7 value pool delta
+        // map records the transparent pool's delta, and it is not recoverable
+        // from the authorized bundle (which records no input values).
+        #[cfg(zcash_unstable = "nu8")]
+        let transparent_value_balance = transparent_value_balance(&self.transparent_builder)?;
         let transparent_bundle = build_transparent(self.transparent_builder)?;
 
         let (sapling_bundle, sapling_meta) = match self
@@ -1642,38 +1675,80 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             None => (None, orchard::builder::BundleMetadata::empty()),
         };
 
-        let unauthed_tx: TransactionData<A> = TransactionData {
-            version: self.tx_version,
-            consensus_branch_id: self.consensus_branch_id,
-            lock_time: 0,
-            expiry_height: self.expiry_height,
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-            zip233_amount: self.zip233_amount,
+        // Build value pool deltas from bundle value_balances. The shielded
+        // entries are derived for every version, because a legacy format can
+        // only carry the entries its bundles imply. The transparent entry and
+        // the fee entry are v7-only: legacy formats encode the fee implicitly.
+        let mut vp_deltas = zip248::ValuePoolDeltas::empty();
+        #[cfg(zcash_unstable = "nu8")]
+        let is_v7 = self.tx_version == TxVersion::V7;
+        #[cfg(zcash_unstable = "nu8")]
+        if is_v7 {
+            vp_deltas
+                .set_transparent(transparent_value_balance)
+                .expect("fresh value pool delta map");
+        }
+        if let Some(ref sb) = sapling_bundle {
+            vp_deltas
+                .set_sapling(*sb.value_balance())
+                .expect("fresh value pool delta map");
+        }
+        if let Some(ref ob) = orchard_bundle {
+            vp_deltas
+                .set_orchard(*ob.value_balance())
+                .expect("fresh value pool delta map");
+        }
+        if let Some(ref ib) = ironwood_bundle {
+            vp_deltas
+                .set_ironwood(*ib.value_balance())
+                .expect("fresh value pool delta map");
+        }
+        #[cfg(zcash_unstable = "nu8")]
+        if is_v7 && let Some(fee) = fee {
+            vp_deltas.set_fee(fee).expect("fresh value pool delta map");
+        }
+        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
+        vp_deltas
+            .set_zip233(self.zip233_amount)
+            .expect("fresh value pool delta map");
+
+        // We don't support constructing Sprout bundles.
+        //
+        // # Consensus
+        //
+        // > A coinbase transaction MUST NOT have any JoinSplit descriptions.
+        //
+        // > A coinbase transaction MUST NOT have any Spend descriptions.
+        //
+        // <https://zips.z.cash/protocol/protocol.pdf#txnconsensus>
+        let unauthed_tx: TransactionData<A> = TransactionData::from_parts_with_value_pool_deltas(
+            self.tx_version,
+            self.consensus_branch_id,
+            0,
+            self.expiry_height,
+            vp_deltas,
             transparent_bundle,
-            // We don't support constructing Sprout bundles.
-            //
-            // # Consensus
-            //
-            // > A coinbase transaction MUST NOT have any JoinSplit descriptions.
-            //
-            // > A coinbase transaction MUST NOT have any Spend descriptions.
-            //
-            // <https://zips.z.cash/protocol/protocol.pdf#txnconsensus>
-            sprout_bundle: None,
-            sapling_bundle: sapling_bundle.map(Box::new),
-            orchard_bundle: orchard_bundle.map(Box::new),
-            ironwood_bundle: ironwood_bundle.map(Box::new),
-        };
+            None,
+            sapling_bundle,
+            orchard_bundle,
+            ironwood_bundle,
+            None,
+            #[cfg(zcash_unstable = "nu8")]
+            Default::default(),
+            #[cfg(zcash_unstable = "nu8")]
+            Default::default(),
+        )
+        .expect("builder constructs only recognized bundles with empty unrecognized maps");
 
         //
         // Signatures -- everything but the signatures must already have been added.
         //
-        let sighash_data = PrecomputedSighashData::new(unauthed_tx);
+        let sighash_data = PrecomputedSighashData::new(unauthed_tx, &())
+            .expect("builder constructs only recognized bundles");
 
         let transparent_bundle = sighash_data
             .tx()
-            .transparent_bundle
-            .as_ref()
+            .transparent_bundle()
             .map(|b| authorize_transparent(b, &sighash_data))
             .transpose()
             .map_err(Error::TransparentBuild)?;
@@ -1682,14 +1757,14 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // V4 transactions are deprecated this should just be the txid, but
         // for now we need to continue to compute it here.
         let shielded_sig_commitment = sighash_data.signature_hash(&SignableInput::Shielded);
-        let unauthed_tx = sighash_data.into_tx();
+        let mut unauthed_tx = sighash_data.into_tx();
 
         let sapling_asks = sapling_extsks
             .iter()
             .map(|extsk| extsk.expsk().ask().clone())
             .collect::<Vec<_>>();
         let sapling_bundle = unauthed_tx
-            .sapling_bundle
+            .take_sapling()
             .map(|b| b.apply_signatures(&mut rng, *shielded_sig_commitment.as_ref(), &sapling_asks))
             .transpose()
             .map_err(Error::SaplingBuild)?;
@@ -1700,7 +1775,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // an Orchard or Ironwood bundle is actually present.
         let orchard_circuit_version = {
             let build_proving_key =
-                unauthed_tx.orchard_bundle.is_some() || unauthed_tx.ironwood_bundle.is_some();
+                unauthed_tx.orchard_bundle().is_some() || unauthed_tx.ironwood_bundle().is_some();
             build_proving_key.then(|| {
                 bundle_version_for_branch(
                     unauthed_tx.consensus_branch_id,
@@ -1727,7 +1802,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             orchard_proving_key_storage.as_ref();
 
         let orchard_bundle = unauthed_tx
-            .orchard_bundle
+            .take_orchard()
             .map(|b| {
                 b.create_proof(
                     orchard_proving_key
@@ -1742,7 +1817,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .map_err(Error::OrchardBuild)?;
 
         let ironwood_bundle = unauthed_tx
-            .ironwood_bundle
+            .take_ironwood()
             .map(|b| {
                 b.create_proof(
                     orchard_proving_key
@@ -1761,19 +1836,28 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()
             .map_err(Error::IronwoodBuild)?;
 
-        let authorized_tx = TransactionData {
-            version: unauthed_tx.version,
-            consensus_branch_id: unauthed_tx.consensus_branch_id,
-            lock_time: unauthed_tx.lock_time,
-            expiry_height: unauthed_tx.expiry_height,
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-            zip233_amount: unauthed_tx.zip233_amount,
+        // Reassemble the authorized bundles, preserving the value pool deltas
+        // computed for the unauthorized transaction (they commit to the fee and
+        // the shielded value balances, which authorization does not change).
+        // We don't support constructing Sprout bundles.
+        let authorized_tx = TransactionData::from_parts_with_value_pool_deltas(
+            unauthed_tx.version(),
+            unauthed_tx.consensus_branch_id(),
+            unauthed_tx.lock_time(),
+            unauthed_tx.expiry_height(),
+            unauthed_tx.value_pool_deltas().clone(),
             transparent_bundle,
-            sprout_bundle: unauthed_tx.sprout_bundle,
-            sapling_bundle: sapling_bundle.map(Box::new),
-            orchard_bundle: orchard_bundle.map(Box::new),
-            ironwood_bundle: ironwood_bundle.map(Box::new),
-        };
+            None,
+            sapling_bundle,
+            orchard_bundle,
+            ironwood_bundle,
+            None,
+            #[cfg(zcash_unstable = "nu8")]
+            Default::default(),
+            #[cfg(zcash_unstable = "nu8")]
+            Default::default(),
+        )
+        .expect("builder constructs only recognized bundles with empty unrecognized maps");
 
         // The unwrap() here is safe because the txid hashing
         // of freeze() should be infalliable.
@@ -2051,6 +2135,9 @@ mod tests {
     #[cfg(all(feature = "circuits", not(feature = "transparent-inputs")))]
     use {crate::transaction::TxVersion, zcash_protocol::consensus::BranchId};
 
+    #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
+    use alloc::vec::Vec;
+
     #[cfg(feature = "circuits")]
     fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
         zcash_protocol::local_consensus::LocalNetwork {
@@ -2065,6 +2152,8 @@ mod tests {
             nu6_2: Some(BlockHeight::from_u32(9)),
             nu6_3: Some(BlockHeight::from_u32(10)),
             nu7: None,
+            #[cfg(zcash_unstable = "nu8")]
+            nu8: None,
             #[cfg(zcash_unstable = "nutachyon")]
             nu_tachyon: None,
         }
@@ -2084,6 +2173,8 @@ mod tests {
             nu6_2: Some(BlockHeight::from_u32(9)),
             nu6_3: Some(BlockHeight::from_u32(10)),
             nu7: Some(BlockHeight::from_u32(11)),
+            #[cfg(zcash_unstable = "nu8")]
+            nu8: None,
             #[cfg(zcash_unstable = "nutachyon")]
             nu_tachyon: None,
         }
@@ -2305,6 +2396,101 @@ mod tests {
         );
 
         assert!(builder.orchard_builder.is_none());
+    }
+
+    /// A V7 coinbase transaction requires a ZIP 248 coinbase bundle, which the
+    /// builder cannot yet populate. The combination must be rejected rather than
+    /// silently producing a non-coinbase V7 transaction.
+    #[test]
+    #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
+    fn v7_coinbase_is_rejected_at_propose_version() {
+        let mut builder = Builder::new(
+            nu8_test_network(),
+            BlockHeight::from_u32(11),
+            BuildConfig::Coinbase { miner_data: None },
+        );
+
+        assert_matches!(
+            builder.propose_version::<Infallible>(TxVersion::V7),
+            Err(Error::TargetIncompatible(
+                BranchId::Nu8,
+                TxVersion::V7,
+                None
+            ))
+        );
+    }
+
+    #[test]
+    #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
+    fn v7_coinbase_is_rejected_at_build() {
+        let mut builder = Builder::new(
+            nu8_test_network(),
+            BlockHeight::from_u32(11),
+            BuildConfig::Coinbase { miner_data: None },
+        );
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                Zatoshis::const_from_u64(50_000),
+            )
+            .unwrap();
+
+        assert_matches!(
+            builder.mock_build(&TransparentSigningSet::new(), &[], &[], UnwrapErr(SysRng)),
+            Err(Error::TargetIncompatible(
+                BranchId::Nu8,
+                TxVersion::V7,
+                None
+            ))
+        );
+    }
+
+    #[test]
+    #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
+    fn v7_coinbase_is_rejected_at_build_for_pczt() {
+        let builder = Builder::new(
+            nu8_test_network(),
+            BlockHeight::from_u32(11),
+            BuildConfig::Coinbase { miner_data: None },
+        );
+
+        assert_matches!(
+            builder.build_for_pczt(
+                UnwrapErr(SysRng),
+                &crate::transaction::fees::zip317::FeeRule::standard()
+            ),
+            Err(Error::TargetIncompatible(
+                BranchId::Nu8,
+                TxVersion::V7,
+                None
+            ))
+        );
+    }
+
+    /// V6 coinbase construction is unaffected by the V7 rejection.
+    #[test]
+    #[cfg(feature = "circuits")]
+    fn v6_coinbase_still_builds() {
+        let target_height = BlockHeight::from_u32(10);
+        let mut builder = Builder::new(
+            nu6_3_test_network(),
+            target_height,
+            BuildConfig::Coinbase { miner_data: None },
+        );
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                Zatoshis::const_from_u64(50_000),
+            )
+            .unwrap();
+
+        let result = builder
+            .mock_build(&TransparentSigningSet::new(), &[], &[], UnwrapErr(SysRng))
+            .unwrap();
+
+        assert_eq!(result.transaction().version(), TxVersion::V6);
+        assert_eq!(result.transaction().expiry_height(), target_height);
+        assert!(result.transaction().transparent_bundle().is_some());
     }
 
     #[test]
@@ -2761,6 +2947,166 @@ mod tests {
     /// A padded Orchard bundle and an unpadded Ironwood bundle can be combined in
     /// one transaction: one real Orchard spend pads to 2 actions while the single
     /// Ironwood output stays at 1.
+    #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
+    fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
+        zcash_protocol::local_consensus::LocalNetwork {
+            nu8: Some(BlockHeight::from_u32(11)),
+            ..nu6_3_test_network()
+        }
+    }
+
+    /// [ZIP 248 §Cross-bundle and chain-context rules] requires the value pool
+    /// deltas for each asset to sum to zero. A transaction that moves value
+    /// through the transparent pool therefore needs a transparent delta, which
+    /// only the builder can supply: the authorized bundle records no input
+    /// values.
+    ///
+    /// [ZIP 248 §Cross-bundle and chain-context rules]: https://zips.z.cash/zip-0248
+    #[test]
+    #[cfg(all(
+        feature = "circuits",
+        feature = "transparent-inputs",
+        zcash_unstable = "nu8"
+    ))]
+    fn v7_build_balances_the_transparent_value_pool() {
+        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let mut transparent_signing_set = TransparentSigningSet::new();
+        let pubkey = transparent_signing_set.add_key(sk);
+        let prev_coin = TxOut::new(
+            Zatoshis::const_from_u64(100_000),
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+
+        let mut builder = Builder::new(
+            nu8_test_network(),
+            BlockHeight::from_u32(11),
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+        builder
+            .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), prev_coin)
+            .unwrap();
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                Zatoshis::const_from_u64(90_000),
+            )
+            .unwrap();
+
+        let result = builder
+            .mock_build(&transparent_signing_set, &[], &[], UnwrapErr(SysRng))
+            .unwrap();
+        let data = result.transaction().clone().into_data();
+        assert_eq!(data.version(), TxVersion::V7);
+        assert_eq!(
+            data.value_pool_deltas().transparent_value(),
+            Some(ZatBalance::from_i64(10_000).unwrap()),
+        );
+        data.check_v7_consensus_rules()
+            .expect("the value pool deltas of a built v7 transaction must balance");
+    }
+
+    /// A v7 transaction built without transparent inputs signs every shielded
+    /// input over its txid, per [ZIP 248 § Signature Digest], so each binding
+    /// and spend authorization signature must verify against the txid.
+    ///
+    /// [ZIP 248 § Signature Digest]: https://zips.z.cash/zip-0248
+    #[test]
+    #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
+    fn v7_build_signs_shielded_bundles_over_the_zip248_txid() {
+        let spend_sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
+        let spend_fvk = orchard::keys::FullViewingKey::from(&spend_sk);
+        let recipient = spend_fvk.address_at(0u32, orchard::keys::Scope::External);
+        let rho = orchard::note::Rho::from_bytes(&[1; 32]).unwrap();
+        let rseed = (0u8..=255)
+            .find_map(|b| orchard::note::RandomSeed::from_bytes([b; 32], &rho).into_option())
+            .expect("at least one test rseed is valid");
+        let note = orchard::Note::from_parts(
+            recipient,
+            orchard::value::NoteValue::from_raw(100_000),
+            rho,
+            rseed,
+            orchard::note::NoteVersion::V2,
+        )
+        .unwrap();
+        let zero = orchard::tree::MerkleHashOrchard::from_bytes(&[0; 32]).unwrap();
+        let merkle_path = orchard::tree::MerklePath::from_parts(0, [zero; 32]);
+        let orchard_anchor = merkle_path.root(note.commitment().into());
+
+        let mut builder = Builder::new(
+            nu8_test_network(),
+            BlockHeight::from_u32(11),
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: Some(orchard_anchor),
+                ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+        builder
+            .add_orchard_spend::<Infallible>(spend_fvk, note, merkle_path)
+            .unwrap();
+        builder
+            .add_ironwood_output::<Infallible>(
+                None,
+                recipient,
+                Zatoshis::const_from_u64(80_000),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+
+        let result = builder
+            .mock_build(
+                &TransparentSigningSet::new(),
+                &[],
+                &[orchard::keys::SpendAuthorizingKey::from(&spend_sk)],
+                UnwrapErr(SysRng),
+            )
+            .unwrap();
+        let tx = result.transaction();
+        assert_eq!(tx.version(), TxVersion::V7);
+        assert!(tx.transparent_bundle().is_none());
+        // The Orchard spend funds the Ironwood output and the fee, so the fee is
+        // only correct if the Ironwood value balance is counted.
+        assert_eq!(
+            tx.fee_paid(|_| Ok::<_, BalanceError>(None)).unwrap(),
+            Some(Zatoshis::const_from_u64(20_000)),
+        );
+
+        let txid = tx.txid();
+        let sighash: &[u8] = txid.as_ref();
+
+        // The built transaction survives the byte-layer read path with the
+        // same identifier and wire encoding.
+        let mut encoded = Vec::new();
+        tx.write(&mut encoded).unwrap();
+        let parsed = crate::transaction::Transaction::read(&encoded[..], BranchId::Nu8).unwrap();
+        assert_eq!(parsed.txid(), txid);
+        let mut reserialized = Vec::new();
+        parsed.write(&mut reserialized).unwrap();
+        assert_eq!(reserialized, encoded);
+
+        for bundle in [tx.orchard_bundle(), tx.ironwood_bundle()] {
+            let bundle = bundle.expect("both Orchard-protocol bundles are present");
+            bundle
+                .binding_validating_key()
+                .verify(sighash, bundle.authorization().binding_signature())
+                .expect("binding signature verifies over the v7 txid");
+            for action in bundle.actions() {
+                action
+                    .rk()
+                    .verify(sighash, action.authorization())
+                    .expect("spend authorization signature verifies over the v7 txid");
+            }
+        }
+    }
+
     #[test]
     #[cfg(feature = "circuits")]
     fn per_pool_bundle_types_build_two_plus_one_pczt() {
@@ -2920,7 +3266,73 @@ mod tests {
             .mock_build(&transparent_signing_set, &[], &[], UnwrapErr(SysRng))
             .unwrap();
         // No binding signature, because only t input and outputs
-        assert!(res.transaction().sapling_bundle.is_none());
+        assert!(res.transaction().sapling_bundle().is_none());
+    }
+
+    /// A standard non-coinbase V6 build still pays a fee through the implicit
+    /// legacy balance, so the value pool delta map carries no fee entry.
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "circuits"))]
+    fn v6_build_omits_the_fee_value_pool_delta() {
+        let tx_height = TEST_NETWORK.activation_height(NetworkUpgrade::Nu7).unwrap();
+        let consensus_branch_id = BranchId::for_height(&TEST_NETWORK, tx_height);
+        assert_eq!(
+            TxVersion::suggested_for_branch(consensus_branch_id),
+            TxVersion::V6
+        );
+
+        let mut builder = builder::Builder {
+            params: TEST_NETWORK,
+            tx_version: TxVersion::V6,
+            consensus_branch_id,
+            build_config: BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+            target_height: tx_height,
+            expiry_height: tx_height + default_tx_expiry_delta(consensus_branch_id),
+            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
+            zip233_amount: Zatoshis::ZERO,
+            transparent_builder: TransparentBuilder::empty(),
+            sapling_builder: None,
+            orchard_builder: None,
+            orchard_bundle_version: None,
+            ironwood_builder: None,
+            _progress_notifier: (),
+        };
+
+        let mut transparent_signing_set = TransparentSigningSet::new();
+        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let pubkey = transparent_signing_set.add_key(sk);
+        let input_value = Zatoshis::const_from_u64(50000);
+        let prev_coin = TxOut::new(
+            input_value,
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        builder
+            .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), prev_coin)
+            .unwrap();
+        // One P2PKH output does not increase the existing input's logical action count.
+        let fee = builder
+            .get_fee(&crate::transaction::fees::zip317::FeeRule::standard())
+            .unwrap();
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                (input_value - fee).unwrap(),
+            )
+            .unwrap();
+
+        let res = builder
+            .mock_build(&transparent_signing_set, &[], &[], UnwrapErr(SysRng))
+            .unwrap();
+        let transaction = res.transaction();
+        assert_eq!(transaction.version(), TxVersion::V6);
+        assert_eq!(transaction.value_pool_deltas().fee(), None);
+        assert_eq!(transaction.value_pool_deltas().transparent_value(), None);
     }
 
     #[test]

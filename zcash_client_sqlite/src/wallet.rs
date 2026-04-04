@@ -6455,7 +6455,7 @@ mod tests {
     use zcash_keys::keys::UnifiedAddressRequest;
     use zcash_primitives::{
         block::BlockHash,
-        transaction::{Transaction, TxVersion, testing::arb_tx},
+        transaction::{Transaction, TransactionData, TxVersion, testing::arb_tx},
     };
     use zcash_protocol::{
         TxId,
@@ -6488,8 +6488,12 @@ mod tests {
 
     #[cfg(feature = "orchard")]
     use {
-        ::orchard::tree::MerkleHashOrchard, incrementalmerkletree::Hashable as _,
-        shardtree::error::ShardTreeError, zcash_client_backend::data_api::WalletCommitmentTrees,
+        ::orchard::tree::MerkleHashOrchard,
+        incrementalmerkletree::Hashable as _,
+        proptest::{strategy::ValueTree, test_runner::TestRunner},
+        shardtree::error::ShardTreeError,
+        zcash_client_backend::data_api::WalletCommitmentTrees,
+        zcash_primitives::transaction::components::orchard::testing::arb_ironwood_bundle_for_version,
     };
 
     fn connection_with_checkpoint_tables() -> Connection {
@@ -7067,8 +7071,10 @@ mod tests {
         nu6_2: Some(BlockHeight::from_u32(9)),
         nu6_3: Some(BlockHeight::from_u32(10)),
         nu7: Some(BlockHeight::from_u32(11)),
+        #[cfg(zcash_unstable = "nu8")]
+        nu8: Some(BlockHeight::from_u32(12)),
         #[cfg(zcash_unstable = "nutachyon")]
-        nu_tachyon: Some(BlockHeight::from_u32(12)),
+        nu_tachyon: Some(BlockHeight::from_u32(13)),
     };
 
     /// A nonzero height in any epoch of [`DISTINCT_ACTIVATIONS_NETWORK`].
@@ -7193,6 +7199,111 @@ mod tests {
                 cached_expiry_height,
                 fallback_height,
             )?;
+        }
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn parse_tx_uncached_expiry_preserves_v6_ironwood() {
+        let expiry_height = MAIN_NETWORK
+            .activation_height(NetworkUpgrade::Nu6_3)
+            .expect("NU6.3 has an activation height");
+        let mut runner = TestRunner::deterministic();
+        let ironwood = arb_ironwood_bundle_for_version(TxVersion::V6)
+            .prop_filter("an Ironwood bundle is required", Option::is_some)
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        let original = TransactionData::from_parts_v6(
+            BranchId::Nu6_3,
+            0,
+            expiry_height,
+            None,
+            None,
+            None,
+            ironwood,
+        )
+        .freeze()
+        .unwrap();
+        let mut raw = vec![];
+        original.write(&mut raw).unwrap();
+
+        for cached_expiry in [None, Some(BlockHeight::from(0))] {
+            let (height, parsed) =
+                parse_tx(&MAIN_NETWORK, &raw, None, cached_expiry, None).unwrap();
+            assert_eq!(height, expiry_height);
+            assert_eq!(parsed.txid(), original.txid());
+            assert!(parsed.ironwood_bundle().is_some());
+            assert_eq!(
+                parsed.ironwood_bundle().unwrap().value_balance(),
+                original.ironwood_bundle().unwrap().value_balance(),
+            );
+            let mut rewritten = vec![];
+            parsed.write(&mut rewritten).unwrap();
+            assert_eq!(rewritten, raw);
+        }
+    }
+
+    #[cfg(zcash_unstable = "nu8")]
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(8))]
+
+        /// `parse_tx` preserves v7 bundles and the encoded branch under every height source.
+        #[test]
+        fn parse_tx_returns_stored_v7_tx(
+            tx in arb_tx(BranchId::Nu8),
+            mined_height in arb_nonzero_height(),
+            cached_expiry_height in arb_nonzero_height(),
+            fallback_height in arb_nonzero_height(),
+        ) {
+            check_parse_tx_returns_stored_tx(
+                &tx,
+                mined_height,
+                cached_expiry_height,
+                fallback_height,
+            )?;
+        }
+    }
+
+    #[test]
+    fn parse_tx_uncached_expiry_preserves_encoded_branch_and_txid() {
+        let expiry_height = MAIN_NETWORK
+            .activation_height(NetworkUpgrade::Nu6_3)
+            .unwrap();
+        let versions = [TxVersion::V5, TxVersion::V6].into_iter();
+        #[cfg(zcash_unstable = "nu8")]
+        let versions = versions.chain(core::iter::once(TxVersion::V7));
+        for version in versions {
+            let branch = match version {
+                #[cfg(zcash_unstable = "nu8")]
+                TxVersion::V7 => BranchId::Nu8,
+                _ => BranchId::Nu7,
+            };
+            assert_ne!(branch, BranchId::for_height(&MAIN_NETWORK, expiry_height));
+            let original = TransactionData::from_parts(
+                version,
+                branch,
+                0,
+                expiry_height,
+                None,
+                None,
+                None,
+                None,
+            )
+            .freeze()
+            .unwrap();
+            let mut raw = vec![];
+            original.write(&mut raw).unwrap();
+            for cached_expiry in [None, Some(BlockHeight::from(0)), Some(expiry_height)] {
+                let (height, parsed) =
+                    parse_tx(&MAIN_NETWORK, &raw, None, cached_expiry, None).unwrap();
+                assert_eq!(height, expiry_height);
+                assert_eq!(parsed.consensus_branch_id(), branch);
+                assert_eq!(parsed.txid(), original.txid());
+                let mut rewritten = vec![];
+                parsed.write(&mut rewritten).unwrap();
+                assert_eq!(rewritten, raw);
+            }
         }
     }
 

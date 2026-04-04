@@ -8,10 +8,15 @@ and this library adheres to Rust's notion of
 ## [Unreleased]
 
 ### Added
+- `zcash_pool_migration::pczt_txid::TxIdError::Digest`.
 - `zcash_pool_migration::engine::MigrationTransaction::orchard_change`
 - `zcash_pool_migration::state::TransactionStatus::orchard_change`
 
 ### Changed
+- `zcash_pool_migration::pczt_txid::{pczt_txid, stored_pczt_txid}` use
+  [ZIP 248](https://zips.z.cash/zip-0248) identifiers for V7 PCZTs.
+  V7 support now requires `zcash_unstable="nu8"` instead of
+  `zcash_unstable="nutachyon"`.
 - `zcash_pool_migration::engine::MigrationTransaction::from_parts` takes an additional
   `orchard_change: Option<Zatoshis>` last argument, the value the transaction returns to
   the Orchard pool as change (`None` for a transaction that produces none).

@@ -9,10 +9,15 @@ use super::{
     sighash_v5::{TransparentInputsDigests, v5_signature_hash},
     sighash_v6::v6_signature_hash,
     txid::TxIdDigester,
+    zip248::{BundleDigestProvider, V7DigestError},
 };
+#[cfg(feature = "sapling")]
 use ::sapling::bundle::GrothProofBytes;
 use ::transparent::sighash::TransparentAuthorizingContext;
 use zcash_protocol::value::Zatoshis;
+
+#[cfg(zcash_unstable = "nu8")]
+use super::sighash_v7::v7_signature_hash;
 
 pub enum SignableInput<'a> {
     Shielded,
@@ -53,6 +58,7 @@ pub struct PrecomputedSighashData<A: Authorization> {
     transparent_inputs_digests: Option<TransparentInputsDigests>,
 }
 
+#[cfg(feature = "sapling")]
 impl<TA, SA, A> PrecomputedSighashData<A>
 where
     TA: TransparentAuthorizingContext<Zatoshis>,
@@ -60,16 +66,42 @@ where
     A: Authorization<SaplingAuth = SA, TransparentAuth = TA>,
 {
     /// Computes the digests for `tx`.
-    pub fn new(tx: TransactionData<A>) -> Self {
+    ///
+    /// Returns an error if `provider` cannot resolve an unrecognized bundle's digest.
+    pub fn new(
+        tx: TransactionData<A>,
+        provider: &impl BundleDigestProvider,
+    ) -> Result<Self, V7DigestError> {
         let tx_digests = match tx.version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
                 TxDigests::Zip143(zip143_digests(&tx))
             }
-            TxVersion::V5 | TxVersion::V6 => TxDigests::Zip244(tx.digest(TxIdDigester)),
-            #[cfg(zcash_unstable = "nutachyon")]
-            TxVersion::V7 => TxDigests::Zip244(tx.digest(TxIdDigester)),
+            _ => TxDigests::Zip244(tx.digest(TxIdDigester, provider)?),
         };
-        Self::from_tx_digests(tx, tx_digests)
+        Ok(Self::from_tx_digests(tx, tx_digests))
+    }
+}
+
+#[cfg(not(feature = "sapling"))]
+impl<TA, A> PrecomputedSighashData<A>
+where
+    TA: TransparentAuthorizingContext,
+    A: Authorization<TransparentAuth = TA>,
+{
+    /// Computes the digests for `tx` without Sapling domain types.
+    ///
+    /// Returns an error if `provider` cannot resolve an unrecognized bundle's digest.
+    pub fn new(
+        tx: TransactionData<A>,
+        provider: &impl BundleDigestProvider,
+    ) -> Result<Self, V7DigestError> {
+        let tx_digests = match tx.version {
+            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
+                TxDigests::Zip143(zip143_digests(&tx))
+            }
+            _ => TxDigests::Zip244(tx.digest(TxIdDigester, provider)?),
+        };
+        Ok(Self::from_tx_digests(tx, tx_digests))
     }
 }
 
@@ -81,25 +113,28 @@ where
     /// Computes the digests for `tx`, which must be of version 5 or later.
     ///
     /// Unlike [`PrecomputedSighashData::new`], this does not require the Sapling proofs of
-    /// `tx` to be serialized, because [ZIP 244] and [ZIP 229] signature hashes do not commit
-    /// to them.
+    /// `tx` to be serialized, because [ZIP 244], [ZIP 229] and [ZIP 248] signature hashes do
+    /// not commit to them.
     ///
     /// Returns [`Zip244Error::NotZip244`] if `tx` is of version 4 or earlier.
+    /// Returns [`Zip244Error::Digest`] if a bundle digest cannot be resolved.
     ///
     /// [ZIP 244]: https://zips.z.cash/zip-0244
     /// [ZIP 229]: https://zips.z.cash/zip-0229#transactionidentifiersauthdigestsandsignaturedigests
-    pub fn new_zip244(tx: TransactionData<A>) -> Result<Self, Zip244Error<A>> {
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
+    pub fn new_zip244(
+        tx: TransactionData<A>,
+        provider: &impl BundleDigestProvider,
+    ) -> Result<Self, Zip244Error<A>> {
         match tx.version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
                 Err(Zip244Error::NotZip244(Box::new(tx)))
             }
-            TxVersion::V5 | TxVersion::V6 => {
-                let tx_digests = TxDigests::Zip244(tx.digest(TxIdDigester));
-                Ok(Self::from_tx_digests(tx, tx_digests))
-            }
-            #[cfg(zcash_unstable = "nutachyon")]
-            TxVersion::V7 => {
-                let tx_digests = TxDigests::Zip244(tx.digest(TxIdDigester));
+            _ => {
+                let tx_digests = TxDigests::Zip244(
+                    tx.digest(TxIdDigester, provider)
+                        .map_err(Zip244Error::Digest)?,
+                );
                 Ok(Self::from_tx_digests(tx, tx_digests))
             }
         }
@@ -111,8 +146,7 @@ where
         let transparent_inputs_digests = match tx_digests {
             TxDigests::Zip143(_) => None,
             TxDigests::Zip244(_) => tx
-                .transparent_bundle
-                .as_ref()
+                .transparent_bundle()
                 .and_then(TransparentInputsDigests::for_bundle),
         };
         PrecomputedSighashData {
@@ -152,6 +186,11 @@ where
         let inputs_digests = self.transparent_inputs_digests.as_ref();
         SignatureHash(match &self.tx_digests {
             TxDigests::Zip143(digests) => v4_signature_hash(&self.tx, signable_input, digests),
+            // v7 signs under ZIP 248, not the v6 sighash.
+            #[cfg(zcash_unstable = "nu8")]
+            TxDigests::Zip244(txid_parts) if matches!(self.tx.version, TxVersion::V7) => {
+                v7_signature_hash(&self.tx, signable_input, txid_parts, inputs_digests)
+            }
             TxDigests::Zip244(txid_parts) if self.tx.version.has_ironwood() => {
                 v6_signature_hash(&self.tx, signable_input, txid_parts, inputs_digests)
             }
@@ -165,6 +204,8 @@ where
 /// An error returned by [`PrecomputedSighashData::new_zip244`].
 #[non_exhaustive]
 pub enum Zip244Error<A: Authorization> {
+    /// A bundle digest could not be resolved.
+    Digest(V7DigestError),
     /// The transaction is of version 4 or earlier, so its signature hashes are not
     /// [ZIP 244] or [ZIP 229] signature hashes. This holds the transaction, unchanged.
     ///
@@ -176,6 +217,7 @@ pub enum Zip244Error<A: Authorization> {
 impl<A: Authorization> fmt::Debug for Zip244Error<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Zip244Error::Digest(error) => f.debug_tuple("Digest").field(error).finish(),
             Zip244Error::NotZip244(tx) => f
                 .debug_struct("NotZip244")
                 .field("version", &tx.version)
@@ -187,6 +229,9 @@ impl<A: Authorization> fmt::Debug for Zip244Error<A> {
 impl<A: Authorization> fmt::Display for Zip244Error<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Zip244Error::Digest(error) => {
+                write!(f, "could not compute transaction digests: {error}")
+            }
             Zip244Error::NotZip244(tx) => write!(
                 f,
                 "transaction version {:?} does not use ZIP 244 or ZIP 229 signature hashes",

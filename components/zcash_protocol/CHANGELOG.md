@@ -11,6 +11,9 @@ workspace.
 ## [Unreleased]
 
 ### Added
+- `zcash_protocol::consensus::{NetworkUpgrade::Nu8, BranchId::Nu8}` and
+  `zcash_protocol::local_consensus::LocalNetwork::nu8`
+  (require `zcash_unstable="nu8"`).
 - `zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT`
 - `zcash_protocol::consensus::{default_tx_expiry_delta,
   OVERWINTER_DEFAULT_TX_EXPIRY_DELTA, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
@@ -18,6 +21,10 @@ workspace.
 - `zcash_protocol::zip318::REFERENCE_BLOCK_SPACING`
 
 ### Changed
+- `zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID}` are now
+  gated on `zcash_unstable="nu8"` rather than `zcash_unstable="nutachyon"`.
+- `zcash_protocol::constants::V7_VERSION_GROUP_ID` changes from the placeholder
+  `0x74616368` to the placeholder `0x6E755F38`.
 - `zcash_protocol::TxId::from_hex` now returns
   `Result<TxId, zcash_encoding::ReverseHexError>` instead of `Option<TxId>`.
 - `zcash_protocol::consensus::Parameters` now documents the requirement that
