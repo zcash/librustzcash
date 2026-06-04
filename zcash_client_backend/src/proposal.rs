@@ -730,6 +730,21 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
             .sum()
     }
 
+    /// Returns the total value of selected transparent coins across all steps, excluding
+    /// outputs created by earlier steps of this proposal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProposalError::Overflow`] if the total exceeds the valid range of [`Zatoshis`].
+    pub fn transparent_input_total(&self) -> Result<Zatoshis, ProposalError> {
+        self.steps
+            .iter()
+            .flat_map(|step| step.transparent_inputs())
+            .map(|utxo| utxo.value())
+            .sum::<Option<Zatoshis>>()
+            .ok_or(ProposalError::Overflow)
+    }
+
     /// Returns a conservative upper-bound estimate of the total serialized byte size
     /// of all transactions this proposal describes. Each step is estimated independently,
     /// so the total is the sum of the per-step serialized sizes, not the size of a
