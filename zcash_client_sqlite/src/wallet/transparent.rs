@@ -27,10 +27,7 @@ use zcash_client_backend::{
         wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
     },
     fees::StandardFeeRule,
-    wallet::{
-        Exposure, GapMetadata, TransparentAddressMetadata, TransparentAddressSource,
-        WalletTransparentOutput,
-    },
+    wallet::{Exposure, GapMetadata, TransparentAddressMetadata, WalletTransparentOutput},
 };
 use zcash_keys::{
     address::Address,
@@ -176,6 +173,91 @@ fn address_index_from_diversifier_index_be(
         .transpose()
 }
 
+/// The derivation of an account's transparent addresses, other than standalone ones, as
+/// determined by the transparent item of the account's viewing key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddressDerivation {
+    /// [BIP 44] P2PKH addresses.
+    ///
+    /// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
+    Bip44,
+    /// [ZIP 48] P2SH multisig addresses, derived from a P2SH viewing key item.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    Zip48,
+}
+
+impl AddressDerivation {
+    /// Returns the derivation of an account from whether its UIVK has a P2SH viewing key item,
+    /// as recorded by `accounts.p2sh_ivk_item_cache IS NOT NULL`.
+    fn from_p2sh_item_presence(has_p2sh_item: bool) -> Self {
+        if has_p2sh_item {
+            AddressDerivation::Zip48
+        } else {
+            AddressDerivation::Bip44
+        }
+    }
+
+    /// Returns the derivation of the given account.
+    fn of_account(conn: &Connection, account_id: AccountRef) -> Result<Self, SqliteClientError> {
+        conn.query_row(
+            "SELECT p2sh_ivk_item_cache IS NOT NULL FROM accounts WHERE id = :account_id",
+            named_params![":account_id": account_id.0],
+            |row| row.get(0).map(Self::from_p2sh_item_presence),
+        )
+        .optional()?
+        .ok_or(SqliteClientError::AccountUnknown)
+    }
+
+    /// Returns an error if this derivation defines no addresses in `key_scope`.
+    fn check_scope(self, key_scope: TransparentKeyScope) -> Result<(), AddressGenerationError> {
+        self.zip32_scope(key_scope).map(|_| ())
+    }
+
+    /// Returns the ZIP 32 scope corresponding to `key_scope` for a ZIP 48 derivation, or `None`
+    /// for a BIP 44 derivation, which is not restricted to ZIP 32 scopes.
+    fn zip32_scope(
+        self,
+        key_scope: TransparentKeyScope,
+    ) -> Result<Option<Scope>, AddressGenerationError> {
+        match (self, key_scope) {
+            (AddressDerivation::Bip44, _) => Ok(None),
+            (AddressDerivation::Zip48, TransparentKeyScope::EXTERNAL) => Ok(Some(Scope::External)),
+            (AddressDerivation::Zip48, TransparentKeyScope::INTERNAL) => Ok(Some(Scope::Internal)),
+            (AddressDerivation::Zip48, _) => Err(
+                AddressGenerationError::UnsupportedTransparentKeyScope(key_scope),
+            ),
+        }
+    }
+
+    /// Returns the metadata of the stored address derived at `address_index` in `key_scope`.
+    ///
+    /// Returns [`SqliteClientError::UnsupportedStoredAddressScope`] if this derivation defines
+    /// no addresses in `key_scope`.
+    fn metadata(
+        self,
+        key_scope: TransparentKeyScope,
+        address_index: NonHardenedChildIndex,
+        exposure: Exposure,
+        next_check_time: Option<SystemTime>,
+    ) -> Result<TransparentAddressMetadata, SqliteClientError> {
+        let scope = self
+            .zip32_scope(key_scope)
+            .map_err(|_| SqliteClientError::UnsupportedStoredAddressScope(key_scope))?;
+        Ok(match scope {
+            None => TransparentAddressMetadata::derived(
+                key_scope,
+                address_index,
+                exposure,
+                next_check_time,
+            ),
+            Some(scope) => {
+                TransparentAddressMetadata::zip48(scope, address_index, exposure, next_check_time)
+            }
+        })
+    }
+}
+
 pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -224,9 +306,11 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
             imported_transparent_receiver_pubkey,
             exposed_at_height,
             transparent_receiver_next_check_time,
-            imported_transparent_receiver_script
+            imported_transparent_receiver_script,
+            accounts.p2sh_ivk_item_cache IS NOT NULL AS has_p2sh_item
          FROM addresses
-         WHERE account_id = :account_id
+         JOIN accounts ON accounts.id = addresses.account_id
+         WHERE addresses.account_id = :account_id
          AND cached_transparent_receiver_address IS NOT NULL
          AND key_scope IN rarray(:scopes_ptr)
          AND (
@@ -305,6 +389,8 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
             .map(decode_epoch_seconds)
             .transpose()?;
 
+        let derivation = AddressDerivation::from_p2sh_item_presence(row.get("has_p2sh_item")?);
+
         #[cfg(feature = "transparent-key-import")]
         let imported_transparent_receiver_script_bytes: Option<Vec<u8>> =
             row.get("imported_transparent_receiver_script")?;
@@ -348,12 +434,7 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
                                 )
                             })?;
 
-                        Ok(TransparentAddressMetadata::derived(
-                            scope,
-                            address_index,
-                            exposure,
-                            next_check_time,
-                        ))
+                        derivation.metadata(scope, address_index, exposure, next_check_time)
                     }
                 }
             };
@@ -557,6 +638,9 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
     ),
     SqliteClientError,
 > {
+    let derivation = AddressDerivation::of_account(conn, account_id)?;
+    derivation.check_scope(key_scope)?;
+
     let gap_start = find_gap_start(conn, account_id, key_scope, gap_limit)?.ok_or(
         SqliteClientError::AddressGeneration(AddressGenerationError::DiversifierSpaceExhausted),
     )?;
@@ -601,12 +685,7 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
                         Ok::<_, SqliteClientError>((
                             address_id,
                             a,
-                            TransparentAddressMetadata::derived(
-                                key_scope,
-                                i,
-                                Exposure::Unknown,
-                                None,
-                            ),
+                            derivation.metadata(key_scope, i, Exposure::Unknown, None)?,
                         ))
                     })
                     .transpose()
@@ -674,31 +753,23 @@ pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
         },
     )?;
 
-    // When `transparent-key-import` is disabled, `TransparentAddressSource` has only the
-    // `Derived` variant, so the `if let` below is irrefutable; silence that conditional
-    // lint rather than restructuring the match.
-    #[cfg_attr(
-        not(feature = "transparent-key-import"),
-        allow(irrefutable_let_patterns)
-    )]
     Ok(addresses_to_reserve
         .into_iter()
         .map(|(id, addr, meta)| {
-            if let TransparentAddressSource::Derived { address_index, .. } = meta.source() {
-                (
-                    id,
-                    addr,
-                    meta.with_exposure_at(
-                        current_chain_tip,
-                        GapMetadata::InGap {
-                            gap_position: address_index.index().saturating_sub(gap_start.index()),
-                            gap_limit,
-                        },
-                    ),
-                )
-            } else {
-                unreachable!("gap addresses are always produced by derivation");
-            }
+            let address_index = meta
+                .address_index()
+                .expect("gap addresses are always produced by derivation");
+            (
+                id,
+                addr,
+                meta.with_exposure_at(
+                    current_chain_tip,
+                    GapMetadata::InGap {
+                        gap_position: address_index.index().saturating_sub(gap_start.index()),
+                        gap_limit,
+                    },
+                ),
+            )
         })
         .collect())
 }
@@ -2547,7 +2618,8 @@ pub(crate) fn get_transparent_address_metadata<P: consensus::Parameters>(
                 imported_transparent_receiver_pubkey,
                 exposed_at_height,
                 transparent_receiver_next_check_time,
-                imported_transparent_receiver_script
+                imported_transparent_receiver_script,
+                accounts.p2sh_ivk_item_cache IS NOT NULL AS has_p2sh_item
              FROM addresses
              JOIN accounts ON addresses.account_id = accounts.id
              WHERE accounts.uuid = :account_uuid
@@ -2556,6 +2628,8 @@ pub(crate) fn get_transparent_address_metadata<P: consensus::Parameters>(
             |row| {
                 let account_id = row.get("account_id").map(AccountRef)?;
                 let scope_code = row.get("key_scope")?;
+                let derivation =
+                    AddressDerivation::from_p2sh_item_presence(row.get("has_p2sh_item")?);
 
                 let next_check_time = row
                     .get::<_, Option<i64>>("transparent_receiver_next_check_time")?
@@ -2598,12 +2672,7 @@ pub(crate) fn get_transparent_address_metadata<P: consensus::Parameters>(
                                 }
                             )?;
 
-                            Ok(TransparentAddressMetadata::derived(
-                                t_key_scope,
-                                address_index,
-                                exposure,
-                                next_check_time
-                            ))
+                            derivation.metadata(t_key_scope, address_index, exposure, next_check_time)
                         }
                         None => {
                             let _imported_transparent_receiver_script_bytes: Option<Vec<u8>> = row.get("imported_transparent_receiver_script")?;

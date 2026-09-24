@@ -50,6 +50,7 @@ pub enum Error<DataSourceError, CommitmentTreeError, SelectionError, FeeError, C
     /// * pay to an output pool for which the corresponding feature is not enabled;
     /// * pay to a TEX address if the "transparent-inputs" feature is not enabled.
     /// * a proposal step has no inputs
+    /// * spend an output received at a ZIP 48 multisig address.
     ProposalNotSupported,
 
     /// No account could be found corresponding to a provided ID.
@@ -332,8 +333,8 @@ where
             Error::ProposalNotSupported => write!(
                 f,
                 "The proposal was valid but tried to do something that is not supported \
-                 (spend shielded outputs of prior transaction steps or use a feature that \
-                 is not enabled).",
+                 (spend shielded outputs of prior transaction steps, spend multisig outputs, \
+                 or use a feature that is not enabled).",
             ),
             Error::KeyNotRecognized => {
                 write!(

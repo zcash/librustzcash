@@ -2175,6 +2175,9 @@ where
                     TransparentAddressSource::StandaloneAddress => {
                         return Err(Error::KeyNotAvailable(PoolType::Transparent));
                     }
+                    TransparentAddressSource::Zip48 { .. } => {
+                        return Err(Error::ProposalNotSupported);
+                    }
                 }
 
                 Ok(())
@@ -2727,6 +2730,11 @@ where
             #[cfg(feature = "transparent-key-import")]
             TransparentAddressSource::StandaloneAddress => {
                 return Err(Error::AddressNotRecognized(_address));
+            }
+            // Unreachable in practice: inputs from ZIP 48 multisig addresses are rejected when
+            // the proposed transaction is constructed.
+            TransparentAddressSource::Zip48 { .. } => {
+                return Err(Error::ProposalNotSupported);
             }
         }
     }
@@ -3319,6 +3327,12 @@ where
                                 scope,
                                 address_index,
                             } => Some((index, *scope, *address_index)),
+                            // TODO: ZIP 48 spending replaces this arm. Until then, inputs from
+                            // ZIP 48 multisig addresses are rejected when the proposed transaction
+                            // is constructed, and this closure cannot return a wallet error.
+                            TransparentAddressSource::Zip48 { .. } => unreachable!(
+                                "ZIP 48 inputs are rejected by build_proposed_transaction"
+                            ),
                             #[cfg(feature = "transparent-key-import")]
                             TransparentAddressSource::StandalonePubkey(_)
                             | TransparentAddressSource::StandaloneScript(_)

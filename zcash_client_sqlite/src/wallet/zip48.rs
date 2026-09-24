@@ -117,17 +117,30 @@ pub(crate) fn get_full_viewing_key<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use ::transparent::address::TransparentAddress;
     use assert_matches::assert_matches;
     use secrecy::Secret;
     use uuid::Uuid;
     use zcash_address::unified::{Encoding as _, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk};
-    use zcash_client_backend::data_api::{
-        Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
-        chain::ChainState,
-        testing::{TestBuilder, TestState},
+    use zcash_client_backend::{
+        data_api::{
+            Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
+            chain::ChainState,
+            testing::{TestBuilder, TestState},
+        },
+        wallet::TransparentAddressSource,
     };
-    use zcash_keys::keys::transparent::zip48::{self, AccountPrivKey};
-    use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedIncomingViewingKey, UnifiedSpendingKey};
+    use zcash_keys::keys::transparent::{
+        NonHardenedChildIndex, TransparentKeyScope,
+        zip48::{self, AccountPrivKey},
+    };
+    use zcash_keys::{
+        encoding::AddressCodec,
+        keys::{
+            AddressGenerationError, UnifiedFullViewingKey, UnifiedIncomingViewingKey,
+            UnifiedSpendingKey,
+        },
+    };
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::{
         consensus::{MainNetwork, Parameters as _, TestNetwork},
@@ -141,12 +154,75 @@ pub(crate) mod tests {
         wallet::{ViewingKey, add_account},
     };
 
+    #[cfg(feature = "pczt-tests")]
+    use {
+        crate::testing::BlockCache,
+        ::transparent::bundle::{OutPoint, TxOut},
+        sapling::zip32::ExtendedSpendingKey,
+        std::{collections::BTreeMap, convert::Infallible},
+        zcash_client_backend::{
+            data_api::{
+                CoinbaseFilter, InputSource as _,
+                error::Error,
+                testing::{AddressType, single_output_change_strategy},
+                wallet::{
+                    ConfirmationsPolicy, TargetHeight,
+                    input_selection::{
+                        GreedyInputSelector, LockFilter, LockedInputPolicy, SpendPolicy,
+                        TransparentSpendPolicy,
+                    },
+                },
+            },
+            fees::{ChangeError, StandardFeeRule, TransactionBalance},
+            proposal::Proposal,
+            wallet::{OvkPolicy, WalletTransparentOutput},
+        },
+        zcash_keys::address::Address,
+        zcash_primitives::transaction::fees::zip317::FeeError,
+        zcash_protocol::{PoolType, ShieldedPool, value::Zatoshis},
+        zip321::{Payment, TransactionRequest},
+    };
+
     /// The key information vector of a testnet 2-of-3 ZIP 48 account.
     const TESTNET_KEY_INFO: [&str; 3] = [
         "[cdc1947d/48'/1'/0'/133000']tpubDE9EspXeCJu3ciVFfhjKm8GTkGgfBc8i1RsChvLntTNkx6viGEgCYseXMFV4YC3mAH21zzqhxyRmtknvSaKEaQQZm3vMG1srnKvT2dpmcGG",
         "[831865be/48'/1'/0'/133000']tpubDFPibc5SNFJaFdwvqLni6PKE6YMLGYdhgHLb5e1b6ffYDXtQzZXmexaTwYgL2Fw9MPbM3HBvnvrREbZMcWfFwmgVX11jVfyvpPhqiabNFGv",
         "[608a0a46/48'/1'/0'/133000']tpubDEXMyRMoyoLPXdS8FwG8a9Yw9uLE616eyBdAdBmFR8fw8bDnWSFHXDWuUwaCWCMWRXP35UTXw4haHmvQNsHBDvQTLW9H7t9b1JNXBiXr6df",
     ];
+
+    /// The external (`/0/0`) address of the account of [`TESTNET_KEY_INFO`].
+    const TESTNET_EXTERNAL_ADDRESS_0: &str = "t298oLtyAScXcjbJHQYmLyA9ogqvqjarEWt";
+
+    /// An exposure depth that includes every exposed address.
+    const ANY_EXPOSURE_DEPTH: u32 = u32::MAX;
+
+    /// The number of addresses to reserve when a single one is needed.
+    const SINGLE_ADDRESS: usize = 1;
+
+    /// The value of the output received by the ZIP 48 account in the spending test.
+    #[cfg(feature = "pczt-tests")]
+    const FUNDING_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+
+    /// The outpoint of the output received by the ZIP 48 account in the spending test.
+    #[cfg(feature = "pczt-tests")]
+    const FUNDING_OUTPOINT: OutPoint = OutPoint::fake();
+
+    /// The recipient of the payment proposed from the ZIP 48 account in the spending test.
+    #[cfg(feature = "pczt-tests")]
+    const PAYMENT_RECIPIENT: TransparentAddress = TransparentAddress::PublicKeyHash([7; 20]);
+
+    /// The value of the payment proposed from the ZIP 48 account in the spending test.
+    #[cfg(feature = "pczt-tests")]
+    const PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(400_000);
+
+    /// The index of the payment in the transaction request of the spending test.
+    #[cfg(feature = "pczt-tests")]
+    const PAYMENT_INDEX: usize = 0;
+
+    /// Decodes a testnet transparent address.
+    fn testnet_address(encoded: &str) -> TransparentAddress {
+        TransparentAddress::decode(&TestNetwork, encoded).unwrap()
+    }
 
     /// Renders a 2-of-n standard multipath descriptor over the given key information.
     fn descriptor_2_of(key_info: &[&str]) -> String {
@@ -230,6 +306,174 @@ pub(crate) mod tests {
         assert_eq!(
             read_back.multipath_descriptor(st.network()),
             fvk.multipath_descriptor(st.network())
+        );
+    }
+
+    #[test]
+    fn zip48_default_address_metadata() {
+        let (mut st, birthday) = test_state();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .unwrap();
+        let external_0 = testnet_address(TESTNET_EXTERNAL_ADDRESS_0);
+        let is_external_0 = |source: &TransparentAddressSource| {
+            matches!(
+                source,
+                TransparentAddressSource::Zip48 {
+                    scope: zip32::Scope::External,
+                    address_index,
+                } if *address_index == NonHardenedChildIndex::ZERO
+            )
+        };
+
+        let receivers = st
+            .wallet()
+            .get_transparent_receivers(account.id(), true, true)
+            .unwrap();
+        assert_matches!(receivers.get(&external_0), Some(m) if is_external_0(m.source()));
+        assert_matches!(
+            st.wallet().get_transparent_address_metadata(account.id(), &external_0),
+            Ok(Some(m)) if is_external_0(m.source())
+        );
+    }
+
+    #[test]
+    fn zip48_account_has_no_ephemeral_addresses() {
+        let (mut st, birthday) = test_state();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .unwrap();
+
+        assert_matches!(
+            st.wallet_mut()
+                .reserve_next_n_ephemeral_addresses(account.id(), SINGLE_ADDRESS),
+            Err(SqliteClientError::AddressGeneration(
+                AddressGenerationError::UnsupportedTransparentKeyScope(
+                    TransparentKeyScope::EPHEMERAL
+                )
+            ))
+        );
+        st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+        assert_matches!(
+            st.wallet().get_ephemeral_transparent_receivers(
+                account.id(),
+                ANY_EXPOSURE_DEPTH,
+                false
+            ),
+            Ok(receivers) if receivers.is_empty()
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_outputs_cannot_be_spent_yet() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .build();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            None,
+        );
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .unwrap();
+
+        // Scan a block paying someone else, so that the wallet knows the chain tip.
+        let not_our_key = ExtendedSpendingKey::master(&[])
+            .expect("the derivation path yields a valid key")
+            .to_diversifiable_full_viewing_key();
+        let (tip, _, _) =
+            st.generate_next_block(&not_our_key, AddressType::DefaultExternal, FUNDING_VALUE);
+        st.scan_cached_blocks(tip, 1);
+
+        let external_0 = testnet_address(TESTNET_EXTERNAL_ADDRESS_0);
+        let output = WalletTransparentOutput::from_parts(
+            FUNDING_OUTPOINT,
+            TxOut::new(FUNDING_VALUE, external_0.script().into()),
+            Some(tip),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        st.wallet_mut()
+            .put_received_transparent_utxo(&output)
+            .unwrap();
+
+        // The output is spendable as far as input selection is concerned.
+        assert_matches!(
+            st.wallet()
+                .get_spendable_transparent_outputs(
+                    &external_0,
+                    TargetHeight::from(tip + 1),
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    LockFilter::Policy(&LockedInputPolicy::Exclude),
+                )
+                .as_deref(),
+            Ok([utxo]) if utxo.outpoint() == &FUNDING_OUTPOINT
+        );
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Transparent(PAYMENT_RECIPIENT).to_zcash_address(st.network()),
+            PAYMENT_VALUE,
+        )])
+        .unwrap();
+
+        // Proposing a spend fails, because the size of a ZIP 48 input is unknown.
+        assert_matches!(
+            st.propose_transfer_with_policy(
+                account.id(),
+                &GreedyInputSelector::new(),
+                &single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Sapling),
+                request.clone(),
+                ConfirmationsPolicy::MIN,
+                &SpendPolicy::default().with_transparent(TransparentSpendPolicy::any_account_addr()),
+            ),
+            Err(Error::Change(ChangeError::StrategyError(
+                FeeError::UnknownP2shInputs(outpoints)
+            ))) if outpoints == [FUNDING_OUTPOINT]
+        );
+
+        // A proposal that spends it, with the remainder as fee.
+        let utxo = WalletTransparentOutput::from_parts(
+            FUNDING_OUTPOINT,
+            TxOut::new(FUNDING_VALUE, external_0.script().into()),
+            Some(tip),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let proposal = Proposal::single_step(
+            request,
+            BTreeMap::from([(PAYMENT_INDEX, PoolType::TRANSPARENT)]),
+            vec![utxo],
+            None,
+            tip,
+            TransactionBalance::new(vec![], (FUNDING_VALUE - PAYMENT_VALUE).unwrap()).unwrap(),
+            StandardFeeRule::Zip317,
+            TargetHeight::from(tip + 1),
+            ConfirmationsPolicy::MIN,
+            // is_shielding
+            false,
+            // ironwood_active
+            false,
+        )
+        .unwrap();
+
+        // Building a transaction that spends it is not supported.
+        assert_matches!(
+            st.create_pczt_from_proposal::<Infallible, _, Infallible>(
+                account.id(),
+                OvkPolicy::Sender,
+                &proposal,
+                None,
+            ),
+            Err(Error::ProposalNotSupported)
         );
     }
 
