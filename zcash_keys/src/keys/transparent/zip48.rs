@@ -800,6 +800,27 @@ impl P2shFullViewingKey {
         result
     }
 
+    /// Derives the scoped P2SH address at the given index, with the redeem script that
+    /// spends from it.
+    ///
+    /// [`zip32::Scope::External`] derives from the `/0` branch of each key and
+    /// [`zip32::Scope::Internal`] from the `/1` branch, as
+    /// [`FullViewingKey::derive_address`] does.
+    pub fn derive_address(
+        &self,
+        scope: zip32::Scope,
+        address_index: NonHardenedChildIndex,
+    ) -> (TransparentAddress, script::Redeem) {
+        derive_p2sh_address(
+            self.threshold,
+            &self.key_info,
+            vec![
+                TransparentKeyScope::from(scope).into(),
+                address_index.into(),
+            ],
+        )
+    }
+
     /// Derives the incoming viewing key form of this item.
     ///
     /// Each key is advanced to its external (index 0) non-hardened child, and the keys are
@@ -905,23 +926,32 @@ impl P2shIncomingViewingKey {
         &self,
         address_index: NonHardenedChildIndex,
     ) -> (TransparentAddress, script::Redeem) {
-        let keys = self
-            .key_info
-            .iter()
-            .map(|key| key.key_expression(vec![address_index.into()]))
-            .collect::<Vec<_>>();
-
-        // The only constructors for this type force the standard descriptor template, so
-        // it can be fixed here.
-        let redeem_script = sortedmulti(self.threshold.get(), &keys)
-            .expect("child numbers are non-hardened, chance of failure is around 2^-127");
-        let script_pubkey = sh(&redeem_script);
-
-        (
-            TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid"),
-            redeem_script,
-        )
+        derive_p2sh_address(self.threshold, &self.key_info, vec![address_index.into()])
     }
+}
+
+/// Derives the P2SH address of the standard descriptor template, evaluated with each key of
+/// `key_info` advanced along the non-hardened `path`, with the redeem script that spends from it.
+fn derive_p2sh_address(
+    threshold: NonZeroU8,
+    key_info: &NonEmpty<P2shKey>,
+    path: Vec<ChildNumber>,
+) -> (TransparentAddress, script::Redeem) {
+    let keys = key_info
+        .iter()
+        .map(|key| key.key_expression(path.clone()))
+        .collect::<Vec<_>>();
+
+    // The only constructors for the viewing key items force the standard descriptor template,
+    // so it can be fixed here.
+    let redeem_script = sortedmulti(threshold.get(), &keys)
+        .expect("child numbers are non-hardened, chance of failure is around 2^-127");
+    let script_pubkey = sh(&redeem_script);
+
+    (
+        TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid"),
+        redeem_script,
+    )
 }
 
 /// Errors that can occur while constructing or parsing a P2SH viewing key item.
@@ -1069,6 +1099,12 @@ mod tests {
         "[831865be/48'/1'/0'/133000']tpubDFPibc5SNFJaFdwvqLni6PKE6YMLGYdhgHLb5e1b6ffYDXtQzZXmexaTwYgL2Fw9MPbM3HBvnvrREbZMcWfFwmgVX11jVfyvpPhqiabNFGv",
         "[608a0a46/48'/1'/0'/133000']tpubDEXMyRMoyoLPXdS8FwG8a9Yw9uLE616eyBdAdBmFR8fw8bDnWSFHXDWuUwaCWCMWRXP35UTXw4haHmvQNsHBDvQTLW9H7t9b1JNXBiXr6df",
     ];
+
+    /// The external (`/0/0`) address of the account of [`TESTNET_KEY_INFO`].
+    const TESTNET_EXTERNAL_ADDRESS_0: &str = "t298oLtyAScXcjbJHQYmLyA9ogqvqjarEWt";
+
+    /// The internal (`/1/0`) address of the account of [`TESTNET_KEY_INFO`].
+    const TESTNET_INTERNAL_ADDRESS_0: &str = "t2F3c1kD7q3zGDu5AckkGcoK5sSarh3hU91";
 
     /// Renders a standard multipath descriptor from a threshold argument and key
     /// arguments, without validating either.
@@ -1623,10 +1659,34 @@ mod tests {
                 ivk.derive_address(index),
                 fvk.derive_address(zip32::Scope::External, index),
             );
+            for scope in [zip32::Scope::External, zip32::Scope::Internal] {
+                assert_eq!(
+                    item.derive_address(scope, index),
+                    fvk.derive_address(scope, index),
+                );
+            }
         }
 
         // The canonical encoding round-trips.
         assert_matches!(P2shFullViewingKey::parse(&item.to_bytes()), Ok(parsed) if parsed == item);
+    }
+
+    #[test]
+    fn p2sh_full_viewing_key_derives_both_branches() {
+        let item = FullViewingKey::parse_multipath_descriptor(&testnet_descriptor(), &TestNetwork)
+            .unwrap()
+            .to_p2sh_full_viewing_key();
+        let index = NonHardenedChildIndex::ZERO;
+        let derive = |scope| item.derive_address(scope, index).0;
+
+        assert_eq!(
+            derive(zip32::Scope::External),
+            p2sh_address_from_vector(TESTNET_EXTERNAL_ADDRESS_0)
+        );
+        assert_eq!(
+            derive(zip32::Scope::Internal),
+            p2sh_address_from_vector(TESTNET_INTERNAL_ADDRESS_0)
+        );
     }
 
     #[test]
