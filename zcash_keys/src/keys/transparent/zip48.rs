@@ -405,6 +405,24 @@ impl FullViewingKey {
         self.threshold == other.threshold && key_set(self) == key_set(other)
     }
 
+    /// Returns the [ZIP 316] P2SH viewing key item for this full viewing key.
+    ///
+    /// The item carries the threshold and each key's chain code and public key, but not the
+    /// key origins, so equivalent full viewing keys (see [`Self::is_equivalent`]) have the
+    /// same item.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn to_p2sh_full_viewing_key(&self) -> P2shFullViewingKey {
+        P2shFullViewingKey::new(
+            self.threshold,
+            self.key_info
+                .iter()
+                .map(AccountPubKey::to_p2sh_key)
+                .collect(),
+        )
+        .expect("the invariants of `FullViewingKey` imply those of `P2shFullViewingKey`")
+    }
+
     /// Derives the [`AccountPrivKey`] from the given seed that matches this full viewing
     /// key.
     ///
@@ -598,6 +616,16 @@ fn check_shape(
         Err(P2shViewingKeyError::TooManyPubKeys)
     } else if usize::from(threshold.get()) > key_info.len() {
         Err(P2shViewingKeyError::InvalidThreshold)
+    } else if key_info
+        .iter()
+        .map(|key| key.public_key)
+        .collect::<BTreeSet<_>>()
+        .len()
+        != key_info.len()
+    {
+        // BIP 388 requires the public keys of the key information vector to be pairwise
+        // distinct, whatever their chain codes.
+        Err(P2shViewingKeyError::DuplicatePubKeys)
     } else {
         Ok((threshold, key_info))
     }
@@ -643,6 +671,11 @@ fn parse_item(
             .expect("length checked above");
         key_info.push(P2shKey::from_bytes(&entry).map_err(P2shViewingKeyError::InvalidKey)?);
     }
+
+    // ZIP 316 requires producers to encode the keys in canonical order, but does not require
+    // consumers to reject an item in another order. Sorting gives each policy one value, and
+    // re-encoding it gives the canonical encoding.
+    key_info.sort_unstable();
 
     let threshold = parse_threshold(template).ok_or(P2shViewingKeyError::UnsupportedTemplate)?;
     let (threshold, key_info) = check_shape(threshold, key_info)?;
@@ -701,9 +734,16 @@ pub struct P2shFullViewingKey {
 impl P2shFullViewingKey {
     /// Constructs a P2SH viewing key item for a standard ZIP 48 account.
     ///
-    /// Returns an error if no keys are given, if more than 15 are given, or if
-    /// `threshold` exceeds the number of keys.
-    pub fn new(threshold: NonZeroU8, key_info: Vec<P2shKey>) -> Result<Self, P2shViewingKeyError> {
+    /// The keys are stored in the canonical order that ZIP 316 requires of the encoding,
+    /// so the order of `key_info` does not affect the result.
+    ///
+    /// Returns an error if no keys are given, if more than 15 are given, if `threshold`
+    /// exceeds the number of keys, or if the public keys are not pairwise distinct.
+    pub fn new(
+        threshold: NonZeroU8,
+        mut key_info: Vec<P2shKey>,
+    ) -> Result<Self, P2shViewingKeyError> {
+        key_info.sort_unstable();
         let (threshold, key_info) = check_shape(threshold, key_info)?;
         Ok(Self {
             threshold,
@@ -711,11 +751,17 @@ impl P2shFullViewingKey {
         })
     }
 
-    /// Parses the canonical encoding of a P2SH viewing key item.
+    /// Parses the encoding of a P2SH viewing key item.
+    ///
+    /// The entries of the key information vector may be in any order. The result holds them
+    /// in the canonical order of [ZIP 316], so two encodings of one policy parse to equal
+    /// values, and [`Self::to_bytes`] gives the canonical encoding.
     ///
     /// Returns an error if the encoding is malformed, if a key information vector entry
-    /// is not a valid public key, or if the descriptor template is not the standard ZIP 48
-    /// template for a full viewing key.
+    /// is not a valid public key, if the public keys are not pairwise distinct, or if the
+    /// descriptor template is not the standard ZIP 48 template for a full viewing key.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn parse(bytes: &[u8]) -> Result<Self, P2shViewingKeyError> {
         let (threshold, key_info) = parse_item(bytes, FVK_MULTIPATH)?;
         Ok(Self {
@@ -787,9 +833,16 @@ pub struct P2shIncomingViewingKey {
 impl P2shIncomingViewingKey {
     /// Constructs a P2SH incoming viewing key item for a standard ZIP 48 account.
     ///
-    /// Returns an error if no keys are given, if more than 15 are given, or if
-    /// `threshold` exceeds the number of keys.
-    pub fn new(threshold: NonZeroU8, key_info: Vec<P2shKey>) -> Result<Self, P2shViewingKeyError> {
+    /// The keys are stored in the canonical order that ZIP 316 requires of the encoding,
+    /// so the order of `key_info` does not affect the result.
+    ///
+    /// Returns an error if no keys are given, if more than 15 are given, if `threshold`
+    /// exceeds the number of keys, or if the public keys are not pairwise distinct.
+    pub fn new(
+        threshold: NonZeroU8,
+        mut key_info: Vec<P2shKey>,
+    ) -> Result<Self, P2shViewingKeyError> {
+        key_info.sort_unstable();
         let (threshold, key_info) = check_shape(threshold, key_info)?;
         Ok(Self {
             threshold,
@@ -797,11 +850,17 @@ impl P2shIncomingViewingKey {
         })
     }
 
-    /// Parses the canonical encoding of a P2SH viewing key item.
+    /// Parses the encoding of a P2SH viewing key item.
+    ///
+    /// The entries of the key information vector may be in any order. The result holds them
+    /// in the canonical order of [ZIP 316], so two encodings of one policy parse to equal
+    /// values, and [`Self::to_bytes`] gives the canonical encoding.
     ///
     /// Returns an error if the encoding is malformed, if a key information vector entry
-    /// is not a valid public key, or if the descriptor template is not the standard ZIP 48
-    /// template for an incoming viewing key.
+    /// is not a valid public key, if the public keys are not pairwise distinct, or if the
+    /// descriptor template is not the standard ZIP 48 template for an incoming viewing key.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn parse(bytes: &[u8]) -> Result<Self, P2shViewingKeyError> {
         let (threshold, key_info) = parse_item(bytes, IVK_MULTIPATH)?;
         Ok(Self {
@@ -867,6 +926,7 @@ impl P2shIncomingViewingKey {
 
 /// Errors that can occur while constructing or parsing a P2SH viewing key item.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum P2shViewingKeyError {
     /// No keys were provided.
     NoPubKeys,
@@ -880,6 +940,8 @@ pub enum P2shViewingKeyError {
     UnsupportedTemplate,
     /// A key information vector entry was not a valid public key.
     InvalidKey(bip32::Error),
+    /// The same public key appeared more than once in the key information vector.
+    DuplicatePubKeys,
 }
 
 /// Errors that can occur while constructing a [`FullViewingKey`].
@@ -964,7 +1026,9 @@ mod tests {
     use core::num::NonZeroU8;
 
     use ::transparent::address::TransparentAddress;
+    use assert_matches::assert_matches;
     use bip32::{ChildNumber, ExtendedKeyAttrs, ExtendedPublicKey, Prefix};
+    use nonempty::NonEmpty;
     use proptest::prelude::*;
     use zcash_protocol::consensus::{
         BlockHeight, MainNetwork, Network, NetworkType, NetworkUpgrade, Parameters, TestNetwork,
@@ -972,9 +1036,11 @@ mod tests {
     use zip32::AccountId;
 
     use super::{
-        AccountPrivKey, AccountPubKey, FullViewingKey, FullViewingKeyError,
-        MultipathDescriptorError,
+        AccountPrivKey, AccountPubKey, FVK_MULTIPATH, FullViewingKey, FullViewingKeyError,
+        IVK_MULTIPATH, MultipathDescriptorError, P2shFullViewingKey, P2shIncomingViewingKey,
+        P2shKey, P2shViewingKeyError,
         test_vectors::{TEST_VECTORS, TestVector},
+        write_item,
     };
     use crate::keys::transparent::NonHardenedChildIndex;
 
@@ -1529,5 +1595,123 @@ mod tests {
                 FullViewingKeyError::TooManyPubKeys
             )),
         ));
+    }
+
+    #[test]
+    fn to_p2sh_full_viewing_key_is_canonical() {
+        let [a, b, c] = TESTNET_KEY_INFO;
+        let fvk = FullViewingKey::parse_multipath_descriptor(&testnet_descriptor(), &TestNetwork)
+            .unwrap();
+        let item = fvk.to_p2sh_full_viewing_key();
+        assert_eq!(item.threshold(), fvk.threshold);
+        assert!(item.key_info().iter().is_sorted());
+
+        // Neither the order of the keys nor their origins affect the item.
+        let refingerprinted = a.replacen("cdc1947d", "00000000", 1);
+        let other = FullViewingKey::parse_multipath_descriptor(
+            &descriptor("2", &[c, &refingerprinted, b]),
+            &TestNetwork,
+        )
+        .unwrap();
+        assert_eq!(other.to_p2sh_full_viewing_key(), item);
+
+        // The item derives the same addresses as the full viewing key.
+        let ivk = item.to_incoming_viewing_key().unwrap();
+        for i in 0..5 {
+            let index = NonHardenedChildIndex::const_from_index(i);
+            assert_eq!(
+                ivk.derive_address(index),
+                fvk.derive_address(zip32::Scope::External, index),
+            );
+        }
+
+        // The canonical encoding round-trips.
+        assert_matches!(P2shFullViewingKey::parse(&item.to_bytes()), Ok(parsed) if parsed == item);
+    }
+
+    #[test]
+    fn p2sh_viewing_key_new_sorts_keys() {
+        let fvk = FullViewingKey::parse_multipath_descriptor(&testnet_descriptor(), &TestNetwork)
+            .unwrap();
+        let sorted = fvk.to_p2sh_full_viewing_key().key_info().clone();
+        let mut reversed = sorted.iter().cloned().collect::<Vec<_>>();
+        reversed.reverse();
+        assert_ne!(reversed, sorted.iter().cloned().collect::<Vec<_>>());
+
+        let item = P2shFullViewingKey::new(fvk.threshold, reversed.clone()).unwrap();
+        assert_eq!(item.key_info(), &sorted);
+        let ivk_item = P2shIncomingViewingKey::new(fvk.threshold, reversed).unwrap();
+        assert_eq!(ivk_item.key_info(), &sorted);
+    }
+
+    #[test]
+    fn p2sh_viewing_key_parse_sorts_keys() {
+        let fvk = FullViewingKey::parse_multipath_descriptor(&testnet_descriptor(), &TestNetwork)
+            .unwrap();
+        let canonical = fvk.to_p2sh_full_viewing_key();
+        let mut reversed = canonical.key_info().iter().cloned().collect::<Vec<_>>();
+        reversed.reverse();
+        let reversed = NonEmpty::from_vec(reversed).unwrap();
+
+        let mut fvk_bytes = vec![];
+        write_item(fvk.threshold, &reversed, FVK_MULTIPATH, &mut fvk_bytes).unwrap();
+        let parsed = P2shFullViewingKey::parse(&fvk_bytes).unwrap();
+        assert_eq!(parsed, canonical);
+        assert_eq!(parsed.to_bytes(), canonical.to_bytes());
+
+        let canonical_ivk = canonical.to_incoming_viewing_key().unwrap();
+        let mut reversed_ivk = canonical_ivk.key_info().iter().cloned().collect::<Vec<_>>();
+        reversed_ivk.reverse();
+        let mut ivk_bytes = vec![];
+        write_item(
+            fvk.threshold,
+            &NonEmpty::from_vec(reversed_ivk).unwrap(),
+            IVK_MULTIPATH,
+            &mut ivk_bytes,
+        )
+        .unwrap();
+        let parsed = P2shIncomingViewingKey::parse(&ivk_bytes).unwrap();
+        assert_eq!(parsed, canonical_ivk);
+        assert_eq!(parsed.to_bytes(), canonical_ivk.to_bytes());
+    }
+
+    #[test]
+    fn p2sh_viewing_key_rejects_duplicate_pubkeys() {
+        let fvk = FullViewingKey::parse_multipath_descriptor(&testnet_descriptor(), &TestNetwork)
+            .unwrap();
+        let item = fvk.to_p2sh_full_viewing_key();
+        let [k0, k1, _] =
+            <[P2shKey; 3]>::try_from(item.key_info().iter().cloned().collect::<Vec<_>>()).unwrap();
+        // The same public key under another chain code.
+        let rechained = P2shKey::new([0xff; 32], *k0.public_key());
+
+        for mut key_info in [
+            vec![k0.clone(), k0.clone(), k1.clone()],
+            vec![k0.clone(), rechained, k1],
+        ] {
+            assert_matches!(
+                P2shFullViewingKey::new(fvk.threshold, key_info.clone()),
+                Err(P2shViewingKeyError::DuplicatePubKeys)
+            );
+            assert_matches!(
+                P2shIncomingViewingKey::new(fvk.threshold, key_info.clone()),
+                Err(P2shViewingKeyError::DuplicatePubKeys)
+            );
+
+            key_info.sort_unstable();
+            let key_info = NonEmpty::from_vec(key_info).unwrap();
+            let mut fvk_bytes = vec![];
+            write_item(fvk.threshold, &key_info, FVK_MULTIPATH, &mut fvk_bytes).unwrap();
+            assert_matches!(
+                P2shFullViewingKey::parse(&fvk_bytes),
+                Err(P2shViewingKeyError::DuplicatePubKeys)
+            );
+            let mut ivk_bytes = vec![];
+            write_item(fvk.threshold, &key_info, IVK_MULTIPATH, &mut ivk_bytes).unwrap();
+            assert_matches!(
+                P2shIncomingViewingKey::parse(&ivk_bytes),
+                Err(P2shViewingKeyError::DuplicatePubKeys)
+            );
+        }
     }
 }
