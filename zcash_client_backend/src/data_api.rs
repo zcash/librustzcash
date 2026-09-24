@@ -4092,8 +4092,15 @@ pub trait WalletWrite:
     /// Generates, persists, and marks as exposed the next available diversified address for the
     /// specified account, given the current addresses known to the wallet.
     ///
+    /// For an account whose viewing key has a [ZIP 316] P2SH viewing key item, the address is
+    /// at the index of the next unexposed external [ZIP 48] multisig address within the
+    /// transparent gap limit.
+    ///
     /// Returns `Ok(None)` if the account identifier does not correspond to a known
     /// account.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
     fn get_next_available_address(
         &mut self,
         account: <Self as WalletRead>::AccountId,

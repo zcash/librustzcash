@@ -117,8 +117,14 @@ pub(crate) fn get_full_viewing_key<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use ::transparent::address::TransparentAddress;
+    use std::collections::{BTreeMap, HashMap};
+
+    use ::transparent::{
+        address::TransparentAddress,
+        bundle::{OutPoint, TxOut},
+    };
     use assert_matches::assert_matches;
+    use sapling::zip32::ExtendedSpendingKey;
     use secrecy::Secret;
     use uuid::Uuid;
     use zcash_address::unified::{Encoding as _, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk};
@@ -126,9 +132,12 @@ pub(crate) mod tests {
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
             chain::ChainState,
-            testing::{TestBuilder, TestState},
+            testing::{AddressType, TestBuilder, TestState},
+            wallet::{ConfirmationsPolicy, TargetHeight},
         },
-        wallet::TransparentAddressSource,
+        wallet::{
+            Exposure, TransparentAddressMetadata, TransparentAddressSource, WalletTransparentOutput,
+        },
     };
     use zcash_keys::keys::transparent::{
         NonHardenedChildIndex, TransparentKeyScope,
@@ -137,49 +146,48 @@ pub(crate) mod tests {
     use zcash_keys::{
         encoding::AddressCodec,
         keys::{
-            AddressGenerationError, UnifiedFullViewingKey, UnifiedIncomingViewingKey,
-            UnifiedSpendingKey,
+            AddressGenerationError, ReceiverRequirement, UnifiedAddressRequest,
+            UnifiedFullViewingKey, UnifiedIncomingViewingKey, UnifiedSpendingKey,
+            transparent::gap_limits::GapLimits as KeysGapLimits,
         },
     };
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::{
         consensus::{MainNetwork, Parameters as _, TestNetwork},
         local_consensus::LocalNetwork,
+        value::Zatoshis,
     };
 
     use crate::{
         AccountUuid, GapLimits,
         error::{SqliteClientError, Zip48Error},
-        testing::db::{TestDb, TestDbFactory},
+        testing::{
+            BlockCache,
+            db::{TestDb, TestDbFactory},
+        },
         wallet::{ViewingKey, add_account},
     };
 
     #[cfg(feature = "pczt-tests")]
     use {
-        crate::testing::BlockCache,
-        ::transparent::bundle::{OutPoint, TxOut},
-        sapling::zip32::ExtendedSpendingKey,
-        std::{collections::BTreeMap, convert::Infallible},
+        std::convert::Infallible,
         zcash_client_backend::{
             data_api::{
                 CoinbaseFilter, InputSource as _,
                 error::Error,
-                testing::{AddressType, single_output_change_strategy},
-                wallet::{
-                    ConfirmationsPolicy, TargetHeight,
-                    input_selection::{
-                        GreedyInputSelector, LockFilter, LockedInputPolicy, SpendPolicy,
-                        TransparentSpendPolicy,
-                    },
+                testing::single_output_change_strategy,
+                wallet::input_selection::{
+                    GreedyInputSelector, LockFilter, LockedInputPolicy, SpendPolicy,
+                    TransparentSpendPolicy,
                 },
             },
             fees::{ChangeError, StandardFeeRule, TransactionBalance},
             proposal::Proposal,
-            wallet::{OvkPolicy, WalletTransparentOutput},
+            wallet::OvkPolicy,
         },
         zcash_keys::address::Address,
         zcash_primitives::transaction::fees::zip317::FeeError,
-        zcash_protocol::{PoolType, ShieldedPool, value::Zatoshis},
+        zcash_protocol::{PoolType, ShieldedPool},
         zip321::{Payment, TransactionRequest},
     };
 
@@ -218,6 +226,25 @@ pub(crate) mod tests {
     /// The index of the payment in the transaction request of the spending test.
     #[cfg(feature = "pczt-tests")]
     const PAYMENT_INDEX: usize = 0;
+
+    /// The internal (`/1/0`) address of the account of [`TESTNET_KEY_INFO`].
+    const TESTNET_INTERNAL_ADDRESS_0: &str = "t2F3c1kD7q3zGDu5AckkGcoK5sSarh3hU91";
+
+    /// The value of each test output received by the ZIP 48 account.
+    const RECEIVED_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+    /// The outpoints of the outputs received by the ZIP 48 account in the receiving test, at
+    /// its first and last external and internal gap addresses.
+    const EXTERNAL_0_OUTPOINT: OutPoint = OutPoint::new([1; 32], 0);
+    const INTERNAL_0_OUTPOINT: OutPoint = OutPoint::new([2; 32], 0);
+    const EXTERNAL_LAST_OUTPOINT: OutPoint = OutPoint::new([3; 32], 0);
+    const INTERNAL_LAST_OUTPOINT: OutPoint = OutPoint::new([4; 32], 0);
+
+    /// The size of a gap window after receiving at its last address, in gap limits.
+    const EXTENDED_WINDOWS: u32 = 2;
+
+    /// The seed of the HD account whose addresses are compared with those of ZIP 48 accounts.
+    const HD_SEED: [u8; 32] = [0; 32];
 
     /// Decodes a testnet transparent address.
     fn testnet_address(encoded: &str) -> TransparentAddress {
@@ -335,6 +362,331 @@ pub(crate) mod tests {
         assert_matches!(
             st.wallet().get_transparent_address_metadata(account.id(), &external_0),
             Ok(Some(m)) if is_external_0(m.source())
+        );
+    }
+
+    /// Returns the addresses of the given account's transparent receivers in `scope`, by index.
+    fn receivers_in_scope(
+        receivers: &HashMap<TransparentAddress, TransparentAddressMetadata>,
+        scope: zip32::Scope,
+    ) -> BTreeMap<NonHardenedChildIndex, TransparentAddress> {
+        receivers
+            .iter()
+            .filter_map(|(addr, meta)| match meta.source() {
+                TransparentAddressSource::Zip48 {
+                    scope: s,
+                    address_index,
+                } if *s == scope => Some((*address_index, *addr)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Returns the transparent receivers of `account` in the external and internal scopes.
+    fn zip48_receivers<C>(
+        st: &TestState<C, TestDb, LocalNetwork>,
+        account: AccountUuid,
+    ) -> (
+        BTreeMap<NonHardenedChildIndex, TransparentAddress>,
+        BTreeMap<NonHardenedChildIndex, TransparentAddress>,
+    ) {
+        let receivers = st
+            .wallet()
+            .get_transparent_receivers(account, true, true)
+            .unwrap();
+        let external = receivers_in_scope(&receivers, zip32::Scope::External);
+        let internal = receivers_in_scope(&receivers, zip32::Scope::Internal);
+        // Every receiver of the account is a ZIP 48 address.
+        assert_eq!(external.len() + internal.len(), receivers.len());
+        (external, internal)
+    }
+
+    /// Records an output of [`RECEIVED_VALUE`] to `address`, mined at the current chain tip.
+    fn receive<C>(
+        st: &mut TestState<C, TestDb, LocalNetwork>,
+        address: &TransparentAddress,
+        outpoint: OutPoint,
+    ) {
+        let height = st.wallet().chain_height().unwrap().unwrap();
+        let output = WalletTransparentOutput::from_parts(
+            outpoint,
+            TxOut::new(RECEIVED_VALUE, address.script().into()),
+            Some(height),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        st.wallet_mut()
+            .put_received_transparent_utxo(&output)
+            .unwrap();
+    }
+
+    fn child_index(index: u32) -> NonHardenedChildIndex {
+        NonHardenedChildIndex::from_index(index).unwrap()
+    }
+
+    /// Returns the index of the last address of a window of `len` addresses starting at 0.
+    fn last_index(len: u32) -> NonHardenedChildIndex {
+        child_index(len.checked_sub(1).unwrap())
+    }
+
+    #[test]
+    fn zip48_gap_addresses() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        let gap_limits = KeysGapLimits::default();
+
+        let (external, internal) = zip48_receivers(&st, account.id());
+        for (scope, addresses, limit) in [
+            (zip32::Scope::External, &external, gap_limits.external()),
+            (zip32::Scope::Internal, &internal, gap_limits.internal()),
+        ] {
+            assert_eq!(addresses.len(), usize::try_from(limit).unwrap());
+            for (index, address) in addresses {
+                assert!(*index < child_index(limit));
+                assert_eq!(*address, fvk.derive_address(scope, *index).0);
+            }
+        }
+        assert_eq!(
+            external.get(&NonHardenedChildIndex::ZERO),
+            Some(&testnet_address(TESTNET_EXTERNAL_ADDRESS_0))
+        );
+        assert_eq!(
+            internal.get(&NonHardenedChildIndex::ZERO),
+            Some(&testnet_address(TESTNET_INTERNAL_ADDRESS_0))
+        );
+
+        // The addresses of an account derived from a seed keep their BIP 44 metadata.
+        let (derived, _) = st
+            .wallet_mut()
+            .import_account_hd(
+                "hd",
+                &Secret::new(HD_SEED.to_vec()),
+                zip32::AccountId::ZERO,
+                &birthday,
+                None,
+            )
+            .unwrap();
+        let receivers = st
+            .wallet()
+            .get_transparent_receivers(derived.id(), true, true)
+            .unwrap();
+        assert!(!receivers.is_empty());
+        for meta in receivers.values() {
+            assert_matches!(meta.source(), TransparentAddressSource::Derived { .. });
+        }
+    }
+
+    #[test]
+    fn zip48_received_outputs() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .build();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            None,
+        );
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        let gap_limits = KeysGapLimits::default();
+
+        // Scan a block paying someone else, so that the wallet can summarize its balance.
+        let not_our_key = ExtendedSpendingKey::master(&[])
+            .expect("the derivation path yields a valid key")
+            .to_diversifiable_full_viewing_key();
+        let (tip, _, _) =
+            st.generate_next_block(&not_our_key, AddressType::DefaultExternal, RECEIVED_VALUE);
+        st.scan_cached_blocks(tip, 1);
+
+        let external_0 = testnet_address(TESTNET_EXTERNAL_ADDRESS_0);
+        let internal_0 = testnet_address(TESTNET_INTERNAL_ADDRESS_0);
+        receive(&mut st, &external_0, EXTERNAL_0_OUTPOINT);
+        receive(&mut st, &internal_0, INTERNAL_0_OUTPOINT);
+
+        let balances = st
+            .wallet()
+            .get_transparent_balances(
+                account.id(),
+                TargetHeight::from(tip + 1),
+                ConfirmationsPolicy::MIN,
+            )
+            .unwrap();
+        for address in [&external_0, &internal_0] {
+            assert_matches!(
+                balances.get(address),
+                Some((_, balance)) if balance.spendable_value() == RECEIVED_VALUE
+            );
+        }
+        let summary = st
+            .wallet()
+            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            summary.account_balances()[&account.id()]
+                .unshielded_balance()
+                .total(),
+            (RECEIVED_VALUE + RECEIVED_VALUE).unwrap()
+        );
+        assert_matches!(
+            st.wallet().get_transparent_address_metadata(account.id(), &internal_0),
+            Ok(Some(m)) if matches!(
+                m.source(),
+                TransparentAddressSource::Zip48 { scope: zip32::Scope::Internal, address_index }
+                    if *address_index == NonHardenedChildIndex::ZERO
+            )
+        );
+
+        // Receiving at the last address of each window extends it by a full gap limit.
+        let (external, internal) = zip48_receivers(&st, account.id());
+        let external_last = last_index(gap_limits.external());
+        let internal_last = last_index(gap_limits.internal());
+        receive(&mut st, &external[&external_last], EXTERNAL_LAST_OUTPOINT);
+        receive(&mut st, &internal[&internal_last], INTERNAL_LAST_OUTPOINT);
+
+        let (external, internal) = zip48_receivers(&st, account.id());
+        for (scope, addresses, limit) in [
+            (zip32::Scope::External, &external, gap_limits.external()),
+            (zip32::Scope::Internal, &internal, gap_limits.internal()),
+        ] {
+            let extended = EXTENDED_WINDOWS * limit;
+            assert_eq!(addresses.len(), usize::try_from(extended).unwrap());
+            let last = last_index(extended);
+            assert_eq!(
+                addresses.get(&last),
+                Some(&fvk.derive_address(scope, last).0)
+            );
+        }
+    }
+
+    #[test]
+    fn zip48_next_available_address() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+
+        // The default address, at index 0, is exposed on import.
+        assert_matches!(
+            st.wallet().get_last_generated_address_matching(
+                account.id(),
+                UnifiedAddressRequest::AllAvailableKeys
+            ),
+            Ok(Some(ua))
+                if ua.transparent() == Some(&testnet_address(TESTNET_EXTERNAL_ADDRESS_0))
+        );
+
+        let first_unexposed = st
+            .wallet()
+            .get_transparent_receivers(account.id(), false, false)
+            .unwrap()
+            .into_values()
+            .filter(|meta| meta.exposure() == Exposure::Unknown)
+            .filter_map(|meta| meta.address_index())
+            .min()
+            .unwrap();
+        let (ua, index) = st
+            .wallet_mut()
+            .get_next_available_address(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+            .unwrap()
+            .unwrap();
+        assert_eq!(index, first_unexposed.into());
+        let expected = fvk
+            .derive_address(zip32::Scope::External, first_unexposed)
+            .0;
+        assert_eq!(ua.transparent(), Some(&expected));
+
+        // It is now the last generated address.
+        assert_matches!(
+            st.wallet().get_last_generated_address_matching(
+                account.id(),
+                UnifiedAddressRequest::AllAvailableKeys
+            ),
+            Ok(Some(last)) if last == ua
+        );
+
+        let shielded = UnifiedAddressRequest::unsafe_custom(
+            ReceiverRequirement::Allow,
+            ReceiverRequirement::Require,
+            ReceiverRequirement::Require,
+        );
+        assert_matches!(
+            st.wallet_mut()
+                .get_next_available_address(account.id(), shielded),
+            Err(SqliteClientError::AddressGeneration(
+                AddressGenerationError::ReceiverTypeNotSupported(_)
+            ))
+        );
+    }
+
+    #[test]
+    fn zip48_internal_address_reservation() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+        let internal_limit = KeysGapLimits::default().internal();
+
+        // The whole internal window can be reserved, in index order.
+        let reserved = st
+            .wallet_mut()
+            .reserve_next_n_internal_addresses(
+                account.id(),
+                usize::try_from(internal_limit).unwrap(),
+            )
+            .unwrap();
+        for (expected_index, (address, meta)) in (0..internal_limit).map(child_index).zip(&reserved)
+        {
+            assert_matches!(
+                meta.source(),
+                TransparentAddressSource::Zip48 { scope: zip32::Scope::Internal, address_index }
+                    if *address_index == expected_index
+            );
+            assert_eq!(
+                *address,
+                fvk.derive_address(zip32::Scope::Internal, expected_index).0
+            );
+        }
+        assert_eq!(
+            reserved.first().map(|(address, _)| *address),
+            Some(testnet_address(TESTNET_INTERNAL_ADDRESS_0))
+        );
+        assert_matches!(
+            st.wallet_mut()
+                .reserve_next_n_internal_addresses(account.id(), SINGLE_ADDRESS),
+            Err(SqliteClientError::ReachedGapLimit(
+                TransparentKeyScope::INTERNAL,
+                _
+            ))
+        );
+
+        // An output received at the last reserved address advances the window.
+        let (last_address, _) = reserved.last().unwrap();
+        receive(&mut st, last_address, INTERNAL_LAST_OUTPOINT);
+        assert_matches!(
+            st.wallet_mut()
+                .reserve_next_n_internal_addresses(account.id(), SINGLE_ADDRESS)
+                .as_deref(),
+            Ok([(_, meta)]) if matches!(
+                meta.source(),
+                TransparentAddressSource::Zip48 { scope: zip32::Scope::Internal, address_index }
+                    if *address_index == child_index(internal_limit)
+            )
         );
     }
 

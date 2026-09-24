@@ -1619,7 +1619,7 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
                 "Could not generate UnifiedAddressRequest for UIVK".to_string(),
             )
         })?;
-    let require_flags = ReceiverFlags::required(requirements);
+    let (require_flags, require_any_flags) = ReceiverFlags::required(requirements);
     let omit_flags = ReceiverFlags::omitted(requirements);
     // This returns the most recently exposed external-scope address (the address that was exposed
     // at the greatest block height, using the largest diversifier index to break ties)
@@ -1631,6 +1631,7 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
              WHERE account_id = :account_id
              AND key_scope = :key_scope
              AND (receiver_flags & :require_flags) = :require_flags
+             AND (:require_any_flags = 0 OR (receiver_flags & :require_any_flags) != 0)
              AND (receiver_flags & :omit_flags) = 0
              AND exposed_at_height IS NOT NULL
              ORDER BY exposed_at_height DESC, diversifier_index_be DESC
@@ -1639,6 +1640,7 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
                 ":account_id": account.internal_id().0,
                 ":key_scope": KeyScope::EXTERNAL.encode(),
                 ":require_flags": require_flags.bits(),
+                ":require_any_flags": require_any_flags.bits(),
                 ":omit_flags": omit_flags.bits(),
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),

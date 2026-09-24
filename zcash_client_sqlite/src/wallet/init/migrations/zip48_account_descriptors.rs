@@ -141,10 +141,11 @@ mod tests {
     use {
         super::{DEPENDENCIES, P2SH_KEY_ENCODING_LEN},
         crate::{
-            WalletDb,
+            AccountRef, GapLimits, WalletDb,
             testing::db::{test_clock, test_rng},
             wallet::{
                 init::{WalletMigrationError, WalletMigrator},
+                transparent::generate_gap_addresses,
                 zip48::tests::testnet_2_of_3_fvk,
             },
         },
@@ -155,7 +156,9 @@ mod tests {
         tempfile::NamedTempFile,
         uuid::Uuid,
         zcash_address::unified::{Container as _, Encoding as _, Fvk, Ivk, MetadataItem, Ufvk, Uitem, Uivk},
-        zcash_keys::keys::UnifiedFullViewingKey,
+        zcash_keys::keys::{
+            UnifiedAddressRequest, UnifiedFullViewingKey, transparent::TransparentKeyScope,
+        },
         zcash_protocol::consensus::{Network, NetworkType},
     };
 
@@ -429,5 +432,41 @@ mod tests {
             Some(ufvk.to_unified_incoming_viewing_key().p2sh().unwrap().to_bytes())
         );
         assert_eq!(cached_p2sh_item(&data_file, second), None);
+
+        // The wallet stores each transparent address once, so only the first account derives
+        // the addresses of the shared item, and address generation succeeds for both.
+        let mut db_data =
+            WalletDb::for_path(data_file.path(), network, test_clock(), test_rng()).unwrap();
+        let tx = db_data.conn.transaction().unwrap();
+        let address_count = |uuid: Uuid| -> usize {
+            let account_id: i64 = tx
+                .query_row(
+                    "SELECT id FROM accounts WHERE uuid = :uuid",
+                    named_params![":uuid": uuid],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            for key_scope in [TransparentKeyScope::EXTERNAL, TransparentKeyScope::INTERNAL] {
+                generate_gap_addresses(
+                    &tx,
+                    &network,
+                    &GapLimits::default(),
+                    AccountRef(account_id),
+                    key_scope,
+                    UnifiedAddressRequest::ALLOW_ALL,
+                    false,
+                )
+                .unwrap();
+            }
+            tx.query_row(
+                "SELECT COUNT(*) FROM addresses
+                 WHERE account_id = :account_id AND cached_transparent_receiver_address IS NOT NULL",
+                named_params![":account_id": account_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert!(address_count(first) > 0);
+        assert_eq!(address_count(second), 0);
     }
 }

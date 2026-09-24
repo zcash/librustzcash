@@ -258,6 +258,21 @@ impl AddressDerivation {
     }
 }
 
+/// Returns whether the wallet derives and stores the transparent addresses of `account_uivk`
+/// for the account `account_id`.
+///
+/// The wallet stores each transparent address once. When two accounts carry the same P2SH
+/// viewing key item, only the account that holds the item's cache entry, the one added first,
+/// derives its addresses.
+fn derives_addresses(
+    conn: &Connection,
+    account_id: AccountRef,
+    account_uivk: &UnifiedIncomingViewingKey,
+) -> Result<bool, SqliteClientError> {
+    Ok(account_uivk.p2sh().is_none()
+        || AddressDerivation::of_account(conn, account_id)? == AddressDerivation::Zip48)
+}
+
 pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -823,6 +838,9 @@ pub(crate) fn generate_address_range_internal<P: consensus::Parameters>(
     range_to_store: Range<NonHardenedChildIndex>,
     require_key: bool,
 ) -> Result<(), SqliteClientError> {
+    if !derives_addresses(conn, account_id, account_uivk)? {
+        return Ok(());
+    }
     let address_list = generate_address_list(
         account_uivk,
         account_ufvk,
@@ -1014,6 +1032,9 @@ pub(crate) fn generate_gap_addresses<P: consensus::Parameters>(
 
     let account =
         get_account_internal(conn, params, account_id)?.ok_or(SqliteClientError::AccountUnknown)?;
+    if !derives_addresses(conn, account_id, &account.uivk())? {
+        return Ok(());
+    }
 
     let mut highest_used: Option<NonHardenedChildIndex> = None;
     while let Some(gap_start) = find_gap_start(conn, account_id, key_scope, gap_limit)? {
