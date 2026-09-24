@@ -132,6 +132,30 @@ pub(super) const INDEX_ACCOUNTS_P2PKH_IVK: &str =
 pub(super) const INDEX_ACCOUNTS_P2SH_IVK: &str =
     r#"CREATE UNIQUE INDEX accounts_p2sh_ivk ON accounts (p2sh_ivk_item_cache)"#;
 
+/// Stores the [ZIP 48] full viewing key of each account that was imported as a ZIP 48
+/// transparent multisig account.
+///
+/// Such an account's `ufvk` has a P2SH viewing key item as its only item. That item omits the
+/// key origin (fingerprint and derivation path) of each participant's key, which is retained
+/// here.
+///
+/// ### Columns
+///
+/// - `account_id`: the ZIP 48 account.
+/// - `multipath_descriptor`: the full viewing key serialized as a [BIP 389] multipath
+///   descriptor, as produced by `zip48::FullViewingKey::multipath_descriptor`. Arbitrary BIP 389
+///   multipath descriptors are not supported, only the subset accepted by
+///   `zip48::FullViewingKey::parse_multipath_descriptor`.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+/// [BIP 389]: https://github.com/bitcoin/bips/blob/master/bip-0389.mediawiki
+pub(super) const TABLE_ZIP48_ACCOUNT_DESCRIPTORS: &str = r#"
+CREATE TABLE zip48_account_descriptors (
+    account_id INTEGER NOT NULL PRIMARY KEY
+        REFERENCES accounts(id) ON DELETE CASCADE,
+    multipath_descriptor TEXT NOT NULL
+)"#;
+
 /// Stores addresses that have been generated from accounts in the wallet.
 ///
 /// ### Columns

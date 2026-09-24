@@ -198,6 +198,12 @@ transparent-key-import = [
   "zcash_client_backend/transparent-key-import"
 ]
 
+## Enables tracking of ZIP 48 transparent multisig wallets.
+zip-48 = [
+  "transparent-inputs",
+  "zcash_client_backend/zip-48"
+]
+
 ## Enables import from legacy zcashd wallet.dat wallets.
 zcashd-compat = [
   "zcash_keys/zcashd-compat",

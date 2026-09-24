@@ -1,0 +1,568 @@
+//! Functions for [ZIP 48] transparent multisig accounts.
+//!
+//! [ZIP 48]: https://zips.z.cash/zip-0048
+
+use rusqlite::{OptionalExtension, named_params};
+use zcash_client_backend::data_api::{
+    Account as _, AccountBirthday, AccountPurpose, AccountSource,
+};
+use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_keys::keys::transparent::zip48;
+use zcash_protocol::consensus;
+
+use crate::{
+    AccountUuid, GapLimits,
+    error::{SqliteClientError, Zip48Error},
+    wallet::{Account, ViewingKey, add_account, get_account_for_ufvk},
+};
+
+/// Adds a view-only account whose UFVK has the P2SH viewing key item of `fvk` as its only
+/// item, and records the key origins of `fvk` for it.
+///
+/// Returns [`Zip48Error::ForeignNetwork`] if `fvk` is not for the network of `params`, and
+/// [`SqliteClientError::AccountCollision`] if any viewing key item of an existing account
+/// matches the P2SH viewing key item of `fvk`.
+pub(crate) fn import_account<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    account_name: &str,
+    fvk: &zip48::FullViewingKey,
+    birthday: &AccountBirthday,
+    key_source: Option<&str>,
+    gap_limits: &GapLimits,
+) -> Result<Account, SqliteClientError> {
+    // The descriptor encodes the network through its key prefixes and ZIP 48 coin type, so it
+    // can only be read back with parameters for the network of `fvk`.
+    let descriptor = fvk.multipath_descriptor(params);
+    zip48::FullViewingKey::parse_multipath_descriptor(&descriptor, params)
+        .map_err(|e| SqliteClientError::Zip48(Zip48Error::ForeignNetwork(e)))?;
+
+    let ufvk = UnifiedFullViewingKey::from_p2sh(fvk.to_p2sh_full_viewing_key())
+        .map_err(|e| SqliteClientError::Zip48(Zip48Error::ViewingKey(e)))?;
+
+    // Unlike other imports, this never upgrades an existing account in place.
+    if let Some(existing) = get_account_for_ufvk(conn, params, &ufvk)? {
+        return Err(SqliteClientError::AccountCollision(existing.id()));
+    }
+
+    let account = add_account(
+        conn,
+        params,
+        account_name,
+        &AccountSource::Imported {
+            purpose: AccountPurpose::ViewOnly,
+            key_source: key_source.map(|s| s.to_owned()),
+        },
+        ViewingKey::Full(Box::new(ufvk)),
+        birthday,
+        gap_limits,
+    )?;
+
+    conn.execute(
+        "INSERT INTO zip48_account_descriptors (account_id, multipath_descriptor)
+         VALUES (:account_id, :multipath_descriptor)",
+        named_params![
+            ":account_id": account.internal_id().0,
+            ":multipath_descriptor": descriptor,
+        ],
+    )?;
+
+    Ok(account)
+}
+
+/// Returns the ZIP 48 full viewing key of the given account, or `None` if the account was
+/// not imported with [`import_account`].
+///
+/// Returns [`SqliteClientError::AccountUnknown`] if the account does not exist.
+pub(crate) fn get_full_viewing_key<P: consensus::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    account_uuid: AccountUuid,
+) -> Result<Option<zip48::FullViewingKey>, SqliteClientError> {
+    let (ufvk, descriptor) = conn
+        .query_row(
+            "SELECT a.ufvk, d.multipath_descriptor
+             FROM accounts a
+             LEFT JOIN zip48_account_descriptors d ON d.account_id = a.id
+             WHERE a.uuid = :account_uuid",
+            named_params![":account_uuid": account_uuid.0],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or(SqliteClientError::AccountUnknown)?;
+
+    let Some(descriptor) = descriptor else {
+        return Ok(None);
+    };
+    let fvk = zip48::FullViewingKey::parse_multipath_descriptor(&descriptor, params)
+        .map_err(|e| SqliteClientError::Zip48(Zip48Error::UnparsableDescriptor(account_uuid, e)))?;
+
+    // The account's viewing key must be exactly the P2SH viewing key item of the descriptor.
+    let expected_ufvk = UnifiedFullViewingKey::from_p2sh(fvk.to_p2sh_full_viewing_key())
+        .map_err(|_| SqliteClientError::Zip48(Zip48Error::DescriptorMismatch(account_uuid)))?
+        .encode(params)?;
+    if ufvk.as_ref() != Some(&expected_ufvk) {
+        return Err(SqliteClientError::Zip48(Zip48Error::DescriptorMismatch(
+            account_uuid,
+        )));
+    }
+
+    Ok(Some(fvk))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use assert_matches::assert_matches;
+    use secrecy::Secret;
+    use uuid::Uuid;
+    use zcash_address::unified::{Encoding as _, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk};
+    use zcash_client_backend::data_api::{
+        Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
+        chain::ChainState,
+        testing::{TestBuilder, TestState},
+    };
+    use zcash_keys::keys::transparent::zip48::{self, AccountPrivKey};
+    use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedIncomingViewingKey, UnifiedSpendingKey};
+    use zcash_primitives::block::BlockHash;
+    use zcash_protocol::{
+        consensus::{MainNetwork, Parameters as _, TestNetwork},
+        local_consensus::LocalNetwork,
+    };
+
+    use crate::{
+        AccountUuid, GapLimits,
+        error::{SqliteClientError, Zip48Error},
+        testing::db::{TestDb, TestDbFactory},
+        wallet::{ViewingKey, add_account},
+    };
+
+    /// The key information vector of a testnet 2-of-3 ZIP 48 account.
+    const TESTNET_KEY_INFO: [&str; 3] = [
+        "[cdc1947d/48'/1'/0'/133000']tpubDE9EspXeCJu3ciVFfhjKm8GTkGgfBc8i1RsChvLntTNkx6viGEgCYseXMFV4YC3mAH21zzqhxyRmtknvSaKEaQQZm3vMG1srnKvT2dpmcGG",
+        "[831865be/48'/1'/0'/133000']tpubDFPibc5SNFJaFdwvqLni6PKE6YMLGYdhgHLb5e1b6ffYDXtQzZXmexaTwYgL2Fw9MPbM3HBvnvrREbZMcWfFwmgVX11jVfyvpPhqiabNFGv",
+        "[608a0a46/48'/1'/0'/133000']tpubDEXMyRMoyoLPXdS8FwG8a9Yw9uLE616eyBdAdBmFR8fw8bDnWSFHXDWuUwaCWCMWRXP35UTXw4haHmvQNsHBDvQTLW9H7t9b1JNXBiXr6df",
+    ];
+
+    /// Renders a 2-of-n standard multipath descriptor over the given key information.
+    fn descriptor_2_of(key_info: &[&str]) -> String {
+        let keys = key_info
+            .iter()
+            .map(|k| format!("{k}/<0;1>/*"))
+            .collect::<Vec<_>>();
+        format!("sh(sortedmulti(2,{}))", keys.join(","))
+    }
+
+    /// The full viewing key of a testnet 2-of-3 ZIP 48 account.
+    pub(crate) fn testnet_2_of_3_fvk() -> zip48::FullViewingKey {
+        zip48::FullViewingKey::parse_multipath_descriptor(
+            &descriptor_2_of(&TESTNET_KEY_INFO),
+            &TestNetwork,
+        )
+        .unwrap()
+    }
+
+    fn test_state() -> (TestState<(), TestDb, LocalNetwork>, AccountBirthday) {
+        let st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .build();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            None,
+        );
+        (st, birthday)
+    }
+
+    fn account_count(st: &TestState<(), TestDb, LocalNetwork>) -> usize {
+        st.wallet().get_account_ids().unwrap().len()
+    }
+
+    /// Returns the multipath descriptor of the ZIP 48 full viewing key stored for an account.
+    fn stored_descriptor(
+        st: &TestState<(), TestDb, LocalNetwork>,
+        account: AccountUuid,
+    ) -> Result<Option<String>, SqliteClientError> {
+        st.wallet()
+            .get_zip48_full_viewing_key(account)
+            .map(|fvk| fvk.map(|fvk| fvk.multipath_descriptor(st.network())))
+    }
+
+    #[test]
+    fn import_account_zip48() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, Some("cosigner"))
+            .unwrap();
+
+        assert_matches!(
+            account.source(),
+            AccountSource::Imported {
+                purpose: AccountPurpose::ViewOnly,
+                key_source: Some(key_source),
+            } if key_source == "cosigner"
+        );
+        let ufvk = account.ufvk().unwrap();
+        assert_eq!(ufvk.p2sh(), Some(&fvk.to_p2sh_full_viewing_key()));
+        assert_eq!(ufvk.p2pkh(), None);
+        assert!(!ufvk.has_sapling());
+        assert!(!ufvk.has_orchard());
+
+        let stored = st.wallet().get_account(account.id()).unwrap().unwrap();
+        assert_eq!(
+            stored.ufvk().unwrap().encode(st.network()),
+            ufvk.encode(st.network())
+        );
+        assert_eq!(stored.purpose(), AccountPurpose::ViewOnly);
+
+        let read_back = st
+            .wallet()
+            .get_zip48_full_viewing_key(account.id())
+            .unwrap()
+            .unwrap();
+        assert!(read_back.is_equivalent(&fvk));
+        assert_eq!(
+            read_back.multipath_descriptor(st.network()),
+            fvk.multipath_descriptor(st.network())
+        );
+    }
+
+    #[test]
+    fn import_account_zip48_rejects_equivalent_keys() {
+        let (mut st, birthday) = test_state();
+        let [a, b, c] = TESTNET_KEY_INFO;
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .unwrap();
+
+        // The same keys in another order.
+        let permuted = zip48::FullViewingKey::parse_multipath_descriptor(
+            &descriptor_2_of(&[c, a, b]),
+            &TestNetwork,
+        )
+        .unwrap();
+        assert_matches!(
+            st.wallet_mut().import_account_zip48("permuted", &permuted, &birthday, None),
+            Err(SqliteClientError::AccountCollision(id)) if id == account.id()
+        );
+        // The collision is detected through the account's P2SH viewing key item.
+        let permuted_ufvk =
+            UnifiedFullViewingKey::from_p2sh(permuted.to_p2sh_full_viewing_key()).unwrap();
+        assert_matches!(
+            st.wallet().get_account_for_ufvk(&permuted_ufvk),
+            Ok(Some(found)) if found.id() == account.id()
+        );
+
+        // The same keys under another key origin.
+        let refingerprinted = a.replacen("cdc1947d", "00000000", 1);
+        let other_origin = zip48::FullViewingKey::parse_multipath_descriptor(
+            &descriptor_2_of(&[&refingerprinted, b, c]),
+            &TestNetwork,
+        )
+        .unwrap();
+        assert_matches!(
+            st.wallet_mut().import_account_zip48("other origin", &other_origin, &birthday, None),
+            Err(SqliteClientError::AccountCollision(id)) if id == account.id()
+        );
+
+        // The account's UFVK imported directly.
+        let ufvk = account.ufvk().unwrap().clone();
+        assert_matches!(
+            st.wallet_mut().import_account_ufvk(
+                "ufvk",
+                &ufvk,
+                &birthday,
+                AccountPurpose::ViewOnly,
+                None
+            ),
+            Err(SqliteClientError::AccountCollision(id)) if id == account.id()
+        );
+
+        assert_eq!(account_count(&st), 1);
+    }
+
+    #[test]
+    fn import_account_zip48_rejects_other_network() {
+        let (mut st, birthday) = test_state();
+        let key_info = [1, 2].map(|seed| {
+            AccountPrivKey::from_seed(&MainNetwork, &[seed; 32], zip32::AccountId::ZERO)
+                .unwrap()
+                .to_account_pubkey()
+                .key_info_expression(&MainNetwork)
+        });
+        let mainnet_fvk = zip48::FullViewingKey::parse_multipath_descriptor(
+            &descriptor_2_of(&[&key_info[0], &key_info[1]]),
+            &MainNetwork,
+        )
+        .unwrap();
+
+        assert_matches!(
+            st.wallet_mut()
+                .import_account_zip48("mainnet", &mainnet_fvk, &birthday, None),
+            Err(SqliteClientError::Zip48(Zip48Error::ForeignNetwork(_)))
+        );
+        assert_eq!(account_count(&st), 0);
+    }
+
+    #[test]
+    fn import_account_zip48_is_atomic() {
+        let (mut st, birthday) = test_state();
+        st.wallet()
+            .db()
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_descriptor_insert
+                 BEFORE INSERT ON zip48_account_descriptors
+                 BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+            )
+            .unwrap();
+
+        assert_matches!(
+            st.wallet_mut().import_account_zip48(
+                "multisig",
+                &testnet_2_of_3_fvk(),
+                &birthday,
+                None
+            ),
+            Err(SqliteClientError::DbError(_))
+        );
+        assert_eq!(account_count(&st), 0);
+    }
+
+    #[test]
+    fn non_zip48_accounts_are_unaffected() {
+        let (mut st, birthday) = test_state();
+        let seed = Secret::new(vec![0u8; 32]);
+        let ufvk = UnifiedSpendingKey::from_seed(st.network(), &[0u8; 32], zip32::AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let account = st
+            .wallet_mut()
+            .import_account_ufvk("ufvk", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+            .unwrap();
+        let (derived, _) = st
+            .wallet_mut()
+            .import_account_hd(
+                "hd",
+                &seed,
+                zip32::AccountId::ZERO.next().unwrap(),
+                &birthday,
+                None,
+            )
+            .unwrap();
+
+        assert_matches!(stored_descriptor(&st, account.id()), Ok(None));
+        assert_matches!(stored_descriptor(&st, derived.id()), Ok(None));
+        assert_matches!(
+            stored_descriptor(&st, AccountUuid::from_uuid(Uuid::nil())),
+            Err(SqliteClientError::AccountUnknown)
+        );
+
+        // A ZIP 48 account can be imported alongside them.
+        let zip48_account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .unwrap();
+        assert_matches!(stored_descriptor(&st, zip48_account.id()), Ok(Some(_)));
+        assert_eq!(account_count(&st), 3);
+    }
+
+    /// Returns the UIVK carrying exactly the given items.
+    fn uivk_from_items(
+        st: &TestState<(), TestDb, LocalNetwork>,
+        items: Vec<Ivk>,
+    ) -> UnifiedIncomingViewingKey {
+        let uivk = Uivk::try_from_items(Revision::R2, items.into_iter().map(Uitem::Data).collect())
+            .unwrap();
+        UnifiedIncomingViewingKey::decode(st.network(), &uivk.encode(&st.network().network_type()))
+            .unwrap()
+    }
+
+    /// Adds an IVK-only account, as no public API does.
+    fn add_ivk_account(
+        st: &mut TestState<(), TestDb, LocalNetwork>,
+        uivk: UnifiedIncomingViewingKey,
+        birthday: &AccountBirthday,
+    ) -> Result<crate::wallet::Account, SqliteClientError> {
+        st.wallet_mut().db_mut().transactionally(|wdb| {
+            add_account(
+                wdb.conn.0,
+                &wdb.params,
+                "ivk",
+                &AccountSource::Imported {
+                    purpose: AccountPurpose::ViewOnly,
+                    key_source: None,
+                },
+                ViewingKey::Incoming(Box::new(uivk)),
+                birthday,
+                &GapLimits::default(),
+            )
+        })
+    }
+
+    fn sapling_test_ufvk(st: &TestState<(), TestDb, LocalNetwork>) -> UnifiedFullViewingKey {
+        UnifiedSpendingKey::from_seed(st.network(), &[0u8; 32], zip32::AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key()
+    }
+
+    #[test]
+    fn zip48_account_is_not_extended() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+
+        // A UFVK carrying the account's P2SH viewing key item and a Sapling item.
+        let sapling = sapling_test_ufvk(&st).sapling().unwrap().to_bytes();
+        let extended = UnifiedFullViewingKey::parse(
+            &Ufvk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Fvk::P2sh(fvk.to_p2sh_full_viewing_key().to_bytes())),
+                    Uitem::Data(Fvk::Sapling(sapling)),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_matches!(
+            st.wallet_mut().import_account_ufvk(
+                "extended",
+                &extended,
+                &birthday,
+                AccountPurpose::ViewOnly,
+                None
+            ),
+            Err(SqliteClientError::AccountCollision(id)) if id == account.id()
+        );
+
+        let stored = st.wallet().get_account(account.id()).unwrap().unwrap();
+        assert!(!stored.ufvk().unwrap().has_sapling());
+        assert_matches!(stored_descriptor(&st, account.id()), Ok(Some(_)));
+    }
+
+    #[test]
+    fn import_account_zip48_rejects_ivk_account() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let p2sh_ivk = fvk
+            .to_p2sh_full_viewing_key()
+            .to_incoming_viewing_key()
+            .unwrap()
+            .to_bytes();
+        let sapling_ivk = sapling_test_ufvk(&st)
+            .to_unified_incoming_viewing_key()
+            .sapling()
+            .as_ref()
+            .unwrap()
+            .to_bytes();
+
+        // An IVK-only account, then upgraded to carry the P2SH incoming viewing key item.
+        let sapling_only = uivk_from_items(&st, vec![Ivk::Sapling(sapling_ivk)]);
+        let with_p2sh = uivk_from_items(
+            &st,
+            vec![Ivk::P2sh(p2sh_ivk.clone()), Ivk::Sapling(sapling_ivk)],
+        );
+        let account = add_ivk_account(&mut st, sapling_only, &birthday).unwrap();
+        let upgraded = add_ivk_account(&mut st, with_p2sh, &birthday).unwrap();
+        assert_eq!(upgraded.id(), account.id());
+        let p2sh_ivk_cached: Option<Vec<u8>> = st
+            .wallet()
+            .db()
+            .conn
+            .query_row(
+                "SELECT p2sh_ivk_item_cache FROM accounts WHERE uuid = :uuid",
+                rusqlite::named_params![":uuid": account.id().expose_uuid()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(p2sh_ivk_cached, Some(p2sh_ivk));
+
+        assert_matches!(
+            st.wallet_mut().import_account_zip48("multisig", &fvk, &birthday, None),
+            Err(SqliteClientError::AccountCollision(id)) if id == account.id()
+        );
+        let stored = st.wallet().get_account(account.id()).unwrap().unwrap();
+        assert_matches!(stored.ufvk(), None);
+        assert_matches!(stored_descriptor(&st, account.id()), Ok(None));
+    }
+
+    #[test]
+    fn get_zip48_full_viewing_key_detects_corruption() {
+        let (mut st, birthday) = test_state();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .unwrap();
+        let [a, b, _] = TESTNET_KEY_INFO;
+
+        let tamper =
+            |st: &TestState<(), TestDb, LocalNetwork>, sql: &str, value: Option<String>| {
+                st.wallet()
+                    .db()
+                    .conn
+                    .execute(sql, rusqlite::params![value])
+                    .unwrap();
+            };
+        let set_descriptor = "UPDATE zip48_account_descriptors SET multipath_descriptor = ?1";
+        let original = stored_descriptor(&st, account.id()).unwrap();
+        let original_ufvk = account.ufvk().unwrap().encode(st.network()).unwrap();
+
+        // A descriptor for another policy.
+        tamper(&st, set_descriptor, Some(descriptor_2_of(&[a, b])));
+        assert_matches!(
+            stored_descriptor(&st, account.id()),
+            Err(SqliteClientError::Zip48(Zip48Error::DescriptorMismatch(id))) if id == account.id()
+        );
+
+        // An unparsable descriptor.
+        tamper(&st, set_descriptor, Some("sh(multi(2))".to_owned()));
+        assert_matches!(
+            stored_descriptor(&st, account.id()),
+            Err(SqliteClientError::Zip48(Zip48Error::UnparsableDescriptor(id, _)))
+                if id == account.id()
+        );
+        tamper(&st, set_descriptor, original);
+
+        // No UFVK.
+        tamper(&st, "UPDATE accounts SET ufvk = ?1", None);
+        assert_matches!(
+            stored_descriptor(&st, account.id()),
+            Err(SqliteClientError::Zip48(Zip48Error::DescriptorMismatch(id))) if id == account.id()
+        );
+        tamper(&st, "UPDATE accounts SET ufvk = ?1", Some(original_ufvk));
+        assert_matches!(stored_descriptor(&st, account.id()), Ok(Some(_)));
+    }
+
+    #[test]
+    fn delete_account_removes_descriptor() {
+        let (mut st, birthday) = test_state();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .unwrap();
+        st.wallet_mut().delete_account(account.id()).unwrap();
+
+        let descriptors: i64 = st
+            .wallet()
+            .db()
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM zip48_account_descriptors",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(descriptors, 0);
+    }
+}

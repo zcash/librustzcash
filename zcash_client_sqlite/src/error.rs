@@ -23,6 +23,8 @@ use zcash_client_backend::wallet::OutputRef;
 use zcash_keys::address::UnifiedAddress;
 use zcash_keys::encoding::UnifiedEncodingError;
 use zcash_keys::keys::AddressGenerationError;
+#[cfg(feature = "zip-48")]
+use zcash_keys::keys::{DerivationError, transparent::zip48::MultipathDescriptorError};
 use zcash_protocol::{PoolType, ShieldedPool, TxId, consensus::BlockHeight, value::BalanceError};
 use zip32::DiversifierIndex;
 
@@ -253,6 +255,15 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     Scheduling(SchedulingError),
 
+    /// An address that the wallet stores for an account is in a key scope from which the
+    /// account's viewing key derives no addresses.
+    #[cfg(feature = "transparent-inputs")]
+    UnsupportedStoredAddressScope(TransparentKeyScope),
+
+    /// A ZIP 48 multisig account cannot be imported or read.
+    #[cfg(feature = "zip-48")]
+    Zip48(Zip48Error),
+
     /// The caller responded to a [`TransactionsInvolvingAddress`] request by querying a range of
     /// block heights ending at a height that did not match the (exclusive) end of the requested
     /// range.
@@ -287,6 +298,62 @@ pub enum SqliteClientError {
     /// the `zcash_client_backend` release this crate is built against; encountering it
     /// means this crate needs updating to translate the new variant.
     BackendError(BackendError),
+}
+
+/// The errors of importing and reading a [ZIP 48] multisig account, as reported by
+/// [`SqliteClientError::Zip48`].
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(feature = "zip-48")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Zip48Error {
+    /// The full viewing key to import is not for the network of the wallet.
+    ForeignNetwork(MultipathDescriptorError),
+    /// The P2SH viewing key item of the full viewing key does not form a unified full viewing
+    /// key.
+    ViewingKey(DerivationError),
+    /// The stored descriptor of the account cannot be parsed.
+    UnparsableDescriptor(AccountUuid, MultipathDescriptorError),
+    /// The stored descriptor of the account does not match the account's unified full viewing
+    /// key.
+    DescriptorMismatch(AccountUuid),
+}
+
+#[cfg(feature = "zip-48")]
+impl fmt::Display for Zip48Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Zip48Error::ForeignNetwork(e) => write!(
+                f,
+                "The ZIP 48 full viewing key is not for the network of the wallet: {e}"
+            ),
+            Zip48Error::ViewingKey(e) => write!(
+                f,
+                "The ZIP 48 full viewing key does not form a unified full viewing key: {e}"
+            ),
+            Zip48Error::UnparsableDescriptor(account, e) => write!(
+                f,
+                "The stored ZIP 48 descriptor of account {account:?} cannot be parsed: {e}"
+            ),
+            Zip48Error::DescriptorMismatch(account) => write!(
+                f,
+                "The stored ZIP 48 descriptor of account {account:?} does not match its viewing key"
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "zip-48")]
+impl error::Error for Zip48Error {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Zip48Error::ForeignNetwork(e) => Some(e),
+            Zip48Error::ViewingKey(e) => Some(e),
+            Zip48Error::UnparsableDescriptor(_, e) => Some(e),
+            Zip48Error::DescriptorMismatch(_) => None,
+        }
+    }
 }
 
 /// A `zcash_client_backend` error carrying a variant that this crate has no translation for,
@@ -325,6 +392,8 @@ impl error::Error for SqliteClientError {
             SqliteClientError::HistoricalFrontierInvalid(e) => Some(e),
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::FeeRuleError(e) => Some(&**e),
+            #[cfg(feature = "zip-48")]
+            SqliteClientError::Zip48(e) => Some(e),
             _ => None,
         }
     }
@@ -405,6 +474,13 @@ impl fmt::Display for SqliteClientError {
                 u32::from(*zip32_index)
             ),
             SqliteClientError::BadAccountData(e) => write!(f, "Failed to add account: {e}"),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::UnsupportedStoredAddressScope(scope) => write!(
+                f,
+                "The wallet stores an address in key scope {scope:?}, from which the account's viewing key derives no addresses."
+            ),
+            #[cfg(feature = "zip-48")]
+            SqliteClientError::Zip48(e) => write!(f, "{e}"),
             SqliteClientError::Zip32AccountIndexOutOfRange => write!(
                 f,
                 "ZIP 32 account identifiers must be less than 0x7FFFFFFF."

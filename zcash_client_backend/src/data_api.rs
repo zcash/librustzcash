@@ -128,6 +128,9 @@ use zcash_keys::keys::transparent::NonHardenedChildIndex;
 #[cfg(feature = "zcashd-compat")]
 use zcash_keys::keys::zcashd;
 
+#[cfg(feature = "zip-48")]
+use zcash_keys::keys::transparent::zip48;
+
 #[cfg(feature = "test-dependencies")]
 use ambassador::delegatable_trait;
 
@@ -2221,6 +2224,20 @@ pub trait WalletRead {
         ufvk: &UnifiedFullViewingKey,
     ) -> Result<Option<Self::Account>, Self::Error>;
 
+    /// Returns the [ZIP 48] full viewing key of the given account, including the key origin
+    /// of each participant's key.
+    ///
+    /// Returns `Ok(None)` if the account was not imported with
+    /// [`WalletWrite::import_account_zip48`], and an error if the account is not known to the
+    /// wallet.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    #[cfg(feature = "zip-48")]
+    fn get_zip48_full_viewing_key(
+        &self,
+        account: Self::AccountId,
+    ) -> Result<Option<zip48::FullViewingKey>, Self::Error>;
+
     /// Returns information about every address tracked for this account.
     ///
     /// An exposed unified address can omit the transparent receiver that the wallet tracks
@@ -3896,6 +3913,44 @@ pub trait WalletWrite:
         unified_key: &UnifiedFullViewingKey,
         birthday: &AccountBirthday,
         purpose: AccountPurpose,
+        key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error>;
+
+    /// Tells the wallet to track a [ZIP 48] transparent P2SH multisig account.
+    ///
+    /// The account represents the multisig wallet as a whole, and is shared by all of its
+    /// participants: it is a view-only account whose [`UnifiedFullViewingKey`] has the
+    /// [ZIP 316] P2SH viewing key item of `fvk` as its only item. The key origins of `fvk`,
+    /// which that item does not carry, are available from
+    /// [`WalletRead::get_zip48_full_viewing_key`].
+    ///
+    /// Returns an error if the wallet already tracks an account with that viewing key item,
+    /// in either its full or incoming form, which includes any account imported from a full
+    /// viewing key equivalent to `fvk` (see [`zip48::FullViewingKey::is_equivalent`]). An
+    /// existing account is never extended with `fvk`.
+    ///
+    /// Implementations must apply the import atomically: if an error is returned, the wallet
+    /// is left unchanged.
+    ///
+    /// The [`WalletWrite`] trait documentation has more details about account creation and import.
+    ///
+    /// # Arguments
+    /// - `account_name`: A human-readable name for the account.
+    /// - `fvk`: The full viewing key of the multisig wallet.
+    /// - `birthday`: Metadata about where to start scanning blocks to find transactions intended
+    ///   for the account.
+    /// - `key_source`: A string identifier or other metadata describing the source of the key.
+    ///   This is treated as opaque metadata by the wallet backend; it is provided for use by
+    ///   applications which need to track additional identifying information for an account.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    #[cfg(feature = "zip-48")]
+    fn import_account_zip48(
+        &mut self,
+        account_name: &str,
+        fvk: &zip48::FullViewingKey,
+        birthday: &AccountBirthday,
         key_source: Option<&str>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error>;
 
