@@ -1497,8 +1497,8 @@ pub(crate) mod tests {
     };
     use zcash_client_backend::{
         data_api::{
-            Account as _, AccountBirthday, AccountPurpose, AccountSource, Balance, CoinbaseFilter,
-            InputSource, OutputStatusFilter, SentTransaction, SentTransactionOutput, TargetValue,
+            Account as _, AccountBirthday, AccountSource, Balance, CoinbaseFilter, InputSource,
+            OutputStatusFilter, SentTransaction, SentTransactionOutput, TargetValue,
             TransactionDataRequest, TransactionStatusFilter, TransactionsInvolvingAddress,
             TransparentKeyOrigin, WalletRead, WalletTest as _, WalletWrite,
             testing::{TestBuilder, TestState},
@@ -1739,7 +1739,7 @@ pub(crate) mod tests {
                     &wdb.params,
                     "imported",
                     &AccountSource::Imported {
-                        purpose: AccountPurpose::ViewOnly,
+                        derivation: None,
                         key_source: None,
                     },
                     ViewingKey::incoming(uivk)?,
@@ -4306,7 +4306,7 @@ pub(crate) mod tests {
                     wdb.conn.0,
                     &wdb.params,
                     "view-only",
-                    &AccountSource::Imported { purpose: AccountPurpose::ViewOnly, key_source: None },
+                    &AccountSource::Imported { derivation: None, key_source: None },
                     ViewingKey::incoming(uivk)?,
                     &birthday,
                     &GapLimits::default(),
@@ -4520,7 +4520,7 @@ pub(crate) mod tests {
                     wdb.conn.0,
                     &wdb.params,
                     "view-only",
-                    &AccountSource::Imported { purpose: AccountPurpose::ViewOnly, key_source: None },
+                    &AccountSource::Imported { derivation: None, key_source: None },
                     ViewingKey::incoming(uivk)?,
                     &birthday,
                     &GapLimits::default(),

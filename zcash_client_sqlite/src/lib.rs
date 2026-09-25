@@ -85,9 +85,9 @@ use uuid::Uuid;
 use zcash_client_backend::{
     TransferType,
     data_api::{
-        self, Account, AccountBirthday, AccountMeta, AccountPurpose, AccountSource, AddressInfo,
-        BlockMetadata, ChangeReceivers, DecryptedTransaction, InputSource, NoteFilter,
-        NullifierQuery, OutputLockStore, PutBlocksError, ReceivedNotes, ReceivedTransactionOutput,
+        self, Account, AccountBirthday, AccountMeta, AccountSource, AddressInfo, BlockMetadata,
+        ChangeReceivers, DecryptedTransaction, InputSource, NoteFilter, NullifierQuery,
+        OutputLockStore, PutBlocksError, ReceivedNotes, ReceivedTransactionOutput,
         SAPLING_SHARD_HEIGHT, ScannedBlock, SeedRelevance, SentTransaction, TargetValue,
         TransactionDataRequest, WalletCommitmentTrees, WalletRead, WalletSummary, WalletWrite,
         Zip32Derivation,
@@ -193,6 +193,9 @@ use {
 
 #[cfg(any(test, feature = "test-dependencies", feature = "transparent-inputs"))]
 use crate::wallet::encoding::KeyScope;
+
+#[cfg(feature = "transparent-key-import")]
+use zcash_client_backend::data_api::spend_authority::SpendingKeyCustody;
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 #[cfg(feature = "unstable")]
@@ -858,7 +861,7 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
     ///         "external account",
     ///         &ufvk,
     ///         &birthday,
-    ///         AccountPurpose::ViewOnly,
+    ///         None,
     ///         None,
     ///     )?;
     ///     ext.execute(
@@ -2286,11 +2289,11 @@ impl<
         account_name: &str,
         ufvk: &UnifiedFullViewingKey,
         birthday: &AccountBirthday,
-        purpose: AccountPurpose,
+        derivation: Option<Zip32Derivation>,
         key_source: Option<&str>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error> {
         self.transactionally(|wdb| {
-            wdb.import_account_ufvk(account_name, ufvk, birthday, purpose, key_source)
+            wdb.import_account_ufvk(account_name, ufvk, birthday, derivation, key_source)
         })
     }
 
@@ -2359,8 +2362,11 @@ impl<
         &mut self,
         account: <Self as WalletRead>::AccountId,
         pubkey: secp256k1::PublicKey,
+        custody: SpendingKeyCustody,
     ) -> Result<(), <Self as WalletRead>::Error> {
-        self.transactionally(|wdb| wdb.import_standalone_transparent_pubkey(account, pubkey))
+        self.transactionally(|wdb| {
+            wdb.import_standalone_transparent_pubkey(account, pubkey, custody)
+        })
     }
 
     #[cfg(feature = "transparent-key-import")]
@@ -2368,8 +2374,11 @@ impl<
         &mut self,
         account: <Self as WalletRead>::AccountId,
         pubkeys: &[secp256k1::PublicKey],
+        custody: SpendingKeyCustody,
     ) -> Result<(), <Self as WalletRead>::Error> {
-        self.transactionally(|wdb| wdb.import_standalone_transparent_pubkeys(account, pubkeys))
+        self.transactionally(|wdb| {
+            wdb.import_standalone_transparent_pubkeys(account, pubkeys, custody)
+        })
     }
 
     #[cfg(feature = "transparent-key-import")]
@@ -2770,7 +2779,7 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
         account_name: &str,
         ufvk: &UnifiedFullViewingKey,
         birthday: &AccountBirthday,
-        purpose: AccountPurpose,
+        derivation: Option<Zip32Derivation>,
         key_source: Option<&str>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error> {
         wallet::add_account(
@@ -2778,7 +2787,7 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
             &self.params,
             account_name,
             &AccountSource::Imported {
-                purpose,
+                derivation,
                 key_source: key_source.map(|s| s.to_owned()),
             },
             wallet::ViewingKey::full(ufvk.to_owned())?,
@@ -2885,6 +2894,7 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
         &mut self,
         account: <Self as WalletRead>::AccountId,
         pubkey: secp256k1::PublicKey,
+        custody: SpendingKeyCustody,
     ) -> Result<(), <Self as WalletRead>::Error> {
         wallet::import_standalone_transparent_pubkey(
             self.conn.0,
@@ -2892,6 +2902,7 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
             &self.gap_limits,
             account,
             pubkey,
+            custody,
         )
         .map(|_inserted| ())
     }
@@ -2901,6 +2912,7 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
         &mut self,
         account: <Self as WalletRead>::AccountId,
         pubkeys: &[secp256k1::PublicKey],
+        custody: SpendingKeyCustody,
     ) -> Result<(), <Self as WalletRead>::Error> {
         wallet::import_standalone_transparent_pubkeys(
             self.conn.0,
@@ -2908,6 +2920,7 @@ impl<P: consensus::Parameters + zip315::Parameters, CL: Clock, R: Rng> WalletWri
             &self.gap_limits,
             account,
             pubkeys,
+            custody,
         )
         .map(|_inserted| ())
     }
@@ -4876,8 +4889,8 @@ mod tests {
     use zcash_client_backend::data_api::error::FindAccountForAddressError;
     use zcash_client_backend::{
         data_api::{
-            Account, AccountBirthday, AccountPurpose, AccountSource, MaxSpendMode,
-            SAPLING_SHARD_HEIGHT, WalletCommitmentTrees, WalletRead, WalletTest, WalletWrite,
+            Account, AccountBirthday, AccountSource, MaxSpendMode, SAPLING_SHARD_HEIGHT,
+            WalletCommitmentTrees, WalletRead, WalletTest, WalletWrite,
             chain::{ChainState, CommitmentTreeRoot},
             testing::{AddressType, TestBuilder, TestState},
             wallet::ConfirmationsPolicy,
@@ -5159,19 +5172,13 @@ mod tests {
         let ufvk = usk.to_unified_full_viewing_key();
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                FIRST_ACCOUNT_NAME,
-                &ufvk,
-                &birthday,
-                AccountPurpose::ViewOnly,
-                None,
-            )
+            .import_account_ufvk(FIRST_ACCOUNT_NAME, &ufvk, &birthday, None, None)
             .unwrap();
         let account_id = account.id();
         assert_matches!(
             account.source(),
             AccountSource::Imported {
-                purpose: AccountPurpose::ViewOnly,
+                derivation: None,
                 ..
             }
         );
@@ -5546,13 +5553,7 @@ mod tests {
             .to_unified_full_viewing_key();
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                "",
-                &ufvk,
-                &empty_birthday_at(birthday),
-                AccountPurpose::ViewOnly,
-                None,
-            )
+            .import_account_ufvk("", &ufvk, &empty_birthday_at(birthday), None, None)
             .unwrap();
         (st, account.id())
     }
@@ -5735,7 +5736,7 @@ mod tests {
         let mut import = |key: &UnifiedFullViewingKey| {
             let account = st
                 .wallet_mut()
-                .import_account_ufvk("", key, &birthday, AccountPurpose::ViewOnly, None)
+                .import_account_ufvk("", key, &birthday, None, None)
                 .unwrap()
                 .id();
             let is_exposed = st
@@ -5787,13 +5788,7 @@ mod tests {
         let birthday = empty_birthday_at(EPOCH_TEST_BIRTHDAY + 1);
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                "",
-                &without_sapling,
-                &birthday,
-                AccountPurpose::ViewOnly,
-                None,
-            )
+            .import_account_ufvk("", &without_sapling, &birthday, None, None)
             .unwrap()
             .id();
         let addresses = |st: &TestState<(), TestDb, LocalNetwork>| {
@@ -5816,13 +5811,9 @@ mod tests {
             )
             .unwrap();
 
-        let result = st.wallet_mut().import_account_ufvk(
-            "",
-            &ufvk,
-            &birthday,
-            AccountPurpose::ViewOnly,
-            None,
-        );
+        let result = st
+            .wallet_mut()
+            .import_account_ufvk("", &ufvk, &birthday, None, None);
 
         assert_matches!(result, Err(SqliteClientError::DbError(_)));
         let stored = st.wallet().get_account(account).unwrap().unwrap();
@@ -5859,7 +5850,7 @@ mod tests {
             let height = birthday.height();
             let account = st
                 .wallet_mut()
-                .import_account_ufvk("", &shielded, &birthday, AccountPurpose::ViewOnly, None)
+                .import_account_ufvk("", &shielded, &birthday, None, None)
                 .unwrap()
                 .id();
             let request = UnifiedAddressRequest::AllAvailableKeys(Epoch::Zip252);
@@ -5884,7 +5875,7 @@ mod tests {
 
             let upgraded = st
                 .wallet_mut()
-                .import_account_ufvk("", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+                .import_account_ufvk("", &ufvk, &birthday, None, None)
                 .unwrap()
                 .id();
 
@@ -5964,7 +5955,7 @@ mod tests {
         let birthday = empty_birthday_at(EPOCH_TEST_BIRTHDAY + 1);
         let account = st
             .wallet_mut()
-            .import_account_ufvk("", &shielded, &birthday, AccountPurpose::ViewOnly, None)
+            .import_account_ufvk("", &shielded, &birthday, None, None)
             .unwrap()
             .id();
         let receiver = *ufvk
@@ -6005,7 +5996,7 @@ mod tests {
         assert_eq!(last_at(&st, height - 1), None);
 
         st.wallet_mut()
-            .import_account_ufvk("", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+            .import_account_ufvk("", &ufvk, &birthday, None, None)
             .unwrap();
 
         assert_eq!(last_at(&st, height - 1), None);
@@ -6085,13 +6076,9 @@ mod tests {
             ))
             .unwrap();
 
-        let result = st.wallet_mut().import_account_ufvk(
-            "",
-            &ufvk,
-            &birthday,
-            AccountPurpose::ViewOnly,
-            None,
-        );
+        let result = st
+            .wallet_mut()
+            .import_account_ufvk("", &ufvk, &birthday, None, None);
 
         assert_matches!(result, Err(SqliteClientError::DbError(_)));
         assert_eq!(stored(&st), exp_stored);
@@ -6136,13 +6123,7 @@ mod tests {
         let birthday = empty_birthday_at(EPOCH_TEST_BIRTHDAY + 1);
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                "",
-                &without_sapling,
-                &birthday,
-                AccountPurpose::ViewOnly,
-                None,
-            )
+            .import_account_ufvk("", &without_sapling, &birthday, None, None)
             .unwrap()
             .id();
         let exposed_at = birthday.height() + 10;
@@ -6154,7 +6135,7 @@ mod tests {
             .map(Address::from);
 
         st.wallet_mut()
-            .import_account_ufvk("", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+            .import_account_ufvk("", &ufvk, &birthday, None, None)
             .unwrap();
 
         let last_at = |height| {
@@ -6189,13 +6170,7 @@ mod tests {
         let birthday = empty_birthday_at(EPOCH_TEST_BIRTHDAY + 1);
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                "",
-                &without_orchard,
-                &birthday,
-                AccountPurpose::ViewOnly,
-                None,
-            )
+            .import_account_ufvk("", &without_orchard, &birthday, None, None)
             .unwrap()
             .id();
         let height = birthday.height() + 10;
@@ -6217,7 +6192,7 @@ mod tests {
         assert_eq!(last_address(&st), before_upgrade);
 
         st.wallet_mut()
-            .import_account_ufvk("", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+            .import_account_ufvk("", &ufvk, &birthday, None, None)
             .unwrap();
 
         assert_eq!(
@@ -6465,7 +6440,7 @@ mod tests {
         // it should produce an AccountCollision error.
         assert_matches!(
             st.wallet_mut()
-                .import_account_ufvk("", ufvk, birthday, AccountPurpose::Spending { derivation: None }, None),
+                .import_account_ufvk("", ufvk, birthday, None, None),
             Err(e) if is_account_collision(&e)
         );
 
@@ -6486,7 +6461,7 @@ mod tests {
                     "",
                     &subset_ufvk,
                     birthday,
-                    AccountPurpose::Spending { derivation: None },
+                    None,
                     None,
                 ),
                 Err(e) if is_account_collision(&e)
@@ -6509,7 +6484,7 @@ mod tests {
                     "",
                     &subset_ufvk,
                     birthday,
-                    AccountPurpose::Spending { derivation: None },
+                    None,
                     None,
                 ),
                 Err(e) if is_account_collision(&e)
@@ -6578,13 +6553,7 @@ mod tests {
 
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                "",
-                &ufvk,
-                &birthday,
-                AccountPurpose::Spending { derivation: None },
-                None,
-            )
+            .import_account_ufvk("", &ufvk, &birthday, None, None)
             .unwrap();
 
         let value = Zatoshis::const_from_u64(60000);
@@ -6647,13 +6616,7 @@ mod tests {
         let seed_derived_ufvk = seed_derived_usk.to_unified_full_viewing_key();
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                "",
-                &seed_derived_ufvk,
-                &birthday,
-                AccountPurpose::Spending { derivation: None },
-                None,
-            )
+            .import_account_ufvk("", &seed_derived_ufvk, &birthday, None, None)
             .unwrap();
 
         let value = Zatoshis::const_from_u64(60000);
@@ -6734,20 +6697,8 @@ mod tests {
             // A later birthday must abort the transaction, including a preceding valid import.
             let db = st.wallet_mut().db_mut();
             let result = db.transactionally(|wdb| {
-                wdb.import_account_ufvk(
-                    EMPTY_ACCOUNT_NAME,
-                    &ufvk,
-                    &birthday,
-                    AccountPurpose::ViewOnly,
-                    None,
-                )?;
-                wdb.import_account_ufvk(
-                    EMPTY_ACCOUNT_NAME,
-                    &ufvk,
-                    &late,
-                    AccountPurpose::ViewOnly,
-                    None,
-                )
+                wdb.import_account_ufvk(EMPTY_ACCOUNT_NAME, &ufvk, &birthday, None, None)?;
+                wdb.import_account_ufvk(EMPTY_ACCOUNT_NAME, &ufvk, &late, None, None)
             });
             assert_matches!(
                 result,
@@ -6758,13 +6709,7 @@ mod tests {
             assert!(db.suggest_scan_ranges().unwrap().is_empty());
 
             let account = db
-                .import_account_ufvk(
-                    EMPTY_ACCOUNT_NAME,
-                    &ufvk,
-                    &birthday,
-                    AccountPurpose::ViewOnly,
-                    None,
-                )
+                .import_account_ufvk(EMPTY_ACCOUNT_NAME, &ufvk, &birthday, None, None)
                 .unwrap();
             assert_eq!(
                 db.get_account_birthday(account.id()).unwrap(),
@@ -6792,23 +6737,11 @@ mod tests {
 
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                "",
-                &ufvk,
-                &birthday,
-                AccountPurpose::Spending { derivation: None },
-                None,
-            )
+            .import_account_ufvk("", &ufvk, &birthday, None, None)
             .unwrap();
         assert!(ufvk.is_equivalent_to(account.ufvk().unwrap()));
 
-        assert_matches!(
-            account.source(),
-            AccountSource::Imported {
-                purpose: AccountPurpose::Spending { .. },
-                ..
-            }
-        );
+        assert_matches!(account.source(), AccountSource::Imported { .. });
 
         assert_matches!(
             st.wallet_mut().import_account_hd("", &seed, zip32_index_0, &birthday, None),
@@ -6853,13 +6786,7 @@ mod tests {
 
         let account = st
             .wallet_mut()
-            .import_account_ufvk(
-                "transparent-only",
-                &ufvk,
-                &birthday,
-                AccountPurpose::ViewOnly,
-                None,
-            )
+            .import_account_ufvk("transparent-only", &ufvk, &birthday, None, None)
             .expect("a transparent-only UFVK can be imported");
 
         // The account was persisted with its UFVK.
@@ -7042,7 +6969,7 @@ mod tests {
                     &wdb.params,
                     "ivk-only",
                     &AccountSource::Imported {
-                        purpose: AccountPurpose::ViewOnly,
+                        derivation: None,
                         key_source: None,
                     },
                     crate::wallet::ViewingKey::incoming(sapling_only_uivk.clone())?,
@@ -7061,7 +6988,7 @@ mod tests {
                     &wdb.params,
                     "duplicate",
                     &AccountSource::Imported {
-                        purpose: AccountPurpose::ViewOnly,
+                        derivation: None,
                         key_source: None,
                     },
                     crate::wallet::ViewingKey::incoming(sapling_only_uivk.clone())?,
@@ -7084,7 +7011,7 @@ mod tests {
                 EMPTY_ACCOUNT_NAME,
                 &earlier_key,
                 &earlier,
-                AccountPurpose::ViewOnly,
+                None,
                 None,
             ),
             Err(SqliteClientError::AccountBirthdayAfterKeyBirthday { account_birthday, key_birthday })
@@ -7102,13 +7029,7 @@ mod tests {
         // (b) UFVK that subsumes the existing IVK should succeed as an upgrade.
         let ufvk_upgraded = st
             .wallet_mut()
-            .import_account_ufvk(
-                "",
-                &ufvk,
-                &birthday,
-                AccountPurpose::Spending { derivation: None },
-                None,
-            )
+            .import_account_ufvk("", &ufvk, &birthday, None, None)
             .unwrap();
         // Should return the same account, now with the UFVK.
         assert_eq!(ufvk_upgraded.id(), ivk_account.id());
@@ -7123,7 +7044,7 @@ mod tests {
                     &wdb.params,
                     "downgrade",
                     &AccountSource::Imported {
-                        purpose: AccountPurpose::ViewOnly,
+                        derivation: None,
                         key_source: None,
                     },
                     crate::wallet::ViewingKey::incoming(full_uivk)?,
@@ -7168,13 +7089,8 @@ mod tests {
         let ufvk = UnifiedFullViewingKey::parse(&container).unwrap();
         assert!(ufvk.to_unified_incoming_viewing_key().is_ok());
         assert_matches!(
-            st.wallet_mut().import_account_ufvk(
-                "",
-                &ufvk,
-                &birthday,
-                AccountPurpose::ViewOnly,
-                None,
-            ),
+            st.wallet_mut()
+                .import_account_ufvk("", &ufvk, &birthday, None, None,),
             Err(SqliteClientError::UnsupportedViewingKeyItem(
                 Typecode::ZIP273
             ))
@@ -7241,13 +7157,9 @@ mod tests {
         .unwrap();
         let ufvk = UnifiedFullViewingKey::parse(&container).unwrap();
 
-        let result = st.wallet_mut().import_account_ufvk(
-            "",
-            &ufvk,
-            &birthday,
-            AccountPurpose::ViewOnly,
-            None,
-        );
+        let result = st
+            .wallet_mut()
+            .import_account_ufvk("", &ufvk, &birthday, None, None);
 
         assert!(matches!(
             result,
@@ -7294,7 +7206,7 @@ mod tests {
                     &wdb.params,
                     "uivk-only",
                     &AccountSource::Imported {
-                        purpose: AccountPurpose::ViewOnly,
+                        derivation: None,
                         key_source: None,
                     },
                     crate::wallet::ViewingKey::incoming(full_uivk)?,
@@ -7361,7 +7273,7 @@ mod tests {
                     &wdb.params,
                     "p2sh",
                     &AccountSource::Imported {
-                        purpose: AccountPurpose::ViewOnly,
+                        derivation: None,
                         key_source: None,
                     },
                     crate::wallet::ViewingKey::full(ufvk)?,
@@ -7438,7 +7350,7 @@ mod tests {
                     &wdb.params,
                     "sapling-only",
                     &AccountSource::Imported {
-                        purpose: AccountPurpose::ViewOnly,
+                        derivation: None,
                         key_source: None,
                     },
                     crate::wallet::ViewingKey::incoming(sapling_only_uivk)?,
@@ -7459,7 +7371,7 @@ mod tests {
                     &wdb.params,
                     "upgraded",
                     &AccountSource::Imported {
-                        purpose: AccountPurpose::ViewOnly,
+                        derivation: None,
                         key_source: None,
                     },
                     crate::wallet::ViewingKey::incoming(full_uivk)?,

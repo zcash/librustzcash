@@ -6239,7 +6239,7 @@ pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, 
             "other",
             &other_usk.to_unified_full_viewing_key(),
             &birthday,
-            crate::data_api::AccountPurpose::ViewOnly,
+            None,
             None,
         )
         .unwrap()
@@ -6337,7 +6337,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
             "other",
             &other_usk.to_unified_full_viewing_key(),
             &birthday,
-            crate::data_api::AccountPurpose::ViewOnly,
+            None,
             None,
         )
         .unwrap()
@@ -6764,13 +6764,7 @@ where
     .unwrap();
     let account_id = st
         .wallet_mut()
-        .import_account_ufvk(
-            "no orchard",
-            &ufvk,
-            &birthday,
-            crate::data_api::AccountPurpose::Spending { derivation: None },
-            None,
-        )
+        .import_account_ufvk("no orchard", &ufvk, &birthday, None, None)
         .unwrap()
         .id();
 
@@ -6852,13 +6846,7 @@ where
     .unwrap();
     let transparent_id = st
         .wallet_mut()
-        .import_account_ufvk(
-            "transparent only",
-            &transparent_ufvk,
-            &birthday,
-            crate::data_api::AccountPurpose::Spending { derivation: None },
-            None,
-        )
+        .import_account_ufvk("transparent only", &transparent_ufvk, &birthday, None, None)
         .unwrap()
         .id();
     let transparent_taddr = *st

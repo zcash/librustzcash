@@ -3,9 +3,7 @@
 //! [ZIP 48]: https://zips.z.cash/zip-0048
 
 use rusqlite::{OptionalExtension, named_params};
-use zcash_client_backend::data_api::{
-    Account as _, AccountBirthday, AccountPurpose, AccountSource, Zip48Cosigner,
-};
+use zcash_client_backend::data_api::{Account as _, AccountBirthday, AccountSource, Zip48Cosigner};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_keys::keys::transparent::zip48;
 use zcash_protocol::{consensus, zip315};
@@ -17,7 +15,7 @@ use crate::{
     wallet::{Account, ViewingKey, add_account, get_account_for_ufvk},
 };
 
-/// Adds a view-only account whose UFVK has the P2SH viewing key item of `fvk` as its only
+/// Adds an imported account whose UFVK has the P2SH viewing key item of `fvk` as its only
 /// item, and records the key origins of `fvk` and the key of `cosigner` for it.
 ///
 /// Returns [`Zip48Error::ForeignNetwork`] if `fvk` is not for the network of `params`,
@@ -63,7 +61,7 @@ pub(crate) fn import_account<P: consensus::Parameters + zip315::Parameters>(
         params,
         account_name,
         &AccountSource::Imported {
-            purpose: AccountPurpose::ViewOnly,
+            derivation: None,
             key_source: key_source.map(|s| s.to_owned()),
         },
         ViewingKey::full(ufvk)?,
@@ -199,8 +197,8 @@ pub(crate) mod tests {
     use zcash_address::unified::{Encoding as _, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk};
     use zcash_client_backend::{
         data_api::{
-            Account as _, AccountBirthday, AccountPurpose, AccountSource, TransactionExpiry,
-            WalletRead, WalletWrite, Zip48Cosigner,
+            Account as _, AccountBirthday, AccountSource, TransactionExpiry, WalletRead,
+            WalletWrite, Zip48Cosigner,
             chain::ChainState,
             error::Error,
             testing::{
@@ -471,7 +469,7 @@ pub(crate) mod tests {
         assert_matches!(
             account.source(),
             AccountSource::Imported {
-                purpose: AccountPurpose::ViewOnly,
+                derivation: None,
                 key_source: Some(key_source),
             } if key_source == "cosigner"
         );
@@ -486,7 +484,13 @@ pub(crate) mod tests {
             stored.ufvk().unwrap().encode(st.network()),
             ufvk.encode(st.network())
         );
-        assert_eq!(stored.purpose(), AccountPurpose::ViewOnly);
+        assert_matches!(
+            stored.source(),
+            AccountSource::Imported {
+                derivation: None,
+                ..
+            }
+        );
 
         let read_back = st
             .wallet()
@@ -3061,7 +3065,7 @@ pub(crate) mod tests {
                 "ufvk",
                 &ufvk,
                 &birthday,
-                AccountPurpose::ViewOnly,
+                None,
                 None
             ),
             Err(SqliteClientError::AccountCollision(id)) if id == account.id()
@@ -3131,7 +3135,13 @@ pub(crate) mod tests {
                 Some(key_info.to_string()),
                 "cosigner {index}"
             );
-            assert_eq!(account.purpose(), AccountPurpose::ViewOnly);
+            assert_matches!(
+                account.source(),
+                AccountSource::Imported {
+                    derivation: None,
+                    ..
+                }
+            );
         }
     }
 
@@ -3143,7 +3153,7 @@ pub(crate) mod tests {
             .to_unified_full_viewing_key();
         let other_account = st
             .wallet_mut()
-            .import_account_ufvk("ufvk", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+            .import_account_ufvk("ufvk", &ufvk, &birthday, None, None)
             .unwrap();
         let watched = st
             .wallet_mut()
@@ -3271,7 +3281,7 @@ pub(crate) mod tests {
             .to_unified_full_viewing_key();
         let account = st
             .wallet_mut()
-            .import_account_ufvk("ufvk", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+            .import_account_ufvk("ufvk", &ufvk, &birthday, None, None)
             .unwrap();
         let (derived, _) = st
             .wallet_mut()
@@ -3323,7 +3333,7 @@ pub(crate) mod tests {
                 &wdb.params,
                 "ivk",
                 &AccountSource::Imported {
-                    purpose: AccountPurpose::ViewOnly,
+                    derivation: None,
                     key_source: None,
                 },
                 ViewingKey::incoming(uivk)?,
@@ -3366,7 +3376,7 @@ pub(crate) mod tests {
                 "extended",
                 &extended,
                 &birthday,
-                AccountPurpose::ViewOnly,
+                None,
                 None
             ),
             Err(SqliteClientError::AccountCollision(id)) if id == account.id()

@@ -30,8 +30,8 @@ use zcash_protocol::{
 
 use crate::{
     data_api::{
-        Account, AccountBirthday, AccountPurpose, InputSource, MaxSpendMode, OutputLockStore,
-        WalletRead, WalletWrite,
+        Account, AccountBirthday, InputSource, MaxSpendMode, OutputLockStore, WalletRead,
+        WalletWrite,
         chain::ChainState,
         error::Error,
         locking::LockFilter,
@@ -572,7 +572,7 @@ fn account_without_pq_receivers<W: WalletWrite>(
             "Account without post-quantum receivers",
             &ufvk,
             &birthday,
-            AccountPurpose::Spending { derivation: None },
+            None,
             None,
         )
         .unwrap()
@@ -618,13 +618,7 @@ pub fn transfer_to_account_pq_without_ironwood(dsf: impl DataStoreFactory, cache
         UnifiedFullViewingKey::new(full.p2pkh().cloned(), full.sapling().cloned(), None).unwrap();
     let account = st
         .wallet_mut()
-        .import_account_ufvk(
-            "Sapling account",
-            &ufvk,
-            &birthday,
-            AccountPurpose::Spending { derivation: None },
-            None,
-        )
+        .import_account_ufvk("Sapling account", &ufvk, &birthday, None, None)
         .unwrap()
         .id();
     let (height, _, _) = st.generate_next_block(

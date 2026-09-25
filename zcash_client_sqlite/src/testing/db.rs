@@ -72,6 +72,8 @@ use {
     },
 };
 
+#[cfg(feature = "transparent-key-import")]
+use zcash_client_backend::data_api::spend_authority::SpendingKeyCustody;
 #[cfg(feature = "zip-48")]
 use zcash_keys::keys::transparent::zip48;
 
