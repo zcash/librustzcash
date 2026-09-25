@@ -5568,7 +5568,7 @@ pub(crate) mod tests {
                 .get_wallet_summary(ConfirmationsPolicy::MIN)
                 .unwrap()
                 .unwrap();
-            summary.account_balances()[&account]
+            summary.account_balances()[&account].clone()
         };
         let balance_before = balance(&fixture.state);
 
