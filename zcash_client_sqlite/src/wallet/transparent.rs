@@ -2727,6 +2727,18 @@ pub(crate) fn spend_authority_condition(addresses: &str, accounts: &str) -> Stri
     )
 }
 
+/// Returns an SQL expression that evaluates to the encoded address of a standalone redeem
+/// script receiver, and to `NULL` for every other receiver.
+///
+/// `addresses` must be the alias of the `addresses` table for the receiving address.
+fn script_address_column(addresses: &str) -> String {
+    format!(
+        "CASE WHEN {addresses}.imported_transparent_receiver_script IS NOT NULL
+             THEN {addresses}.cached_transparent_receiver_address
+         END"
+    )
+}
+
 /// The values bound by the SQL condition from [`spend_authority_condition`].
 ///
 /// Standalone key material is bound as the upper-case hex encoding of its account's UUID
@@ -3374,6 +3386,8 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
 struct TransparentBalanceFacts {
     /// The value does not exceed the ZIP 317 marginal fee at the target height.
     uneconomic: bool,
+    /// The caller's spend authority authorizes the output (see [`spend_authority_condition`]).
+    authorized: bool,
     /// A transaction proposal or PCZT has locked the output as of the target height.
     locked: bool,
     /// The output awaits a condition other than confirmations before coin selection offers it:
@@ -3391,12 +3405,16 @@ struct TransparentBalanceFacts {
 impl TransparentBalanceFacts {
     /// Adds `value` to the field of `balance` for an output with these facts.
     ///
-    /// The value of an output is spendable once a payment can spend the output. Until then, the
-    /// value of change that lacks only confirmations is change pending confirmation, as for a
-    /// shielded change note; any other value that is not yet spendable is pending spendability.
+    /// The value of an output that is not authorized is watch-only value, whatever else holds for
+    /// the output. The value of any other output is spendable once a payment can spend the
+    /// output. Until then, the value of change that lacks only confirmations is change pending
+    /// confirmation, as for a shielded change note; any other value that is not yet spendable is
+    /// pending spendability.
     fn add_value(self, balance: &mut Balance, value: Zatoshis) -> Result<(), BalanceError> {
         if self.uneconomic {
             balance.add_uneconomic_value(value)
+        } else if !self.authorized {
+            balance.add_watch_only_value(value)
         } else if self.locked {
             balance.add_locked_value(value)
         } else if self.awaits_other_condition {
@@ -3423,13 +3441,15 @@ impl TransparentBalanceFacts {
 /// of its receiver; and for a legacy coinbase output, the output has reached coinbase maturity.
 /// Until then, its value is change pending confirmation if the output is change (see
 /// [`transparent_output_change_condition`]) and lacks only confirmations, and pending
-/// spendability otherwise.
+/// spendability otherwise. The value of an economically relevant output that `spend_authority` does
+/// not authorize is watch-only value, whatever else holds for the output.
 pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
     account_uuid: AccountUuid,
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
+    spend_authority: &SpendAuthority<AccountUuid>,
 ) -> Result<TransparentBalances, SqliteClientError> {
     let required_confirmations = RequiredConfirmations::for_spend(
         confirmations_policy,
@@ -3447,7 +3467,8 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
                 (t.mined_height IS NOT NULL
                  AND :target_height - t.mined_height >= {COINBASE_MATURITY_BLOCKS}) AS is_mature,
                 IFNULL(({}), 0) AS payment_confirmations_met,
-                IFNULL(({}), 0) AS is_change
+                IFNULL(({}), 0) AS is_change,
+                ({authorized}) AS authorized
          FROM transparent_received_outputs u
          JOIN accounts ON accounts.id = u.account_id
          JOIN transactions t ON t.id_tx = u.transaction_id
@@ -3462,6 +3483,7 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
         tx_mined_or_unexpired_condition("t"),
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
+        authorized = spend_authority_condition("addresses", "accounts"),
     ))?;
 
     let account_uuid_arg = account_uuid.0;
@@ -3471,6 +3493,8 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
         (":target_height", &target_height_arg),
     ];
     push_required_confirmations_params(&mut sql_params, &required_confirmations);
+    let authority_bindings = SpendAuthorityBindings::new(params, spend_authority);
+    authority_bindings.push(&mut sql_params);
 
     let mut rows = stmt_address_balances.query(&sql_params[..])?;
     while let Some(row) = rows.next()? {
@@ -3481,6 +3505,7 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
         let key_origin = KeyScope::decode(row.get("key_scope")?)?.as_key_origin();
         let facts = TransparentBalanceFacts {
             uneconomic: value <= uneconomic_threshold,
+            authorized: row.get("authorized")?,
             locked: is_locked_at(lock_expiry_height, target_height),
             // Coin selection offers a PQ coin only if the wallet holds the public key of its
             // receiver, and a coinbase output only once it has reached maturity.
@@ -3502,20 +3527,48 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     Ok(result)
 }
 
+/// Adds a legacy transparent output's value to the balance that it belongs to: the balance of its
+/// redeem script when it was received at a standalone P2SH address, and otherwise the
+/// account's coinbase or regular unshielded balance.
+fn with_legacy_balance_mut(
+    balance: &mut AccountBalance,
+    script_address: Option<TransparentAddress>,
+    is_coinbase: bool,
+    f: impl FnOnce(&mut Balance) -> Result<(), BalanceError>,
+) -> Result<(), BalanceError> {
+    match script_address {
+        Some(address) => balance.with_script_balance_mut(address, f),
+        None if is_coinbase => balance.with_unshielded_coinbase_balance_mut(f),
+        None => balance.with_unshielded_regular_balance_mut(f),
+    }
+}
+
+/// Decodes the standalone script address column of a transparent balance query.
+fn decode_script_address<P: consensus::Parameters>(
+    params: &P,
+    row: &Row,
+) -> Result<Option<TransparentAddress>, SqliteClientError> {
+    row.get::<_, Option<String>>("script_address")?
+        .map(|address| TransparentAddress::decode(params, &address))
+        .transpose()
+        .map_err(SqliteClientError::from)
+}
+
 /// Adds the transparent and PQ balances of each account at `target_height` to
 /// `account_balances`.
 ///
 /// This function classifies outputs as [`get_transparent_balances`] does: an output is
-/// spendable once a payment can spend it under `confirmations_policy`. It reports legacy
-/// coinbase outputs in the account's coinbase balance. It classifies legacy outputs that share
-/// their [`TransparentBalanceFacts`] as uneconomic by their total value, and each PQ coin by its
-/// own value.
-#[tracing::instrument(skip(conn, params, account_balances))]
+/// spendable once a payment can spend it under `confirmations_policy`, and watch-only if
+/// `spend_authority` does not authorize it. It reports the outputs received at each standalone
+/// P2SH address in the balance of that address, and other legacy coinbase outputs in the
+/// account's coinbase balance. It classifies each output as uneconomic by its own value.
+#[tracing::instrument(skip(conn, params, spend_authority, account_balances))]
 pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
+    spend_authority: &SpendAuthority<AccountUuid>,
     account_balances: &mut HashMap<AccountUuid, AccountBalance>,
 ) -> Result<(), SqliteClientError> {
     let required_confirmations = RequiredConfirmations::for_spend(
@@ -3524,20 +3577,21 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
         target_height,
     );
     let uneconomic_threshold = zip317::marginal_fee(params, target_height.into());
-    let pq_coin_kind = coin_kind_code(TransparentPool::Zip273);
     let threshold_zat = i64::from(ZatBalance::from(uneconomic_threshold));
 
-    // Group PQ coins by their individual fee status, as in the receiver balances.
-    // Legacy balances retain their existing aggregate fee classification.
+    // Group outputs by their individual fee status, as in the receiver balances, so that the
+    // total balance does not depend on how the other facts divide the outputs into groups.
     let mut stmt_account_balances = conn.prepare(&format!(
         "SELECT accounts.uuid, u.lock_expiry_height, SUM(u.value_zat),
-            u.coin_kind, (u.coin_kind = {pq_coin_kind} AND u.value_zat <= :threshold) AS pq_dust,
+            u.coin_kind, (u.value_zat <= :threshold) AS is_uneconomic,
             (IFNULL(t.tx_index, 1) == 0) AS is_coinbase,
             (t.mined_height IS NOT NULL
              AND :target_height - t.mined_height >= {COINBASE_MATURITY_BLOCKS}) AS is_mature,
             addresses.pq_public_key IS NOT NULL AS pq_signable,
             IFNULL(({}), 0) AS payment_confirmations_met,
-            IFNULL(({}), 0) AS is_change
+            IFNULL(({}), 0) AS is_change,
+            ({authorized}) AS authorized,
+            {script_address} AS script_address
          FROM transparent_received_outputs u
          JOIN accounts ON accounts.id = u.account_id
          JOIN transactions t ON t.id_tx = u.transaction_id
@@ -3545,13 +3599,16 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
          WHERE ({}) -- the transaction is mined or unexpired
          AND u.id NOT IN ({}) -- and the received txo is unspent
          AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
-         GROUP BY accounts.uuid, u.coin_kind, pq_dust, lock_expiry_height, is_coinbase, is_mature,
-            pq_signable, payment_confirmations_met, is_change",
+         GROUP BY accounts.uuid, u.coin_kind, is_uneconomic, lock_expiry_height, is_coinbase,
+            is_mature, pq_signable, payment_confirmations_met, is_change, authorized,
+            script_address",
         transparent_confirmations_condition("u", "addresses", "t"),
         transparent_output_change_condition("u", "addresses", "t"),
         tx_mined_or_unexpired_condition("t"),
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
+        authorized = spend_authority_condition("addresses", "accounts"),
+        script_address = script_address_column("addresses"),
     ))?;
 
     let target_height_arg = u32::from(target_height);
@@ -3560,6 +3617,8 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
         (":threshold", &threshold_zat),
     ];
     push_required_confirmations_params(&mut sql_params, &required_confirmations);
+    let authority_bindings = SpendAuthorityBindings::new(params, spend_authority);
+    authority_bindings.push(&mut sql_params);
 
     let mut rows = stmt_account_balances.query(&sql_params[..])?;
     while let Some(row) = rows.next()? {
@@ -3573,11 +3632,8 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
         let kind = parse_coin_kind_code(row.get("coin_kind")?)?;
         let is_pq = kind == TransparentPool::Zip273;
         let facts = TransparentBalanceFacts {
-            uneconomic: if is_pq {
-                row.get("pq_dust")?
-            } else {
-                value <= uneconomic_threshold
-            },
+            uneconomic: row.get("is_uneconomic")?,
+            authorized: row.get("authorized")?,
             locked: is_locked_at(lock_expiry_height, target_height),
             // Coin selection offers a PQ coin only if the wallet holds the public key of its
             // receiver, and a coinbase output only once it has reached maturity.
@@ -3594,12 +3650,14 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
             .entry(account)
             .or_insert(AccountBalance::ZERO);
         let add_value = |bal: &mut Balance| facts.add_value(bal, value);
-        if is_pq {
-            balance.with_pq_balance_mut(add_value)?;
-        } else if is_coinbase {
-            balance.with_unshielded_coinbase_balance_mut(add_value)?;
-        } else {
-            balance.with_unshielded_regular_balance_mut(add_value)?;
+        match kind {
+            TransparentPool::Zip273 => balance.with_pq_balance_mut(add_value)?,
+            TransparentPool::Legacy => with_legacy_balance_mut(
+                balance,
+                decode_script_address(params, row)?,
+                is_coinbase,
+                add_value,
+            )?,
         }
     }
 
@@ -5126,8 +5184,14 @@ mod tests {
     #[cfg(feature = "transparent-key-import")]
     use {
         secp256k1::{PublicKey, SecretKey},
-        std::collections::HashSet,
-        zcash_client_backend::data_api::{AccountBirthday, chain::ChainState},
+        std::collections::{HashMap, HashSet},
+        zcash_client_backend::data_api::{
+            AccountBirthday,
+            chain::ChainState,
+            spend_authority::{AccountSpendAuthority, SpendAuthority, StandalonePubkeys},
+            wallet::{ConfirmationsPolicy, TargetHeight},
+        },
+        zcash_primitives::transaction::fees::zip317,
         zcash_protocol::consensus::{NetworkUpgrade, Parameters},
     };
 
@@ -7656,9 +7720,117 @@ mod tests {
 
     #[test]
     #[cfg(feature = "transparent-key-import")]
+    fn transparent_dust_is_independent_of_spend_authority() {
+        for case in 0..3 {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .with_account_from_sapling_activation(BlockHash([0; 32]))
+                .build();
+            let account = st.test_account().unwrap().id();
+            let height = st.test_account().unwrap().birthday().height() + 1000;
+            let marginal_fee = u64::from(zip317::marginal_fee(st.network(), height + 1));
+            let dust = marginal_fee - 1;
+            let values = match case {
+                0 => vec![dust],
+                1 => vec![marginal_fee],
+                _ => vec![dust, marginal_fee, marginal_fee * 2],
+            };
+            st.wallet_mut().update_chain_tip(height).unwrap();
+            let pubkeys = [2, 3].map(|byte| {
+                SecretKey::from_secret_bytes([byte; 32])
+                    .unwrap()
+                    .public_key()
+            });
+            let mut txid_byte = 0;
+            for pubkey in pubkeys {
+                st.wallet_mut()
+                    .import_standalone_transparent_pubkey(account, pubkey)
+                    .unwrap();
+                let address = TransparentAddress::from_pubkey(&pubkey);
+                for value in &values {
+                    txid_byte += 1;
+                    let utxo = WalletTransparentOutput::from_parts(
+                        OutPoint::new([txid_byte; 32], 0),
+                        TxOut::new(Zatoshis::const_from_u64(*value), address.script().into()),
+                        Some(height),
+                        Some(account),
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                    st.wallet_mut()
+                        .put_received_transparent_utxo(&utxo)
+                        .unwrap();
+                }
+            }
+
+            let economic_per_key = values
+                .iter()
+                .filter(|value| **value > marginal_fee)
+                .sum::<u64>();
+            let uneconomic_per_key = values.iter().sum::<u64>() - economic_per_key;
+            let key_count = u64::try_from(pubkeys.len()).unwrap();
+            for policy in [ConfirmationsPolicy::MIN, ConfirmationsPolicy::default()] {
+                for authorized_keys in 0..=pubkeys.len() {
+                    let authority = SpendAuthority::new(HashMap::from([(
+                        account,
+                        AccountSpendAuthority::new(
+                            BTreeSet::new(),
+                            StandalonePubkeys::Only(
+                                pubkeys[..authorized_keys].iter().copied().collect(),
+                            ),
+                            BTreeSet::new(),
+                        ),
+                    )]));
+                    let snapshot = st
+                        .wallet()
+                        .db()
+                        .get_wallet_snapshot(policy, &authority)
+                        .unwrap()
+                        .unwrap();
+                    let balance = &snapshot.account_balances()[&account];
+                    assert_eq!(
+                        balance.total(),
+                        Zatoshis::const_from_u64(economic_per_key * key_count)
+                    );
+                    assert_eq!(
+                        balance.uneconomic_value(),
+                        Zatoshis::const_from_u64(uneconomic_per_key * key_count)
+                    );
+                    assert_eq!(
+                        balance.watch_only_value(),
+                        Zatoshis::const_from_u64(
+                            economic_per_key
+                                * (key_count - u64::try_from(authorized_keys).unwrap())
+                        )
+                    );
+                    let per_address = st
+                        .wallet()
+                        .get_transparent_balances(
+                            account,
+                            TargetHeight::from(height + 1),
+                            policy,
+                            &authority,
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        per_address
+                            .values()
+                            .map(|(_, balance)| u64::from(balance.total()))
+                            .sum::<u64>(),
+                        u64::from(balance.total())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-key-import")]
     fn spend_authority_restricts_transparent_selection() {
         zcash_client_backend::data_api::testing::transparent::spend_authority_restricts_transparent_selection(
             TestDbFactory::default(),
+            BlockCache::new(),
         );
     }
 

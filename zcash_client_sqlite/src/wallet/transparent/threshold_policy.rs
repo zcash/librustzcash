@@ -1147,7 +1147,7 @@ mod tests {
             let snapshot = st
                 .wallet()
                 .db()
-                .get_wallet_snapshot(ConfirmationsPolicy::MIN)
+                .get_wallet_snapshot(ConfirmationsPolicy::MIN, &st.full_spend_authority())
                 .unwrap()
                 .unwrap();
             let balance = &snapshot.account_balances()[&exp_account];

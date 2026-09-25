@@ -3461,7 +3461,12 @@ pub(crate) mod tests {
     ) -> Option<(TransparentKeyOrigin, Balance)> {
         let target_height = next_height(st);
         st.wallet()
-            .get_transparent_balances(account, target_height, ConfirmationsPolicy::MIN)
+            .get_transparent_balances(
+                account,
+                target_height,
+                ConfirmationsPolicy::MIN,
+                &st.full_spend_authority(),
+            )
             .unwrap()
             .remove(&TransparentReceiver::from(receiver))
     }
@@ -3934,7 +3939,7 @@ pub(crate) mod tests {
             }
             let summary = st
                 .wallet()
-                .get_wallet_summary(ConfirmationsPolicy::MIN)
+                .get_wallet_summary(ConfirmationsPolicy::MIN, &st.full_spend_authority())
                 .unwrap()
                 .unwrap();
             let balance = &summary.account_balances()[&exp_account];
@@ -4022,7 +4027,7 @@ pub(crate) mod tests {
                 (ConfirmationsPolicy::MIN, exp_legacy_value, Zatoshis::ZERO),
                 (require_two_confirmations, Zatoshis::ZERO, exp_legacy_value),
             ] {
-                let summary = st.wallet().get_wallet_summary(policy).unwrap().unwrap();
+                let summary = st.wallet().get_wallet_summary(policy, &st.full_spend_authority()).unwrap().unwrap();
                 let balance = &summary.account_balances()[&account];
                 prop_assert_eq!(balance.unshielded_balance().spendable_value(), exp_legacy_spendable);
                 prop_assert_eq!(
@@ -4033,7 +4038,7 @@ pub(crate) mod tests {
                 prop_assert_eq!(Some(balance.total()), exp_legacy_value + exp_pq_value);
 
                 let per_receiver = st.wallet()
-                    .get_transparent_balances(account, target_height, policy)
+                    .get_transparent_balances(account, target_height, policy, &st.full_spend_authority())
                     .unwrap();
                 let (_, pq_balance) = per_receiver[&TransparentReceiver::from(receiver)];
                 prop_assert_eq!(&pq_balance, balance.pq_balance());
@@ -4067,7 +4072,7 @@ pub(crate) mod tests {
             ));
             prop_assert!(st.wallet().get_transaction(payment.tx.txid()).unwrap().is_none());
             prop_assert_eq!(coin_count(&st), 1);
-            let snapshot = st.wallet().db().get_wallet_snapshot(ConfirmationsPolicy::MIN).unwrap().unwrap();
+            let snapshot = st.wallet().db().get_wallet_snapshot(ConfirmationsPolicy::MIN, &st.full_spend_authority()).unwrap().unwrap();
             prop_assert_eq!(
                 snapshot.account_balances()[&payment.sender].unshielded_balance().spendable_value(),
                 exp_input_value,
@@ -4090,12 +4095,12 @@ pub(crate) mod tests {
             // The spent coin, the legacy output, and the outputs to the two accounts' PQ
             // receivers.
             prop_assert_eq!(coin_count(&st), 4);
-            let snapshot = st.wallet().db().get_wallet_snapshot(ConfirmationsPolicy::MIN).unwrap().unwrap();
+            let snapshot = st.wallet().db().get_wallet_snapshot(ConfirmationsPolicy::MIN, &st.full_spend_authority()).unwrap().unwrap();
             let require_confirmation = ConfirmationsPolicy::new_symmetrical_unchecked(1, false);
-            let strict_snapshot = st.wallet().db().get_wallet_snapshot(require_confirmation).unwrap().unwrap();
+            let strict_snapshot = st.wallet().db().get_wallet_snapshot(require_confirmation, &st.full_spend_authority()).unwrap().unwrap();
             for (account, receiver) in [(payment.sender, payment.own), (payment.other_account, payment.other)] {
                 let balances = st.wallet()
-                    .get_transparent_balances(account, payment.target_height, require_confirmation)
+                    .get_transparent_balances(account, payment.target_height, require_confirmation, &st.full_spend_authority())
                     .unwrap();
                 let (_, receiver_balance) = balances[&TransparentReceiver::from(receiver)];
                 prop_assert_eq!(receiver_balance.spendable_value(), Zatoshis::ZERO);
@@ -4777,7 +4782,7 @@ pub(crate) mod tests {
                 account,
                 next_height(&st),
                 ConfirmationsPolicy::MIN,
-            );
+            &st.full_spend_authority(),);
             prop_assert!(balances.is_ok());
         }
     }
@@ -5566,7 +5571,7 @@ pub(crate) mod tests {
         let balance = |state: &TestStateT| {
             let summary = state
                 .wallet()
-                .get_wallet_summary(ConfirmationsPolicy::MIN)
+                .get_wallet_summary(ConfirmationsPolicy::MIN, &state.full_spend_authority())
                 .unwrap()
                 .unwrap();
             summary.account_balances()[&account].clone()
@@ -6099,7 +6104,7 @@ pub(crate) mod tests {
 
     /// The authority over the legacy transparent pool of an account does not extend to the
     /// outputs at its post-quantum receivers, and neither does the authority over the
-    /// post-quantum pool of another account.
+    /// post-quantum pool of another account. The value of those outputs is then watch-only.
     #[cfg(feature = "pq-transparent-tests")]
     #[test]
     fn spend_authority_restricts_pq_selection() {
@@ -6167,6 +6172,22 @@ pub(crate) mod tests {
                     .collect::<Vec<_>>();
                 assert_eq!(outpoints, exp_outpoints);
             }
+
+            let snapshot = fixture
+                .state
+                .wallet()
+                .db()
+                .get_wallet_snapshot(ConfirmationsPolicy::MIN, &spend_authority)
+                .unwrap()
+                .unwrap();
+            let pq_balance = snapshot.account_balances()[&fixture.account].pq_balance();
+            let (exp_spendable, exp_watch_only) = if exp_outpoints.is_empty() {
+                (Zatoshis::ZERO, fixture.value)
+            } else {
+                (fixture.value, Zatoshis::ZERO)
+            };
+            assert_eq!(pq_balance.spendable_value(), exp_spendable);
+            assert_eq!(pq_balance.watch_only_value(), exp_watch_only);
         }
     }
 
@@ -6282,7 +6303,7 @@ pub(crate) mod tests {
         let snapshot = st
             .wallet()
             .db()
-            .get_wallet_snapshot(confirmations_policy)
+            .get_wallet_snapshot(confirmations_policy, &st.full_spend_authority())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -6292,7 +6313,12 @@ pub(crate) mod tests {
         );
         let per_receiver = st
             .wallet()
-            .get_transparent_balances(account, next_height(st), confirmations_policy)
+            .get_transparent_balances(
+                account,
+                next_height(st),
+                confirmations_policy,
+                &st.full_spend_authority(),
+            )
             .unwrap();
         assert_eq!(
             per_receiver
@@ -7105,14 +7131,23 @@ pub(crate) mod tests {
             (ConfirmationsPolicy::MIN, value, Zatoshis::ZERO),
             (require_two_confirmations, Zatoshis::ZERO, value),
         ] {
-            let summary = st.wallet().get_wallet_summary(policy).unwrap().unwrap();
+            let summary = st
+                .wallet()
+                .get_wallet_summary(policy, &st.full_spend_authority())
+                .unwrap()
+                .unwrap();
             let balance = summary.account_balances()[&account].pq_balance();
             assert_eq!(balance.spendable_value(), exp_spendable);
             assert_eq!(balance.value_pending_spendability(), exp_pending);
 
             let per_receiver = st
                 .wallet()
-                .get_transparent_balances(account, target_height, policy)
+                .get_transparent_balances(
+                    account,
+                    target_height,
+                    policy,
+                    &st.full_spend_authority(),
+                )
                 .unwrap();
             let (_, receiver_balance) = per_receiver[&TransparentReceiver::from(receiver)];
             assert_eq!(&receiver_balance, balance);
@@ -7159,7 +7194,7 @@ pub(crate) mod tests {
     #[cfg(feature = "pq-transparent-tests")]
     fn spendable_pq_value(st: &TestStateT, account: AccountUuid) -> Zatoshis {
         st.wallet()
-            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .get_wallet_summary(ConfirmationsPolicy::MIN, &st.full_spend_authority())
             .unwrap()
             .unwrap()
             .account_balances()[&account]

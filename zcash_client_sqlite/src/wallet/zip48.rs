@@ -694,6 +694,7 @@ pub(crate) mod tests {
                 account.id(),
                 TargetHeight::from(tip + 1),
                 ConfirmationsPolicy::MIN,
+                &st.full_spend_authority(),
             )
             .unwrap();
         for address in [&external_0, &internal_0] {
@@ -704,7 +705,7 @@ pub(crate) mod tests {
         }
         let summary = st
             .wallet()
-            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .get_wallet_summary(ConfirmationsPolicy::MIN, &st.full_spend_authority())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -833,6 +834,7 @@ pub(crate) mod tests {
                 account,
                 TargetHeight::from(mined_height + 1),
                 ConfirmationsPolicy::MIN,
+                &st.full_spend_authority(),
             )
             .unwrap();
         assert_matches!(
@@ -2015,7 +2017,7 @@ pub(crate) mod tests {
                     account,
                     TargetHeight::from(height + 1),
                     ConfirmationsPolicy::MIN,
-                )
+                &st.full_spend_authority(),)
                 .unwrap()
                 .get(&change_address.into()),
             Some((_, balance)) if balance.spendable_value() == change_value
