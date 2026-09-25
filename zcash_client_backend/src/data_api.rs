@@ -93,6 +93,7 @@ use zip32::{DiversifierIndex, fingerprint::SeedFingerprint};
 use self::{
     chain::{ChainState, CommitmentTreeRoot},
     scanning::{ScanPriority, ScanRange},
+    spend_authority::SpendAuthority,
 };
 use crate::{
     data_api::{
@@ -2243,7 +2244,8 @@ pub trait InputSource {
     /// possible. Only spendable notes from the pools in `sources` will be included, and a
     /// note in `exclude` is never returned. Locked outputs are selected according to
     /// `lock_filter` (see [`LockFilter`]; a [`LockFilter::Policy`] carrying the default
-    /// `Exclude` selects none).
+    /// `Exclude` selects none). Only notes in pools of `account` that `spend_authority`
+    /// authorizes are selected.
     #[allow(clippy::too_many_arguments)]
     fn select_spendable_notes(
         &self,
@@ -2254,6 +2256,7 @@ pub trait InputSource {
         confirmations_policy: ConfirmationsPolicy,
         exclude: &[Self::NoteRef],
         lock_filter: LockFilter<'_>,
+        spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error>;
 
     /// Returns the OLDEST single spendable note whose value alone is at least `value`, drawn
@@ -2280,6 +2283,7 @@ pub trait InputSource {
         confirmations_policy: ConfirmationsPolicy,
         exclude: &[Self::NoteRef],
         lock_filter: LockFilter<'_>,
+        spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error> {
         self.select_spendable_notes(
             account,
@@ -2289,6 +2293,7 @@ pub trait InputSource {
             confirmations_policy,
             exclude,
             lock_filter,
+            spend_authority,
         )
         .map(|notes| notes.into_single_covering(value, sources))
     }
@@ -2368,8 +2373,10 @@ pub trait InputSource {
     /// If the funding transaction is known to be non-coinbase, the backend should mark the
     /// output with [`WalletTransparentOutput::with_known_non_coinbase`].
     /// Locked outputs are selected according to `lock_filter` (see [`LockFilter`]; a
-    /// [`LockFilter::Policy`] carrying the default `Exclude` selects none).
+    /// [`LockFilter::Policy`] carrying the default `Exclude` selects none). Only outputs that
+    /// `spend_authority` authorizes are returned.
     #[cfg(feature = "transparent-inputs")]
+    #[allow(clippy::too_many_arguments)]
     fn get_spendable_transparent_outputs(
         &self,
         _address: &TransparentReceiver,
@@ -2378,6 +2385,7 @@ pub trait InputSource {
         _spend_purpose: SpendPurpose,
         _output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         unimplemented!(
             "InputSource::get_spendable_transparent_outputs must be overridden for wallets to use the `transparent-inputs` feature"
@@ -2403,6 +2411,7 @@ pub trait InputSource {
     /// propose to move legacy transparent funds to a post-quantum receiver, call it with
     /// [`SpendPurpose::Payment`].
     #[cfg(feature = "transparent-inputs")]
+    #[allow(clippy::too_many_arguments)]
     fn get_spendable_transparent_outputs_for_addresses(
         &self,
         addresses: &[TransparentReceiver],
@@ -2411,6 +2420,7 @@ pub trait InputSource {
         spend_purpose: SpendPurpose,
         output_filter: CoinbaseFilter,
         lock_filter: LockFilter<'_>,
+        spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         let mut outputs = Vec::new();
         for address in addresses {
@@ -2421,6 +2431,7 @@ pub trait InputSource {
                 spend_purpose,
                 output_filter,
                 lock_filter,
+                spend_authority,
             )?);
         }
         Ok(outputs)
@@ -2430,7 +2441,7 @@ pub trait InputSource {
     /// are unspent and admitted by `output_filter`, but have not reached coinbase maturity as of
     /// `target_height`, so that a transaction mined at that height cannot spend them, whatever
     /// their lock state. Outputs worth no more than the ZIP 317 marginal fee at `target_height`
-    /// are not returned.
+    /// are not returned, and neither are outputs that `spend_authority` does not authorize.
     ///
     /// Each returned output identifies its receiving address via
     /// [`WalletTransparentOutput::recipient_address`].
@@ -2440,6 +2451,7 @@ pub trait InputSource {
         _addresses: &[TransparentReceiver],
         _target_height: TargetHeight,
         _output_filter: CoinbaseFilter,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         unimplemented!(
             "InputSource::get_immature_coinbase_outputs_for_addresses must be overridden for wallets to use the `transparent-inputs` feature"
@@ -2485,7 +2497,8 @@ pub trait InputSource {
     /// with an empty list permits no outputs. With `None`, any of the account's legacy
     /// transparent receivers are eligible. The restriction must be applied
     /// *within* the gather (not to its results), so that outputs excluded by the allow list
-    /// do not consume the value bound.
+    /// do not consume the value bound. The same holds for outputs that `spend_authority` does not
+    /// authorize.
     ///
     /// This is the value-bounded counterpart to [`InputSource::get_spendable_transparent_outputs`]
     /// and [`InputSource::get_spendable_transparent_outputs_for_addresses`], intended for use by
@@ -2514,6 +2527,7 @@ pub trait InputSource {
         max_inputs: usize,
         fee_rule: &StandardFeeRule,
         lock_filter: LockFilter<'_>,
+        spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         let _ = (
             account,
@@ -2526,6 +2540,7 @@ pub trait InputSource {
             max_inputs,
             fee_rule,
             lock_filter,
+            spend_authority,
         );
         unimplemented!(
             "InputSource::select_spendable_transparent_outputs must be overridden for \
@@ -2543,6 +2558,7 @@ pub trait InputSource {
     /// `receivers` restricts eligible receivers when supplied. `exclude` names outpoints to
     /// skip before accumulating value. `max_input_bytes` bounds the sum of the serialized
     /// input sizes. Each output must carry the public data necessary to construct its spend.
+    /// Only outputs that `spend_authority` authorizes are gathered.
     /// Backends without PQ spending support return an empty list.
     #[cfg(feature = "transparent-inputs")]
     #[allow(clippy::too_many_arguments)]
@@ -2557,6 +2573,7 @@ pub trait InputSource {
         _target_value: TargetValue,
         _max_input_bytes: usize,
         _lock_filter: LockFilter<'_>,
+        _spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         Ok(vec![])
     }

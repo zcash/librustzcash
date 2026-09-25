@@ -28,6 +28,7 @@ use zcash_client_backend::{
         TransactionDataRequest, TransactionExpiry, TransactionStatusFilter,
         TransactionsInvolvingAddress, TransparentBalances,
         scanning::ScanPriority,
+        spend_authority::{SpendAuthority, StandalonePubkeys},
         wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
     },
     fees::StandardFeeRule,
@@ -2686,6 +2687,119 @@ pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
     Ok(None)
 }
 
+/// Returns an SQL condition that is true when a [`SpendAuthority`] authorizes outputs received
+/// at an address.
+///
+/// Standalone key material is matched together with its account, because the authority for
+/// one account never authorizes the standalone receivers of another.
+///
+/// # Usage requirements
+/// - `addresses` must be the alias of the `addresses` table for the receiving address.
+/// - `accounts` must be the alias of the `accounts` table for the address's account.
+/// - The parent must bind the parameters of a [`SpendAuthorityBindings`] with
+///   [`SpendAuthorityBindings::push`].
+/// - The parent is responsible for enclosing this condition in parentheses as appropriate.
+pub(crate) fn spend_authority_condition(addresses: &str, accounts: &str) -> String {
+    format!(
+        r#"
+        CASE
+            -- a post-quantum receiver of the account
+            WHEN {addresses}.key_scope = {pq_scope}
+                THEN {accounts}.uuid IN rarray(:auth_pq_accounts)
+            -- a legacy address derived from the account's keys
+            WHEN {addresses}.key_scope != {foreign_scope}
+                THEN {accounts}.uuid IN rarray(:auth_legacy_accounts)
+            -- a standalone redeem script, which must be named
+            WHEN {addresses}.imported_transparent_receiver_script IS NOT NULL
+                THEN (hex({accounts}.uuid) || {addresses}.cached_transparent_receiver_address)
+                    IN rarray(:auth_account_scripts)
+            -- a standalone public key
+            WHEN {addresses}.imported_transparent_receiver_pubkey IS NOT NULL
+                THEN {accounts}.uuid IN rarray(:auth_all_pubkey_accounts)
+                    OR (hex({accounts}.uuid) || hex({addresses}.imported_transparent_receiver_pubkey))
+                        IN rarray(:auth_account_pubkeys)
+            -- a standalone address imported without key material
+            ELSE 0
+        END
+        "#,
+        pq_scope = KeyScope::PqExternal.encode(),
+        foreign_scope = KeyScope::Foreign.encode(),
+    )
+}
+
+/// The values bound by the SQL condition from [`spend_authority_condition`].
+///
+/// Standalone key material is bound as the upper-case hex encoding of its account's UUID
+/// followed by the key material's own encoding, which is how the condition matches it.
+pub(crate) struct SpendAuthorityBindings {
+    legacy_accounts: Rc<Vec<Value>>,
+    pq_accounts: Rc<Vec<Value>>,
+    account_scripts: Rc<Vec<Value>>,
+    all_pubkey_accounts: Rc<Vec<Value>>,
+    account_pubkeys: Rc<Vec<Value>>,
+}
+
+impl SpendAuthorityBindings {
+    /// Returns the bindings that express `spend_authority`.
+    pub(crate) fn new<P: consensus::Parameters>(
+        params: &P,
+        spend_authority: &SpendAuthority<AccountUuid>,
+    ) -> Self {
+        let mut legacy_accounts = vec![];
+        let mut pq_accounts = vec![];
+        let mut account_scripts = vec![];
+        let mut all_pubkey_accounts = vec![];
+        let mut account_pubkeys = vec![];
+        for (account, authority) in spend_authority.accounts() {
+            let account_uuid = account.expose_uuid();
+            let account_hex = hex::encode_upper(account_uuid.as_bytes());
+            if authority.authorizes_pool(PoolType::LEGACY_TRANSPARENT) {
+                legacy_accounts.push(Value::Blob(account_uuid.as_bytes().to_vec()));
+            }
+            if authority.authorizes_pool(PoolType::ZIP273_TRANSPARENT) {
+                pq_accounts.push(Value::Blob(account_uuid.as_bytes().to_vec()));
+            }
+            for address in authority.standalone_scripts() {
+                if matches!(address, TransparentAddress::ScriptHash(_)) {
+                    account_scripts.push(Value::Text(format!(
+                        "{account_hex}{}",
+                        address.encode(params)
+                    )));
+                }
+            }
+            match authority.standalone_pubkeys() {
+                StandalonePubkeys::All => {
+                    all_pubkey_accounts.push(Value::Blob(account_uuid.as_bytes().to_vec()));
+                }
+                StandalonePubkeys::Only(pubkeys) => {
+                    for pubkey in pubkeys {
+                        account_pubkeys.push(Value::Text(format!(
+                            "{account_hex}{}",
+                            hex::encode_upper(pubkey.serialize())
+                        )));
+                    }
+                }
+            }
+        }
+        SpendAuthorityBindings {
+            legacy_accounts: Rc::new(legacy_accounts),
+            pq_accounts: Rc::new(pq_accounts),
+            account_scripts: Rc::new(account_scripts),
+            all_pubkey_accounts: Rc::new(all_pubkey_accounts),
+            account_pubkeys: Rc::new(account_pubkeys),
+        }
+    }
+
+    /// Appends these bindings to a query's parameter list.
+    pub(crate) fn push<'a>(&'a self, sql_params: &mut Vec<(&'a str, &'a dyn ToSql)>) {
+        sql_params.push((":auth_legacy_accounts", &self.legacy_accounts));
+        sql_params.push((":auth_pq_accounts", &self.pq_accounts));
+        sql_params.push((":auth_account_scripts", &self.account_scripts));
+        sql_params.push((":auth_all_pubkey_accounts", &self.all_pubkey_accounts));
+        sql_params.push((":auth_account_pubkeys", &self.account_pubkeys));
+    }
+}
+
 /// Builds the SQL query body shared by `get_spendable_transparent_outputs[_for_addresses]`
 /// and `select_spendable_transparent_outputs`.
 ///
@@ -2726,7 +2840,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
          AND (
              (:legacy_allowed AND u.coin_kind = {legacy_coin_kind})
              OR (:pq_allowed AND u.coin_kind = {pq_coin_kind}
-                 AND addresses.pq_public_key IS NOT NULL AND accounts.has_spend_key)
+                 AND addresses.pq_public_key IS NOT NULL)
          )
          AND u.value_zat > :min_value
          AND ({}) -- the output has the confirmations that the policy requires of it
@@ -2741,6 +2855,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
            -- unknown tx_index defaults to 1 (non-coinbase) to avoid false positives,
            -- so such outputs are excluded by CoinbaseOnly and included by NonCoinbaseOnly
          AND ({lock_eligible_sql}) -- the output is eligible under the lock filter
+         AND ({authorized}) -- the spend authority authorizes the output
          AND NOT (
              addresses.key_scope = {foreign_scope}
              AND addresses.imported_transparent_receiver_pubkey IS NULL
@@ -2754,6 +2869,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
         foreign_scope = KeyScope::Foreign.encode(),
         legacy_coin_kind = coin_kind_code(TransparentPool::Legacy),
         pq_coin_kind = coin_kind_code(TransparentPool::Zip273),
+        authorized = spend_authority_condition("addresses", "accounts"),
     )
 }
 
@@ -2808,6 +2924,7 @@ pub(crate) fn get_spendable_transparent_outputs_for_addresses<P: consensus::Para
     spend_purpose: SpendPurpose,
     output_filter: CoinbaseFilter,
     lock_filter: LockFilter<'_>,
+    spend_authority: &SpendAuthority<AccountUuid>,
 ) -> Result<Vec<WalletTransparentOutput<AccountUuid>>, SqliteClientError> {
     transparent_outputs_for_addresses(
         conn,
@@ -2818,6 +2935,7 @@ pub(crate) fn get_spendable_transparent_outputs_for_addresses<P: consensus::Para
         output_filter,
         lock_filter,
         &excluding_immature_coinbase_outputs("t"),
+        spend_authority,
     )
 }
 
@@ -2831,6 +2949,7 @@ pub(crate) fn get_immature_coinbase_outputs_for_addresses<P: consensus::Paramete
     addresses: &[TransparentReceiver],
     target_height: TargetHeight,
     output_filter: CoinbaseFilter,
+    spend_authority: &SpendAuthority<AccountUuid>,
 ) -> Result<Vec<WalletTransparentOutput<AccountUuid>>, SqliteClientError> {
     transparent_outputs_for_addresses(
         conn,
@@ -2841,6 +2960,7 @@ pub(crate) fn get_immature_coinbase_outputs_for_addresses<P: consensus::Paramete
         output_filter,
         LockFilter::Unfiltered,
         &format!("NOT ({})", excluding_immature_coinbase_outputs("t")),
+        spend_authority,
     )
 }
 
@@ -2858,6 +2978,7 @@ fn transparent_outputs_for_addresses<P: consensus::Parameters>(
     output_filter: CoinbaseFilter,
     lock_filter: LockFilter<'_>,
     coinbase_maturity_sql: &str,
+    spend_authority: &SpendAuthority<AccountUuid>,
 ) -> Result<Vec<WalletTransparentOutput<AccountUuid>>, SqliteClientError> {
     if addresses.is_empty() {
         return Ok(vec![]);
@@ -2882,6 +3003,7 @@ fn transparent_outputs_for_addresses<P: consensus::Parameters>(
     let target_height_arg = u32::from(target_height);
     let min_value = u64::from(zip317::marginal_fee(params, target_height.into()));
     let overridable_owners = overridable_owners_rarray(lock_filter);
+    let authority_bindings = SpendAuthorityBindings::new(params, spend_authority);
     let mut sql_params: Vec<(&str, &dyn ToSql)> = vec![
         (":addresses", &addresses_ptr),
         (":target_height", &target_height_arg),
@@ -2892,6 +3014,7 @@ fn transparent_outputs_for_addresses<P: consensus::Parameters>(
     ];
     push_required_confirmations_params(&mut sql_params, &required_confirmations);
     push_lock_params(&mut sql_params, lock_filter, &overridable_owners);
+    authority_bindings.push(&mut sql_params);
 
     let mut rows = stmt_utxos.query(&sql_params[..])?;
 
@@ -3092,6 +3215,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     exclude: &BTreeSet<OutPoint>,
     fee_rule: &StandardFeeRule,
     lock_filter: LockFilter<'_>,
+    spend_authority: &SpendAuthority<AccountUuid>,
 ) -> Result<Vec<WalletTransparentOutput<AccountUuid>>, SqliteClientError> {
     // The post-fee bound for `TargetValue::AtLeast`. `TargetValue::AllFunds` has no bound; we
     // return every eligible output in that case.
@@ -3150,6 +3274,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     let min_value = u64::from(zip317::marginal_fee(params, target_height.into()));
     let has_address_allow_list = address_allow_list.is_some();
     let overridable_owners = overridable_owners_rarray(lock_filter);
+    let authority_bindings = SpendAuthorityBindings::new(params, spend_authority);
     let mut sql_params: Vec<(&str, &dyn ToSql)> = vec![
         (":account_uuid", &account_uuid),
         (":target_height", &target_height_arg),
@@ -3162,6 +3287,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     ];
     push_required_confirmations_params(&mut sql_params, &required_confirmations);
     push_lock_params(&mut sql_params, lock_filter, &overridable_owners);
+    authority_bindings.push(&mut sql_params);
 
     let mut rows = stmt_utxos.query(&sql_params[..])?;
 
@@ -7524,6 +7650,14 @@ mod tests {
     #[cfg(feature = "transparent-key-import")]
     fn test_import_standalone_transparent_address_balance() {
         zcash_client_backend::data_api::testing::transparent::import_standalone_transparent_address_balance(
+            TestDbFactory::default(),
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-key-import")]
+    fn spend_authority_restricts_transparent_selection() {
+        zcash_client_backend::data_api::testing::transparent::spend_authority_restricts_transparent_selection(
             TestDbFactory::default(),
         );
     }

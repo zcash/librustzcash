@@ -1164,7 +1164,7 @@ mod tests {
                     TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
                     usize::MAX,
                     LockFilter::Unfiltered,
-                )
+                &st.full_spend_authority(),)
                 .unwrap();
 
             prop_assert_eq!(recipient_accounts, vec![Some(exp_account); outpoints.len()]);

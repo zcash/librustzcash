@@ -1571,8 +1571,9 @@ pub(crate) mod tests {
             data_api::{
                 MaxSpendMode, OutputLockStore,
                 error::{Error, LockError},
+                spend_authority::{AccountSpendAuthority, SpendAuthority},
                 wallet::{
-                    SpendingKeys, create_proposed_transactions,
+                    SpendPurpose, SpendingKeys, create_proposed_transactions,
                     input_selection::{
                         GreedyInputSelector, LockedInputPolicy, SpendPolicy, TransparentSpendPolicy,
                     },
@@ -3973,7 +3974,7 @@ pub(crate) mod tests {
                     usize::MAX,
                     &StandardFeeRule::Zip317,
                     LockFilter::Unfiltered,
-                )
+                &st.full_spend_authority(),)
                 .unwrap();
             prop_assert_eq!(selected, vec![]);
         }
@@ -6057,6 +6058,7 @@ pub(crate) mod tests {
                     zcash_client_backend::data_api::wallet::SpendPurpose::Shielding,
                     CoinbaseFilter::AllTransparentOutputs,
                     LockFilter::Unfiltered,
+                    &fixture.state.full_spend_authority(),
                 )
                 .unwrap();
             let gathered = wallet
@@ -6072,6 +6074,7 @@ pub(crate) mod tests {
                     ),
                     usize::MAX,
                     LockFilter::Unfiltered,
+                    &fixture.state.full_spend_authority(),
                 )
                 .unwrap();
             for selected in [by_address, gathered] {
@@ -6091,6 +6094,79 @@ pub(crate) mod tests {
                 .unwrap();
             check(mature - 1, spendable_before_maturity);
             check(mature, true);
+        }
+    }
+
+    /// The authority over the legacy transparent pool of an account does not extend to the
+    /// outputs at its post-quantum receivers, and neither does the authority over the
+    /// post-quantum pool of another account.
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn spend_authority_restricts_pq_selection() {
+        let fixture = PqSpendFixture::receive();
+        let target_height = next_height(&fixture.state);
+        let receivers = [TransparentReceiver::from(public_key_receiver(
+            &fixture.paid_key,
+        ))];
+        let other_account = AccountUuid::from_uuid(uuid::Uuid::from_u128(1));
+        let authority_over = |account, pool| {
+            SpendAuthority::new(HashMap::from([(
+                account,
+                AccountSpendAuthority::for_pools(BTreeSet::from([pool])),
+            )]))
+        };
+
+        for (spend_authority, exp_outpoints) in [
+            (SpendAuthority::none(), vec![]),
+            (
+                authority_over(fixture.account, PoolType::LEGACY_TRANSPARENT),
+                vec![],
+            ),
+            (
+                authority_over(other_account, PoolType::ZIP273_TRANSPARENT),
+                vec![],
+            ),
+            (
+                authority_over(fixture.account, PoolType::ZIP273_TRANSPARENT),
+                vec![&fixture.outpoint],
+            ),
+        ] {
+            let by_receiver = fixture
+                .state
+                .wallet()
+                .get_spendable_transparent_outputs_for_addresses(
+                    &receivers,
+                    target_height,
+                    ConfirmationsPolicy::MIN,
+                    SpendPurpose::Shielding,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    LockFilter::Unfiltered,
+                    &spend_authority,
+                )
+                .unwrap();
+            let gathered = fixture
+                .state
+                .wallet()
+                .select_spendable_pq_outputs(
+                    fixture.account,
+                    target_height,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    Some(&receivers),
+                    &BTreeSet::new(),
+                    TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                    SINGLE_KEY_INPUT_BYTES,
+                    LockFilter::Unfiltered,
+                    &spend_authority,
+                )
+                .unwrap();
+            for selected in [by_receiver, gathered] {
+                let outpoints = selected
+                    .iter()
+                    .map(WalletTransparentOutput::outpoint)
+                    .collect::<Vec<_>>();
+                assert_eq!(outpoints, exp_outpoints);
+            }
         }
     }
 
@@ -6114,6 +6190,7 @@ pub(crate) mod tests {
                     TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
                     budget,
                     lock_filter,
+                    &state.full_spend_authority(),
                 )
                 .unwrap()
         };
@@ -6393,6 +6470,7 @@ pub(crate) mod tests {
                     TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
                     SINGLE_KEY_INPUT_BYTES,
                     LockFilter::Policy(&LockedInputPolicy::Exclude),
+                    &fixture.state.full_spend_authority(),
                 )
                 .unwrap();
             let expected: &[&OutPoint] = if confirmations >= trusted {
@@ -6727,6 +6805,7 @@ pub(crate) mod tests {
                         TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
                         SINGLE_KEY_INPUT_BYTES,
                         LockFilter::Policy(&LockedInputPolicy::Exclude),
+                        &fixture.state.full_spend_authority(),
                     )
                     .unwrap();
                 assert_eq!(

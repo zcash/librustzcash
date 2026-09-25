@@ -28,6 +28,7 @@ use zcash_client_backend::{
         chain::{ChainState, CommitmentTreeRoot},
         error::{LockError, RewindError},
         scanning::{ScanPriority, ScanRange},
+        spend_authority::SpendAuthority,
         testing::{DataStoreFactory, Reset, TestState},
         wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
         *,

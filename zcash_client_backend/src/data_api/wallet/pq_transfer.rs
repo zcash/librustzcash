@@ -30,7 +30,7 @@ use zip321::{Payment, TransactionRequest};
 use crate::{
     data_api::{
         CoinbaseFilter, InputSource, MaxSpendMode, ReceivedNotes, SimpleNoteRetention, TargetValue,
-        WalletRead, error::Error,
+        WalletRead, error::Error, spend_authority::SpendAuthority,
     },
     fees::{
         ChangeError, StandardFeeRule, TransactionBalance,
@@ -121,6 +121,9 @@ pub type PqTransferError<DbT> = ProposeSendMaxErrT<DbT, Infallible, StandardFeeR
 /// multiple transparent addresses links them on chain. An ephemeral address cannot be combined
 /// with another address or with shielded inputs. The proposal does not modify the wallet.
 ///
+/// Only inputs that `spend_authority` authorizes are selected, and value that it does not
+/// authorize is never counted as left behind; see [`SpendAuthority`].
+///
 /// # Errors
 ///
 /// Returns [`ProposalError::IncompatibleTxVersion`] before NU8,
@@ -140,6 +143,7 @@ pub fn propose_move_to_pq_receiver<DbT>(
     sources: PqTransferSources,
     confirmations_policy: ConfirmationsPolicy,
     max_transaction_size: MaxTransactionSize,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<Proposal<StandardFeeRule, DbT::NoteRef>, PqTransferError<DbT>>
 where
     DbT: WalletRead
@@ -152,6 +156,7 @@ where
         sources,
         confirmations_policy,
         max_transaction_size,
+        spend_authority,
     )?;
     let payment_amount = positive_payment_after_fee(selection.requested_value, selection.fee)
         .map_err(|required| Error::InsufficientFunds {
@@ -206,6 +211,8 @@ where
 /// The quote is returned even if the selected value would pay only fees or result in a dust
 /// payment.
 ///
+/// Only inputs that `spend_authority` authorizes are selected, as for the proposal.
+///
 /// # Errors
 ///
 /// Selection can fail if the wallet needs to scan, or if the backend cannot supply the inputs
@@ -226,6 +233,7 @@ pub fn quote_move_to_pq_receiver<DbT>(
     sources: PqTransferSources,
     confirmations_policy: ConfirmationsPolicy,
     max_transaction_size: MaxTransactionSize,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<Zatoshis, PqTransferError<DbT>>
 where
     DbT: WalletRead
@@ -238,6 +246,7 @@ where
         sources,
         confirmations_policy,
         max_transaction_size,
+        spend_authority,
     )
     .map(|s| s.fee)
 }
@@ -262,6 +271,7 @@ fn select_pq_transfer<DbT>(
     sources: PqTransferSources,
     confirmations_policy: ConfirmationsPolicy,
     max_transaction_size: MaxTransactionSize,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<PqTransferSelection<DbT::NoteRef>, PqTransferError<DbT>>
 where
     DbT: WalletRead
@@ -299,6 +309,7 @@ where
             target_height,
             confirmations_policy,
             marginal_fee,
+            spend_authority,
         )
     };
     #[cfg(not(feature = "orchard"))]
@@ -402,6 +413,7 @@ where
                             confirmations_policy,
                             &[],
                             LockFilter::Policy(&LockedInputPolicy::Exclude),
+                            spend_authority,
                         )
                         .map_err(Error::DataSource)?;
                     let (notes, reached) = select_within_action_limits::<_, PqTransferError<DbT>>(
@@ -475,6 +487,7 @@ where
             change,
             anchor_height,
             marginal_fee,
+            spend_authority,
         )?,
         None => vec![],
     };
@@ -526,7 +539,7 @@ where
     })
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn select_shielded_source<DbT>(
     wallet_db: &DbT,
     account: <DbT as InputSource>::AccountId,
@@ -535,6 +548,7 @@ fn select_shielded_source<DbT>(
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
     marginal_fee: Zatoshis,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<(ReceivedNotes<DbT::NoteRef>, Zatoshis), PqTransferError<DbT>>
 where
     DbT: WalletRead
@@ -547,7 +561,9 @@ where
         Some(PqTransferAmount::All(mode)) => TargetValue::AllFunds(mode),
         Some(PqTransferAmount::Exact(amount)) => TargetValue::AtLeast(amount),
     };
-    let unspent = if matches!(target, TargetValue::AllFunds(MaxSpendMode::Everything)) {
+    let unspent = if matches!(target, TargetValue::AllFunds(MaxSpendMode::Everything))
+        && spend_authority.authorizes_account_pool(&account, PoolType::Shielded(pool))
+    {
         Some(
             wallet_db
                 .select_unspent_notes(account, &[pool], target_height, &[], LockFilter::Unfiltered)
@@ -565,6 +581,7 @@ where
             confirmations_policy,
             &[],
             LockFilter::Policy(&LockedInputPolicy::Exclude),
+            spend_authority,
         )
         .map_err(Error::DataSource)?;
     if let Some(unspent) = unspent {
@@ -658,6 +675,7 @@ fn select_legacy_source<DbT>(
     change: Zatoshis,
     _anchor_height: BlockHeight,
     marginal_fee: Zatoshis,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<Vec<WalletTransparentOutput<()>>, PqTransferError<DbT>>
 where
     DbT: WalletRead
@@ -688,6 +706,7 @@ where
         &account,
         output_filter,
         candidate_policy,
+        spend_authority,
     )?;
     // A transfer to a post-quantum receiver is not a shielding transaction, so the
     // zero-confirmation shielding allowance does not apply to its inputs.
@@ -699,6 +718,7 @@ where
             SpendPurpose::Payment,
             output_filter,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
+            spend_authority,
         )
         .map_err(Error::DataSource)?;
     let mut selected = Vec::new();

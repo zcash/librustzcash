@@ -1364,6 +1364,9 @@ pub(crate) mod tests {
             .import_standalone_transparent_script(account, redeem_script)
             .unwrap();
         receive(&mut st, &address, STANDALONE_OUTPOINT);
+        // The authority names the script of each standalone address, so it must be read while the
+        // stored scripts can be parsed.
+        let spend_authority = st.full_spend_authority();
         st.wallet()
             .db()
             .conn
@@ -1384,6 +1387,7 @@ pub(crate) mod tests {
                 zcash_client_backend::data_api::wallet::SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 lock_filter,
+                &spend_authority,
             ),
             Err(SqliteClientError::UnparsableRedeemScript(_))
         );
@@ -1399,6 +1403,7 @@ pub(crate) mod tests {
                 usize::MAX,
                 &StandardFeeRule::Zip317,
                 lock_filter,
+                &spend_authority,
             ),
             Err(SqliteClientError::UnparsableRedeemScript(_))
         );
@@ -1479,6 +1484,7 @@ pub(crate) mod tests {
                 usize::MAX,
                 &StandardFeeRule::Zip317,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
+                &st.full_spend_authority(),
             )
             .unwrap();
         assert_eq!(outputs.len(), FUNDING_OUTPOINTS.len());
@@ -1558,6 +1564,7 @@ pub(crate) mod tests {
                     usize::MAX,
                     &StandardFeeRule::Zip317,
                     LockFilter::Policy(&LockedInputPolicy::Exclude),
+                    &st.full_spend_authority(),
                 )
                 .unwrap()
                 .len()

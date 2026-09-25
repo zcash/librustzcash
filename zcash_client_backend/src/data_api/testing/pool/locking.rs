@@ -1198,6 +1198,7 @@ where
                 SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
+                &st.full_spend_authority(),
             )
             .as_deref(),
         Ok(&[])
@@ -1211,6 +1212,7 @@ where
                 SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Unfiltered,
+                &st.full_spend_authority(),
             )
             .as_deref(),
         Ok([_])
@@ -1324,6 +1326,7 @@ pub fn single_note_selection_honors_lock_tier_preference<T: ShieldedPoolTester>(
                 ConfirmationsPolicy::MIN,
                 &[],
                 LockFilter::Policy(policy),
+                &st.full_spend_authority(),
             )
             .unwrap()
     };
@@ -1391,6 +1394,7 @@ pub fn send_max_beyond_the_action_limits_locks_nothing<T: ShieldedPoolTester>(
     let lock = LockRequest::new(LockOwner::new([0x55; 32]), LOCK_BLOCKS);
     let exp_spendable = (NOTE_VALUE * NOTE_COUNT).unwrap();
 
+    let spend_authority = st.full_spend_authority();
     let result = propose_send_max_transfer::<_, _, _, Infallible>(
         st.wallet_mut(),
         &network,
@@ -1405,6 +1409,7 @@ pub fn send_max_beyond_the_action_limits_locks_nothing<T: ShieldedPoolTester>(
         // Bounded only by the block size, so that the action limits are what refuse it.
         MaxTransactionSize::BLOCK,
         Some(lock),
+        &spend_authority,
     );
 
     assert_matches!(
@@ -1423,6 +1428,7 @@ pub fn send_max_beyond_the_action_limits_locks_nothing<T: ShieldedPoolTester>(
             ConfirmationsPolicy::MIN,
             &[],
             LockFilter::Policy(&LockedInputPolicy::Exclude),
+            &st.full_spend_authority(),
         )
         .unwrap();
     assert_eq!(spendable.total_value().unwrap(), exp_spendable);

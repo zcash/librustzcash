@@ -109,6 +109,7 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
         confirmations_policy: ConfirmationsPolicy,
         exclude: &[Self::NoteRef],
         lock_filter: LockFilter<'_>,
+        spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error> {
         self.wallet.select_spendable_notes(
             account,
@@ -118,6 +119,7 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
             confirmations_policy,
             exclude,
             lock_filter,
+            spend_authority,
         )
     }
 
@@ -169,6 +171,7 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
         spend_purpose: SpendPurpose,
         output_filter: CoinbaseFilter,
         lock_filter: LockFilter<'_>,
+        spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         if let Some(snapshot) = self.snapshots.borrow_mut().pop_front() {
             Ok(snapshot)
@@ -180,6 +183,7 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
                 spend_purpose,
                 output_filter,
                 lock_filter,
+                spend_authority,
             )
         }
     }
@@ -189,11 +193,13 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
         addresses: &[TransparentReceiver],
         target_height: TargetHeight,
         output_filter: CoinbaseFilter,
+        spend_authority: &SpendAuthority<Self::AccountId>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         self.wallet.get_immature_coinbase_outputs_for_addresses(
             addresses,
             target_height,
             output_filter,
+            spend_authority,
         )
     }
 }

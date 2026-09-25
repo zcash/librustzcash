@@ -48,6 +48,7 @@ use crate::{
         chain::{self, BlockSource, ChainState, CommitmentTreeRoot, ScanSummary},
         error::{AddressExpiryError, Error},
         scanning::ScanPriority,
+        spend_authority::{AccountSpendAuthority, SpendAuthority},
         testing::{
             AddressType, CacheInsertionResult, FakeCompactOutput, InitialChainState, TestBuilder,
             single_output_change_strategy,
@@ -55,7 +56,7 @@ use crate::{
         wallet::{
             ConfirmationsPolicy, SpendPurpose, TargetHeight, TransferErrT,
             decrypt_and_store_transaction,
-            input_selection::{GreedyInputSelector, LockFilter},
+            input_selection::{GreedyInputSelector, LockFilter, LockedInputPolicy},
         },
     },
     decrypt_transaction,
@@ -85,7 +86,7 @@ use crate::{
 use incrementalmerkletree::Retention;
 use nonempty::NonEmpty;
 use shardtree::{ShardTree, store::ShardStore};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use zcash_primitives::block::{Block, BlockHeaderData};
 use zcash_protocol::PoolType;
 
@@ -162,7 +163,6 @@ use {
 
 #[cfg(all(feature = "pczt", feature = "transparent-inputs"))]
 use {
-    crate::data_api::wallet::input_selection::LockedInputPolicy,
     rand::SeedableRng,
     rand_chacha::ChaChaRng,
     transparent::{address::Script, sighash::TransparentAuthorizingContext},
@@ -1732,6 +1732,53 @@ pub fn fails_to_send_max_spendable_to_transparent_with_memo<T: ShieldedPoolTeste
     );
 }
 
+/// Tests that shielded note selection draws only on the pools that the spend authority
+/// authorizes for the account.
+pub fn spend_authority_restricts_shielded_selection<T: ShieldedPoolTester>(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<T>();
+
+    let value = Zatoshis::const_from_u64(60000);
+    st.add_a_single_note_checking_balance(value);
+
+    let account_id = st.test_account().unwrap().id();
+    let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
+    let selected_under = |spend_authority: &SpendAuthority<_>| {
+        st.wallet()
+            .select_spendable_notes(
+                account_id,
+                TargetValue::AtLeast(value),
+                &[T::SHIELDED_PROTOCOL],
+                target_height,
+                ConfirmationsPolicy::MIN,
+                &[],
+                LockFilter::Policy(&LockedInputPolicy::Exclude),
+                spend_authority,
+            )
+            .unwrap()
+            .total_value()
+            .unwrap()
+    };
+    let authority_over = |pool: PoolType| {
+        SpendAuthority::new(HashMap::from([(
+            account_id,
+            AccountSpendAuthority::for_pools(BTreeSet::from([pool])),
+        )]))
+    };
+
+    assert_eq!(selected_under(&SpendAuthority::none()), Zatoshis::ZERO);
+    assert_eq!(
+        selected_under(&authority_over(PoolType::LEGACY_TRANSPARENT)),
+        Zatoshis::ZERO
+    );
+    assert_eq!(
+        selected_under(&authority_over(PoolType::Shielded(T::SHIELDED_PROTOCOL))),
+        value
+    );
+}
+
 /// Tests that sending all the spendable funds within the given shielded pool to a
 /// transparent (non-TEX) recipient succeeds.
 ///
@@ -2353,6 +2400,7 @@ pub fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester
     );
     // Every note is spendable, so both modes select all of them.
     for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
+        let spend_authority = st.full_spend_authority();
         let result = crate::data_api::wallet::propose_send_max_transfer::<_, _, _, Infallible>(
             st.wallet_mut(),
             &network,
@@ -2366,6 +2414,7 @@ pub fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester
             &crate::data_api::wallet::input_selection::LockedInputPolicy::Exclude,
             MaxTransactionSize::BLOCK,
             Some(lock),
+            &spend_authority,
         );
         match result {
             Err(Error::Proposal(crate::proposal::ProposalError::TransactionTooLarge {
@@ -5521,6 +5570,7 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
     let recipient = Address::Transparent(TransparentAddress::PublicKeyHash([0x5a; 20]))
         .to_zcash_address(st.network());
     let network = *st.network();
+    let spend_authority = st.full_spend_authority();
     let spend = crate::data_api::wallet::propose_send_max_transfer::<_, _, _, Infallible>(
         st.wallet_mut(),
         &network,
@@ -5534,6 +5584,7 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
         &crate::data_api::wallet::input_selection::LockedInputPolicy::default(),
         MaxTransactionSize::default(),
         None,
+        &spend_authority,
     )
     .unwrap();
     let spend_step = spend.steps().first();
@@ -6380,10 +6431,12 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
                 SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Unfiltered,
+                &st.full_spend_authority(),
             )
             .unwrap();
         // Replay the candidate read from before the foreign output became visible. The
         // selector and the post-selection lookup read the current wallet, including it.
+        let spend_authority = st.full_spend_authority();
         let mut wallet = shielding::InputSnapshots::new(st.wallet_mut(), [own_snapshot]);
         let lock = crate::data_api::locking::LockRequest::new(
             crate::data_api::locking::LockOwner::new([0x31; 32]),
@@ -6404,6 +6457,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
                 CoinbaseFilter::AllTransparentOutputs,
                 MaxTransactionSize::default(),
                 Some(lock),
+                &spend_authority,
             ),
             Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
                 if address == foreign_taddr.into()
@@ -6494,6 +6548,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
             SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             crate::data_api::locking::LockFilter::Unfiltered,
+            &st.full_spend_authority(),
         )
         .unwrap();
     macro_rules! check {
@@ -6546,6 +6601,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
         .unwrap();
         // Both the candidate read and Everything's precheck see the saved unlocked state.
         // Final selection reads the real database, where B is now locked by another owner.
+        let spend_authority = st.full_spend_authority();
         let mut wallet =
             shielding::InputSnapshots::new(st.wallet_mut(), [candidates.clone(), candidates]);
         let lock = crate::data_api::locking::LockRequest::new(
@@ -6567,6 +6623,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
                 CoinbaseFilter::AllTransparentOutputs,
                 MaxTransactionSize::default(),
                 Some(lock),
+                &spend_authority,
             ),
             Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
                 if value_left == value_b
@@ -12909,6 +12966,7 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
                 SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
+                &st.full_spend_authority(),
             )
             .unwrap();
         let confirmations = latest_block_height - h;
@@ -12934,6 +12992,7 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
             SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
+            &st.full_spend_authority(),
         )
         .unwrap();
     assert!(
@@ -13023,6 +13082,7 @@ where
             SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
+            &st.full_spend_authority(),
         )
         .unwrap();
     assert_eq!(
@@ -13050,6 +13110,7 @@ where
             SpendPurpose::Shielding,
             CoinbaseFilter::CoinbaseOnly,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
+            &st.full_spend_authority(),
         )
         .unwrap();
     assert_eq!(
@@ -13072,6 +13133,7 @@ where
             SpendPurpose::Shielding,
             CoinbaseFilter::NonCoinbaseOnly,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
+            &st.full_spend_authority(),
         )
         .unwrap();
     assert_eq!(
@@ -13814,6 +13876,7 @@ pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
     let input_selector = GreedyInputSelector::new();
 
     let account = st.get_account();
+    let spend_authority = st.full_spend_authority();
     let network = *st.network();
     let result = propose_transfer::<_, _, _, _, Infallible>(
         st.wallet_mut(),
@@ -13827,6 +13890,7 @@ pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
         MaxTransactionSize::default(),
         None,
         Some(TxVersion::V5),
+        &spend_authority,
     );
 
     assert_matches!(
@@ -14670,6 +14734,7 @@ where
 
     let account_id = st.get_account().id();
     let network = *st.network();
+    let spend_authority = st.full_spend_authority();
     // The test network's most recent upgrade is NU5, so version 5 is a valid explicit request.
     let proposal = propose_transfer::<_, _, _, _, Infallible>(
         st.wallet_mut(),
@@ -14683,6 +14748,7 @@ where
         MaxTransactionSize::default(),
         None,
         Some(TxVersion::V5),
+        &spend_authority,
     )
     .expect("proposal construction succeeds");
 

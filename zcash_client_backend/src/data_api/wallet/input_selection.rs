@@ -52,7 +52,8 @@ use zip321::TransactionRequest;
 use crate::{
     data_api::{
         InputSource, MaxSpendMode, ReceivedNotes, SimpleNoteRetention, TargetValue,
-        anchor_retention::PoolMigrationParams, wallet::TargetHeight,
+        anchor_retention::PoolMigrationParams, spend_authority::SpendAuthority,
+        wallet::TargetHeight,
     },
     fees::{
         ChangeError, ChangeStrategy, DustAction, EphemeralBalance, TransactionBalance, sapling,
@@ -304,6 +305,7 @@ pub trait InputSelector {
         spend_policy: &SpendPolicy,
         proposed_version: Option<TxVersion>,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<<Self::InputSource as InputSource>::AccountId>,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, <Self::InputSource as InputSource>::NoteRef>,
         InputSelectorError<
@@ -365,6 +367,7 @@ pub trait ShieldingSelector {
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<<Self::InputSource as InputSource>::AccountId>,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, Infallible>,
         InputSelectorError<
@@ -433,6 +436,7 @@ pub trait ShieldingSelector {
         target_height: TargetHeight,
         anchor_height: BlockHeight,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<<Self::InputSource as InputSource>::AccountId>,
     ) -> Result<
         Proposal<FeeRuleT, Infallible>,
         InputSelectorError<
@@ -961,6 +965,7 @@ impl<DbT> GreedyInputSelector<DbT> {
         amount_at_transparent_gather: &mut Zatoshis,
         locked_input_policy: &LockedInputPolicy,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
     ) -> Result<
         Vec<WalletTransparentOutput<()>>,
         InputSelectorError<
@@ -1022,6 +1027,7 @@ impl<DbT> GreedyInputSelector<DbT> {
                 max_inputs,
                 &StandardFeeRule::Zip317,
                 LockFilter::Policy(locked_input_policy),
+                spend_authority,
             )
             .map_err(InputSelectorError::DataSource)?
             .into_iter()
@@ -1079,6 +1085,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         spend_policy: &SpendPolicy,
         proposed_version: Option<TxVersion>,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<<Self::InputSource as InputSource>::AccountId>,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, DbT::NoteRef>,
         InputSelectorError<<DbT as InputSource>::Error, Self::Error, ChangeT::Error, DbT::NoteRef>,
@@ -1284,6 +1291,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     &mut amount_at_transparent_gather,
                     spend_policy.locked_input_policy(),
                     max_transaction_size,
+                    spend_authority,
                 )?
             }
         };
@@ -1356,6 +1364,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         confirmations_policy,
                         exclude,
                         LockFilter::Policy(policy),
+                        spend_authority,
                     )
                     .map_err(InputSelectorError::DataSource)
             };
@@ -1878,6 +1887,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 max_inputs,
                                 &StandardFeeRule::Zip317,
                                 lock_filter,
+                                spend_authority,
                             )
                             .map_err(InputSelectorError::DataSource)?
                             .into_iter()
@@ -2016,6 +2026,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                     confirmations_policy,
                                     &exclude,
                                     LockFilter::Policy(spend_policy.locked_input_policy()),
+                                    spend_authority,
                                 )
                                 .map_err(InputSelectorError::DataSource)?,
                         )
@@ -2033,6 +2044,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 confirmations_policy,
                                 &exclude,
                                 LockFilter::Policy(spend_policy.locked_input_policy()),
+                                spend_authority,
                             )
                             .map_err(InputSelectorError::DataSource)?,
                     };
@@ -2139,6 +2151,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 TargetValue::AtLeast(shortfall),
                                 budget,
                                 LockFilter::Policy(spend_policy.locked_input_policy()),
+                                spend_authority,
                             )
                             .map_err(InputSelectorError::DataSource)?
                             .into_iter()
@@ -2799,6 +2812,7 @@ pub(crate) fn propose_send_max<ParamsT, InputSourceT, FeeRuleT>(
     recipient: ZcashAddress,
     memo: Option<MemoBytes>,
     locked_input_policy: &LockedInputPolicy,
+    spend_authority: &SpendAuthority<InputSourceT::AccountId>,
 ) -> Result<
     Proposal<FeeRuleT, InputSourceT::NoteRef>,
     InputSelectorError<
@@ -2827,6 +2841,7 @@ where
             confirmations_policy,
             &[],
             LockFilter::Policy(locked_input_policy),
+            spend_authority,
         )
         .map_err(InputSelectorError::DataSource)?;
 
@@ -3237,7 +3252,8 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
     /// spending them requires.
     ///
     /// The outputs are those that `confirmations_policy`, `output_filter` and this selector's
-    /// locked-input policy admit, and that `exclusions` does not exclude, at most as many as fit
+    /// locked-input policy admit, that `spend_authority` authorizes, and that `exclusions` does
+    /// not exclude, at most as many as fit
     /// in its share of a block. See [`select_shielding_inputs`] for the order in which outputs
     /// fill that share.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -3251,6 +3267,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
         output_filter: CoinbaseFilter,
         exclusions: &ShieldingExclusions,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<DbT::AccountId>,
     ) -> Result<
         ShieldingInputs,
         InputSelectorError<DbT::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
@@ -3269,6 +3286,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
             transparent_input_bytes(self.shielding_block_space_percent, max_transaction_size),
             None,
             &self.locked_input_policy,
+            spend_authority,
         )
     }
 
@@ -3289,6 +3307,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<DbT::AccountId>,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, Infallible>,
         InputSelectorError<
@@ -3321,6 +3340,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
             confirmations_policy,
             output_filter,
             &self.locked_input_policy,
+            spend_authority,
         )?;
         let mut exclusions = ShieldingExclusions::default();
         let (transparent_inputs, required_version, balance) = loop {
@@ -3453,6 +3473,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<<Self::InputSource as InputSource>::AccountId>,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, Infallible>,
         InputSelectorError<<DbT as InputSource>::Error, Self::Error, ChangeT::Error, Infallible>,
@@ -3474,6 +3495,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             confirmations_policy,
             output_filter,
             max_transaction_size,
+            spend_authority,
         )
     }
 
@@ -3491,6 +3513,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         target_height: TargetHeight,
         anchor_height: BlockHeight,
         max_transaction_size: MaxTransactionSize,
+        spend_authority: &SpendAuthority<<Self::InputSource as InputSource>::AccountId>,
     ) -> Result<
         Proposal<FeeRuleT, Infallible>,
         InputSelectorError<<DbT as InputSource>::Error, Self::Error, FeeRuleT::Error, Infallible>,
@@ -3529,6 +3552,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             transparent_input_bytes(self.shielding_block_space_percent, max_transaction_size),
             limit,
             &self.locked_input_policy,
+            spend_authority,
         )?;
         let tx_version = required_version.unwrap_or_else(|| {
             TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
@@ -3682,6 +3706,7 @@ fn gather_shielding_inputs<DbT, ParamsT, ChangeErrT, NoteRefT>(
     input_bytes: usize,
     input_limit: Option<usize>,
     locked_input_policy: &LockedInputPolicy,
+    spend_authority: &SpendAuthority<<DbT as InputSource>::AccountId>,
 ) -> Result<
     ShieldingInputs,
     InputSelectorError<<DbT as InputSource>::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
@@ -3697,6 +3722,7 @@ where
         confirmations_policy,
         output_filter,
         locked_input_policy,
+        spend_authority,
     )?;
     select_shielding_inputs(
         &candidates,
@@ -3739,7 +3765,8 @@ fn by_descending_value<AccountId>(
 }
 
 /// Reads the spendable transparent outputs at `source_receivers` that `confirmations_policy`,
-/// `output_filter` and `locked_input_policy` admit, in one query.
+/// `output_filter` and `locked_input_policy` admit, and that `spend_authority` authorizes, in
+/// one query.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::type_complexity)]
 fn read_shielding_candidates<DbT, ChangeErrT, NoteRefT>(
@@ -3749,6 +3776,7 @@ fn read_shielding_candidates<DbT, ChangeErrT, NoteRefT>(
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
     locked_input_policy: &LockedInputPolicy,
+    spend_authority: &SpendAuthority<DbT::AccountId>,
 ) -> Result<
     ShieldingCandidates<DbT::AccountId>,
     InputSelectorError<<DbT as InputSource>::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
@@ -3772,6 +3800,7 @@ where
             SpendPurpose::Shielding,
             output_filter,
             LockFilter::Policy(locked_input_policy),
+            spend_authority,
         )
         .map(ShieldingCandidates::new)
         .map_err(InputSelectorError::DataSource)
@@ -4201,6 +4230,8 @@ mod spend_policy_tests {
 
 #[cfg(test)]
 mod greedy_selection_tests {
+    use std::collections::HashMap;
+
     use ::sapling::zip32::ExtendedSpendingKey;
     use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
     use zcash_protocol::consensus::{Network, NetworkUpgrade, Parameters};
@@ -4208,13 +4239,27 @@ mod greedy_selection_tests {
 
     use super::*;
     use crate::{
-        data_api::{anchor_retention::AnchorRetentionInterval, testing::FixedNotes},
+        data_api::{
+            anchor_retention::AnchorRetentionInterval,
+            spend_authority::AccountSpendAuthority,
+            testing::{FixedNotes, every_pool},
+        },
         fees::{DustOutputPolicy, zip317::SingleOutputChangeStrategy},
         proposal::MaxTransactionSize,
     };
 
     /// The account the fixture serves.
     const ACCOUNT: u32 = 0;
+
+    /// Returns an authority to spend every output that [`ACCOUNT`] receives at an address
+    /// derived from its keys.
+    fn every_pool_authority() -> SpendAuthority<u32> {
+        SpendAuthority::new(HashMap::from([(
+            ACCOUNT,
+            AccountSpendAuthority::for_pools(every_pool()),
+        )]))
+    }
+
     /// More selections than any of these tests makes before the selector stops; a run that
     /// reaches it is looping over the same selection.
     const SELECTION_LIMIT: usize = 4;
@@ -4301,6 +4346,7 @@ mod greedy_selection_tests {
                 spend_policy,
                 None,
                 MaxTransactionSize::default(),
+                &every_pool_authority(),
             )
             .map(|proposal| {
                 proposal
@@ -4473,6 +4519,7 @@ mod greedy_selection_tests {
                 spend_policy,
                 None,
                 MaxTransactionSize::BLOCK,
+                &every_pool_authority(),
             )
         }
 
@@ -5039,7 +5086,7 @@ mod greedy_selection_tests {
                     &spend_policy,
                     None,
                     MaxTransactionSize::BLOCK,
-                );
+                &every_pool_authority(),);
 
                 let proposal = proposal.unwrap();
                 let spends_pq_output = proposal.steps().head.transparent_inputs().iter().any(
@@ -5262,6 +5309,7 @@ mod greedy_selection_tests {
                     ConfirmationsPolicy::default(),
                     &[],
                     LockFilter::Policy(&LockedInputPolicy::Exclude),
+                    &every_pool_authority(),
                 )
                 .unwrap();
 
@@ -5368,7 +5416,7 @@ mod greedy_selection_tests {
                         ConfirmationsPolicy::default(),
                         &[],
                         LockFilter::Policy(&LockedInputPolicy::Exclude),
-                    )
+                    &every_pool_authority(),)
                     .unwrap();
 
                 // Use an unreachable target to obtain all greedy prefixes, without swaps.
@@ -5446,7 +5494,7 @@ mod greedy_selection_tests {
                         ConfirmationsPolicy::default(),
                         &[],
                         LockFilter::Policy(&LockedInputPolicy::Exclude),
-                    )
+                    &every_pool_authority(),)
                     .unwrap();
                 let fits_counts = |spends: &PoolCounts| {
                     spends.iter().zip(caps).all(|(count, cap)| *count <= cap)
@@ -5579,6 +5627,7 @@ mod greedy_selection_tests {
                 &SpendPolicy::default(),
                 None,
                 max_transaction_size,
+                &every_pool_authority(),
             )
         }
 
@@ -6185,6 +6234,7 @@ mod greedy_selection_tests {
                 &SpendPolicy::default(),
                 proposed_version,
                 MaxTransactionSize::default(),
+                &every_pool_authority(),
             )
         }
 
@@ -6274,6 +6324,7 @@ mod greedy_selection_tests {
                     &spend_policy,
                     Some(TxVersion::V7),
                     MaxTransactionSize::default(),
+                    &every_pool_authority(),
                 )
                 .unwrap();
             let exp_allow_list = Some(vec![receiver]);
@@ -6366,6 +6417,7 @@ mod greedy_selection_tests {
                     &policy,
                     None,
                     MaxTransactionSize::default(),
+                    &every_pool_authority(),
                 )
             };
             let permission = TransparentSpendPolicy::any_account_pq_receiver();
@@ -6566,6 +6618,7 @@ mod greedy_selection_tests {
                     orchard_pq_address(),
                     Some(MemoBytes::empty()),
                     &LockedInputPolicy::Exclude,
+                    &every_pool_authority(),
                 ),
                 Err(InputSelectorError::Proposal(ProposalError::Zip321(
                     zip321::Zip321Error::TransparentMemo(0)
@@ -6836,7 +6889,7 @@ mod greedy_selection_tests {
                         transparent_input_bytes(BLOCK_SPACE_PERCENT, MaxTransactionSize::BLOCK),
                         None,
                         &LockedInputPolicy::Exclude,
-                    )
+                    &every_pool_authority(),)
                     .unwrap();
 
                 let selects_pq = inputs.iter().any(is_pq_input);
@@ -6917,6 +6970,7 @@ mod greedy_selection_tests {
                     ConfirmationsPolicy::MIN,
                     CoinbaseFilter::AllTransparentOutputs,
                     MaxTransactionSize::default(),
+                    &every_pool_authority(),
                 )
                 .unwrap()
         }
@@ -7108,6 +7162,7 @@ mod greedy_selection_tests {
                     CoinbaseFilter::AllTransparentOutputs,
                     &uneconomic,
                     MaxTransactionSize::default(),
+                    &every_pool_authority(),
                 )
                 .unwrap();
             let result = check_shielding_complete::<
@@ -7214,6 +7269,7 @@ mod greedy_selection_tests {
                     ConfirmationsPolicy::MIN,
                     CoinbaseFilter::AllTransparentOutputs,
                     MaxTransactionSize::default(),
+                    &every_pool_authority(),
                 )
                 .unwrap();
 
