@@ -65,11 +65,10 @@ impl<I> SingleOutputChangeStrategy<I> {
     }
 
     /// Sets the [`TransparentChangePolicy`] to be used by this change strategy, determining
-    /// whether change may be returned to the transparent pool when the flows of the transaction
-    /// under construction are fully transparent.
+    /// whether change may be returned to the transparent pool. Each variant of
+    /// [`TransparentChangePolicy`] states the transactions to which it applies.
     ///
-    /// The default is [`TransparentChangePolicy::ShieldChange`]. This policy has no effect on
-    /// transactions that involve any shielded flows.
+    /// The default is [`TransparentChangePolicy::ShieldChange`].
     #[cfg(feature = "transparent-inputs")]
     pub fn with_transparent_change_policy(
         mut self,

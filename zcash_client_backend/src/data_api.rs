@@ -4425,9 +4425,12 @@ pub trait WalletWrite:
     /// cannot be undone, so as far as possible, errors associated with transaction
     /// construction should have been reported before calling this method.
     ///
-    /// Internal-scope transparent addresses are used to receive change for transactions
-    /// having fully-transparent value flows, when the change strategy in use is configured
-    /// with [`TransparentChangePolicy::TransparentChangeAllowed`].
+    /// Internal-scope transparent addresses are used to receive transparent change, when the
+    /// change strategy in use is configured with a [`TransparentChangePolicy`] that allows it:
+    /// [`TransparentChangePolicy::TransparentChangeAllowed`] for transactions having
+    /// fully-transparent value flows, or
+    /// [`TransparentChangePolicy::TransparentChangeFromTransparentInputs`] for transactions
+    /// having no shielded inputs.
     ///
     /// To ensure that funds sent to internal-scope addresses are recoverable, implementations
     /// of this method should observe a gap limit as described in [BIP 44]; change addresses
@@ -4439,7 +4442,9 @@ pub trait WalletWrite:
     /// to a known account.
     ///
     /// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
+    /// [`TransparentChangePolicy`]: crate::fees::TransparentChangePolicy
     /// [`TransparentChangePolicy::TransparentChangeAllowed`]: crate::fees::TransparentChangePolicy::TransparentChangeAllowed
+    /// [`TransparentChangePolicy::TransparentChangeFromTransparentInputs`]: crate::fees::TransparentChangePolicy::TransparentChangeFromTransparentInputs
     #[cfg(feature = "transparent-inputs")]
     fn reserve_next_n_internal_addresses(
         &mut self,

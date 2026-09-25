@@ -70,22 +70,22 @@ impl FeeRule for StandardFeeRule {
     }
 }
 
-/// A policy that determines how change should be returned to the wallet when the net flows of a
-/// transaction under construction are fully transparent.
+/// A policy that determines whether change is returned to the transparent pool rather than to
+/// a shielded pool.
 ///
-/// This policy has no effect on transactions that have any shielded inputs or outputs; change
-/// for such transactions is always returned to a shielded pool, irrespective of the policy in
-/// use. When the flows of a transaction are fully transparent, shielding change (the default)
+/// When the flows of a transaction are fully transparent, shielding change (the default)
 /// reveals the change amount as the value of the shielded output(s) in an otherwise-transparent
 /// transaction; returning the change to the transparent pool matches the behavior of
 /// transparent-only wallets (including `zcashd`) at the cost of the change remaining unshielded.
+/// Change for a transaction with shielded inputs is always returned to a shielded pool,
+/// irrespective of the policy in use.
 ///
-/// Transparent change is currently always sent to a P2PKH address derived under the wallet
-/// account's internal scope; returning change to the originating address when spending from a
-/// P2SH (e.g. multisig) address is not yet supported. See [zcash/librustzcash#2570] for
-/// details.
+/// Transparent change is sent to the next available internal-scope (change) address of the
+/// spending account: a [BIP 44] P2PKH address, or a [ZIP 48] P2SH multisig address for an
+/// account whose viewing key has a P2SH viewing key item.
 ///
-/// [zcash/librustzcash#2570]: https://github.com/zcash/librustzcash/issues/2570
+/// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
+/// [ZIP 48]: https://zips.z.cash/zip-0048
 #[cfg(feature = "transparent-inputs")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TransparentChangePolicy {
@@ -95,12 +95,18 @@ pub enum TransparentChangePolicy {
     /// This is the default policy.
     #[default]
     ShieldChange,
-    /// When the net flows of the transaction are fully transparent, change is returned to the
-    /// transparent pool at an internal-scope (change) transparent address of the wallet, as
-    /// described in [BIP 44].
-    ///
-    /// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
+    /// When the net flows of the transaction are fully transparent and no change memo is
+    /// given, change is returned to the transparent pool.
     TransparentChangeAllowed,
+    /// When the transaction has no shielded inputs and no change memo is given, change is
+    /// returned to the transparent pool, even if the transaction has shielded outputs.
+    ///
+    /// This is the policy with which an account that has no shielded keys, such as a
+    /// [ZIP 48] multisig account, can pay shielded recipients. Unlike shielded change, it
+    /// reveals the value paid to shielded recipients.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    TransparentChangeFromTransparentInputs,
 }
 
 /// `ChangeValue` represents either a proposed change output to a shielded pool
