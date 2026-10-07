@@ -51,7 +51,7 @@ use crate::{
         Account, MaxSpendMode, NoteCommitmentTree, SentTransaction, SentTransactionOutput,
         WalletCommitmentTrees, WalletRead, WalletWrite,
         error::{AddressExpiryError, Error},
-        wallet::input_selection::propose_send_max,
+        wallet::input_selection::{FeeIncludedProposal, propose_fee_included, propose_send_max},
     },
     decrypt_transaction,
     fees::{
@@ -1193,6 +1193,202 @@ where
     }
 
     Ok(proposal)
+}
+
+/// Proposes a transfer whose payment and fees together come to at most `amount`, so that the
+/// account is debited no more than that value rather than `amount` plus a fee.
+///
+/// Returns the proposal, which may then be executed using [`create_proposed_transactions`].
+/// Depending upon the recipient address, more than one transaction may be constructed in the
+/// execution of the returned proposal.
+///
+/// The fee depends on the inputs spent and on the change produced, so the payment is computed
+/// per selection of notes. The selections considered are, for each shielded pool
+/// `spend_policy` permits, the oldest spendable notes of the pool up to each length (those
+/// of the lock tier `spend_policy` prefers first), until one of them debits exactly
+/// `amount`; and, when no pool has such a selection, the notes of several pools together,
+/// as [`propose_transfer`] with a [`GreedyInputSelector`] combines them. The proposal
+/// guarantees the following:
+/// * The inputs of some selection are worth at least `amount`. Otherwise the error is
+///   [`Error::InsufficientFunds`] with `required` equal to `amount` and `available` the
+///   largest value of a selection, never a smaller transfer.
+/// * The payment is nonzero, and the payment plus the fees of every proposed transaction is
+///   at most `amount`; any remainder stays in the account, possibly as a change note at
+///   the dust threshold of `change_strategy`, which a wallet may not count as spendable.
+/// * The payment is the largest among those that, for each selection, leave no change, debit
+///   exactly `amount`, or leave the smallest change `change_strategy` accepts, as found from
+///   the fees and shortfalls `change_strategy` reports. A selection that skips an older note
+///   of a pool is not considered, and a selection holding a note that `change_strategy`
+///   reports as a dust input funds no payment.
+/// * When no selection funds such a payment, the error is [`Error::NoPaymentWithinAmount`].
+///
+/// When `amount` less the fee of a canonical ZIP 318 pool crossing is a canonical
+/// denomination, that payment is first proposed as [`propose_transfer`] proposes it, and
+/// returned if the result is a canonical crossing, ahead of a larger payment that is not.
+/// When that attempt lacks funds or exceeds the transaction size limit, the function tries
+/// the selections above.
+///
+/// The wallet must have been scanned far enough to establish target and anchor heights;
+/// otherwise [`Error::ScanRequired`] is returned. Errors from input selection other than the
+/// insufficient-funds reports for a selection are returned as they are. The returned
+/// proposal is checked against the transaction size limit as in [`propose_transfer`]
+/// ([`ProposalError::TransactionTooLarge`]), and an overflow in the fee or input totals is
+/// [`Error::NoteSelection`]. If adding a fee to `amount` overflows the maximum money
+/// supply, the error is the one `change_strategy` reports ([`Error::Change`]).
+///
+/// Parameters:
+/// * `wallet_db`: A read/write reference to the wallet database.
+/// * `params`: Consensus parameters.
+/// * `spend_from_account`: The unified account that controls the funds that will be spent
+///   in the resulting transaction. This procedure will return an error if the account ID
+///   does not correspond to an account known to the wallet.
+/// * `change_strategy`: The strategy that computes the fee and the change outputs of each
+///   candidate, including whether change below its dust threshold is rejected.
+/// * `recipient`: The address to which the payment will be made.
+/// * `memo`: A memo to be included in the output to the recipient. Supplying a memo for a
+///   recipient that cannot receive one returns [`zip321::PaymentError::TransparentMemo`].
+/// * `amount`: The most the account may be debited, fees included.
+/// * `confirmations_policy`: The minimum number of confirmations that a previously
+///   received note must have in the blockchain in order to be considered for being
+///   spent. A value of 10 confirmations is recommended and 0-conf transactions are
+///   not supported.
+/// * `spend_policy`: The pools and sources the proposal may draw upon; see
+///   [`input_selection::SpendPolicy`].
+/// * `lock_inputs`: When `Some(request)`, the inputs selected by the returned proposal are
+///   locked on behalf of the request's owner until `target_height + request.for_blocks()`
+///   to prevent concurrent proposals from selecting them; when `None`, no locking is
+///   performed. Candidates that are not returned lock nothing. See [`propose_transfer`]
+///   for the full semantics and concurrency behavior.
+/// * `proposed_version`: The transaction version to request; when `None`, building falls
+///   back to the version implied by the target height.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn propose_fee_included_transfer<DbT, ParamsT, ChangeT, CommitmentTreeErrT>(
+    wallet_db: &mut DbT,
+    params: &ParamsT,
+    spend_from_account: <DbT as InputSource>::AccountId,
+    change_strategy: &ChangeT,
+    recipient: ZcashAddress,
+    memo: Option<MemoBytes>,
+    amount: Zatoshis,
+    confirmations_policy: ConfirmationsPolicy,
+    spend_policy: &input_selection::SpendPolicy,
+    lock_inputs: Option<LockRequest>,
+    proposed_version: Option<TxVersion>,
+) -> Result<
+    Proposal<ChangeT::FeeRule, <DbT as InputSource>::NoteRef>,
+    ProposeTransferErrT<DbT, CommitmentTreeErrT, GreedyInputSelector<DbT>, ChangeT>,
+>
+where
+    DbT: WalletWrite + InputSource<Error = <DbT as WalletRead>::Error>,
+    <DbT as InputSource>::NoteRef: Copy + Eq + Ord,
+    ParamsT: consensus::Parameters + Clone,
+    ChangeT: ChangeStrategy<MetaSource = DbT>,
+{
+    let (target_height, anchor_height) = wallet_db
+        .get_target_and_anchor_heights(confirmations_policy.trusted())
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
+        .ok_or_else(|| Error::from(InputSelectorError::SyncRequired))?;
+
+    if memo.is_some() && !recipient.can_receive_memo() {
+        return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
+    }
+
+    let zip318 = wallet_db.pool_migration_params(params);
+
+    // When `amount` less the fee of a canonical ZIP 318 crossing is a canonical denomination,
+    // that payment is proposed as `propose_transfer` would propose it, and kept only if the
+    // result is the canonical crossing, whose debit is then exactly `amount`.
+    #[cfg(feature = "orchard")]
+    let canonical_request = crate::fees::canonical_crossing_fee(params, target_height.into())
+        .ok()
+        .and_then(|canonical_fee| amount - canonical_fee)
+        .filter(|payment| zip318.is_canonical_denomination(*payment))
+        .map(|payment| {
+            Payment::new(
+                recipient.clone(),
+                Some(payment),
+                memo.clone(),
+                None,
+                None,
+                vec![],
+            )
+            .map(|payment| {
+                zip321::TransactionRequest::new(vec![payment]).expect(
+                    "a single payment cannot violate ZIP 321 request construction invariants",
+                )
+            })
+            .map_err(Error::Payment)
+        })
+        .transpose()?
+        .filter(|request| canonical_crossing_candidate(params, &zip318, request, target_height));
+    #[cfg(feature = "orchard")]
+    let canonical_proposal = match canonical_request.map(|request| {
+        propose_transfer::<_, _, _, _, CommitmentTreeErrT>(
+            wallet_db,
+            params,
+            spend_from_account,
+            &GreedyInputSelector::new(),
+            change_strategy,
+            request,
+            confirmations_policy,
+            spend_policy,
+            None,
+            proposed_version,
+        )
+    }) {
+        Some(Ok(proposal)) => (proposal.steps().len() == 1
+            && step_is_canonical_crossing(
+                wallet_db,
+                params,
+                proposal.steps().first(),
+                target_height,
+            ))
+        .then_some(proposal),
+        Some(Err(
+            Error::InsufficientFunds { .. }
+            | Error::Proposal(ProposalError::TransactionTooLarge { .. }),
+        ))
+        | None => None,
+        Some(Err(other)) => return Err(other),
+    };
+    #[cfg(not(feature = "orchard"))]
+    let canonical_proposal = None;
+
+    let proposal = match canonical_proposal {
+        Some(proposal) => proposal,
+        None => match propose_fee_included(
+            params,
+            wallet_db,
+            target_height,
+            anchor_height,
+            &zip318,
+            confirmations_policy,
+            spend_from_account,
+            recipient,
+            memo,
+            amount,
+            change_strategy,
+            spend_policy,
+            proposed_version,
+        )? {
+            FeeIncludedProposal::Found(proposal) => *proposal,
+            FeeIncludedProposal::NoPaymentWithinAmount { smallest_debit } => {
+                return Err(Error::NoPaymentWithinAmount {
+                    amount,
+                    smallest_debit,
+                });
+            }
+        },
+    };
+
+    proposal.check_transaction_size()?;
+    if let Some(request) = lock_inputs {
+        let lock_expiry_height = target_height + request.for_blocks();
+        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
+    }
+
+    Ok(proposal.with_proposed_version(proposed_version))
 }
 
 /// Constructs a proposal to shield all of the funds belonging to the provided set of
