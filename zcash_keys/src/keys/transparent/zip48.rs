@@ -301,6 +301,19 @@ impl FullViewingKey {
         }
     }
 
+    /// Returns how many of the participants' signatures a spend requires.
+    pub fn threshold(&self) -> NonZeroU8 {
+        self.threshold
+    }
+
+    /// Returns the participants' account public keys, in the order
+    /// [`Self::multipath_descriptor`] writes them.
+    ///
+    /// The count is the `n` of the account's `k`-of-`n`.
+    pub fn key_info(&self) -> &NonEmpty<AccountPubKey> {
+        &self.key_info
+    }
+
     /// Returns the ZIP 48 coin type and account ID for this full viewing key.
     fn coin_type_and_account(&self) -> (u32, AccountId) {
         // By construction of `Self`, all keys in `key_info` have the same derivation
