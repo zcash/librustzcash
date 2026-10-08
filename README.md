@@ -144,6 +144,7 @@ graph TB
     %% zcash_pool_migration --> zip32
     %% zcash_client_backend --> zip32
     %% zcash_keys --> zip32
+    %% pczt --> zip32
     orchard --> zip32
     sapling-crypto --> zip32
 
