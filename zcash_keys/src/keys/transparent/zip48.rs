@@ -242,6 +242,7 @@ const MULTIPATH_DERIVATION: &str = "/<0;1>/*";
 /// [`Self::is_equivalent`].
 ///
 /// [ZIP 48]: https://zips.z.cash/zip-0048
+#[derive(Clone, Debug)]
 pub struct FullViewingKey {
     threshold: NonZeroU8,
     key_info: NonEmpty<AccountPubKey>,
