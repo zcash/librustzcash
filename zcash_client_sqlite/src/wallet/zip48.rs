@@ -120,8 +120,8 @@ pub(crate) mod tests {
     use std::collections::{BTreeMap, HashMap};
 
     use ::transparent::{
-        address::TransparentAddress,
-        bundle::{OutPoint, TxOut},
+        address::{Script, TransparentAddress},
+        bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
     };
     use assert_matches::assert_matches;
     use sapling::zip32::ExtendedSpendingKey;
@@ -133,7 +133,7 @@ pub(crate) mod tests {
             Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
             chain::ChainState,
             testing::{AddressType, TestBuilder, TestState},
-            wallet::{ConfirmationsPolicy, TargetHeight},
+            wallet::{ConfirmationsPolicy, TargetHeight, decrypt_and_store_transaction},
         },
         wallet::{
             Exposure, TransparentAddressMetadata, TransparentAddressSource, WalletTransparentOutput,
@@ -151,9 +151,12 @@ pub(crate) mod tests {
             transparent::gap_limits::GapLimits as KeysGapLimits,
         },
     };
-    use zcash_primitives::block::BlockHash;
+    use zcash_primitives::{
+        block::BlockHash,
+        transaction::{TransactionData, TxVersion},
+    };
     use zcash_protocol::{
-        consensus::{MainNetwork, Parameters as _, TestNetwork},
+        consensus::{BranchId, MainNetwork, Parameters as _, TestNetwork},
         local_consensus::LocalNetwork,
         value::Zatoshis,
     };
@@ -566,6 +569,83 @@ pub(crate) mod tests {
                 Some(&fvk.derive_address(scope, last).0)
             );
         }
+    }
+
+    #[test]
+    fn zip48_mined_receipt_extends_gap() {
+        /// The outpoint that the paying transaction spends, which is not the wallet's.
+        const FOREIGN_OUTPOINT: OutPoint = OutPoint::new([8; 32], 0);
+
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .build();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            None,
+        );
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        let account = account.id();
+        let gap_limits = KeysGapLimits::default();
+        let external_last = last_index(gap_limits.external());
+        let address = fvk.derive_address(zip32::Scope::External, external_last).0;
+
+        // Scan a block paying someone else, so that the wallet knows the chain tip.
+        let not_our_key = ExtendedSpendingKey::master(&[])
+            .expect("the derivation path yields a valid key")
+            .to_diversifiable_full_viewing_key();
+        let (tip, _, _) =
+            st.generate_next_block(&not_our_key, AddressType::DefaultExternal, RECEIVED_VALUE);
+        st.scan_cached_blocks(tip, 1);
+
+        // A mined transaction from someone else pays the last address of the external window.
+        let height = tip + 1;
+        let branch_id = BranchId::for_height(st.network(), height);
+        let tx = TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
+            TxVersion::suggested_for_branch(branch_id),
+            branch_id,
+            0,
+            height + 1,
+            Some(Bundle {
+                vin: vec![TxIn::from_parts(
+                    FOREIGN_OUTPOINT,
+                    Script::default(),
+                    u32::MAX,
+                )],
+                vout: vec![TxOut::new(RECEIVED_VALUE, address.script().into())],
+                authorization: Authorized,
+            }),
+            None,
+            None,
+            None,
+        )
+        .freeze()
+        .unwrap();
+        let (mined_height, _) = st.generate_next_block_from_tx(0, &tx);
+        st.scan_cached_blocks(mined_height, 1);
+        let network = *st.network();
+        decrypt_and_store_transaction(&network, st.wallet_mut(), &tx, Some(mined_height)).unwrap();
+
+        // The output is the account's, and the window extends by a full gap limit.
+        let balances = st
+            .wallet()
+            .get_transparent_balances(
+                account,
+                TargetHeight::from(mined_height + 1),
+                ConfirmationsPolicy::MIN,
+            )
+            .unwrap();
+        assert_matches!(
+            balances.get(&address),
+            Some((_, balance)) if balance.total() == RECEIVED_VALUE
+        );
+        let (external, _) = zip48_receivers(&st, account);
+        let extended = EXTENDED_WINDOWS * gap_limits.external();
+        assert_eq!(external.len(), usize::try_from(extended).unwrap());
     }
 
     #[test]
