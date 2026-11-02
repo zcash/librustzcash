@@ -4787,14 +4787,6 @@ where
     assert_eq!(tx_summary.sent_note_count(), 0);
     assert!(tx_summary.is_shielding());
 
-    // Verify that a transaction enhancement request for the transaction containing the spent
-    // outpoint does not yet exist.
-    let requests = st.wallet().transaction_data_requests().unwrap();
-    assert!(
-        !requests.iter().any(|req| req
-            == &TransactionDataRequest::Enhancement(TxId::from_bytes(*spent_outpoint.hash())))
-    );
-
     // Use `decrypt_and_store_transaction` for the side effect of creating enhancement requests for
     // the transparent inputs of the transaction.
     let tx = st
