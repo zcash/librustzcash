@@ -163,6 +163,8 @@ impl From<DataTypecode> for u32 {
 /// Typecodes for metadata items (0xC0..=0xFC).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MetadataTypecode {
+    /// Viewing key birthday height (typecode 0xC0). 4-byte little-endian block height.
+    BirthdayHeight,
     /// Expiry height (typecode 0xE0). 4-byte little-endian block height.
     ExpiryHeight,
     /// Expiry time (typecode 0xE1). 8-byte little-endian Unix timestamp.
@@ -186,6 +188,7 @@ impl MetadataTypecode {
 impl From<MetadataTypecode> for u32 {
     fn from(t: MetadataTypecode) -> Self {
         match t {
+            MetadataTypecode::BirthdayHeight => 0xC0,
             MetadataTypecode::ExpiryHeight => 0xE0,
             MetadataTypecode::ExpiryTime => 0xE1,
             MetadataTypecode::Unknown(tc) => tc,
@@ -288,9 +291,10 @@ impl TryFrom<u32> for Typecode {
             0x05..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
             tc @ METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX => {
                 match tc {
+                    0xC0 => Ok(Typecode::Metadata(MetadataTypecode::BirthdayHeight)),
                     0xE0 => Ok(Typecode::Metadata(MetadataTypecode::ExpiryHeight)),
                     0xE1 => Ok(Typecode::Metadata(MetadataTypecode::ExpiryTime)),
-                    // 0xC0..=0xDF: unknown SHOULD-understand metadata
+                    // 0xC1..=0xDF: unknown SHOULD-understand metadata
                     // 0xE2..=0xFC: unknown MUST-understand metadata
                     _ => Ok(Typecode::Metadata(MetadataTypecode::Unknown(tc))),
                 }
@@ -317,6 +321,10 @@ impl TryFrom<Typecode> for usize {
 /// A parsed metadata item.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MetadataItem {
+    /// The height of the first block that a user of a viewing key should scan in order to
+    /// detect funds, encoded as a 4-byte little-endian block height. A unified viewing key
+    /// can hold this item; a Unified Address cannot.
+    BirthdayHeight(u32),
     /// An expiry height, encoded as a 4-byte little-endian block height.
     ExpiryHeight(u32),
     /// An expiry time, encoded as an 8-byte little-endian Unix timestamp.
@@ -329,6 +337,7 @@ impl MetadataItem {
     /// Returns the typecode for this metadata item.
     pub fn typecode(&self) -> MetadataTypecode {
         match self {
+            MetadataItem::BirthdayHeight(_) => MetadataTypecode::BirthdayHeight,
             MetadataItem::ExpiryHeight(_) => MetadataTypecode::ExpiryHeight,
             MetadataItem::ExpiryTime(_) => MetadataTypecode::ExpiryTime,
             MetadataItem::Unknown { typecode, .. } => MetadataTypecode::Unknown(*typecode),
@@ -338,6 +347,7 @@ impl MetadataItem {
     /// Returns the raw data bytes for this metadata item.
     pub fn data(&self) -> Vec<u8> {
         match self {
+            MetadataItem::BirthdayHeight(h) => h.to_le_bytes().to_vec(),
             MetadataItem::ExpiryHeight(h) => h.to_le_bytes().to_vec(),
             MetadataItem::ExpiryTime(t) => t.to_le_bytes().to_vec(),
             MetadataItem::Unknown { data, .. } => data.clone(),
@@ -498,6 +508,15 @@ pub enum ParseError {
     /// typecode. A container that holds a post-quantum P2SH item cannot also hold a
     /// P2PKH item, a P2SH item or a Sapling item.
     NotPermittedBesidePqP2sh(DataTypecode),
+    /// A Unified Address holds a metadata item of a type that only a unified viewing key
+    /// can hold.
+    NotPermittedInAddress(MetadataTypecode),
+    /// A unified viewing key holds a birthday height that is greater than its expiry
+    /// height.
+    BirthdayAfterExpiry {
+        birthday_height: u32,
+        expiry_height: u32,
+    },
 }
 
 impl fmt::Display for ParseError {
@@ -563,6 +582,22 @@ impl fmt::Display for ParseError {
                     f,
                     "Typecode 0x{:02X} is not permitted beside a post-quantum P2SH item",
                     u32::from(*typecode)
+                )
+            }
+            ParseError::NotPermittedInAddress(typecode) => {
+                write!(
+                    f,
+                    "Metadata typecode 0x{:02X} is not permitted in a Unified Address",
+                    u32::from(*typecode)
+                )
+            }
+            ParseError::BirthdayAfterExpiry {
+                birthday_height,
+                expiry_height,
+            } => {
+                write!(
+                    f,
+                    "Birthday height {birthday_height} is greater than expiry height {expiry_height}"
                 )
             }
         }
@@ -883,8 +918,24 @@ pub(crate) mod private {
 
             let mut cursor = corez::io::Cursor::new(encoded);
             let mut result = vec![];
+            let mut prev_code = None;
             while cursor.position() < encoded.len().try_into().unwrap() {
                 let (tc_val, data) = read_raw_item(&mut cursor)?;
+
+                if Self::KIND == ContainerKind::Address {
+                    // An ignored birthday still participates in the address's typecode order.
+                    if Some(tc_val) < prev_code {
+                        return Err(ParseError::InvalidTypecodeOrder);
+                    } else if Some(tc_val) == prev_code {
+                        return Err(ParseError::DuplicateTypecode(Typecode::try_from(tc_val)?));
+                    }
+                    prev_code = Some(tc_val);
+
+                    if tc_val == u32::from(MetadataTypecode::BirthdayHeight) {
+                        continue;
+                    }
+                }
+
                 result.push(Self::parse_item(revision, tc_val, data)?);
             }
             assert_eq!(cursor.position(), encoded.len().try_into().unwrap());
@@ -1004,6 +1055,17 @@ pub(crate) mod private {
                         }
                     }
                     Uitem::Metadata(m) => match m.typecode() {
+                        // Only a unified viewing key can hold a birthday height. The check
+                        // uses the typecode value, so that it also covers an unknown item
+                        // with that typecode.
+                        _ if Self::KIND == ContainerKind::Address
+                            && t.typecode_value()
+                                == u32::from(MetadataTypecode::BirthdayHeight) =>
+                        {
+                            return Err(ParseError::NotPermittedInAddress(
+                                MetadataTypecode::BirthdayHeight,
+                            ));
+                        }
                         // No revision permits a MUST-understand item that this
                         // implementation does not recognize.
                         MetadataTypecode::Unknown(tc) if tc >= MUST_UNDERSTAND_METADATA_MIN => {
@@ -1049,6 +1111,24 @@ pub(crate) mod private {
             // Duplicate typecodes are rejected above, so `items` holds at most one
             // post-quantum P2SH item.
             check_pq_p2sh_companions(&items)?;
+
+            // A birthday height must not be greater than the expiry height.
+            let birthday_height = items.iter().find_map(|item| match item {
+                Uitem::Metadata(MetadataItem::BirthdayHeight(h)) => Some(*h),
+                _ => None,
+            });
+            let expiry_height = items.iter().find_map(|item| match item {
+                Uitem::Metadata(MetadataItem::ExpiryHeight(h)) => Some(*h),
+                _ => None,
+            });
+            if let (Some(birthday_height), Some(expiry_height)) = (birthday_height, expiry_height)
+                && birthday_height > expiry_height
+            {
+                return Err(ParseError::BirthdayAfterExpiry {
+                    birthday_height,
+                    expiry_height,
+                });
+            }
 
             // A container of any revision must contain at least one data item; one that
             // holds only metadata items is rejected.
@@ -1301,6 +1381,17 @@ pub(crate) mod private {
             return Err(ParseError::NotUnderstood(tc_val));
         }
         match typecode {
+            MetadataTypecode::BirthdayHeight => {
+                let data: [u8; 4] =
+                    data.as_slice()
+                        .try_into()
+                        .map_err(|_| ParseError::InvalidMetadataLength {
+                            typecode: tc_val,
+                            expected: 4,
+                            actual: data.len(),
+                        })?;
+                Ok(MetadataItem::BirthdayHeight(u32::from_le_bytes(data)))
+            }
             MetadataTypecode::ExpiryHeight => {
                 let data: [u8; 4] =
                     data.as_slice()
@@ -1491,8 +1582,8 @@ mod tests {
 
     use super::{
         Address, Encoding, Fvk, Ivk, METADATA_TYPECODE_MAX, METADATA_TYPECODE_MIN,
-        MUST_UNDERSTAND_METADATA_MIN, MetadataTypecode, ParseError, Receiver, Revision, SealedItem,
-        Typecode, Ufvk, Uitem, Uivk,
+        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, ParseError, Receiver,
+        Revision, SealedItem, Typecode, Ufvk, Uitem, Uivk,
     };
 
     fn check_shielded_alias<C: Encoding + Debug + PartialEq>(
@@ -1550,6 +1641,62 @@ mod tests {
                 data,
             });
         }
+    }
+
+    fn check_birthday_height_alias<C: Encoding + Debug + PartialEq>(orchard: C::Item) {
+        /// The last valid birthday for the keys in this test.
+        const EXPIRY_HEIGHT: u32 = 100;
+
+        let typecode = u32::from(MetadataTypecode::BirthdayHeight);
+        let construct = |data| {
+            C::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(orchard.clone()),
+                    Uitem::Metadata(MetadataItem::Unknown { typecode, data }),
+                    Uitem::Metadata(MetadataItem::ExpiryHeight(EXPIRY_HEIGHT)),
+                ],
+            )
+        };
+
+        let late = EXPIRY_HEIGHT + 1;
+        assert_eq!(
+            construct(late.to_le_bytes().to_vec()),
+            Err(ParseError::BirthdayAfterExpiry {
+                birthday_height: late,
+                expiry_height: EXPIRY_HEIGHT,
+            })
+        );
+
+        let bytes = EXPIRY_HEIGHT.to_le_bytes();
+        let truncated = &bytes[..bytes.len() - 1];
+        assert_eq!(
+            construct(truncated.to_vec()),
+            Err(ParseError::InvalidMetadataLength {
+                typecode,
+                expected: bytes.len(),
+                actual: truncated.len(),
+            })
+        );
+
+        let key = construct(bytes.to_vec()).unwrap();
+        assert_eq!(
+            key.metadata_items(),
+            vec![
+                &MetadataItem::BirthdayHeight(EXPIRY_HEIGHT),
+                &MetadataItem::ExpiryHeight(EXPIRY_HEIGHT),
+            ]
+        );
+    }
+
+    #[test]
+    fn ufvk_birthday_height_alias() {
+        check_birthday_height_alias::<Ufvk>(Fvk::Orchard([1; 96]));
+    }
+
+    #[test]
+    fn uivk_birthday_height_alias() {
+        check_birthday_height_alias::<Uivk>(Ivk::Orchard([1; 64]));
     }
 
     #[test]
