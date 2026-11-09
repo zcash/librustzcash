@@ -2783,7 +2783,7 @@ where
 
 /// Tests [`WalletWrite::mark_transparent_addresses_exposed`] by observing the effect on the
 /// address's exposure metadata via
-/// [`WalletRead::get_transparent_address_metadata`](crate::data_api::WalletRead::get_transparent_address_metadata).
+/// [`WalletRead::get_transparent_address_metadata`].
 pub fn mark_transparent_addresses_exposed<DSF>(dsf: DSF)
 where
     DSF: DataStoreFactory,
@@ -4939,7 +4939,7 @@ fn confirmations_test_policies() -> [ConfirmationsPolicy; 2] {
 /// [`ConfirmationsPolicy::confirmations_until_spendable`] to each output, from the facts of that
 /// output, for payments and for shielding.
 ///
-/// The wallet holds the coins of [`setup_confirmations_test_wallet`]. At each depth from the last
+/// The wallet holds the coins of `setup_confirmations_test_wallet`. At each depth from the last
 /// coin's block through past the untrusted requirement, under the default policy and under the
 /// same policy without the zero-confirmation shielding allowance, the test checks that each
 /// selector returns exactly the outputs that the rule permits, and that a value-targeted payment
@@ -5066,7 +5066,7 @@ where
 /// rule of [`ConfirmationsPolicy::confirmations_until_spendable`], whatever the zero-confirmation
 /// shielding allowance.
 ///
-/// The wallet holds the coins of [`setup_confirmations_test_wallet`]. At each depth from the last
+/// The wallet holds the coins of `setup_confirmations_test_wallet`. At each depth from the last
 /// coin's block through past the untrusted requirement, under the default policy and under the
 /// same policy without the zero-confirmation shielding allowance, the test checks that:
 /// - the regular transparent balance of the account in the summary reports the value of each coin
