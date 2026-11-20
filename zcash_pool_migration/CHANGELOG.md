@@ -12,6 +12,11 @@ and this library adheres to Rust's notion of
 - `zcash_pool_migration::state::TransactionStatus::orchard_change`
 
 ### Changed
+- Renamed in `zcash_pool_migration::scheduling`:
+  - `Schedule::broadcast_height` -> `Schedule::scheduled_height`
+  - `schedule_broadcast_heights` -> `schedule_heights`
+  - `schedule_prep_broadcast_heights` -> `schedule_prep_heights`
+  - `earliest_broadcast_height` -> `earliest_scheduled_height`
 - `zcash_pool_migration::engine::MigrationTransaction::from_parts` takes an additional
   `orchard_change: Option<Zatoshis>` last argument, the value the transaction returns to
   the Orchard pool as change (`None` for a transaction that produces none).
