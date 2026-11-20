@@ -19,6 +19,9 @@ workspace.
 - `zcash_protocol::consensus::{NetworkUpgrade::Nu8, BranchId::Nu8}`. NU8 has
   no activation height on `MainNetwork` or `TestNetwork`.
 - `zcash_protocol::local_consensus::LocalNetwork::nu8`
+- `zcash_protocol::zip315::TargetHeight`
+- `zcash_protocol::zip315::testing::arb_target_height` (under the
+  `test-dependencies` feature)
 
 ### Changed
 - `zcash_protocol::TxId::from_hex` now returns
