@@ -14,6 +14,7 @@ use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::consensus::testing::arb_block_height;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::value::testing::arb_zatoshis;
+use zcash_protocol::zip315::testing::arb_target_height;
 
 use crate::denomination::DenominationPlan;
 use crate::engine::{
@@ -228,7 +229,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
         arb_migration_tx_kind(),
         prop::collection::vec(any::<u8>(), 0..64),
         prop::collection::vec(arb_migration_transfer_id(), 0..4),
-        arb_block_height(),
+        arb_target_height(),
         arb_block_height(),
         prop::option::of(arb_block_height()),
         arb_txid(),

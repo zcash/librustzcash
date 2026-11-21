@@ -19,6 +19,7 @@ use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_primitives::transaction::fees::{FeeRule as _, transparent, zip317};
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::Zatoshis;
+use zcash_protocol::zip315::TargetHeight;
 use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
 use crate::denomination::{MIGRATION_MAX_PREPARED_NOTES_PER_RUN, plan_denominations};
@@ -79,11 +80,11 @@ fn migration_pipeline_end_to_end() {
     let (note, _path, _anchor) = single_note_witness(&fvk, balance, seed);
     let prep_expiry = u32::from(crate::scheduling::expiry_height(
         &crate::scheduling::BlockSpacing::UNIFORM,
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
     ));
     let (prep_pczt, placed) = build_prep_tx(
         &params,
-        TARGET_HEIGHT,
+        TargetHeight::from(TARGET_HEIGHT),
         prep_expiry,
         &fvk,
         vec![note],
@@ -146,7 +147,7 @@ fn migration_pipeline_end_to_end() {
     let (fnote, _fpath, _fanchor) = single_note_witness(&fvk, u64::from(funding_value), seed + 2);
     let transfer_pczt = build_transfer_pczt(
         &params,
-        TARGET_HEIGHT,
+        TargetHeight::from(TARGET_HEIGHT),
         TARGET_HEIGHT + 40_000,
         &fvk,
         fnote,
