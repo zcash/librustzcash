@@ -24,8 +24,9 @@ use core::num::NonZeroU32;
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use zcash_protocol::{
-    consensus::{BlockHeight, NetworkType, Parameters as _},
+    consensus::{NetworkType, Parameters as _},
     value::COIN,
+    zip315::TargetHeight,
 };
 
 use orchard::keys::SpendAuthorizingKey;
@@ -129,7 +130,7 @@ fn keystone_external_signing_end_to_end() {
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let (mut state, unsigned) = build_preparation_unsigned(
         &params,
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
         &mut backend,
         &plan,
         &mut rng,

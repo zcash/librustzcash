@@ -59,6 +59,7 @@ use rand_core::{CryptoRng, Rng};
 
 use orchard::keys::FullViewingKey;
 use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
+use zcash_protocol::zip315::TargetHeight;
 use zcash_protocol::{
     consensus::{BlockHeight, Parameters},
     value::Zatoshis,
@@ -132,7 +133,7 @@ pub type PlacedPrepOutput = (u32, PrepOutput, orchard::note::Note);
 #[allow(clippy::too_many_arguments)]
 pub fn build_prep_tx<P, R>(
     params: &P,
-    target_height: u32,
+    target_height: TargetHeight,
     expiry_height: u32,
     orchard_fvk: &FullViewingKey,
     spends: Vec<orchard::note::Note>,
@@ -146,7 +147,7 @@ where
 {
     build_prep_tx_for::<OrchardToIronwood, _, _>(
         params,
-        BlockHeight::from_u32(target_height),
+        target_height,
         BlockHeight::from_u32(expiry_height),
         orchard_fvk,
         spends,
@@ -171,7 +172,7 @@ pub(crate) type PlacedOutput<C> = (
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_prep_tx_for<C, P, R>(
     params: &P,
-    target_height: BlockHeight,
+    target_height: TargetHeight,
     expiry_height: BlockHeight,
     source_key: &<C::Source as Pool>::ViewingKey,
     spends: Vec<<C::Source as Spendable>::Note>,
@@ -200,9 +201,10 @@ where
         )));
     }
 
-    let mut builder = C::preparation_builder(INTERNAL, params.clone(), target_height)
-        .map_err(|e| BuildError::Build(format!("preparation: builder: {e}")))?
-        .with_expiry_height(expiry_height);
+    let mut builder =
+        C::preparation_builder(INTERNAL, params.clone(), BlockHeight::from(target_height))
+            .map_err(|e| BuildError::Build(format!("preparation: builder: {e}")))?
+            .with_expiry_height(expiry_height);
 
     for note in spends {
         C::Source::add_spend(INTERNAL, &mut builder, source_key, note)
@@ -263,7 +265,7 @@ mod tests {
     fn test_expiry() -> u32 {
         u32::from(crate::scheduling::expiry_height(
             &crate::scheduling::BlockSpacing::UNIFORM,
-            BlockHeight::from_u32(TARGET_HEIGHT),
+            TargetHeight::from(TARGET_HEIGHT),
         ))
     }
 
@@ -306,7 +308,7 @@ mod tests {
             let rng = ChaCha8Rng::seed_from_u64(note_seed);
             let (pczt, placed) = build_prep_tx(
                 &params,
-                TARGET_HEIGHT,
+                TargetHeight::from(TARGET_HEIGHT),
                 test_expiry(),
                 &fvk,
                 spends,
@@ -345,7 +347,7 @@ mod tests {
             let rng = ChaCha8Rng::seed_from_u64(note_seed);
             let (pczt, placed) = build_prep_tx(
                 &params,
-                100,
+                TargetHeight::from(100),
                 test_expiry(),
                 &fvk,
                 vec![note],
@@ -389,7 +391,7 @@ mod tests {
             let (note, _path, _anchor) = single_note_witness(&fvk, n_out as u64 * COIN + fee, 11);
             let (pczt, _) = build_prep_tx(
                 &params,
-                TARGET_HEIGHT,
+                TargetHeight::from(TARGET_HEIGHT),
                 test_expiry(),
                 &fvk,
                 vec![note],
@@ -414,7 +416,7 @@ mod tests {
         let params = regtest_network(true);
         let (pczt, placed) = build_prep_tx(
             &params,
-            100,
+            TargetHeight::from(100),
             test_expiry(),
             &fvk,
             vec![note],
@@ -437,7 +439,7 @@ mod tests {
 
         let no_spends = build_prep_tx(
             &params,
-            100,
+            TargetHeight::from(100),
             test_expiry(),
             &fvk,
             Vec::new(),
@@ -450,7 +452,7 @@ mod tests {
         let (note, _path, _anchor) = single_note_witness(&fvk, COIN + prep_fee(), 3);
         let no_outputs = build_prep_tx(
             &params,
-            100,
+            TargetHeight::from(100),
             test_expiry(),
             &fvk,
             vec![note],
@@ -467,7 +469,7 @@ mod tests {
         let (note2, _path2, _anchor2) = single_note_witness(&fvk, 1_000 * COIN, 4);
         let over_budget = build_prep_tx(
             &params,
-            100,
+            TargetHeight::from(100),
             test_expiry(),
             &fvk,
             vec![note2],
