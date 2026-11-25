@@ -331,23 +331,13 @@ mod tests {
     /// The regtest NU7 activation height used by the schedule tests.
     const REGTEST_NU7_HEIGHT: BlockHeight = BlockHeight::from_u32(10);
 
+    /// A regtest network on which every upgrade through NU7 activates at `nu7`, or on which no
+    /// upgrade activates if `nu7` is `None`.
     fn regtest(nu7: Option<BlockHeight>) -> LocalNetwork {
-        LocalNetwork {
-            overwinter: None,
-            sapling: None,
-            blossom: None,
-            heartwood: None,
-            canopy: None,
-            nu5: None,
-            nu6: None,
-            nu6_1: None,
-            nu6_2: None,
-            nu6_3: None,
-            nu7,
-            nu8: None,
-            #[cfg(zcash_unstable = "nutachyon")]
-            nu_tachyon: None,
-        }
+        nu7.map_or(LocalNetwork::new(&[]), |height| {
+            LocalNetwork::new(&[(NetworkUpgrade::Nu7, height)])
+        })
+        .expect("at most one step is in activation order")
     }
 
     fn fee_for(orchard_action_count: usize, ironwood_action_count: usize) -> Zatoshis {

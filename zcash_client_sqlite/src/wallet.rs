@@ -6990,16 +6990,12 @@ mod tests {
 
         // A network on which every upgrade through NU7 activates at Sapling activation.
         let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .sapling
+            .activation_height(NetworkUpgrade::Sapling)
             .expect("the default test network activates Sapling");
-        let network = LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            nu7: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        };
+        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .and_then(|network| network.activating_through(NetworkUpgrade::Nu7, activation))
+            .expect("the activation heights are in activation order");
         let mut st = TestBuilder::new()
             .with_network(network)
             .with_data_store_factory(TestDbFactory::default())
@@ -7106,21 +7102,25 @@ mod tests {
 
     /// A network on which each upgrade activates at its own height, so that some height
     /// selects each consensus branch from Overwinter onward.
-    const DISTINCT_ACTIVATIONS_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(2)),
-        blossom: Some(BlockHeight::from_u32(3)),
-        heartwood: Some(BlockHeight::from_u32(4)),
-        canopy: Some(BlockHeight::from_u32(5)),
-        nu5: Some(BlockHeight::from_u32(6)),
-        nu6: Some(BlockHeight::from_u32(7)),
-        nu6_1: Some(BlockHeight::from_u32(8)),
-        nu6_2: Some(BlockHeight::from_u32(9)),
-        nu6_3: Some(BlockHeight::from_u32(10)),
-        nu7: Some(BlockHeight::from_u32(11)),
-        nu8: Some(BlockHeight::from_u32(12)),
+    const DISTINCT_ACTIVATIONS_NETWORK: LocalNetwork = match LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
+        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
+        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
+        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
+        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
+        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
+        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
+        (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
+        (NetworkUpgrade::Nu7, BlockHeight::from_u32(11)),
+        (NetworkUpgrade::Nu8, BlockHeight::from_u32(12)),
         #[cfg(zcash_unstable = "nutachyon")]
-        nu_tachyon: Some(BlockHeight::from_u32(13)),
+        (NetworkUpgrade::NuTachyon, BlockHeight::from_u32(13)),
+    ]) {
+        Ok(network) => network,
+        // Evaluated at compile time, so this cannot be reached at run time.
+        Err(_) => panic!("the activation heights are in activation order"),
     };
 
     /// A nonzero height in any epoch of [`DISTINCT_ACTIVATIONS_NETWORK`].
@@ -9225,7 +9225,7 @@ mod tests {
                 .with_data_store_factory(TestDbFactory::default())
                 .build();
             let birthday = AccountBirthday::from_parts(
-                ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+                ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
                 None,
             );
             (st, birthday)

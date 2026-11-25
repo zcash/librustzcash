@@ -3006,7 +3006,7 @@ mod nutachyon_tests {
     use rand::rngs::SysRng;
     use rand_core::UnwrapErr;
     use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
+        consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters},
         local_consensus::LocalNetwork,
         value::Zatoshis,
     };
@@ -3028,12 +3028,14 @@ mod nutachyon_tests {
 
     fn nutachyon_test_network() -> (LocalNetwork, BlockHeight) {
         let nu8_network = nu8_test_network();
-        let activation = nu8_network.nu8.unwrap() + 1;
+        let activation = nu8_network
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("the NU8 test network activates NU8")
+            + 1;
         (
-            LocalNetwork {
-                nu_tachyon: Some(activation),
-                ..nu8_network
-            },
+            nu8_network
+                .activating_through(NetworkUpgrade::NuTachyon, activation)
+                .expect("NuTachyon activates after NU8"),
             activation,
         )
     }
@@ -3111,7 +3113,7 @@ mod tests {
 
     use {
         super::{BuildConfig, BundlePadding},
-        zcash_protocol::consensus::BlockHeight,
+        zcash_protocol::consensus::{BlockHeight, NetworkUpgrade},
     };
 
     #[cfg(all(not(feature = "circuits"), feature = "non-standard-fees"))]
@@ -3121,10 +3123,7 @@ mod tests {
         core::convert::Infallible,
         rand::rngs::SysRng,
         rand_core::UnwrapErr,
-        zcash_protocol::{
-            consensus::{NetworkUpgrade, Parameters},
-            value::Zatoshis,
-        },
+        zcash_protocol::{consensus::Parameters, value::Zatoshis},
     };
 
     #[cfg(all(not(feature = "circuits"), feature = "non-standard-fees"))]
@@ -3189,7 +3188,7 @@ mod tests {
         rand::rngs::SysRng,
         rand_core::UnwrapErr,
         zcash_protocol::{
-            consensus::{NetworkUpgrade, Parameters, TEST_NETWORK},
+            consensus::{Parameters, TEST_NETWORK},
             memo::MemoBytes,
             value::{BalanceError, ZatBalance, Zatoshis},
         },
@@ -3234,43 +3233,38 @@ mod tests {
         zcash_protocol::constants::MAX_BLOCK_BYTES,
     };
 
-    fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-        zcash_protocol::local_consensus::LocalNetwork {
-            overwinter: Some(BlockHeight::from_u32(1)),
-            sapling: Some(BlockHeight::from_u32(2)),
-            blossom: Some(BlockHeight::from_u32(3)),
-            heartwood: Some(BlockHeight::from_u32(4)),
-            canopy: Some(BlockHeight::from_u32(5)),
-            nu5: Some(BlockHeight::from_u32(6)),
-            nu6: Some(BlockHeight::from_u32(7)),
-            nu6_1: Some(BlockHeight::from_u32(8)),
-            nu6_2: Some(BlockHeight::from_u32(9)),
-            nu6_3: Some(BlockHeight::from_u32(10)),
-            nu7: None,
-            nu8: None,
-            #[cfg(zcash_unstable = "nutachyon")]
-            nu_tachyon: None,
-        }
+    pub(super) fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
+        zcash_protocol::local_consensus::LocalNetwork::new(&[
+            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
+            (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
+            (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
+            (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
+            (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
+            (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
+            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
+            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
+            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
+        ])
+        .expect("the activation heights are in activation order")
     }
 
     #[cfg(feature = "circuits")]
     fn nu7_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-        zcash_protocol::local_consensus::LocalNetwork {
-            overwinter: Some(BlockHeight::from_u32(1)),
-            sapling: Some(BlockHeight::from_u32(2)),
-            blossom: Some(BlockHeight::from_u32(3)),
-            heartwood: Some(BlockHeight::from_u32(4)),
-            canopy: Some(BlockHeight::from_u32(5)),
-            nu5: Some(BlockHeight::from_u32(6)),
-            nu6: Some(BlockHeight::from_u32(7)),
-            nu6_1: Some(BlockHeight::from_u32(8)),
-            nu6_2: Some(BlockHeight::from_u32(9)),
-            nu6_3: Some(BlockHeight::from_u32(10)),
-            nu7: Some(BlockHeight::from_u32(11)),
-            nu8: None,
-            #[cfg(zcash_unstable = "nutachyon")]
-            nu_tachyon: None,
-        }
+        zcash_protocol::local_consensus::LocalNetwork::new(&[
+            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
+            (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
+            (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
+            (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
+            (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
+            (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
+            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
+            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
+            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
+            (NetworkUpgrade::Nu7, BlockHeight::from_u32(11)),
+        ])
+        .expect("the activation heights are in activation order")
     }
 
     pub(super) fn standard_build_config() -> BuildConfig {
@@ -4047,12 +4041,26 @@ mod tests {
         }
     }
 
-    /// A network with NU8 active at height 11 and no NU7 activation.
+    /// A network on which NU7 and NU8 both activate at height 11, so that no height is in the
+    /// NU7 consensus branch.
     pub(super) fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-        zcash_protocol::local_consensus::LocalNetwork {
-            nu8: Some(BlockHeight::from_u32(11)),
-            ..nu6_3_test_network()
-        }
+        nu6_3_test_network()
+            .activating_through(NetworkUpgrade::Nu8, BlockHeight::from_u32(11))
+            .expect("NU8 activates after NU6.3")
+    }
+
+    /// The ZIP 317 fee of a transaction of `logical_actions` logical actions that targets a
+    /// height from NU8 activation on [`nu8_test_network`]. NU7 is active at those heights, so
+    /// the Revision 2 marginal fee applies. `logical_actions` must be at least
+    /// [`GRACE_ACTIONS`](crate::transaction::fees::zip317::GRACE_ACTIONS).
+    #[cfg(feature = "circuits")]
+    fn nu8_fee(logical_actions: usize) -> Zatoshis {
+        let params = nu8_test_network();
+        let nu8 = params
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("the NU8 test network activates NU8");
+        (crate::transaction::fees::zip317::marginal_fee(&params, nu8) * logical_actions)
+            .expect("the fee is in the valid monetary range")
     }
 
     #[test]
@@ -4189,7 +4197,7 @@ mod tests {
             builder
                 .add_transparent_output(
                     &TransparentAddress::PublicKeyHash([0; 20]),
-                    Zatoshis::const_from_u64(90_000),
+                    (Zatoshis::const_from_u64(100_000) - nu8_fee(2)).unwrap(),
                 )
                 .unwrap();
             builder
@@ -4229,7 +4237,7 @@ mod tests {
                 )
                 .unwrap();
             builder
-                .add_transparent_output(&recipient, (INPUT_VALUE - MINIMUM_FEE).unwrap())
+                .add_transparent_output(&recipient, (INPUT_VALUE - nu8_fee(2)).unwrap())
                 .unwrap();
             builder.with_expiry_height(expiry_height)
         };
@@ -4402,7 +4410,7 @@ mod tests {
         builder
             .add_transparent_output(
                 &TransparentAddress::PublicKeyHash([0; 20]),
-                Zatoshis::const_from_u64(90_000),
+                (Zatoshis::const_from_u64(100_000) - nu8_fee(2)).unwrap(),
             )
             .unwrap();
 
@@ -4414,7 +4422,7 @@ mod tests {
         assert_eq!(
             data.value_pool_deltas()
                 .value_delta(crate::transaction::zip248::BundleType::TRANSPARENT),
-            Some(ZatBalance::from_i64(10_000).unwrap()),
+            Some(ZatBalance::from(nu8_fee(2))),
         );
         data.check_v7_consensus_rules()
             .expect("the value pool deltas of a built v7 transaction must balance");
@@ -4468,7 +4476,7 @@ mod tests {
             .add_ironwood_output::<Infallible>(
                 None,
                 recipient,
-                Zatoshis::const_from_u64(80_000),
+                (Zatoshis::const_from_u64(100_000) - nu8_fee(4)).unwrap(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -4488,7 +4496,7 @@ mod tests {
         // only correct if the Ironwood value balance is counted.
         assert_eq!(
             tx.fee_paid(|_| Ok::<_, BalanceError>(None)).unwrap(),
-            Some(Zatoshis::const_from_u64(20_000)),
+            Some(nu8_fee(4)),
         );
 
         let txid = tx.txid();
@@ -4642,7 +4650,8 @@ mod tests {
         builder
             .add_transparent_output(
                 &TransparentAddress::PublicKeyHash([0; 20]),
-                Zatoshis::const_from_u64(195_000),
+                // The value that the inputs leave after the other two outputs, less the fee.
+                (Zatoshis::const_from_u64(215_000) - nu8_fee(4)).unwrap(),
             )
             .unwrap();
 
