@@ -2390,7 +2390,7 @@ impl Bundle {
     ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.resolve_fields()?;
         if self.anchor.is_none()
-            && !anchor_requirement.permits_absent_anchor(self.actions.is_empty())
+            && !anchor_requirement.permits_absent_anchor(!self.actions.is_empty())
         {
             return Err(ParseError::MissingAnchor);
         }

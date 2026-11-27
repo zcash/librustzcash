@@ -55,8 +55,9 @@ pub(crate) const EMPTY_BUNDLE: Bundle = Bundle {
     bsk: None,
 };
 
-/// The default anchor used as a parse-time placeholder for redacted empty
-/// Sapling bundles.
+/// The anchor that the v1 encoding writes for a Sapling bundle without spends whose
+/// anchor is absent, because the v1 anchor field is mandatory. ZIP 374 reserves the
+/// all-zero anchor, and no Sapling note commitment tree has the all-zero root.
 pub(crate) const DEFAULT_ANCHOR: [u8; 32] = [0; 32];
 
 /// Information about a Sapling spend within a transaction.
@@ -199,6 +200,31 @@ impl Spend {
     pub(crate) fn note_position(&self) -> Option<u32> {
         self.position
             .or_else(|| self.witness.map(|(position, _)| position))
+    }
+}
+
+/// A minimal [`Spend`] with filler fields, for tests that move bundles through
+/// conversions without validating them as Sapling types.
+#[cfg(test)]
+pub(crate) fn filler_spend() -> Spend {
+    Spend {
+        cv: [1; 32],
+        nullifier: [2; 32],
+        rk: [3; 32],
+        zkproof: None,
+        spend_auth_sig: None,
+        recipient: None,
+        value: None,
+        rcm: None,
+        rseed: None,
+        rcv: None,
+        proof_generation_key: None,
+        position: None,
+        witness: None,
+        alpha: None,
+        zip32_derivation: None,
+        dummy_ask: None,
+        proprietary: BTreeMap::new(),
     }
 }
 
@@ -643,12 +669,166 @@ pub(crate) mod v1 {
 
     impl From<Bundle> for super::Bundle {
         fn from(bundle: Bundle) -> Self {
+            // The v1 anchor field is mandatory, so the v1 encoder writes
+            // `DEFAULT_ANCHOR` for a bundle without spends whose anchor is absent.
+            // The decoder reads `DEFAULT_ANCHOR` in a bundle without spends as an
+            // absent anchor. ZIP 374 reserves the all-zero anchor, so no set anchor
+            // has that value.
+            let anchor = if bundle.spends.is_empty() && bundle.anchor == super::DEFAULT_ANCHOR {
+                None
+            } else {
+                Some(bundle.anchor)
+            };
+
             Self {
                 spends: bundle.spends.into_iter().map(super::Spend::from).collect(),
                 outputs: bundle.outputs,
                 value_sum: bundle.value_sum,
-                anchor: Some(bundle.anchor),
+                anchor,
                 bsk: bundle.bsk,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use alloc::{collections::BTreeMap, vec::Vec};
+
+        use proptest::prelude::*;
+
+        use super::super::filler_spend;
+        use super::super::{Bundle as LogicalBundle, Output};
+        use super::Bundle;
+
+        /// A minimal logical Sapling bundle with the given anchor, spend, and
+        /// output. The spend's and output's required fields are filler bytes: the
+        /// v1 conversions under test move them without validating, so they are
+        /// never parsed as Sapling types.
+        fn logical_bundle(
+            anchor: Option<[u8; 32]>,
+            with_spend: bool,
+            with_output: bool,
+        ) -> LogicalBundle {
+            LogicalBundle {
+                spends: if with_spend {
+                    vec![filler_spend()]
+                } else {
+                    Vec::new()
+                },
+                outputs: if with_output {
+                    vec![Output {
+                        cv: [3; 32],
+                        cmu: [4; 32],
+                        ephemeral_key: [5; 32],
+                        enc_ciphertext: Vec::new(),
+                        out_ciphertext: Vec::new(),
+                        zkproof: None,
+                        recipient: None,
+                        value: None,
+                        rseed: None,
+                        rcv: None,
+                        ock: None,
+                        zip32_derivation: None,
+                        user_address: None,
+                        proprietary: BTreeMap::new(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                value_sum: 0,
+                anchor,
+                bsk: None,
+            }
+        }
+
+        /// A v1-encoded empty bundle carries the encoder's placeholder anchor, and
+        /// decoding must undo that substitution, reproducing the canonical empty
+        /// bundle exactly (whose anchor is `None`) so that copies of a PCZT that
+        /// take different serialization paths continue to merge and compare equal.
+        #[test]
+        fn v1_empty_bundle_anchor_round_trips_as_none() {
+            let bundle = logical_bundle(None, false, false);
+
+            let encoded = Bundle::try_from(bundle.clone())
+                .expect("an empty bundle's anchor falls back to DEFAULT_ANCHOR");
+            assert_eq!(encoded.anchor, super::super::DEFAULT_ANCHOR);
+
+            let decoded = LogicalBundle::from(encoded);
+            assert_eq!(decoded, bundle);
+            assert!(decoded.anchor.is_none());
+        }
+
+        /// An output-only bundle has no anchor in the v5 transaction format
+        /// (`anchorSapling` is present only when the bundle has Sapling spends),
+        /// so the v1 encoder substitutes the placeholder for its absent anchor
+        /// too; decoding must likewise restore `None`.
+        #[test]
+        fn v1_output_only_bundle_anchor_round_trips_as_none() {
+            let bundle = logical_bundle(None, false, true);
+
+            let encoded = Bundle::try_from(bundle.clone())
+                .expect("an output-only bundle's absent anchor falls back to DEFAULT_ANCHOR");
+            assert_eq!(encoded.anchor, super::super::DEFAULT_ANCHOR);
+
+            let decoded = LogicalBundle::from(encoded);
+            assert_eq!(decoded, bundle);
+            assert!(decoded.anchor.is_none());
+        }
+
+        /// A bundle with spends requires its anchor to be representable in the v1
+        /// encoding, and a present anchor round-trips unchanged: the placeholder
+        /// substitution only ever applies to spend-less bundles.
+        #[test]
+        fn v1_spending_bundle_requires_and_preserves_anchor() {
+            // An absent anchor with spends present cannot be encoded as v1.
+            assert!(matches!(
+                Bundle::try_from(logical_bundle(None, true, false)),
+                Err(crate::EncodingError::RequiresV2)
+            ));
+
+            let bundle = logical_bundle(Some([7; 32]), true, false);
+            let encoded = Bundle::try_from(bundle.clone()).unwrap();
+            assert_eq!(encoded.anchor, [7; 32]);
+            assert_eq!(LogicalBundle::from(encoded), bundle);
+        }
+
+        proptest! {
+            /// The v1 round-trip preserves the bundle's anchor exactly, except
+            /// that a spend-less bundle's placeholder anchor decodes to `None`:
+            /// the v1 encoding cannot represent both, and the placeholder is
+            /// never a real tree root. Encoding requires the anchor exactly when
+            /// the bundle has spends.
+            #[test]
+            fn v1_round_trip_preserves_anchors((anchor, with_spend, with_output) in (
+                prop_oneof![
+                    2 => Just(None),
+                    2 => Just(Some(super::super::DEFAULT_ANCHOR)),
+                    6 => any::<Option<[u8; 32]>>(),
+                ],
+                any::<bool>(),
+                any::<bool>(),
+            )) {
+                let bundle = logical_bundle(anchor, with_spend, with_output);
+                let encoded = match Bundle::try_from(bundle.clone()) {
+                    Ok(encoded) => encoded,
+                    Err(crate::EncodingError::RequiresV2) => {
+                        // Only a spending bundle with an absent anchor is unrepresentable.
+                        prop_assert!(with_spend && anchor.is_none());
+                        return Ok(());
+                    }
+                    Err(e) => panic!("unexpected encoding error: {e:?}"),
+                };
+
+                // A spend-less bundle's anchor decodes to `None` exactly when it
+                // was absent or the placeholder; a spending bundle's anchor
+                // round-trips unchanged, placeholder or not.
+                let expected_anchor = match anchor {
+                    None => None,
+                    Some(a) if a == super::super::DEFAULT_ANCHOR && !with_spend => None,
+                    a => a,
+                };
+                let expected = logical_bundle(expected_anchor, with_spend, with_output);
+                prop_assert_eq!(LogicalBundle::from(encoded), expected);
             }
         }
     }
@@ -766,8 +946,9 @@ impl Bundle {
     /// - Inputs: `anchor_requirement` says whether the caller permits an absent anchor.
     /// - Outputs: the parsed bundle. An absent anchor yields a bundle whose anchor is
     ///   deferred ([ZIP 374]). Otherwise, one of these errors:
-    ///   - [`ParseError::MissingAnchor`] if the anchor is absent, the bundle has spends
-    ///     or outputs, and `anchor_requirement` is [`AnchorRequirement::Required`];
+    ///   - [`ParseError::MissingAnchor`] if the anchor is absent, the bundle has spends,
+    ///     and `anchor_requirement` is [`AnchorRequirement::Required`]. A bundle without
+    ///     spends does not depend on its anchor ([ZIP 374]);
     ///   - [`ParseError::Bundle`] if the `sapling` crate refuses a field.
     /// - Side effects: none.
     ///
@@ -778,8 +959,7 @@ impl Bundle {
         anchor_requirement: crate::common::AnchorRequirement,
     ) -> Result<sapling::pczt::Bundle, ParseError> {
         if self.anchor.is_none()
-            && !anchor_requirement
-                .permits_absent_anchor(self.spends.is_empty() && self.outputs.is_empty())
+            && !anchor_requirement.permits_absent_anchor(!self.spends.is_empty())
         {
             return Err(ParseError::MissingAnchor);
         }
@@ -1055,7 +1235,7 @@ pub(crate) fn verify_witnesses_root_to_anchor(
 mod tests {
     use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
 
-    use super::{Bundle, ParseError};
+    use super::{Bundle, ParseError, filler_spend};
     use crate::common::AnchorRequirement;
 
     fn output_only_bundle() -> Bundle {
@@ -1085,12 +1265,81 @@ mod tests {
         bundle
     }
 
+    /// A bundle with spends still requires its anchor: parsing a spend-carrying
+    /// bundle without one fails with a typed error rather than proceeding (the
+    /// anchor check happens before the spends are validated, so filler bytes
+    /// suffice here).
     #[test]
-    fn output_only_bundle_requires_anchor_when_required() {
+    fn spending_bundle_requires_anchor_when_required() {
+        let mut bundle = output_only_bundle();
+        bundle.spends.push(filler_spend());
+
         assert!(matches!(
-            output_only_bundle().into_parsed(AnchorRequirement::Required),
+            bundle.into_parsed(AnchorRequirement::Required),
             Err(ParseError::MissingAnchor)
         ));
+    }
+
+    /// A bundle without spends does not depend on its anchor (ZIP 374), so an absent
+    /// anchor parses as deferred under [`AnchorRequirement::Required`], and stays absent
+    /// when the parsed bundle is serialized again.
+    #[test]
+    fn output_only_bundle_parses_without_anchor_when_required() {
+        let bundle = output_only_bundle();
+        let output_count = bundle.outputs.len();
+
+        let parsed = bundle.into_parsed(AnchorRequirement::Required).unwrap();
+        assert!(parsed.anchor_deferred());
+        assert!(parsed.spends().is_empty());
+        assert_eq!(parsed.outputs().len(), output_count);
+
+        let reserialized = Bundle::serialize_from(parsed);
+        assert!(reserialized.anchor.is_none());
+        assert_eq!(reserialized.outputs.len(), output_count);
+    }
+
+    /// A v1-encoded output-only bundle decodes with an absent anchor, parses under
+    /// [`AnchorRequirement::Required`], and keeps the absent anchor when the parsed
+    /// bundle is serialized again.
+    #[test]
+    fn v1_output_only_bundle_parses_when_anchor_required() {
+        let bundle = output_only_bundle();
+        let output_count = bundle.outputs.len();
+
+        let encoded = super::v1::Bundle::try_from(bundle)
+            .expect("an output-only bundle's absent anchor falls back to DEFAULT_ANCHOR");
+        let decoded = Bundle::from(encoded);
+        assert!(decoded.anchor.is_none());
+
+        let parsed = decoded
+            .into_parsed(AnchorRequirement::Required)
+            .expect("a bundle without spends does not require an anchor");
+        assert!(parsed.anchor_deferred());
+        assert_eq!(parsed.outputs().len(), output_count);
+
+        let reserialized = Bundle::serialize_from(parsed);
+        assert!(reserialized.anchor.is_none());
+        assert_eq!(reserialized.outputs.len(), output_count);
+    }
+
+    /// The empty Sapling note-commitment tree's root is non-zero, so an all-zero
+    /// anchor can never be a real tree root: the all-zero `DEFAULT_ANCHOR` is
+    /// unambiguously the v1 encoding's placeholder, not an anchor a bundle could
+    /// have carried. A spend-less bundle with the empty-tree root therefore
+    /// round-trips its real anchor through the v1 encoding unchanged.
+    #[test]
+    fn v1_spendless_bundle_preserves_the_empty_tree_root() {
+        let root = sapling::Anchor::empty_tree().to_bytes();
+        assert_ne!(root, crate::sapling::DEFAULT_ANCHOR);
+
+        let mut bundle = output_only_bundle();
+        bundle.anchor = Some(root);
+
+        let encoded = super::v1::Bundle::try_from(bundle)
+            .expect("a real anchor is representable in the v1 encoding");
+
+        let decoded = Bundle::from(encoded);
+        assert_eq!(decoded.anchor, Some(root));
     }
 
     #[test]
