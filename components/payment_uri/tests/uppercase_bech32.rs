@@ -26,8 +26,8 @@ fn lowercase_bech32_is_accepted() {
 #[test]
 fn accepts_uppercase_bip173_segwit_bitcoin() {
     let uri = format!("bitcoin:{}?amount=1", BC_MAINNET.to_uppercase());
-    let request = PaymentRequest::parse(&uri)
-        .expect("BIP-173 uppercase bech32 form must be accepted");
+    let request =
+        PaymentRequest::parse(&uri).expect("BIP-173 uppercase bech32 form must be accepted");
     let PaymentRequest::Bitcoin(request) = request else {
         panic!("expected Bitcoin request");
     };
@@ -79,7 +79,10 @@ fn unrelated_hrp_is_still_rejected_after_case_folding() {
     // rather than a checksum failure. This literal is generated, verified above.
     let result = PaymentRequest::parse("bitcoin:zz1qw508d6qejxtdg4y5r3zarvary0c5xw7k3c49eg");
     assert!(
-        matches!(result, Err(Error::InvalidAddress(_)) | Err(Error::MissingRecipient)),
+        matches!(
+            result,
+            Err(Error::InvalidAddress(_)) | Err(Error::MissingRecipient)
+        ),
         "unrelated hrp must be rejected, got {:?}",
         result.map(|_| "Ok")
     );
