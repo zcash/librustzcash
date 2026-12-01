@@ -640,11 +640,7 @@ impl From<[u8; POLL_DIGEST_SIZE]> for PollDigest {
     }
 }
 
-/// The largest block height that may appear in a coinbase bundle,
-/// matching the range that ZIP 203 allows for `nExpiryHeight`.
-pub(crate) const MAX_COINBASE_BLOCK_HEIGHT: u32 = 499_999_999;
-
-/// The largest permitted `nExpiryHeight` value.
+/// The largest permitted non-coinbase `nExpiryHeight` value.
 #[cfg(all(feature = "sapling", feature = "orchard", zcash_unstable = "nu8"))]
 pub(crate) const MAX_EXPIRY_HEIGHT: u32 = 499_999_999;
 
@@ -698,7 +694,6 @@ impl CoinbaseBundle {
     ) -> Option<Self> {
         let height = u32::from(block_height);
         if height == 0
-            || height > MAX_COINBASE_BLOCK_HEIGHT
             || lockbox_value > block_subsidy
             || coinbase_data.len() > MAX_COINBASE_DATA_LEN
             || miner_signals.len() > MAX_MINER_SIGNALS

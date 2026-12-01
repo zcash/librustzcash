@@ -715,10 +715,10 @@ mod context_tests {
         // Independently calculated with Python hashlib.blake2b from ZIP 248
         // T.1–T.3 and S.1–S.7, for a null prevout, maximal sequence, empty script,
         // zero lock/expiry heights, and no value-pool deltas or shielded bundles.
-        const TXID: &str = "85148ab86193ca6e87e022a63bc4594ed6916169325c48fde5bb959217fcb788";
+        const TXID: &str = "58e4008f92dd6ae678c904585788f7499a636668bfb0438603dbe03fbed4ef89";
         const AMOUNTS: &str = "159131ef4b3c5ecf0a3af9e77cf3413e82d1a8c7316456f76c31228a382420b6";
         const SCRIPTS: &str = "7483749f88de7959e1b406eb5064410a2324b83bf1f51d17e1cb7e8b5c3038de";
-        const SIGHASH: &str = "b36da24bb839b289ce3adc410bade676d6a4e30099429a4d77a8589f6313de26";
+        const SIGHASH: &str = "14cb6ac6366b019058e900a795c9ea7ccddb0df03fc8a11dc313a6b22530ff4e";
 
         let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
             TxVersion::V7,

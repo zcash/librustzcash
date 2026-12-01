@@ -19,7 +19,9 @@ randomness. Output hex is in raw digest order, not reversed txid display order.
 ## Source and scope
 
 The digest algorithms and field encodings follow
-[ZIP 248 at revision `825c98effcd7b11eefa4c70aa2fca8d67a15c85f`](https://raw.githubusercontent.com/zcash/zips/825c98effcd7b11eefa4c70aa2fca8d67a15c85f/zips/zip-0248.rst).
+[ZIP 248 at revision `c235d3fd6bf735ad6d7aacf015167c25a6660207`](https://raw.githubusercontent.com/zcash/zips/c235d3fd6bf735ad6d7aacf015167c25a6660207/zips/zip-0248.rst).
+The common header has four fields. Lock time is encoded and committed in
+transparent effecting data exactly when transparent inputs are present.
 The version group ID `0x6e755f38` and branch ID `0xfffffffb` are provisional
 values used by the repository's Nu8 fixtures, not assignments made by that ZIP.
 
@@ -55,7 +57,7 @@ four when that separately integrable regression test is present.
 | `orchard`, `ironwood` | `orchard_and_ironwood_effects_match_independent_digests`: both pools' leaves, txids, auth commitments |
 | `coinbase`, `coinbase-signals` | `coinbase_effects_match_independent_digest`, `multi_signal_coinbase_matches_independent_digest`: both leaves and txids |
 | `unknown-indexer`, `unknown-keys` | `v7_indexer_round_trips_unknown_bundle_without_typed_conversion`, `unknown_bundle_keys_match_independent_digests`: both txids and auth commitments |
-| `signature-mixed` | `v7_variant0_signature_digests_match_independent_vectors`: all eleven unchanged `expected_digest` signatures |
+| `signature-mixed` | `v7_variant0_signature_digests_match_independent_vectors`: all eleven `expected_digest` signatures |
 | `signature-null-prevout` | `sighash.rs`'s `context_tests::v7_null_prevout_commits_input_amounts_and_scripts`: S.2 txid, S.3 amounts, S.4 scripts, and Sapling binding sighash |
 
 The generator also covers T.1/T.2/T.3/A.1 for the byte-layer
@@ -97,7 +99,7 @@ No anchors, proofs, signatures, or production-derived digests are stored.
 The Rust signature-vector test checks that its generated effects match this
 fixed input file. Python decodes those explicit fields, derives their
 effecting leaves and T.1–T.3, computes S.2, and then recomputes S.1–S.7.
-All eleven existing signature expectations remain unchanged. This is a
+All eleven signature expectations are derived from these fields. This is a
 separate transcription over identical inputs, not an external implementation
 or an independently developed consensus oracle.
 

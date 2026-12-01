@@ -152,6 +152,12 @@ fn ironwood_v6_domain() -> (ValuePool, OrchardTxVersion) {
 // ZIP 244 counterparts because what they hash has changed: the value balance
 // moved to `value_pool_deltas_digest`, and the anchor moved from the effecting
 // data to the authorizing data.
+/// The v7 common-header digest domain, excluding the transparent lock time.
+#[cfg(zcash_unstable = "nu8")]
+const ZCASH_V7_HEADERS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdHeadersH_v7";
+/// The v7 transparent effects domain, including lock time exactly when inputs exist.
+#[cfg(zcash_unstable = "nu8")]
+const ZCASH_V7_TRANSPARENT_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdTranspaH_v7";
 #[cfg(zcash_unstable = "nu8")]
 pub(crate) const ZCASH_V7_VP_DELTAS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdVPDeltaHash";
 #[cfg(zcash_unstable = "nu8")]
@@ -384,11 +390,11 @@ pub(crate) fn sapling_output_parts<A>(s_out: &OutputDescription<A>) -> SaplingOu
 fn transparent_digests<A: transparent::Authorization>(
     bundle: &transparent::Bundle<A, Zatoshis>,
 ) -> TransparentDigests<Blake2bHash> {
-    TransparentDigests {
-        prevouts_digest: transparent_prevout_hash(&bundle.vin),
-        sequence_digest: transparent_sequence_hash(&bundle.vin),
-        outputs_digest: transparent_outputs_hash(&bundle.vout),
-    }
+    TransparentDigests::from_parts(
+        transparent_prevout_hash(&bundle.vin),
+        transparent_sequence_hash(&bundle.vin),
+        transparent_outputs_hash(&bundle.vout),
+    )
 }
 
 /// Implements [ZIP 244 section T.1](https://zips.z.cash/zip-0244#t-1-header-digest)
@@ -462,7 +468,7 @@ fn hash_sapling_txid_empty() -> Blake2bHash {
 /// separately by [ZIP 248 §T.2](https://zips.z.cash/zip-0248#t-2-value-pool-deltas-digest).
 ///
 /// Fields committed: `header || nVersionGroupId || nConsensusBranchId ||
-/// lock_time || nExpiryHeight`.
+/// nExpiryHeight`.
 ///
 /// `nConsensusBranchId` is committed as its raw little-endian wire value, so a
 /// transaction on a branch this implementation does not recognize still has a
@@ -471,16 +477,14 @@ fn hash_sapling_txid_empty() -> Blake2bHash {
 pub(crate) fn hash_v7_header(
     version: TxVersion,
     consensus_branch_id: u32,
-    lock_time: u32,
     expiry_height: BlockHeight,
 ) -> Blake2bHash {
-    let mut h = hasher(ZCASH_HEADERS_HASH_PERSONALIZATION);
+    let mut h = hasher(ZCASH_V7_HEADERS_HASH_PERSONALIZATION);
     h.write_u32_le(version.header()).unwrap();
     h.write_u32_le(version.version_group_id()).unwrap();
     // The consensus branch ID is committed here so that the txid is
     // chain-specific, preventing replay across forks.
     h.write_u32_le(consensus_branch_id).unwrap();
-    h.write_u32_le(lock_time).unwrap();
     h.write_u32_le(expiry_height.into()).unwrap();
     h.finalize()
 }
@@ -1060,18 +1064,32 @@ pub(crate) fn transparent_digests_bytes(
             .expect("writing to a hasher is infallible");
     }
 
-    TransparentDigests {
-        prevouts_digest: prevouts.finalize(),
-        sequence_digest: sequences.finalize(),
-        outputs_digest: outputs.finalize(),
-    }
+    TransparentDigests::from_parts(
+        prevouts.finalize(),
+        sequences.finalize(),
+        outputs.finalize(),
+    )
+    .with_lock_time((!bundle.inputs().is_empty()).then_some(bundle.lock_time()))
 }
 
 /// [ZIP 248 §T.3.0](https://zips.z.cash/zip-0248#t-3-0-transparent_effects_digest)
 /// over a byte-layer transparent bundle.
 #[cfg(zcash_unstable = "nu8")]
 pub(crate) fn hash_v7_transparent_effects_bytes(bundle: &TransparentEffectsBytes) -> Blake2bHash {
-    hash_transparent_txid_data(Some(&transparent_digests_bytes(bundle)))
+    hash_v7_transparent_effects(&transparent_digests_bytes(bundle))
+}
+
+/// Hashes the v7 transparent sub-digests and its conditional lock time.
+#[cfg(zcash_unstable = "nu8")]
+fn hash_v7_transparent_effects(digests: &TransparentDigests<Blake2bHash>) -> Blake2bHash {
+    let mut h = hasher(ZCASH_V7_TRANSPARENT_HASH_PERSONALIZATION);
+    h.write_all(digests.prevouts_digest.as_bytes()).unwrap();
+    h.write_all(digests.sequence_digest.as_bytes()).unwrap();
+    h.write_all(digests.outputs_digest.as_bytes()).unwrap();
+    if let Some(lock_time) = digests.lock_time {
+        h.write_u32_le(lock_time).unwrap();
+    }
+    h.finalize()
 }
 
 /// [ZIP 248 §T.3.1](https://zips.z.cash/zip-0248#t-3-1-coinbase-effects-digest)
@@ -1291,6 +1309,10 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         lock_time: u32,
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest {
+        #[cfg(zcash_unstable = "nu8")]
+        if version == TxVersion::V7 {
+            return hash_v7_header(version, consensus_branch_id.into(), expiry_height);
+        }
         hash_header_txid_data(version, consensus_branch_id, lock_time, expiry_height)
     }
 
@@ -1298,8 +1320,16 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         &self,
         _version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>>,
+        _lock_time: u32,
     ) -> Self::TransparentDigest {
-        transparent_bundle.map(transparent_digests)
+        transparent_bundle.map(|bundle| {
+            let digests = transparent_digests(bundle);
+            #[cfg(zcash_unstable = "nu8")]
+            if _version == TxVersion::V7 {
+                return digests.with_lock_time((!bundle.vin.is_empty()).then_some(_lock_time));
+            }
+            digests
+        })
     }
 
     #[cfg(feature = "sapling")]
@@ -1579,7 +1609,7 @@ pub(crate) fn to_txid_v7(consensus_branch_id: u32, digests: &Zip244Digests<Blake
 ///
 /// This is a three-part Merkle-like tree:
 ///   1. **header_digest** ([ZIP 248 §T.1](https://zips.z.cash/zip-0248#t-1-header-digest)):
-///      consensus metadata (version, branch id, lock_time, expiry).
+///      consensus metadata (version, branch id, expiry).
 ///   2. **vp_deltas_digest** ([ZIP 248 §T.2](https://zips.z.cash/zip-0248#t-2-value-pool-deltas-digest)):
 ///      all value-pool balance changes across every bundle.
 ///   3. **effects_bundles_digest** ([ZIP 248 §T.3](https://zips.z.cash/zip-0248#t-3-effects-bundles-digest)):
@@ -1605,15 +1635,15 @@ fn to_hash_v7(
     // The transparent digest is computed from its sub-digests (prevouts,
     // sequences, outputs) and only included in the tagged entries when the
     // transparent bundle is actually present.
-    let transparent_digest = hash_transparent_txid_data(digests.transparent_digests.as_ref());
+    let transparent_digest = digests
+        .transparent_digests
+        .as_ref()
+        .map(hash_v7_transparent_effects);
 
     // Merge known and unknown bundle digests in strictly increasing
     // (bundleType, bundleVariant) order, then hash them as tagged entries.
     let effects_bundles_digest = hash_v7_effects_bundles(v7_bundle_digest_entries(
-        digests
-            .transparent_digests
-            .is_some()
-            .then_some(&transparent_digest),
+        transparent_digest.as_ref(),
         digests.coinbase_digest.as_ref(),
         digests.sapling_digest.as_ref(),
         digests.orchard_digest.as_ref(),
@@ -1843,6 +1873,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<transparent::Authorized, Zatoshis>>,
+        _lock_time: u32,
     ) -> Self::TransparentDigest {
         // Only inputs are authorized, so an outputs-only bundle has no entry.
         if version == TxVersion::V7 {
@@ -1863,6 +1894,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         &self,
         _version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<transparent::Authorized, Zatoshis>>,
+        _lock_time: u32,
     ) -> Self::TransparentDigest {
         transparent_witness_digest(transparent_bundle)
     }
@@ -2159,8 +2191,8 @@ mod digest_path_tests {
     use zcash_protocol::consensus::BranchId;
 
     use super::{
-        BlockTxCommitmentDigester, hash_transparent_txid_data, hash_v7_transparent_auth,
-        hash_v7_transparent_effects_bytes, transparent_digests_bytes, transparent_witness_digest,
+        BlockTxCommitmentDigester, hash_v7_transparent_auth, hash_v7_transparent_effects_bytes,
+        transparent_digests_bytes, transparent_witness_digest,
     };
     #[cfg(not(feature = "orchard"))]
     use crate::transaction::bytes::{
@@ -2205,15 +2237,16 @@ mod digest_path_tests {
             authorization: ::transparent::bundle::Authorized,
         };
         for version in [TxVersion::V5, TxVersion::V6] {
-            let (legacy, v7) = BlockTxCommitmentDigester.digest_transparent(version, Some(&bundle));
+            let (legacy, v7) =
+                BlockTxCommitmentDigester.digest_transparent(version, Some(&bundle), 0);
             assert_eq!(legacy, transparent_witness_digest(Some(&bundle)));
             assert!(v7.is_none());
         }
         let (digest, v7) =
-            BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, Some(&bundle));
+            BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, Some(&bundle), 0);
         assert_eq!(digest, hash_v7_transparent_auth(Some(&bundle)));
         assert_eq!(v7, Some(digest));
-        let (_, absent) = BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, None);
+        let (_, absent) = BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, None, 0);
         assert!(absent.is_none());
     }
     #[test]
@@ -2221,7 +2254,7 @@ mod digest_path_tests {
         let effects = TransparentEffectsBytes::from_parts(Vec::new(), Vec::new());
         assert_eq!(
             hash_v7_transparent_effects_bytes(&effects),
-            hash_transparent_txid_data(Some(&transparent_digests_bytes(&effects))),
+            super::hash_v7_transparent_effects(&transparent_digests_bytes(&effects)),
         );
     }
 
@@ -2254,7 +2287,8 @@ mod digest_path_tests {
         )
         .unwrap();
         let digests = bytes.v7_txid_digests(&provider).unwrap();
-        let transparent = hash_transparent_txid_data(digests.transparent_digests.as_ref());
+        let transparent =
+            super::hash_v7_transparent_effects(digests.transparent_digests.as_ref().unwrap());
         assert_eq!(transparent, expected);
         let bundles = super::hash_v7_effects_bundles(super::v7_bundle_digest_entries(
             Some(&transparent),
@@ -2317,7 +2351,7 @@ mod digest_path_tests {
             body.auth_bundles_digest(&()).unwrap(),
         );
 
-        let transparent = hash_transparent_txid_data(None);
+        let transparent = super::hash_transparent_txid_data(None);
         let merged = super::v7_bundle_digest_entries(
             Some(&transparent),
             None,

@@ -49,6 +49,35 @@ class Zip248VectorsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 vectors.compact_size(value)
 
+    def test_header_has_four_fields_and_no_lock_time(self):
+        self.assertEqual(
+            vectors.header(),
+            b"".join(vectors.le(value, 4) for value in (
+                vectors.VERSION, vectors.VERSION_GROUP_ID,
+                vectors.BRANCH_ID, vectors.EXPIRY_HEIGHT,
+            )),
+        )
+
+    def test_transparent_lock_time_is_committed_only_with_inputs(self):
+        lock_time = 0x01020304
+        prevout = vectors.outpoint(1, 2)
+        sequence = 3
+        outputs = [(1000, b"\x51")]
+        inputs = [(prevout, sequence)]
+        expected = vectors.h(
+            b"ZTxIdTranspaH_v7",
+            vectors.h(b"ZTxIdPrevoutHash", prevout)
+            + vectors.h(b"ZTxIdSequencHash", vectors.le(sequence, 4))
+            + vectors.h(b"ZTxIdOutputsHash", vectors.le(1000, 8) + b"\x01\x51")
+            + vectors.le(lock_time, 4),
+        )
+        self.assertEqual(vectors.transparent_effects(inputs, outputs, lock_time), expected)
+        self.assertNotEqual(expected, vectors.transparent_effects(inputs, outputs, 0))
+        self.assertEqual(
+            vectors.transparent_effects([], outputs, lock_time),
+            vectors.transparent_effects([], outputs, 0),
+        )
+
     def test_named_mismatch_is_not_an_assert(self):
         # This validation must also run with Python's -O optimization.
         with self.assertRaisesRegex(ValueError, "example: expected aa, generated bb"):

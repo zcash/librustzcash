@@ -15,7 +15,7 @@ from pathlib import Path
 # ZIP 248 draft revision defining the digest encodings implemented below.
 SPEC = (
     "https://raw.githubusercontent.com/zcash/zips/"
-    "825c98effcd7b11eefa4c70aa2fca8d67a15c85f/zips/zip-0248.rst"
+    "c235d3fd6bf735ad6d7aacf015167c25a6660207/zips/zip-0248.rst"
 )
 # Provisional identifiers and header fields used by the Rust fixtures.
 VERSION = 0x80000007
@@ -79,10 +79,10 @@ def tagged(entries):
 
 
 def header(expiry_height=EXPIRY_HEIGHT):
-    """T.1: all five fixed-width common transaction fields."""
+    """T.1: the four fixed-width common transaction fields."""
     return b"".join(
         le(value, 4)
-        for value in (VERSION, VERSION_GROUP_ID, BRANCH_ID, LOCK_TIME, expiry_height)
+        for value in (VERSION, VERSION_GROUP_ID, BRANCH_ID, expiry_height)
     )
 
 
@@ -93,7 +93,7 @@ def transaction(deltas=(), effects=(), auth=(), expiry_height=EXPIRY_HEIGHT):
         for kind, variant, value in deltas
     )
     nodes = {
-        "header": h(b"ZTxIdHeadersHash", header(expiry_height)),
+        "header": h(b"ZTxIdHeadersH_v7", header(expiry_height)),
         "value-pool-deltas": h(b"ZTxIdVPDeltaHash", vp),
         "effects-bundles": h(b"ZTxIdEffBnd_Hash", tagged(effects)),
         "auth-bundles": h(b"ZTxAuthBnd__Hash", tagged(auth)),
@@ -112,17 +112,17 @@ def outpoint(byte, index):
     return repeat(byte) + le(index, 4)
 
 
-def transparent_effects(inputs, outputs):
-    """T.3.0: inputs are (outpoint, sequence); outputs are (value, script)."""
+def transparent_effects(inputs, outputs, lock_time=LOCK_TIME):
+    """T.3.0: child digests followed by lock time iff inputs are present."""
     return h(
-        b"ZTxIdTranspaHash",
+        b"ZTxIdTranspaH_v7",
         h(b"ZTxIdPrevoutHash", b"".join(prevout for prevout, _ in inputs))
         + h(b"ZTxIdSequencHash", b"".join(le(seq, 4) for _, seq in inputs))
         + h(
             b"ZTxIdOutputsHash",
             b"".join(le(value, 8, signed=True) + vector(script)
                      for value, script in outputs),
-        ),
+        ) + (le(lock_time, 4) if inputs else b""),
     )
 
 
@@ -435,87 +435,87 @@ def generate():
 # The directional and multi-element Rust tests assemble preimages instead of
 # spelling out hex literals; --json also prints their reproducible outputs.
 EXPECTED = {
-    "empty.txid": "600c2dd76c15b3683691259781ce79a3757cc7f95714cfbccdb49f69ddf15958",
+    "empty.txid": "20696000c737d322c391c9528bd88739b71859821fd2f0fd37f77f790b88596b",
     "empty.auth": "d3a128d379cd32a6ec49acb8e5da337ed38e80c068fa0e33e4baf2786867241a",
-    "fee.txid": "0778b29c2439d15380c97f32c02c0430fdfcbc94ecde260f4503a7fee547191e",
-    "transparent.effects-leaf": "d5e1d1105b9afedeb5315f87b47d62c64083697993e3407e9cb8b0521cde5fd0",
+    "fee.txid": "210382caf1f83717f2d450f8065586bd48ced700200ba19e35be9c90444a29d6",
+    "transparent.effects-leaf": "ad5fc0c55d81cdeef97bf22ec4902a4f3687eb2122c4fb1016fa0888142e7c7a",
     "transparent.auth-leaf": "39c5b754b5ea79a3c9f982923b10240a128f7bd04e5c2a76c1dc4a857ea6b417",
-    "transparent.txid": "618a5eff3fc2a1fd94216c7ce75a3b17019cdb8ff8e2474835e4930e765f6e32",
+    "transparent.txid": "ca0471bcbfc4768c8e26220aee42820374dadd1ace1e417620a1130913e8d3b2",
     "transparent.auth": "77868f75aa62e6f7e0e9e736000bc9ab8483bd202ff4e6728bd4a99cc6ea0041",
     "sapling.effects-leaf": "16a3caaed6dfd7632ded63cb25e46c1d03ee5ac04839e47c402097dbde20e063",
     "sapling.auth-leaf": "5a94a38f38984169af8bf7379e580376b76ad791917dc46fcc92c893d738aca6",
     "sapling.spends": "c1402185efee34caedd8e93cb2194686cd7b1e4373499257c7b8a74f85e5f381",
-    "sapling.txid": "79ceb169c87bdcf27e397e12dbddb4c42c346f5782b512e01666651ff64480f5",
+    "sapling.txid": "427a3babed5c47f0b957ab83e37d83ca436fa8ee2ca1514d3f63d47a94baddec",
     "orchard.effects-leaf": "8e23f072161182cd7092de2a0946cc6a0f00fc6ba0b8e3aa8cb5cb69768bf082",
     "ironwood.effects-leaf": "03dd472b7bcb192019f7d53b7cea9441b41fb3addb703017671b41db790977b8",
     "orchard.auth-leaf": "8b1dd1f5eb913f7d065bea12e2e6fb55a0974286e0599b1cf1dccceaeb42cf66",
     "ironwood.auth-leaf": "83bd702b9532a4831b9d07b33efa6d7df6f9a0e34f188a89035d00a8c24f5a90",
-    "orchard.txid": "c2daa1b9128ec906e6630684658a7ab0547637f178c82fcc0d3e5e12f8ef8d6a",
+    "orchard.txid": "083a120ecc38773b70c7d37928513046ac06890ba137f04d88f5e4272cc89e22",
     "orchard.auth": "c2175c1e2aeba736e72f4a825a9208e04083959a1086fe5183e6cbf566024209",
-    "ironwood.txid": "00f1da46807b218826bc344c5a9da4e304b88b951e9c3d43d6bf81c16ce8b633",
+    "ironwood.txid": "36dfd5dada3970afdce3075d605b84f5b087bcdf4c6fb4322212bd9345acfee2",
     "ironwood.auth": "57079939a115f14c962e5db9173f1a70b8655835343353d46ea0004b7a77e924",
     "coinbase.effects-leaf": "46ceb73aec96091718b895e0d8827e0e572e8cf167bde5c729393559ff4ee266",
-    "coinbase.txid": "94dea93bc55b986319501d8f1ffa1a1afba28225860a44a236bc82c23461cf2e",
+    "coinbase.txid": "d114b20ed2d61dbe705f066a6a327814a0733d5f9f0f2ba654665d53abdfe519",
     "coinbase-signals.effects-leaf": "0c44da6933fba7caf184dbc6f6f17aa19cf50bd1d466f07d5cfa088247c432fe",
-    "coinbase-signals.txid": "06132e9f4307940a230e2eded484c4b7a6d53276b41cedbe23a72c07a1e3dc93",
-    "unknown-indexer.txid": "f17b15b75a33457fe06a44d5f766e5c2d1c61e78cc63cd256c9bbc0cbdbdb17c",
+    "coinbase-signals.txid": "682b664d1d0acfa82545bbe90e8c52403d5341cf28a841bf3342462dbf4a65dd",
+    "unknown-indexer.txid": "939130484ab1020a8b48e0bcabc9b107dd0e7e1bbd1f2f81e17a39ffb9a18ea7",
     "unknown-indexer.auth": "63ffe5f3ffdecda1785d62fbcb0095b59c250c2916747f7bea373e0e9c4ea24e",
-    "unknown-keys.txid": "9e0ce041a90710b351466c93ed469f4937a72411c9421c4a96216a9dbaa2629a",
+    "unknown-keys.txid": "c85f2b05a775714542b6577a99dccb06a0f7d309d3b073909c3909054a5c3b1f",
     "unknown-keys.auth": "3c5a403d2d8f734925f9a56a7a63049bfdc7b0d7673a1241556f268cb90be8e1",
 }
 
 # Python-generated outputs for the Rust preimage-only fixtures and for the
 # encoding-only signature inputs. These are not additional Rust hex literals.
 PREIMAGE_EXPECTED = {
-    "multibyte-keys.txid": "c44d4c6f1a1ec6654cbc4ef4af8eeb543ca4c158832d14a8b06e334d4a79c5c4",
+    "multibyte-keys.txid": "611633e45d7bb88e881951e9797dd628c1295162b15d14069ab436ff739a3f2e",
     "multibyte-keys.auth": "232f0cd144b2c55d2c82c4b606175ae0112ee7fc08debaeaa7095f1c01f0b04d",
-    "sapling-spend-only.txid": "ac597d1dfdbefceea30bd27bcfd3e1913413fc7a6a8167253e2907dca136142c",
+    "sapling-spend-only.txid": "54edfabd5b4d167e47f4c567e5c031041a2b31ac1043432897367f1b53accdf2",
     "sapling-spend-only.auth": "687e3af27cf0e631c16fd141f085c1c0e858dfa756b5d199d982641caf11b728",
-    "sapling-output-only.txid": "7648d71cb0539eb2edc44bdb09f966aeec91b3e6f1c90db8ec90e4e702926838",
+    "sapling-output-only.txid": "192a6ac9ac759eb1b8724a3ff3697e0e2f70cb17c39e51bd9ddd772c6392a84f",
     "sapling-output-only.auth": "ff39305034f480f5ee7a145fee3b5b590ab9d65ca0ed09f0dfe0b4227483aa53",
-    "transparent-input-only.txid": "8d7c8a88430f0d2a88d766b8d5d9235125974213b381164d3f9bb65414868e10",
+    "transparent-input-only.txid": "f75aae7203bb6ccabb5dbecc74b544953757a1341718bc779d88b09f0bda8907",
     "transparent-input-only.auth": "4e04a439f3dc90ab8e1eefd7df9e8f3239a8b415276c8bb03dbd3743b5cdef01",
-    "transparent-output-only.txid": "0caec7455630287b64875c58f62be72daf447f7fae33f31856295c6c4cf5d0d6",
+    "transparent-output-only.txid": "8251e97bdf74d184cfae02db64891a3f412594f3f31b7cda656d389daa0a8738",
     "transparent-output-only.auth": "d3a128d379cd32a6ec49acb8e5da337ed38e80c068fa0e33e4baf2786867241a",
-    "multi-bundle.txid": "de832452363d1f93fdf6704d52d0398008048513c478e6359aa12ccb75c90ac9",
+    "multi-bundle.txid": "bd3777832930c150880e1fd6c15cc3619e7947c60deff25ec205181b6e6d824e",
     "multi-bundle.auth": "1fe422a25a96ecdb839683316f76ef1bf73dd9c5f9e0465b653bd86f3ed0f215",
-    "signature-no-inputs.sapling-binding": "c2971e82722cd3d08ac344dd5a28ac38e7350be62e853ab3d231c57387980ae3",
-    "signature-no-inputs.ironwood-binding": "c00985d76f40d56be0aefae528b8d2b59b1d76e757c73d1a7ea1c6d5a8b568c6",
-    "signature-encoding.transparent-0": "8230739cf8da95abf54a0dcb0499665de91f1a139c1ffd0f6db58d052e5f5b59",
-    "signature-encoding.transparent-1": "83bcb85c0ca15afac6b128fe6f981ac9be39a4683e2664ddf6041007fac425a4",
-    "signature-encoding.sapling-spend-0": "57d22b7b9a03ccec047e52afcd1891e86e242c890fa3ae2e83d7c7fce468b252",
-    "signature-encoding.sapling-spend-1": "08acd07d62eca358549cf3de7a4a3d7da70d3a2aa0af0f57d36998e5db2cf53f",
-    "signature-encoding.sapling-binding": "5668c48b15213c0fcbd59c833b43a19910c81c1ed1bb4cfaf5213c33c62c222f",
-    "signature-encoding.orchard-action-0": "e14d5014dfe7aba705d83d047d5146cf9ca543437b35582aa49d3b8d6ca8b5b2",
-    "signature-encoding.orchard-action-1": "00b5343a37ffc93340c2eb4578b92725cd79f18bb2274bc2851a2557eb395462",
-    "signature-encoding.orchard-binding": "f80811a16432e00e52221e5b6b88a61b8783ed8423279e9498554b7b12f5b493",
-    "signature-encoding.ironwood-action-0": "62455c8b520a58c35646b4517ef249fcd88df3c60d3fd9253dcf5dbc6e85db13",
-    "signature-encoding.ironwood-action-1": "c4991db36d132ac1c12a48e4f4ac2e4c2b242df32dbbc459487b33d7ec754d26",
-    "signature-encoding.ironwood-binding": "0d2869e9f93b57763b4ab7fb67462f434d29e58bf2ae758e1cbcc16bde4ba1a8",
+    "signature-no-inputs.sapling-binding": "b9dc6e67c4323956f126cf51cea452f87a7765d34ef98e939a68a388cfc45dbd",
+    "signature-no-inputs.ironwood-binding": "1a6bc5e60e144fae21619c8a342e112d12137bcd465aebddda86ac67da93bcf9",
+    "signature-encoding.transparent-0": "18600c7b44ed1cebc3bdb8cebf74ab740a7712575e76e91b35d622662cffa39e",
+    "signature-encoding.transparent-1": "babf0cfd44172cddc4d93e532eb98e319fd367ac7c60e1f2a586dc69611bfd57",
+    "signature-encoding.sapling-spend-0": "ca03c82f486401a4e52e0f38805d76d0d140868541dca7262163f0b831728006",
+    "signature-encoding.sapling-spend-1": "005664bd44265d3f3dcac463343a690397d1fb8e416155dcb1cc710e320ec48f",
+    "signature-encoding.sapling-binding": "5bf6109fb7c160261dad8499b5d811d923bd61c76a258bf571a1df52a30708f6",
+    "signature-encoding.orchard-action-0": "9ffc237fc14b183dbdc8bcea7281ec964c32cb03cde7b625efa72da114b526b5",
+    "signature-encoding.orchard-action-1": "25a0dccf39ee1c057e65536f1988517496071a9a325665f12fb8f6a1b5bac876",
+    "signature-encoding.orchard-binding": "92cc06ae5173ce111788f623e1ba5f200a0b94266bf4b2bd5cf798c05b1cc06f",
+    "signature-encoding.ironwood-action-0": "6c2d69b369ed7fbb9b388d0240f996c6399bc3c7da4c1e7afdc7f74d7ea72cea",
+    "signature-encoding.ironwood-action-1": "93d55ebe9e6daec1b91204bc2a951bb421b6f3eafb4ee72837c22e5ad677f7ed",
+    "signature-encoding.ironwood-binding": "69c1a7510aadbe0e791c484c02fcdda97862f9c72aa636fd5fafc13459eb9d4d",
 }
 
 # Existing Rust S.1–S.7 expectations, checked using the mixed fixture's S.2 input.
 SIGNATURE_EXPECTED = {
-    "transparent-0": "71d4bbdfcf13027cdb7e26ddf1dfb3ab3a102f6f849f80f5d998158c09def3c0",
-    "transparent-1": "7639ff9222b7ec04ba1756ae017b3128d00a5da1720a37d9d50b0dd6ad546188",
-    "sapling-spend-0": "ac3d66182997040c7be5764919ad6fc52c63e6af13caadd79159bd81d6a69d23",
-    "sapling-spend-1": "6f4418263a74d677dfba3c02f9eb260d2cbebfcdb7f184fe4fe1841633835582",
-    "sapling-binding": "1e44b7992dffff7c8af203b0581da56e853d248a0cc4fbd47e014d3f3d9933dd",
-    "orchard-action-0": "065518b371b7736a0bc7dac5e5734d3feae22185b9dc327ffaad0dae2f64291b",
-    "orchard-action-1": "67aca543774a75b8fdb5acc51a84b6105b8da89c0ae7b645a5ee01c36d9f5841",
-    "orchard-binding": "f4a373af063185388287b3609728e5edc538bce3dd4d76df80d231e0919cd6bf",
-    "ironwood-action-0": "850e20797a7be38c009ed429ee9e5257ba4d5f16db7e874c1b0aa31244cf1d8e",
-    "ironwood-action-1": "7dded93e8cd9b091c24961d61f7a273718a6a0fb3cc510c28a50b2ab0d53b0fa",
-    "ironwood-binding": "1fbb13ec4c63f79193bfab281f0dd740895d2ef8004fb5de0224edd1c7656250",
+    "transparent-0": "b8296a51ecfed2e0d689c1388e2881bafc599d0ff7123b7e004a19e322230648",
+    "transparent-1": "42852f9a91757a278f74173cb961b7d963f24f62ed580702f3ac52df69235e44",
+    "sapling-spend-0": "868ee54f1b79f18a9c5ddedc31f6cfc9c13b4dad33544172d11f22d8ab45c723",
+    "sapling-spend-1": "ded5efa9f1d96029988ca9481bf266d089baffb0745e32497115ab225841a147",
+    "sapling-binding": "f4f624efc2e648bb6fd07b352e3823fb55372a7f118c8eaeafb074f7095bbd24",
+    "orchard-action-0": "b21d2396331f44a97290a138554424db22bc6eb67e096b6e750f04e3a45632b6",
+    "orchard-action-1": "7bf8018e3bfd2de098502cd8ee3d01514b89168d31799966da4e89ea815fae40",
+    "orchard-binding": "107fe061be860654848f459a25722add49ac3f4fea30c770803523c9fe89a735",
+    "ironwood-action-0": "12484d09225d943107a0105d40e45bdf0192297f32243e3249d53d8fa31be24b",
+    "ironwood-action-1": "2d9d8fe3d618294e997f87c684c351d8b89c6696d7875817ee53db582ee9ec6a",
+    "ironwood-binding": "997d6c351dd804214ee4b5025bbb93ff92cdd90d655f95e0d916f7b6bdfc89f2",
 }
 
 # Existing sighash.rs context_tests::v7_null_prevout_commits_input_amounts_and_scripts
 # expectations; S.2 is recomputed from the explicit envelope, not supplied.
 NULL_PREVOUT_EXPECTED = {
-    "signature-null-prevout.txid-input": "85148ab86193ca6e87e022a63bc4594ed6916169325c48fde5bb959217fcb788",
+    "signature-null-prevout.txid-input": "58e4008f92dd6ae678c904585788f7499a636668bfb0438603dbe03fbed4ef89",
     "signature-null-prevout.amounts": "159131ef4b3c5ecf0a3af9e77cf3413e82d1a8c7316456f76c31228a382420b6",
     "signature-null-prevout.scriptpubkeys": "7483749f88de7959e1b406eb5064410a2324b83bf1f51d17e1cb7e8b5c3038de",
-    "signature-null-prevout.sapling-binding": "b36da24bb839b289ce3adc410bade676d6a4e30099429a4d77a8589f6313de26",
+    "signature-null-prevout.sapling-binding": "14cb6ac6366b019058e900a795c9ea7ccddb0df03fc8a11dc313a6b22530ff4e",
 }
 
 

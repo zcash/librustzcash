@@ -91,10 +91,10 @@ impl TransactionBytes {
             return Err(V7ValidationError::NotActivated { branch_id });
         }
         let expiry_height = u32::from(self.expiry_height());
-        if expiry_height > zip248::MAX_EXPIRY_HEIGHT {
+        let body = self.body().as_v7().ok_or(V7ValidationError::NotV7)?;
+        if body.coinbase().is_none() && expiry_height > zip248::MAX_EXPIRY_HEIGHT {
             return Err(V7ValidationError::InvalidExpiryHeight { expiry_height });
         }
-        let body = self.body().as_v7().ok_or(V7ValidationError::NotV7)?;
 
         check_registry(body)?;
         check_activation(body)?;

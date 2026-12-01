@@ -1529,7 +1529,24 @@ impl<A: Authorization> TransactionData<A> {
         self.consensus_branch_id
     }
 
+    /// Returns the transaction's lock time, or zero for v7 without transparent inputs.
     pub fn lock_time(&self) -> u32 {
+        #[cfg(zcash_unstable = "nu8")]
+        if self.version == TxVersion::V7
+            && self
+                .transparent_bundle
+                .as_ref()
+                .is_none_or(|bundle| bundle.vin.is_empty())
+        {
+            return self
+                .uninterpreted_effect_bundles
+                .get(&BundleType::TRANSPARENT)
+                .and_then(|bundle| match bundle {
+                    V7EffectBundleBytes::Transparent(effects) => Some(effects.lock_time()),
+                    _ => None,
+                })
+                .unwrap_or(0);
+        }
         self.lock_time
     }
 
@@ -1784,13 +1801,17 @@ impl<A: Authorization> TransactionData<A> {
         let header_digest = digester.digest_header(
             version,
             self.consensus_branch_id,
-            self.lock_time,
+            self.lock_time(),
             self.expiry_height,
         );
 
         Ok(digester.combine(
             header_digest,
-            digester.digest_transparent(self.version, self.transparent_bundle.as_ref()),
+            digester.digest_transparent(
+                self.version,
+                self.transparent_bundle.as_ref(),
+                self.lock_time(),
+            ),
             #[cfg(feature = "sapling")]
             digester.digest_sapling(version, self.sapling_bundle.as_deref())?,
             #[cfg(feature = "orchard")]
@@ -2470,7 +2491,7 @@ impl TransactionData<Authorized> {
         let mut effect_bundles = Vec::new();
         let mut auth_bundles = Vec::new();
         if let Some(bundle) = &self.transparent_bundle {
-            let bundle = TransparentBundleBytes::from(bundle);
+            let bundle = TransparentBundleBytes::from_bundle(bundle, self.lock_time());
             let (effects, auth) = (bundle.effects().clone(), bundle.auth().cloned());
             effect_bundles.push(V7EffectBundleBytes::Transparent(effects));
             if let Some(auth) = auth {
@@ -3250,7 +3271,7 @@ impl Transaction {
         Ok(TransactionBytes::from_parts_unchecked(
             self.version,
             consensus_branch_id,
-            self.lock_time,
+            self.lock_time(),
             self.expiry_height,
             body,
         ))
@@ -3410,12 +3431,14 @@ impl Transaction {
     }
 
     /// Writes the v7 (ZIP 248) common transaction header: header, nVersionGroupId,
-    /// nConsensusBranchId, lock_time, nExpiryHeight (5 × u32). The ZIP 233 NSM
+    /// nConsensusBranchId, nExpiryHeight (4 × u32). The ZIP 233 NSM
     /// amount is not included here; it lives in `mValuePoolDeltas` under
     /// `bundleType = 6`.
     #[cfg(zcash_unstable = "nu8")]
-    pub fn write_v7_header<W: Write>(&self, writer: W) -> io::Result<()> {
-        self.write_v5_header(writer)
+    pub fn write_v7_header<W: Write>(&self, mut writer: W) -> io::Result<()> {
+        self.version.write(&mut writer)?;
+        writer.write_u32_le(self.consensus_branch_id.into())?;
+        writer.write_u32_le(self.expiry_height.into())
     }
 
     #[cfg(all(feature = "sapling", feature = "temporary-zcashd"))]
@@ -3463,6 +3486,32 @@ pub struct TransparentDigests<A> {
     pub prevouts_digest: A,
     pub sequence_digest: A,
     pub outputs_digest: A,
+    /// The v7 transparent lock time, present exactly when there are inputs.
+    #[cfg(zcash_unstable = "nu8")]
+    pub(crate) lock_time: Option<u32>,
+}
+
+impl<A> TransparentDigests<A> {
+    /// Constructs transparent sub-digests without a v7 lock time.
+    pub fn from_parts(prevouts_digest: A, sequence_digest: A, outputs_digest: A) -> Self {
+        Self {
+            prevouts_digest,
+            sequence_digest,
+            outputs_digest,
+            #[cfg(zcash_unstable = "nu8")]
+            lock_time: None,
+        }
+    }
+
+    /// Sets the v7 lock-time commitment.
+    ///
+    /// Supply `Some(lock_time)` exactly when the bundle has transparent inputs.
+    /// Pre-v7 digests do not use this field.
+    #[cfg(zcash_unstable = "nu8")]
+    pub fn with_lock_time(mut self, lock_time: Option<u32>) -> Self {
+        self.lock_time = lock_time;
+        self
+    }
 }
 
 /// Digests of the effecting data of a transaction, computed with the digest scheme that the
@@ -3599,7 +3648,8 @@ pub trait TransactionDigest<A: Authorization> {
     type Digest;
 
     /// Digests the canonical version, version-group ID, branch ID, lock time, and expiry
-    /// height. ZIP 233 is not a header field in any implemented transaction format.
+    /// height. Version 7 omits lock time from the header digest.
+    /// ZIP 233 is not a header field in any implemented transaction format.
     fn digest_header(
         &self,
         version: TxVersion,
@@ -3608,10 +3658,12 @@ pub trait TransactionDigest<A: Authorization> {
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest;
 
+    /// Digests the transparent bundle, including `lock_time` for v7 with inputs.
     fn digest_transparent(
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>>,
+        lock_time: u32,
     ) -> Self::TransparentDigest;
 
     /// Digests a Sapling bundle's effects in `version`.
@@ -4214,7 +4266,7 @@ impl<A: Authorization> TransactionData<A> {
             });
         }
         let expiry_height = u32::from(self.expiry_height);
-        if expiry_height > zip248::MAX_EXPIRY_HEIGHT {
+        if self.coinbase_bundle.is_none() && expiry_height > zip248::MAX_EXPIRY_HEIGHT {
             return Err(V7ConsensusError::InvalidExpiryHeight { expiry_height });
         }
 

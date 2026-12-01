@@ -30,7 +30,10 @@ use ::transparent::{
 use super::read_vector;
 
 #[cfg(zcash_unstable = "nu8")]
-use super::read_array;
+use {
+    super::read_array,
+    crate::encoding::{ReadBytesExt, WriteBytesExt},
+};
 
 /// The size in bytes of a transparent prevout index.
 const PREVOUT_INDEX_BYTE_SIZE: usize = 4;
@@ -553,12 +556,13 @@ impl TransparentInputAuthBytes {
 /// [ZIP 248 §Transparent Effecting Data](https://zips.z.cash/zip-0248#transparent-effecting-data)
 ///
 /// The layout is `tx_in_count`, the effecting data for each input, then
-/// `tx_out_count` and the outputs.
+/// `tx_out_count` and the outputs, followed by the lock time if inputs are present.
 #[cfg(zcash_unstable = "nu8")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransparentEffectsBytes {
     inputs: Vec<TransparentInputEffectingBytes>,
     outputs: Vec<TransparentOutputBytes>,
+    lock_time: u32,
 }
 
 #[cfg(zcash_unstable = "nu8")]
@@ -590,14 +594,24 @@ impl TransparentEffectsBytes {
         }))
     }
 
-    /// Constructs effecting data from its wire fields.
+    /// Constructs effecting data with a zero lock time.
     ///
     /// Empty data cannot be serialized or included in a v7 transaction body.
     pub fn from_parts(
         inputs: Vec<TransparentInputEffectingBytes>,
         outputs: Vec<TransparentOutputBytes>,
     ) -> Self {
-        Self { inputs, outputs }
+        Self {
+            inputs,
+            outputs,
+            lock_time: 0,
+        }
+    }
+
+    /// Sets the lock time if inputs are present, and otherwise keeps it zero.
+    pub fn with_lock_time(mut self, lock_time: u32) -> Self {
+        self.lock_time = if self.inputs.is_empty() { 0 } else { lock_time };
+        self
     }
 
     /// Returns the effecting data for each input.
@@ -608,6 +622,11 @@ impl TransparentEffectsBytes {
     /// Returns the bundle's outputs.
     pub fn outputs(&self) -> &[TransparentOutputBytes] {
         &self.outputs
+    }
+
+    /// Returns the lock time, or zero when there are no inputs.
+    pub fn lock_time(&self) -> u32 {
+        self.lock_time
     }
 
     /// Returns `true` if the effecting data has neither inputs nor outputs.
@@ -635,7 +654,12 @@ impl TransparentEffectsBytes {
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let inputs = read_vector(&mut reader, |r| TransparentInputEffectingBytes::read(r))?;
         let outputs = read_vector(&mut reader, |r| TransparentOutputBytes::read(r))?;
-        let effects = Self::from_parts(inputs, outputs);
+        let lock_time = if inputs.is_empty() {
+            0
+        } else {
+            reader.read_u32_le()?
+        };
+        let effects = Self::from_parts(inputs, outputs).with_lock_time(lock_time);
         effects
             .validate()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -648,7 +672,11 @@ impl TransparentEffectsBytes {
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.validate()?;
         Vector::write(&mut writer, &self.inputs, |w, input| input.write(w))?;
-        Vector::write(&mut writer, &self.outputs, |w, output| output.write(w))
+        Vector::write(&mut writer, &self.outputs, |w, output| output.write(w))?;
+        if !self.inputs.is_empty() {
+            writer.write_u32_le(self.lock_time)?;
+        }
+        Ok(())
     }
 }
 
@@ -913,8 +941,11 @@ impl TransparentBundleBytes {
 }
 
 #[cfg(zcash_unstable = "nu8")]
-impl From<&Bundle<Authorized, Zatoshis>> for TransparentBundleBytes {
-    fn from(bundle: &Bundle<Authorized, Zatoshis>) -> Self {
+impl TransparentBundleBytes {
+    /// Encodes a typed bundle with its transaction's lock time.
+    ///
+    /// The lock time is omitted when the bundle has no inputs.
+    pub fn from_bundle(bundle: &Bundle<Authorized, Zatoshis>, lock_time: u32) -> Self {
         let effects = TransparentEffectsBytes::from_parts(
             bundle
                 .vin
@@ -931,7 +962,8 @@ impl From<&Bundle<Authorized, Zatoshis>> for TransparentBundleBytes {
                 .iter()
                 .map(TransparentOutputBytes::from)
                 .collect(),
-        );
+        )
+        .with_lock_time(lock_time);
 
         let auth = if bundle.vin.is_empty() {
             None
@@ -1192,6 +1224,36 @@ mod tests {
 
     #[cfg(zcash_unstable = "nu8")]
     #[test]
+    fn v7_lock_time_is_encoded_exactly_when_inputs_are_present() {
+        /// A nonzero lock time with distinguishable bytes.
+        const LOCK_TIME: u32 = 0x0102_0304;
+        for outputs in [vec![], vec![(1000, &[0x51][..])]] {
+            let bundle = v7_bundle(vec![(1, 2, 3, &[0x51])], outputs);
+            let effects = bundle.effects().clone().with_lock_time(LOCK_TIME);
+            let bundle =
+                TransparentBundleBytes::from_parts(effects, bundle.auth().cloned()).unwrap();
+            let (effects, auth) = encode_v7(&bundle);
+            let lock_offset = effects.len() - core::mem::size_of::<u32>();
+            assert_eq!(&effects[lock_offset..], &LOCK_TIME.to_le_bytes());
+            let decoded = TransparentBundleBytes::read(&effects, auth.as_deref()).unwrap();
+            assert_eq!(decoded.effects().lock_time(), LOCK_TIME);
+            assert_eq!(decoded, bundle);
+            for length in lock_offset..effects.len() {
+                assert!(TransparentBundleBytes::read(&effects[..length], auth.as_deref()).is_err());
+            }
+        }
+
+        let bundle = v7_bundle(vec![], vec![(1000, &[0x51])]);
+        let effects = bundle.effects().clone().with_lock_time(LOCK_TIME);
+        assert_eq!(effects.lock_time(), 0);
+        assert_eq!(&effects, bundle.effects());
+        let (mut encoded, _) = encode_v7(&bundle);
+        encoded.extend_from_slice(&LOCK_TIME.to_le_bytes());
+        assert!(TransparentBundleBytes::read(&encoded, None).is_err());
+    }
+
+    #[cfg(zcash_unstable = "nu8")]
+    #[test]
     fn v7_round_trip_inputs_and_outputs() {
         let bundle = v7_bundle(
             vec![(1, 2, 3, &[0x51]), (4, 5, u32::MAX, &[])],
@@ -1398,7 +1460,7 @@ mod tests {
             authorization: Authorized,
         };
 
-        let bytes = TransparentBundleBytes::from(&bundle);
+        let bytes = TransparentBundleBytes::from_bundle(&bundle, 0);
         let (effects, auth) = encode_v7(&bytes);
         let decoded = TransparentBundleBytes::read(&effects, auth.as_deref()).unwrap();
         assert_eq!(decoded.to_authorized().unwrap(), Some(bundle));
@@ -1416,7 +1478,7 @@ mod tests {
             authorization: Authorized,
         };
 
-        let bytes = TransparentBundleBytes::from(&bundle);
+        let bytes = TransparentBundleBytes::from_bundle(&bundle, 0);
         let (effects, auth) = encode_v7(&bytes);
         let decoded = TransparentBundleBytes::read(&effects, auth.as_deref()).unwrap();
         assert_eq!(decoded.to_authorized().unwrap(), Some(bundle));

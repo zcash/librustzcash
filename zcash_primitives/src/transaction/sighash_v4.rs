@@ -167,11 +167,11 @@ pub(crate) fn zip143_digests<
         .map_or(&[][..], |b| b.vout.as_slice());
 
     Zip143Digests {
-        transparent: TransparentDigests {
-            prevouts_digest: prevout_hash(vin),
-            sequence_digest: sequence_hash(vin),
-            outputs_digest: outputs_hash(vout),
-        },
+        transparent: TransparentDigests::from_parts(
+            prevout_hash(vin),
+            sequence_hash(vin),
+            outputs_hash(vout),
+        ),
         joinsplits: tx
             .sprout_bundle()
             .filter(|b| !b.joinsplits.is_empty())
@@ -200,11 +200,11 @@ pub(crate) fn zip143_digests<A: Authorization>(
         .map_or(&[][..], |b| b.vout.as_slice());
 
     Zip143Digests {
-        transparent: TransparentDigests {
-            prevouts_digest: prevout_hash(vin),
-            sequence_digest: sequence_hash(vin),
-            outputs_digest: outputs_hash(vout),
-        },
+        transparent: TransparentDigests::from_parts(
+            prevout_hash(vin),
+            sequence_hash(vin),
+            outputs_hash(vout),
+        ),
         joinsplits: tx
             .sprout_bundle()
             .filter(|b| !b.joinsplits.is_empty())

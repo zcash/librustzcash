@@ -308,12 +308,17 @@ pub(crate) struct Zip32Derivation {
 ///
 /// Implemented following the specification in [BIP 370], with the rationale that this
 /// makes integration of PCZTs simpler for codebases that already support PSBTs.
+/// Version 7 has no encoded lock time without transparent inputs and returns zero.
 ///
 /// [BIP 370]: https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki#determining-lock-time
 pub fn determine_lock_time<L: LockTimeInput>(
     global: &crate::common::Global,
     inputs: &[L],
 ) -> Option<u32> {
+    #[cfg(zcash_unstable = "nu8")]
+    if global.tx_version == zcash_protocol::constants::V7_TX_VERSION && inputs.is_empty() {
+        return Some(0);
+    }
     // The nLockTime field of a transaction is determined by inspecting the
     // `Global.fallback_lock_time` and each input's `required_time_lock_time` and
     // `required_height_lock_time` fields.
@@ -492,6 +497,36 @@ mod tests {
     };
 
     use super::{FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE, Global};
+
+    #[cfg(zcash_unstable = "nu8")]
+    use zcash_protocol::constants::{V6_TX_VERSION, V7_TX_VERSION};
+
+    #[test]
+    #[cfg(zcash_unstable = "nu8")]
+    fn v7_lock_time_without_inputs_ignores_the_fallback() {
+        const FALLBACK_LOCK_TIME: u32 = 123;
+        let mut global = Global {
+            tx_version: V5_TX_VERSION,
+            version_group_id: V5_VERSION_GROUP_ID,
+            consensus_branch_id: BranchId::Nu8.into(),
+            fallback_lock_time: Some(FALLBACK_LOCK_TIME),
+            expiry_height: 100,
+            coin_type: mainnet::COIN_TYPE,
+            tx_modifiable: 0,
+            proprietary: BTreeMap::new(),
+        };
+        for version in [V5_TX_VERSION, V6_TX_VERSION, V7_TX_VERSION] {
+            global.tx_version = version;
+            assert_eq!(
+                super::determine_lock_time::<crate::transparent::Input>(&global, &[]),
+                Some(if version == V7_TX_VERSION {
+                    0
+                } else {
+                    FALLBACK_LOCK_TIME
+                }),
+            );
+        }
+    }
 
     #[test]
     fn global_getters() {

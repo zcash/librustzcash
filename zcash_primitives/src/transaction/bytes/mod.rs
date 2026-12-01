@@ -144,9 +144,9 @@ pub(crate) fn read_fixed<const N: usize, R: Read>(mut reader: R) -> io::Result<[
 
 /// A whole transaction in its wire representation.
 ///
-/// The header fields are common to every format family. For versions 1 through
-/// 4 the consensus branch ID is not encoded, so [`Self::raw_consensus_branch_id`]
-/// returns `None`; for version 5 and later it is read from the wire.
+/// Versions 1 through 4 do not encode the consensus branch ID, so
+/// [`Self::raw_consensus_branch_id`] returns `None`; for version 5 and later
+/// it is read from the wire.
 ///
 /// The wire format defines `nConsensusBranchId` as a `uint32`, so these types
 /// retain its raw value rather than interpreting it as a [`BranchId`]. Parsing
@@ -175,7 +175,8 @@ impl TransactionBytes {
     /// consensus branch ID is present for a version that does not encode it or
     /// absent for a version that does, or if a legacy body's Sapling, Sprout,
     /// or expiry fields are inconsistent with the version. Version 7 requires
-    /// a nonzero consensus branch ID.
+    /// a nonzero consensus branch ID and a `lock_time` equal to the transparent
+    /// bundle's lock time, or zero when that field is absent.
     pub fn from_parts(
         version: TxVersion,
         consensus_branch_id: Option<u32>,
@@ -186,6 +187,17 @@ impl TransactionBytes {
         #[cfg(zcash_unstable = "nu8")]
         if version == TxVersion::V7 {
             validate_v7_branch_id(consensus_branch_id)?;
+            if let TransactionBodyBytes::V7(body) = &body
+                && lock_time
+                    != body
+                        .transparent()
+                        .map_or(0, TransparentEffectsBytes::lock_time)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "v7 lock time differs from its transparent effecting data",
+                ));
+            }
         }
         let legacy = matches!(
             version,
@@ -327,7 +339,7 @@ impl TransactionBytes {
         }
     }
 
-    /// Returns the transaction's lock time.
+    /// Returns the transaction's lock time, or zero for v7 without transparent inputs.
     pub fn lock_time(&self) -> u32 {
         self.lock_time
     }
@@ -425,16 +437,20 @@ impl TransactionBytes {
             }
             #[cfg(zcash_unstable = "nu8")]
             TxVersion::V7 => {
-                let (consensus_branch_id, lock_time, expiry_height) =
-                    read_header_fragment(&mut reader)?;
+                let consensus_branch_id = reader.read_u32_le()?;
+                let expiry_height = reader.read_u32_le()?.into();
                 validate_v7_branch_id(Some(consensus_branch_id))
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                let body = V7TransactionBodyBytes::read(&mut reader)?;
+                let lock_time = body
+                    .transparent()
+                    .map_or(0, TransparentEffectsBytes::lock_time);
                 Ok(Self {
                     version,
                     consensus_branch_id: Some(consensus_branch_id),
                     lock_time,
                     expiry_height,
-                    body: TransactionBodyBytes::V7(V7TransactionBodyBytes::read(&mut reader)?),
+                    body: TransactionBodyBytes::V7(body),
                 })
             }
         }
@@ -484,12 +500,10 @@ impl TransactionBytes {
             }
             #[cfg(zcash_unstable = "nu8")]
             TransactionBodyBytes::V7(body) => {
-                write_header_fragment(
-                    &mut writer,
-                    self.consensus_branch_id,
-                    self.lock_time,
-                    self.expiry_height,
-                )?;
+                writer.write_u32_le(self.consensus_branch_id.ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "missing consensus branch ID")
+                })?)?;
+                writer.write_u32_le(self.expiry_height.into())?;
                 body.write(&mut writer)?;
             }
         }
@@ -563,7 +577,6 @@ impl TransactionBytes {
             header_digest: txid::hash_v7_header(
                 self.version,
                 consensus_branch_id,
-                self.lock_time,
                 self.expiry_height,
             ),
             transparent_digests,

@@ -825,6 +825,36 @@ mod v7 {
         TransparentBundleBytes::from_parts(effects, None).unwrap()
     }
 
+    #[test]
+    fn v7_constructor_requires_the_transparent_lock_time() {
+        const LOCK_TIME: u32 = 0x0102_0304;
+        for effects in [
+            None,
+            Some(v7_transparent().effects().clone().with_lock_time(LOCK_TIME)),
+        ] {
+            let body = v7_body(
+                vec![],
+                effects
+                    .into_iter()
+                    .map(V7EffectBundleBytes::Transparent)
+                    .collect(),
+            );
+            let expected = body
+                .transparent()
+                .map_or(0, TransparentEffectsBytes::lock_time);
+            for lock_time in [0, LOCK_TIME] {
+                let result = TransactionBytes::from_parts(
+                    TxVersion::V7,
+                    Some(BranchId::Nu8.into()),
+                    lock_time,
+                    100.into(),
+                    TransactionBodyBytes::V7(body.clone()),
+                );
+                assert_eq!(result.is_ok(), lock_time == expected);
+            }
+        }
+    }
+
     fn miner_signal(signal_code: u8, level_of_support: u8) -> MinerSignal {
         MinerSignal::from_parts(
             SignalCode::new(signal_code),
@@ -3241,7 +3271,7 @@ mod v7 {
 
         assert_eq!(
             hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-            "600c2dd76c15b3683691259781ce79a3757cc7f95714cfbccdb49f69ddf15958",
+            "20696000c737d322c391c9528bd88739b71859821fd2f0fd37f77f790b88596b",
         );
         assert_eq!(
             hex::encode(tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
@@ -3258,7 +3288,7 @@ mod v7 {
 
         assert_eq!(
             hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-            "0778b29c2439d15380c97f32c02c0430fdfcbc94ecde260f4503a7fee547191e",
+            "210382caf1f83717f2d450f8065586bd48ced700200ba19e35be9c90444a29d6",
         );
     }
 
@@ -3271,11 +3301,11 @@ mod v7 {
     /// opaque bundle.
     #[test]
     fn v7_indexer_round_trips_unknown_bundle_without_typed_conversion() {
-        const WIRE: &str = "07000080385f756efbffffff0000000064000000\
+        const WIRE: &str = "07000080385f756efbffffff64000000\
                             016300f401000000000000\
                             01630003010203\
                             016300020405";
-        const TXID: &str = "f17b15b75a33457fe06a44d5f766e5c2d1c61e78cc63cd256c9bbc0cbdbdb17c";
+        const TXID: &str = "939130484ab1020a8b48e0bcabc9b107dd0e7e1bbd1f2f81e17a39ffb9a18ea7";
         const AUTH_COMMITMENT: &str =
             "63ffe5f3ffdecda1785d62fbcb0095b59c250c2916747f7bea373e0e9c4ea24e";
 
@@ -3444,13 +3474,12 @@ mod v7 {
         }
 
         /// The shared v7 header the expected txids commit to: version 7,
-        /// branch ID Nu8, lock time 0, expiry height 100.
+        /// branch ID Nu8, expiry height 100.
         fn header_preimage() -> Vec<u8> {
             let mut buf = Vec::new();
             buf.extend_from_slice(&(7u32 | (1 << 31)).to_le_bytes());
             buf.extend_from_slice(&zcash_protocol::constants::V7_VERSION_GROUP_ID.to_le_bytes());
             buf.extend_from_slice(&0xffff_fffbu32.to_le_bytes());
-            buf.extend_from_slice(&0u32.to_le_bytes());
             buf.extend_from_slice(&100u32.to_le_bytes());
             buf
         }
@@ -3472,7 +3501,7 @@ mod v7 {
 
             assert_eq!(
                 hex::encode(hash_v7_transparent_effects_bytes(&effects).as_bytes()),
-                "d5e1d1105b9afedeb5315f87b47d62c64083697993e3407e9cb8b0521cde5fd0"
+                "ad5fc0c55d81cdeef97bf22ec4902a4f3687eb2122c4fb1016fa0888142e7c7a"
             );
             assert_eq!(
                 hex::encode(hash_v7_transparent_auth_bytes(&auth).as_bytes()),
@@ -3487,7 +3516,7 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-                "618a5eff3fc2a1fd94216c7ce75a3b17019cdb8ff8e2474835e4930e765f6e32"
+                "ca0471bcbfc4768c8e26220aee42820374dadd1ace1e417620a1130913e8d3b2"
             );
             assert_eq!(
                 hex::encode(tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
@@ -3540,7 +3569,7 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-                "79ceb169c87bdcf27e397e12dbddb4c42c346f5782b512e01666651ff64480f5"
+                "427a3babed5c47f0b957ab83e37d83ca436fa8ee2ca1514d3f63d47a94baddec"
             );
         }
 
@@ -3577,7 +3606,7 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(orchard_tx.v7_txid(&empty).unwrap().as_ref()),
-                "c2daa1b9128ec906e6630684658a7ab0547637f178c82fcc0d3e5e12f8ef8d6a"
+                "083a120ecc38773b70c7d37928513046ac06890ba137f04d88f5e4272cc89e22"
             );
             assert_eq!(
                 hex::encode(orchard_tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
@@ -3591,7 +3620,7 @@ mod v7 {
             ));
             assert_eq!(
                 hex::encode(ironwood_tx.v7_txid(&empty).unwrap().as_ref()),
-                "00f1da46807b218826bc344c5a9da4e304b88b951e9c3d43d6bf81c16ce8b633"
+                "36dfd5dada3970afdce3075d605b84f5b087bcdf4c6fb4322212bd9345acfee2"
             );
             assert_eq!(
                 hex::encode(ironwood_tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
@@ -3623,7 +3652,7 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-                "94dea93bc55b986319501d8f1ffa1a1afba28225860a44a236bc82c23461cf2e"
+                "d114b20ed2d61dbe705f066a6a327814a0733d5f9f0f2ba654665d53abdfe519"
             );
         }
 
@@ -3653,7 +3682,7 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-                "06132e9f4307940a230e2eded484c4b7a6d53276b41cedbe23a72c07a1e3dc93"
+                "682b664d1d0acfa82545bbe90e8c52403d5341cf28a841bf3342462dbf4a65dd"
             );
         }
 
@@ -3689,7 +3718,7 @@ mod v7 {
 
             assert_eq!(
                 hex::encode(tx.v7_txid(&supplied).unwrap().as_ref()),
-                "9e0ce041a90710b351466c93ed469f4937a72411c9421c4a96216a9dbaa2629a"
+                "c85f2b05a775714542b6577a99dccb06a0f7d309d3b073909c3909054a5c3b1f"
             );
             assert_eq!(
                 hex::encode(tx.v7_auth_commitment(&supplied).unwrap().as_bytes()),
@@ -3704,7 +3733,7 @@ mod v7 {
             let tx = v7_tx(v7_body(vec![zec_delta(5, -1)], vec![]));
             let mut wire = Vec::new();
             tx.write(&mut wire).unwrap();
-            assert_eq!(&wire[..20], header_preimage().as_slice());
+            assert_eq!(&wire[..16], header_preimage().as_slice());
         }
 
         /// Hashes `data` under `personal`, with no involvement from the code
@@ -3839,7 +3868,7 @@ mod v7 {
             effects_bundles: &Blake2bHash,
             auth_bundles: &Blake2bHash,
         ) {
-            let mut txid_preimage = h(b"ZTxIdHeadersHash", &header_preimage())
+            let mut txid_preimage = h(b"ZTxIdHeadersH_v7", &header_preimage())
                 .as_bytes()
                 .to_vec();
             txid_preimage.extend_from_slice(vp_digest.as_bytes());
@@ -3974,7 +4003,8 @@ mod v7 {
             transparent_effects.extend_from_slice(h(b"ZTxIdSequencHash", &sequences).as_bytes());
             transparent_effects
                 .extend_from_slice(h(b"ZTxIdOutputsHash", &outputs_bytes).as_bytes());
-            let transparent_effects = h(b"ZTxIdTranspaHash", &transparent_effects);
+            transparent_effects.extend_from_slice(&0u32.to_le_bytes());
+            let transparent_effects = h(b"ZTxIdTranspaH_v7", &transparent_effects);
 
             let sapling_effects = sapling_effects_digest(&spends, &cmus);
             let orchard_effects = orchard_effects_digest(2, 0b0000_0011);
@@ -4171,6 +4201,7 @@ mod v7 {
             transparent_effects
                 .extend_from_slice(h(b"ZTxIdSequencHash", &3u32.to_le_bytes()).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdOutputsHash", &[]).as_bytes());
+            transparent_effects.extend_from_slice(&0u32.to_le_bytes());
 
             let mut auth_preimage = Vec::new();
             auth_preimage.extend_from_slice(&sighash_info());
@@ -4182,7 +4213,7 @@ mod v7 {
                 &mut effects_entry,
                 0,
                 0,
-                &h(b"ZTxIdTranspaHash", &transparent_effects),
+                &h(b"ZTxIdTranspaH_v7", &transparent_effects),
             );
             let mut auth_entry = Vec::new();
             push_tagged(
@@ -4222,7 +4253,7 @@ mod v7 {
                 &mut effects_entry,
                 0,
                 0,
-                &h(b"ZTxIdTranspaHash", &transparent_effects),
+                &h(b"ZTxIdTranspaH_v7", &transparent_effects),
             );
 
             assert_preimages(
@@ -4289,7 +4320,7 @@ mod v7 {
             vp.extend_from_slice(&compact(BUNDLE_VARIANT));
             vp.extend_from_slice(&5i64.to_le_bytes());
 
-            let mut txid_preimage = h(b"ZTxIdHeadersHash", &header_preimage())
+            let mut txid_preimage = h(b"ZTxIdHeadersH_v7", &header_preimage())
                 .as_bytes()
                 .to_vec();
             txid_preimage.extend_from_slice(h(b"ZTxIdVPDeltaHash", &vp).as_bytes());
@@ -4387,9 +4418,8 @@ mod v7 {
             header_preimage
                 .extend_from_slice(&zcash_protocol::constants::V7_VERSION_GROUP_ID.to_le_bytes());
             header_preimage.extend_from_slice(&0xffff_fffbu32.to_le_bytes());
-            header_preimage.extend_from_slice(&0u32.to_le_bytes());
             header_preimage.extend_from_slice(&100u32.to_le_bytes());
-            let header_digest = h(b"ZTxIdHeadersHash", &header_preimage);
+            let header_digest = h(b"ZTxIdHeadersH_v7", &header_preimage);
             let vp_digest = h(b"ZTxIdVPDeltaHash", &[]);
             let effects_bundles = h(b"ZTxIdEffBnd_Hash", &tag(&effect_digest));
             let auth_bundles = h(b"ZTxAuthBnd__Hash", &tag(&auth_digest));
@@ -5010,9 +5040,8 @@ mod raw_branch_id {
         header_preimage.extend_from_slice(&version.header().to_le_bytes());
         header_preimage.extend_from_slice(&version.version_group_id().to_le_bytes());
         header_preimage.extend_from_slice(&UNKNOWN_BRANCH_ID.to_le_bytes());
-        header_preimage.extend_from_slice(&0u32.to_le_bytes()); // lock_time
         header_preimage.extend_from_slice(&100u32.to_le_bytes()); // expiry_height
-        let header_digest = hash(b"ZTxIdHeadersHash", &[&header_preimage]);
+        let header_digest = hash(b"ZTxIdHeadersH_v7", &[&header_preimage]);
         let vp_deltas_digest = hash(b"ZTxIdVPDeltaHash", &[]);
         let effects_bundles_digest = hash(b"ZTxIdEffBnd_Hash", &[]);
         let auth_bundles_digest = hash(b"ZTxAuthBnd__Hash", &[]);

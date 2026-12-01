@@ -201,7 +201,7 @@ impl CoinbaseBundleBytes {
     ///
     /// Returns an error if an amount is outside the [`Zatoshis`] monetary
     /// domain or a bundle-local constraint is violated: the block height is
-    /// outside `1..=499_999_999`, the lockbox value exceeds the block subsidy,
+    /// zero, the lockbox value exceeds the block subsidy,
     /// the coinbase data exceeds [`zip248::MAX_COINBASE_DATA_LEN`](crate::transaction::zip248::MAX_COINBASE_DATA_LEN),
     /// the signal codes do not strictly ascend, or the poll digest presence
     /// does not match the signal list.

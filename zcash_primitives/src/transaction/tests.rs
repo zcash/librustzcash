@@ -404,9 +404,9 @@ fn suggested_version_for_nu8_is_v6() {
 /// `hashlib.blake2b` (see `scripts/zip248_vectors.py`):
 ///
 /// ```text
-/// header_digest            = BLAKE2b-256("ZTxIdHeadersHash",
+/// header_digest            = BLAKE2b-256("ZTxIdHeadersH_v7",
 ///                              version || nVersionGroupId || nConsensusBranchId
-///                                      || lock_time || nExpiryHeight)   [T.1]
+///                                      || nExpiryHeight)               [T.1]
 /// value_pool_deltas_digest = BLAKE2b-256("ZTxIdVPDeltaHash", [])        [T.2]
 /// effects_bundles_digest   = BLAKE2b-256("ZTxIdEffBnd_Hash", [])        [T.3]
 /// txid                     = BLAKE2b-256("ZcashTxHash_" || branch_id,
@@ -431,7 +431,7 @@ fn v7_empty_transaction_matches_zip248_digests() {
 
     assert_eq!(
         hex::encode(tx.txid().as_ref()),
-        "600c2dd76c15b3683691259781ce79a3757cc7f95714cfbccdb49f69ddf15958",
+        "20696000c737d322c391c9528bd88739b71859821fd2f0fd37f77f790b88596b",
     );
     assert_eq!(
         hex::encode(tx.auth_commitment(&()).unwrap().as_bytes()),
@@ -474,7 +474,7 @@ fn v7_fee_delta_matches_zip248_digests() {
 
     assert_eq!(
         hex::encode(tx.txid().as_ref()),
-        "0778b29c2439d15380c97f32c02c0430fdfcbc94ecde260f4503a7fee547191e",
+        "210382caf1f83717f2d450f8065586bd48ced700200ba19e35be9c90444a29d6",
     );
 }
 
@@ -2579,26 +2579,26 @@ mod v7_signature_digest_vectors {
     /// Python-transcribed expected digests, in the order of [`contexts`].
     fn expected_digest(name: &str) -> &'static str {
         match name {
-            "transparent-0" => "71d4bbdfcf13027cdb7e26ddf1dfb3ab3a102f6f849f80f5d998158c09def3c0",
-            "transparent-1" => "7639ff9222b7ec04ba1756ae017b3128d00a5da1720a37d9d50b0dd6ad546188",
-            "sapling-spend-0" => "ac3d66182997040c7be5764919ad6fc52c63e6af13caadd79159bd81d6a69d23",
-            "sapling-spend-1" => "6f4418263a74d677dfba3c02f9eb260d2cbebfcdb7f184fe4fe1841633835582",
-            "sapling-binding" => "1e44b7992dffff7c8af203b0581da56e853d248a0cc4fbd47e014d3f3d9933dd",
+            "transparent-0" => "b8296a51ecfed2e0d689c1388e2881bafc599d0ff7123b7e004a19e322230648",
+            "transparent-1" => "42852f9a91757a278f74173cb961b7d963f24f62ed580702f3ac52df69235e44",
+            "sapling-spend-0" => "868ee54f1b79f18a9c5ddedc31f6cfc9c13b4dad33544172d11f22d8ab45c723",
+            "sapling-spend-1" => "ded5efa9f1d96029988ca9481bf266d089baffb0745e32497115ab225841a147",
+            "sapling-binding" => "f4f624efc2e648bb6fd07b352e3823fb55372a7f118c8eaeafb074f7095bbd24",
             "orchard-action-0" => {
-                "065518b371b7736a0bc7dac5e5734d3feae22185b9dc327ffaad0dae2f64291b"
+                "b21d2396331f44a97290a138554424db22bc6eb67e096b6e750f04e3a45632b6"
             }
             "orchard-action-1" => {
-                "67aca543774a75b8fdb5acc51a84b6105b8da89c0ae7b645a5ee01c36d9f5841"
+                "7bf8018e3bfd2de098502cd8ee3d01514b89168d31799966da4e89ea815fae40"
             }
-            "orchard-binding" => "f4a373af063185388287b3609728e5edc538bce3dd4d76df80d231e0919cd6bf",
+            "orchard-binding" => "107fe061be860654848f459a25722add49ac3f4fea30c770803523c9fe89a735",
             "ironwood-action-0" => {
-                "850e20797a7be38c009ed429ee9e5257ba4d5f16db7e874c1b0aa31244cf1d8e"
+                "12484d09225d943107a0105d40e45bdf0192297f32243e3249d53d8fa31be24b"
             }
             "ironwood-action-1" => {
-                "7dded93e8cd9b091c24961d61f7a273718a6a0fb3cc510c28a50b2ab0d53b0fa"
+                "2d9d8fe3d618294e997f87c684c351d8b89c6696d7875817ee53db582ee9ec6a"
             }
             "ironwood-binding" => {
-                "1fbb13ec4c63f79193bfab281f0dd740895d2ef8004fb5de0224edd1c7656250"
+                "997d6c351dd804214ee4b5025bbb93ff92cdd90d655f95e0d916f7b6bdfc89f2"
             }
             other => panic!("unknown vector {other}"),
         }
@@ -3472,19 +3472,17 @@ mod zip248_tests {
         }
 
         #[test]
-        fn coinbase_bundle_rejects_out_of_range_block_height() {
-            for height in [BlockHeight::from(0u32), BlockHeight::from(500_000_000u32)] {
-                assert!(
-                    zip248::CoinbaseBundle::from_parts(
-                        height,
-                        Zatoshis::ZERO,
-                        Zatoshis::ZERO,
-                        vec![],
-                        vec![],
-                        None,
-                    )
-                    .is_none()
+        fn coinbase_bundle_accepts_every_nonzero_block_height() {
+            for height in [0u32, 1, 499_999_999, 500_000_000, u32::MAX] {
+                let bundle = zip248::CoinbaseBundle::from_parts(
+                    height.into(),
+                    Zatoshis::ZERO,
+                    Zatoshis::ZERO,
+                    vec![],
+                    vec![],
+                    None,
                 );
+                assert_eq!(bundle.is_some(), height != 0);
             }
         }
 
@@ -3702,14 +3700,13 @@ mod zip248_tests {
         use zcash_protocol::consensus::BranchId;
         use zcash_protocol::constants::{MAX_BLOCK_BYTES, V7_TX_VERSION, V7_VERSION_GROUP_ID};
 
-        /// Builds a minimal v7 transaction header (20 bytes).
+        /// Builds a minimal v7 transaction header (16 bytes).
         fn v7_header(branch_id: BranchId) -> Vec<u8> {
             let mut buf = Vec::new();
             // header: version 7 with overwintered bit
             buf.extend_from_slice(&(V7_TX_VERSION | (1 << 31)).to_le_bytes());
             buf.extend_from_slice(&V7_VERSION_GROUP_ID.to_le_bytes());
             buf.extend_from_slice(&u32::from(branch_id).to_le_bytes());
-            buf.extend_from_slice(&0u32.to_le_bytes()); // lock_time
             buf.extend_from_slice(&100u32.to_le_bytes()); // expiry_height
             buf
         }
@@ -4280,7 +4277,6 @@ mod zip248_tests {
             buf.extend_from_slice(&(V7_TX_VERSION | (1 << 31)).to_le_bytes());
             buf.extend_from_slice(&V7_VERSION_GROUP_ID.to_le_bytes());
             buf.extend_from_slice(&u32::from(branch_id).to_le_bytes());
-            buf.extend_from_slice(&0u32.to_le_bytes());
             buf.extend_from_slice(&100u32.to_le_bytes());
             buf
         }
@@ -4340,6 +4336,7 @@ mod zip248_tests {
                 buf.extend_from_slice(&1000i64.to_le_bytes());
                 CompactSize::write(&mut buf, 0).unwrap();
             }
+            buf.extend_from_slice(&0u32.to_le_bytes()); // lock_time
             buf
         }
 
@@ -4494,6 +4491,55 @@ mod zip248_tests {
                 assert!(matches!(
                     bytes.validate_v7(),
                     Err(V7ValidationError::Consensus(actual)) if actual == expected
+                ));
+            }
+        }
+
+        #[test]
+        fn coinbase_height_uses_the_full_u32_range_in_both_validators() {
+            for height in [
+                1u32,
+                zip248::MAX_EXPIRY_HEIGHT,
+                zip248::MAX_EXPIRY_HEIGHT + 1,
+                u32::MAX,
+            ] {
+                let mut coinbase = coinbase_effects(0, 0);
+                coinbase[..core::mem::size_of::<u32>()].copy_from_slice(&height.to_le_bytes());
+                let raw = wire_tx(
+                    BranchId::Nu8,
+                    &[],
+                    &[(0, 0, transparent_outputs_only_effects()), (1, 0, coinbase)],
+                    &[],
+                );
+                let original = TransactionBytes::read(raw.as_slice()).unwrap();
+                let bytes = TransactionBytes::from_parts(
+                    TxVersion::V7,
+                    Some(BranchId::Nu8.into()),
+                    0,
+                    height.into(),
+                    original.body().clone(),
+                )
+                .unwrap();
+                let tx = bytes.validate_v7().unwrap();
+                tx.check_v7_consensus_rules().unwrap();
+                assert_eq!(tx.coinbase_bundle().unwrap().block_height(), height.into());
+                let mut wire = Vec::new();
+                tx.write(&mut wire).unwrap();
+                assert_eq!(TransactionBytes::read(&wire[..]).unwrap(), bytes);
+
+                let mismatched = TransactionBytes::from_parts(
+                    TxVersion::V7,
+                    Some(BranchId::Nu8.into()),
+                    0,
+                    0.into(),
+                    bytes.into_body(),
+                )
+                .unwrap();
+                assert!(matches!(
+                    mismatched.validate_v7(),
+                    Err(V7ValidationError::Consensus(
+                        V7ConsensusError::CoinbaseExpiryHeightMismatch { .. }
+                    ))
                 ));
             }
         }
@@ -5766,6 +5812,100 @@ mod v7_byte_digests {
         TransactionBytes::read(&encoded[..]).unwrap()
     }
 
+    #[test]
+    fn v7_lock_time_is_a_transparent_effect_and_absent_without_inputs() {
+        /// A nonzero lock time with distinguishable bytes.
+        const LOCK_TIME: u32 = 0x0102_0304;
+        let mut runner = proptest::test_runner::TestRunner::default();
+        let original = typed_v7_tx(&mut runner, true, true, true, false);
+        for transparent in [
+            None,
+            Some(TransparentBundle {
+                vin: vec![],
+                vout: transparent_bundle().vout,
+                authorization: ::transparent::bundle::Authorized,
+            }),
+            Some(transparent_bundle()),
+        ] {
+            let has_inputs = transparent
+                .as_ref()
+                .is_some_and(|bundle| !bundle.vin.is_empty());
+            let signing = TransparentSigningContext::new(
+                transparent
+                    .iter()
+                    .flat_map(|bundle| bundle.vin.iter())
+                    .map(|input| {
+                        (
+                            input.prevout().clone(),
+                            TxOut::new(Zatoshis::const_from_u64(7000), Script::default()),
+                        )
+                    })
+                    .collect(),
+            );
+            let mut unlocked = original.clone();
+            unlocked.transparent_bundle = transparent;
+            let mut locked = unlocked.clone();
+            locked.lock_time = LOCK_TIME;
+            let unlocked_bytes = byte_tx(&unlocked);
+            let locked_bytes = byte_tx(&locked);
+            let unlocked_digests = unlocked.txid_digests(&()).unwrap();
+            let locked_digests = locked.txid_digests(&()).unwrap();
+            assert_eq!(unlocked_digests.header_digest, locked_digests.header_digest);
+            assert_eq!(locked.lock_time(), if has_inputs { LOCK_TIME } else { 0 });
+            assert_eq!(locked_bytes.lock_time(), locked.lock_time());
+            assert_eq!(
+                locked_bytes.v7_txid_digests(&()).unwrap().header_digest,
+                locked_digests.header_digest
+            );
+            assert_eq!(
+                locked_bytes.v7_txid(&()).unwrap(),
+                to_txid_v7(BranchId::Nu8.into(), &locked_digests)
+            );
+            assert_eq!(
+                unlocked_bytes.v7_auth_commitment(&()).unwrap(),
+                locked_bytes.v7_auth_commitment(&()).unwrap()
+            );
+
+            let project = |bytes: TransactionBytes| {
+                TransactionData::<EffectsOnly>::from_effects_bytes(bytes, BranchId::Nu8).unwrap()
+            };
+            let effects = project(locked_bytes.clone());
+            assert_eq!(effects.lock_time(), locked.lock_time());
+            assert_eq!(
+                effects.txid_digests(&()).unwrap().header_digest,
+                locked_digests.header_digest
+            );
+            let full =
+                TransactionData::<Authorized>::from_bytes(locked_bytes.clone(), BranchId::Nu8)
+                    .unwrap();
+            assert_eq!(full.lock_time(), locked.lock_time());
+            let mut header = Vec::new();
+            full.freeze().unwrap().write_v7_header(&mut header).unwrap();
+            let mut wire = Vec::new();
+            locked_bytes.write(&mut wire).unwrap();
+            assert_eq!(&wire[..header.len()], header.as_slice());
+            assert_eq!(header.len(), 4 * core::mem::size_of::<u32>());
+
+            let sighash = |bytes| {
+                *PrecomputedSighashData::new_zip244_with_context(project(bytes), &(), &signing)
+                    .unwrap()
+                    .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+                    .as_ref()
+            };
+            if has_inputs {
+                assert_ne!(unlocked_bytes.body(), locked_bytes.body());
+                assert_ne!(
+                    unlocked_bytes.v7_txid(&()).unwrap(),
+                    locked_bytes.v7_txid(&()).unwrap()
+                );
+                assert_ne!(sighash(unlocked_bytes), sighash(locked_bytes));
+            } else {
+                assert_eq!(unlocked_bytes, locked_bytes);
+                assert_eq!(sighash(unlocked_bytes), sighash(locked_bytes));
+            }
+        }
+    }
+
     fn replace_auth(bytes: &TransactionBytes, auth: Vec<V7AuthBundleBytes>) -> TransactionBytes {
         let body = bytes.body().as_v7().unwrap();
         let bytes = TransactionBytes::from_parts(
@@ -6828,8 +6968,8 @@ mod v7_byte_digests {
         let body = bytes.body().as_v7().unwrap();
         let mut wire = Vec::new();
         bytes.write(&mut wire).unwrap();
-        /// The common header contains five 32-bit fields.
-        const HEADER_SIZE: usize = 5 * core::mem::size_of::<u32>();
+        /// The common header contains four 32-bit fields.
+        const HEADER_SIZE: usize = 4 * core::mem::size_of::<u32>();
         let mut remaining = &wire[HEADER_SIZE..];
         let delta_count = CompactSize::read_t::<_, usize>(&mut remaining).unwrap();
         for _ in 0..delta_count {
@@ -7278,7 +7418,7 @@ mod v7_byte_digests {
         let empty = SuppliedBundleDigests::new();
         assert_eq!(
             hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-            "79ceb169c87bdcf27e397e12dbddb4c42c346f5782b512e01666651ff64480f5"
+            "427a3babed5c47f0b957ab83e37d83ca436fa8ee2ca1514d3f63d47a94baddec"
         );
         assert_eq!(
             hex::encode(
