@@ -29,6 +29,12 @@ pub mod zip248;
 ))]
 pub mod tests;
 
+#[cfg(all(test, feature = "sapling", feature = "orchard", zcash_unstable = "nu8"))]
+mod zakura_tests;
+
+#[cfg(all(test, zcash_unstable = "nu8"))]
+mod zip248_vectors;
+
 use alloc::boxed::Box;
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};

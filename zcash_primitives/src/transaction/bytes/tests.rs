@@ -3271,11 +3271,11 @@ mod v7 {
 
         assert_eq!(
             hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-            "20696000c737d322c391c9528bd88739b71859821fd2f0fd37f77f790b88596b",
+            crate::transaction::zip248_vectors::hex("empty.txid"),
         );
         assert_eq!(
             hex::encode(tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
-            "d3a128d379cd32a6ec49acb8e5da337ed38e80c068fa0e33e4baf2786867241a",
+            crate::transaction::zip248_vectors::hex("empty.auth"),
         );
     }
 
@@ -3288,7 +3288,7 @@ mod v7 {
 
         assert_eq!(
             hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-            "210382caf1f83717f2d450f8065586bd48ced700200ba19e35be9c90444a29d6",
+            crate::transaction::zip248_vectors::hex("fee.txid"),
         );
     }
 
@@ -3305,9 +3305,8 @@ mod v7 {
                             016300f401000000000000\
                             01630003010203\
                             016300020405";
-        const TXID: &str = "939130484ab1020a8b48e0bcabc9b107dd0e7e1bbd1f2f81e17a39ffb9a18ea7";
-        const AUTH_COMMITMENT: &str =
-            "63ffe5f3ffdecda1785d62fbcb0095b59c250c2916747f7bea373e0e9c4ea24e";
+        let txid = crate::transaction::zip248_vectors::hex("unknown-indexer.txid");
+        let auth_commitment = crate::transaction::zip248_vectors::hex("unknown-indexer.auth");
 
         let wire = hex::decode(WIRE).unwrap();
         let tx = TransactionBytes::read(&wire[..]).unwrap();
@@ -3361,10 +3360,10 @@ mod v7 {
         let mut supplied = zip248::SuppliedBundleDigests::new();
         supplied.insert_effects(key, supplied_digest(0x11)).unwrap();
         supplied.insert_auth(key, supplied_digest(0x22)).unwrap();
-        assert_eq!(hex::encode(tx.v7_txid(&supplied).unwrap().as_ref()), TXID);
+        assert_eq!(hex::encode(tx.v7_txid(&supplied).unwrap().as_ref()), txid);
         assert_eq!(
             hex::encode(tx.v7_auth_commitment(&supplied).unwrap().as_bytes()),
-            AUTH_COMMITMENT
+            auth_commitment
         );
     }
 
@@ -3501,11 +3500,11 @@ mod v7 {
 
             assert_eq!(
                 hex::encode(hash_v7_transparent_effects_bytes(&effects).as_bytes()),
-                "ad5fc0c55d81cdeef97bf22ec4902a4f3687eb2122c4fb1016fa0888142e7c7a"
+                crate::transaction::zip248_vectors::hex("transparent.effects-leaf")
             );
             assert_eq!(
                 hex::encode(hash_v7_transparent_auth_bytes(&auth).as_bytes()),
-                "39c5b754b5ea79a3c9f982923b10240a128f7bd04e5c2a76c1dc4a857ea6b417"
+                crate::transaction::zip248_vectors::hex("transparent.auth-leaf")
             );
 
             let tx = v7_tx(v7_body_with_auth(
@@ -3516,11 +3515,11 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-                "ca0471bcbfc4768c8e26220aee42820374dadd1ace1e417620a1130913e8d3b2"
+                crate::transaction::zip248_vectors::hex("transparent.txid")
             );
             assert_eq!(
                 hex::encode(tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
-                "77868f75aa62e6f7e0e9e736000bc9ab8483bd202ff4e6728bd4a99cc6ea0041"
+                crate::transaction::zip248_vectors::hex("transparent.auth")
             );
         }
 
@@ -3554,11 +3553,11 @@ mod v7 {
 
             assert_eq!(
                 hex::encode(hash_v7_sapling_effects_bytes(&effects).as_bytes()),
-                "16a3caaed6dfd7632ded63cb25e46c1d03ee5ac04839e47c402097dbde20e063"
+                crate::transaction::zip248_vectors::hex("sapling.effects-leaf")
             );
             assert_eq!(
                 hex::encode(hash_v7_sapling_auth_bytes(&auth).as_bytes()),
-                "5a94a38f38984169af8bf7379e580376b76ad791917dc46fcc92c893d738aca6"
+                crate::transaction::zip248_vectors::hex("sapling.auth-leaf")
             );
 
             let tx = v7_tx(v7_body_with_auth(
@@ -3569,7 +3568,7 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-                "427a3babed5c47f0b957ab83e37d83ca436fa8ee2ca1514d3f63d47a94baddec"
+                crate::transaction::zip248_vectors::hex("sapling.txid")
             );
         }
 
@@ -3579,23 +3578,23 @@ mod v7 {
 
             assert_eq!(
                 hex::encode(hash_v7_orchard_effects_bytes(&effects).as_bytes()),
-                "8e23f072161182cd7092de2a0946cc6a0f00fc6ba0b8e3aa8cb5cb69768bf082"
+                crate::transaction::zip248_vectors::hex("orchard.effects-leaf")
             );
             // The Ironwood child digests use their own `_v6` personalizations,
             // so the same actions must not produce the Orchard digest.
             assert_eq!(
                 hex::encode(hash_v7_ironwood_effects_bytes(&effects).as_bytes()),
-                "03dd472b7bcb192019f7d53b7cea9441b41fb3addb703017671b41db790977b8"
+                crate::transaction::zip248_vectors::hex("ironwood.effects-leaf")
             );
 
             let auth = orchard_auth(0x33, 0xBB);
             assert_eq!(
                 hex::encode(hash_v7_orchard_auth_bytes(&auth).as_bytes()),
-                "8b1dd1f5eb913f7d065bea12e2e6fb55a0974286e0599b1cf1dccceaeb42cf66"
+                crate::transaction::zip248_vectors::hex("orchard.auth-leaf")
             );
             assert_eq!(
                 hex::encode(hash_v7_ironwood_auth_bytes(&auth).as_bytes()),
-                "83bd702b9532a4831b9d07b33efa6d7df6f9a0e34f188a89035d00a8c24f5a90"
+                crate::transaction::zip248_vectors::hex("ironwood.auth-leaf")
             );
 
             let orchard_tx = v7_tx(v7_body_with_auth(
@@ -3606,11 +3605,11 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(orchard_tx.v7_txid(&empty).unwrap().as_ref()),
-                "083a120ecc38773b70c7d37928513046ac06890ba137f04d88f5e4272cc89e22"
+                crate::transaction::zip248_vectors::hex("orchard.txid")
             );
             assert_eq!(
                 hex::encode(orchard_tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
-                "c2175c1e2aeba736e72f4a825a9208e04083959a1086fe5183e6cbf566024209"
+                crate::transaction::zip248_vectors::hex("orchard.auth")
             );
 
             let ironwood_tx = v7_tx(v7_body_with_auth(
@@ -3620,11 +3619,11 @@ mod v7 {
             ));
             assert_eq!(
                 hex::encode(ironwood_tx.v7_txid(&empty).unwrap().as_ref()),
-                "36dfd5dada3970afdce3075d605b84f5b087bcdf4c6fb4322212bd9345acfee2"
+                crate::transaction::zip248_vectors::hex("ironwood.txid")
             );
             assert_eq!(
                 hex::encode(ironwood_tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
-                "57079939a115f14c962e5db9173f1a70b8655835343353d46ea0004b7a77e924"
+                crate::transaction::zip248_vectors::hex("ironwood.auth")
             );
         }
 
@@ -3642,7 +3641,7 @@ mod v7 {
 
             assert_eq!(
                 hex::encode(hash_v7_coinbase_effects_bytes(&coinbase).as_bytes()),
-                "46ceb73aec96091718b895e0d8827e0e572e8cf167bde5c729393559ff4ee266"
+                crate::transaction::zip248_vectors::hex("coinbase.effects-leaf")
             );
 
             let tx = v7_tx(v7_body(
@@ -3652,7 +3651,7 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-                "d114b20ed2d61dbe705f066a6a327814a0733d5f9f0f2ba654665d53abdfe519"
+                crate::transaction::zip248_vectors::hex("coinbase.txid")
             );
         }
 
@@ -3672,7 +3671,7 @@ mod v7 {
 
             assert_eq!(
                 hex::encode(hash_v7_coinbase_effects_bytes(&coinbase).as_bytes()),
-                "0c44da6933fba7caf184dbc6f6f17aa19cf50bd1d466f07d5cfa088247c432fe"
+                crate::transaction::zip248_vectors::hex("coinbase-signals.effects-leaf")
             );
 
             let tx = v7_tx(v7_body(
@@ -3682,7 +3681,7 @@ mod v7 {
             let empty = zip248::SuppliedBundleDigests::new();
             assert_eq!(
                 hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-                "682b664d1d0acfa82545bbe90e8c52403d5341cf28a841bf3342462dbf4a65dd"
+                crate::transaction::zip248_vectors::hex("coinbase-signals.txid")
             );
         }
 
@@ -3718,11 +3717,11 @@ mod v7 {
 
             assert_eq!(
                 hex::encode(tx.v7_txid(&supplied).unwrap().as_ref()),
-                "c85f2b05a775714542b6577a99dccb06a0f7d309d3b073909c3909054a5c3b1f"
+                crate::transaction::zip248_vectors::hex("unknown-keys.txid")
             );
             assert_eq!(
                 hex::encode(tx.v7_auth_commitment(&supplied).unwrap().as_bytes()),
-                "3c5a403d2d8f734925f9a56a7a63049bfdc7b0d7673a1241556f268cb90be8e1"
+                crate::transaction::zip248_vectors::hex("unknown-keys.auth")
             );
         }
 
@@ -3863,6 +3862,7 @@ mod v7 {
         /// Asserts the txid and authorizing-data commitment of `tx` against
         /// independently assembled preimages.
         fn assert_preimages(
+            fixture: &str,
             tx: &TransactionBytes,
             vp_digest: &Blake2bHash,
             effects_bundles: &Blake2bHash,
@@ -3884,6 +3884,14 @@ mod v7 {
                 tx.v7_auth_commitment(&empty).unwrap().as_bytes(),
                 h(&auth_personal(), auth_bundles.as_bytes()).as_bytes(),
                 "auth commitment differs from the independent preimage",
+            );
+            assert_eq!(
+                hex::encode(h(&txid_personal(), &txid_preimage).as_bytes()),
+                crate::transaction::zip248_vectors::hex(&alloc::format!("{fixture}.txid")),
+            );
+            assert_eq!(
+                hex::encode(h(&auth_personal(), auth_bundles.as_bytes()).as_bytes()),
+                crate::transaction::zip248_vectors::hex(&alloc::format!("{fixture}.auth")),
             );
         }
 
@@ -4060,6 +4068,7 @@ mod v7 {
             push_tagged(&mut auth_entries, 3, 0, &orchard_auth);
 
             assert_preimages(
+                "multi-bundle",
                 &tx,
                 &vp_digest(&[(0, -1000), (2, -1), (3, 1), (5, -1)]),
                 &h(b"ZTxIdEffBnd_Hash", &effect_entries),
@@ -4112,6 +4121,7 @@ mod v7 {
             );
 
             assert_preimages(
+                "sapling-spend-only",
                 &tx,
                 &vp_digest(&[(2, -1)]),
                 &h(b"ZTxIdEffBnd_Hash", &effects_entry),
@@ -4165,6 +4175,7 @@ mod v7 {
             );
 
             assert_preimages(
+                "sapling-output-only",
                 &tx,
                 &vp_digest(&[(2, -1)]),
                 &h(b"ZTxIdEffBnd_Hash", &effects_entry),
@@ -4224,6 +4235,7 @@ mod v7 {
             );
 
             assert_preimages(
+                "transparent-input-only",
                 &tx,
                 &vp_digest(&[(0, -1000)]),
                 &h(b"ZTxIdEffBnd_Hash", &effects_entry),
@@ -4257,6 +4269,7 @@ mod v7 {
             );
 
             assert_preimages(
+                "transparent-output-only",
                 &tx,
                 &vp_digest(&[(0, 1000)]),
                 &h(b"ZTxIdEffBnd_Hash", &effects_entry),
@@ -4337,6 +4350,14 @@ mod v7 {
                     h(b"ZTxAuthBnd__Hash", &auth_entry).as_bytes()
                 )
                 .as_bytes(),
+            );
+            assert_eq!(
+                hex::encode(tx.v7_txid(&supplied).unwrap().as_ref()),
+                crate::transaction::zip248_vectors::hex("multibyte-keys.txid"),
+            );
+            assert_eq!(
+                hex::encode(tx.v7_auth_commitment(&supplied).unwrap().as_bytes()),
+                crate::transaction::zip248_vectors::hex("multibyte-keys.auth"),
             );
         }
     }

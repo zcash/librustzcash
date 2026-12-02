@@ -712,13 +712,15 @@ mod context_tests {
     fn v7_null_prevout_commits_input_amounts_and_scripts() {
         /// A nonzero input amount distinguishes the spent coin from the empty list.
         const INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(7_000);
-        // Independently calculated with Python hashlib.blake2b from ZIP 248
+        // Calculated by the pinned Python transcription from ZIP 248
         // T.1–T.3 and S.1–S.7, for a null prevout, maximal sequence, empty script,
         // zero lock/expiry heights, and no value-pool deltas or shielded bundles.
-        const TXID: &str = "58e4008f92dd6ae678c904585788f7499a636668bfb0438603dbe03fbed4ef89";
-        const AMOUNTS: &str = "159131ef4b3c5ecf0a3af9e77cf3413e82d1a8c7316456f76c31228a382420b6";
-        const SCRIPTS: &str = "7483749f88de7959e1b406eb5064410a2324b83bf1f51d17e1cb7e8b5c3038de";
-        const SIGHASH: &str = "14cb6ac6366b019058e900a795c9ea7ccddb0df03fc8a11dc313a6b22530ff4e";
+        let txid = crate::transaction::zip248_vectors::hex("signature-null-prevout.txid-input");
+        let amounts = crate::transaction::zip248_vectors::hex("signature-null-prevout.amounts");
+        let scripts =
+            crate::transaction::zip248_vectors::hex("signature-null-prevout.scriptpubkeys");
+        let sighash =
+            crate::transaction::zip248_vectors::hex("signature-null-prevout.sapling-binding");
 
         let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
             TxVersion::V7,
@@ -769,19 +771,19 @@ mod context_tests {
         );
         assert_eq!(
             data.v7_txid.unwrap().as_ref().as_slice(),
-            hex::decode(TXID).unwrap()
+            hex::decode(txid).unwrap()
         );
         let inputs = data.transparent_inputs_digests.as_ref().unwrap();
-        assert_eq!(inputs.amounts().as_bytes(), hex::decode(AMOUNTS).unwrap());
-        assert_eq!(inputs.scripts().as_bytes(), hex::decode(SCRIPTS).unwrap());
+        assert_eq!(inputs.amounts().as_bytes(), hex::decode(amounts).unwrap());
+        assert_eq!(inputs.scripts().as_bytes(), hex::decode(scripts).unwrap());
         let context = SignableInput::V7(V7SignatureContext::SaplingBinding);
         assert_eq!(
             data.signature_hash(&context).as_ref().as_slice(),
-            hex::decode(SIGHASH).unwrap()
+            hex::decode(&sighash).unwrap()
         );
         assert_eq!(
             data.signature_hash(&context).as_ref().as_slice(),
-            hex::decode(SIGHASH).unwrap()
+            hex::decode(&sighash).unwrap()
         );
     }
 

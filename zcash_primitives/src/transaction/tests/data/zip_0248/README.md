@@ -1,20 +1,29 @@
 # ZIP 248 digest fixtures
 
-Run from the repository root with Python 3 (standard library only):
+These offline fixtures are copied from `zcash-test-vectors` revision
+`4978c539dc42e557406dee6f55a98571e95248a5`:
+
+https://github.com/nullcopy/zcash-test-vectors/tree/4978c539dc42e557406dee6f55a98571e95248a5
+
+In a checkout of that revision, regenerate with:
 
 ```sh
-python3 scripts/zip248_vectors.py --check
-python3 scripts/zip248_vectors.py --json
-python3 -m unittest discover -s scripts -p test_zip248_vectors.py
+./regenerate.sh all zip_0248
+./regenerate.sh all zip_0248_zakura
+python3 -m unittest discover -s tests
 ```
 
-The first command checks the fixed expectations and the inventory of v7
-64-character hex literals in the original Rust test files, plus the null-prevout
-regression when present. The second emits named
-digest nodes, including the directional and multi-element fixtures whose Rust
-tests assemble preimages instead of embedding hex constants. Neither command
-builds or executes Rust, reads build products, downloads anything, or uses
-randomness. Output hex is in raw digest order, not reversed txid display order.
+Copy `test-vectors/rust/{zip_0248,zip_0248_zakura}.rs` and
+`zcash_test_vectors/zip_0248_data/signature_effects.txt` here. Generation does not
+inspect a librustzcash checkout. Ordinary Rust tests require neither Python nor
+network access. Rust digest bytes are in raw order, not reversed txid display order.
+
+`zip_0248.rs` contains 151 named digest nodes. Its frozen expectations include
+the 42 constants and directional/multi-element preimages listed below.
+`zip_0248_zakura.rs` retains five adapted transactions, prevout amounts/scripts
+and all 24 signature contexts/digests. `zakura/vectors.rs` retains the unmodified
+original answers. The accompanying copyright and Apache-2.0 license cover that
+reference material.
 
 ## Source and scope
 
@@ -43,11 +52,8 @@ directly to obtain bundle digests.
 
 ## Coverage
 
-The default run checks **42 distinct existing v7 hex constants**: all 38 in
-the two original test files (27 in `EXPECTED` and eleven in
-`SIGNATURE_EXPECTED`), plus four in `sighash.rs`'s null-prevout regression
-test (`NULL_PREVOUT_EXPECTED`). The source inventory checks the additional
-four when that separately integrable regression test is present.
+The Rust consumers use named generated expectations for the 42 frozen constants.
+The existing preimage tests also remain.
 
 | Python fixture | Rust test / constants |
 | --- | --- |
@@ -67,16 +73,16 @@ The generator also covers T.1/T.2/T.3/A.1 for the byte-layer
 `transparent_input_only_matches_independent_preimages`,
 `transparent_output_only_omits_the_auth_entry`, and
 `multi_byte_compact_size_keys_match_independent_preimages` fixtures.
-Their root outputs are checked against Python reference constants, not new Rust
-hex literals. `signature-no-inputs` covers the two S.1–S.7 preimages in
+Their handwritten preimages and named Python-generated roots are both checked.
+`signature-no-inputs` covers the two S.1–S.7 preimages in
 `v7_signature_without_transparent_inputs_uses_empty_input_digests`.
 
 `signature-null-prevout` recomputes S.2 from the full explicit envelope:
 Nu8 provisional identifiers; zero lock/expiry heights; one transparent input
 with null outpoint and maximal sequence; no outputs, deltas, or shielded
 bundles. Its S.3/S.4 inputs are one spent coin worth 7000 zatoshis with an
-empty script; S.7 is the empty Sapling binding context. Unlike
-`signature-mixed`, this fixture does not use a production-derived S.2 input.
+empty script; S.7 is the empty Sapling binding context. Both this and
+`signature-mixed` derive S.2 from explicit effect fields.
 
 `signature-encoding` checks eleven S.1–S.7 encodings: two transparent input
 contexts; Sapling spends 0/1 and binding; Orchard actions 0/1 and binding;
@@ -87,7 +93,7 @@ they do not claim that the envelope contains those shielded bundles.
 
 ### Seeded signature input provenance
 
-`zip248_signature_effects.txt` contains the complete Sapling, Orchard, and
+`signature_effects.txt` contains the complete Sapling, Orchard, and
 Ironwood effecting payloads of `v7_signature_digest_vectors::sighash_tx()`,
 using proptest seed `0x5a17` and the locked dependencies. Each named line is
 hex wire data, not a hash. Sapling records counts and the `(cv, nullifier, rk)`
@@ -105,9 +111,23 @@ or an independently developed consensus oracle.
 
 Changing the seeded strategy or its dependencies can require an explicit
 input-fixture update. Do not replace expected signatures with production
-digest output. `--signature-txid <64-hex-digits>` deliberately overrides S.2
-for mismatch diagnostics; it is not needed for normal verification.
-`--check-rust` remains an alias for `--check`.
+digest output.
 
 Pre-v7 constants, property-test-generated inputs, and builder/PCZT signing
 integration fixtures are outside this generator's scope.
+
+## Zakura draft adaptation
+
+The original reference is `zakura-core/common` revision
+`a50463f481bccb8eff0ac2429bb206293f22174d`. The external generator verifies
+SHA-256 `cacc9fea8b74e8e290ace9f78146e40795b18354d555d1bc4792671b3fc96145`
+for the original Rust vectors and
+`d4df29d61743bfbcf10fb8889e453560da2effc3e718ae86081597d59c770fb3`
+for its unmodified Python oracle.
+
+The adaptation substitutes the provisional identifiers, moves lock time from the
+header into transparent effects iff inputs exist, and uses `ZTxIdHeadersH_v7`
+and `ZTxIdTranspaH_v7`. All other payloads, deltas, authorization bytes, previous
+outputs and signature positions are preserved. Frozen proofs/signatures are
+not valid; these fixtures do not establish proof validity or network compatibility.
+The separate live Rust and interpreter checks remain in `scripts/zip248_interop/`.

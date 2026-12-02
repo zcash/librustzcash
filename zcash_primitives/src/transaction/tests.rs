@@ -401,7 +401,7 @@ fn suggested_version_for_nu8_is_v6() {
 }
 
 /// Cross-checks the v7 digest tree against a separate transcription of [ZIP 248] with Python's
-/// `hashlib.blake2b` (see `scripts/zip248_vectors.py`):
+/// `hashlib.blake2b` (see `tests/data/zip_0248/README.md`):
 ///
 /// ```text
 /// header_digest            = BLAKE2b-256("ZTxIdHeadersH_v7",
@@ -431,11 +431,11 @@ fn v7_empty_transaction_matches_zip248_digests() {
 
     assert_eq!(
         hex::encode(tx.txid().as_ref()),
-        "20696000c737d322c391c9528bd88739b71859821fd2f0fd37f77f790b88596b",
+        crate::transaction::zip248_vectors::hex("empty.txid"),
     );
     assert_eq!(
         hex::encode(tx.auth_commitment(&()).unwrap().as_bytes()),
-        "d3a128d379cd32a6ec49acb8e5da337ed38e80c068fa0e33e4baf2786867241a",
+        crate::transaction::zip248_vectors::hex("empty.auth"),
     );
 }
 
@@ -474,7 +474,7 @@ fn v7_fee_delta_matches_zip248_digests() {
 
     assert_eq!(
         hex::encode(tx.txid().as_ref()),
-        "210382caf1f83717f2d450f8065586bd48ced700200ba19e35be9c90444a29d6",
+        crate::transaction::zip248_vectors::hex("fee.txid"),
     );
 }
 
@@ -1677,7 +1677,7 @@ fn v7_sapling_spends_digest_hashes_cv_and_rk_under_the_v6_personalization() {
 
     // Computed with an independent BLAKE2b-256 implementation from the ZIP
     // 248 §T.3.2a digests.
-    let expected = "c1402185efee34caedd8e93cb2194686cd7b1e4373499257c7b8a74f85e5f381";
+    let expected = crate::transaction::zip248_vectors::hex("sapling.spends");
     assert_eq!(
         hex::encode(
             hash_sapling_spends_parts(TxVersion::V7, [parts([0x33; 32])])
@@ -2669,31 +2669,8 @@ mod v7_signature_digest_vectors {
     }
 
     /// Python-transcribed expected digests, in the order of [`contexts`].
-    fn expected_digest(name: &str) -> &'static str {
-        match name {
-            "transparent-0" => "b8296a51ecfed2e0d689c1388e2881bafc599d0ff7123b7e004a19e322230648",
-            "transparent-1" => "42852f9a91757a278f74173cb961b7d963f24f62ed580702f3ac52df69235e44",
-            "sapling-spend-0" => "868ee54f1b79f18a9c5ddedc31f6cfc9c13b4dad33544172d11f22d8ab45c723",
-            "sapling-spend-1" => "ded5efa9f1d96029988ca9481bf266d089baffb0745e32497115ab225841a147",
-            "sapling-binding" => "f4f624efc2e648bb6fd07b352e3823fb55372a7f118c8eaeafb074f7095bbd24",
-            "orchard-action-0" => {
-                "b21d2396331f44a97290a138554424db22bc6eb67e096b6e750f04e3a45632b6"
-            }
-            "orchard-action-1" => {
-                "7bf8018e3bfd2de098502cd8ee3d01514b89168d31799966da4e89ea815fae40"
-            }
-            "orchard-binding" => "107fe061be860654848f459a25722add49ac3f4fea30c770803523c9fe89a735",
-            "ironwood-action-0" => {
-                "12484d09225d943107a0105d40e45bdf0192297f32243e3249d53d8fa31be24b"
-            }
-            "ironwood-action-1" => {
-                "2d9d8fe3d618294e997f87c684c351d8b89c6696d7875817ee53db582ee9ec6a"
-            }
-            "ironwood-binding" => {
-                "997d6c351dd804214ee4b5025bbb93ff92cdd90d655f95e0d916f7b6bdfc89f2"
-            }
-            other => panic!("unknown vector {other}"),
-        }
+    fn expected_digest(name: &str) -> alloc::string::String {
+        crate::transaction::zip248_vectors::hex(&alloc::format!("signature-mixed.{name}"))
     }
 
     #[test]
@@ -2716,7 +2693,7 @@ mod v7_signature_digest_vectors {
         }
         assert_eq!(
             fixture,
-            include_str!("../../../scripts/zip248_signature_effects.txt")
+            include_str!("tests/data/zip_0248/signature_effects.txt")
         );
         let scripts = scripts();
         let parts = tx.digest(TxIdDigester, &()).unwrap();
@@ -2934,6 +2911,10 @@ mod v7_signature_digest_vectors {
         let preimage_bytes = preimage(txid.as_ref(), &amounts, &scripts, 2, &[]);
         let expected = digest(&preimage_bytes);
         assert_ne!(expected, *txid.as_ref());
+        assert_eq!(
+            hex::encode(expected),
+            crate::transaction::zip248_vectors::hex("signature-no-inputs.sapling-binding"),
+        );
 
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
         assert_eq!(
@@ -2947,6 +2928,10 @@ mod v7_signature_digest_vectors {
         // transaction has no shielded bundle either, so use a binding context,
         // which carries no index.
         let preimage_bytes = preimage(txid.as_ref(), &amounts, &scripts, 4, &[]);
+        assert_eq!(
+            hex::encode(digest(&preimage_bytes)),
+            crate::transaction::zip248_vectors::hex("signature-no-inputs.ironwood-binding"),
+        );
         assert_eq!(
             sighash_data
                 .signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodBinding))
@@ -7705,13 +7690,13 @@ mod v7_byte_digests {
         let empty = SuppliedBundleDigests::new();
         assert_eq!(
             hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
-            "427a3babed5c47f0b957ab83e37d83ca436fa8ee2ca1514d3f63d47a94baddec"
+            crate::transaction::zip248_vectors::hex("sapling.txid")
         );
         assert_eq!(
             hex::encode(
                 crate::transaction::txid::hash_v7_sapling_effects_bytes(&sapling).as_bytes()
             ),
-            "16a3caaed6dfd7632ded63cb25e46c1d03ee5ac04839e47c402097dbde20e063"
+            crate::transaction::zip248_vectors::hex("sapling.effects-leaf")
         );
     }
 
