@@ -56,10 +56,11 @@ impl TransactionBytes {
     /// and the coinbase's expiry height and `blockHeight`, `blockSubsidy`, and `lockboxValue`
     /// matching the block and issuance schedule to the caller.
     ///
-    /// The caller must check the transparent bundle's value pool delta against
-    /// its input and output values. Inputs require referenced UTXO values;
-    /// with no inputs, the delta is locally calculable as the negated output
-    /// total, but this method deliberately leaves that comparison to the caller.
+    /// The transparent delta must equal the negated output total when there are no
+    /// inputs, and cannot be less than that total otherwise. With inputs, the caller
+    /// must additionally check the delta against the referenced UTXO values.
+    /// Null transparent prevouts, Orchard actions in coinbases, and Orchard-family
+    /// bundles enabling neither spends nor outputs are rejected.
     /// The variant-0 transparent `SIGHASH_ALL` rule is also delegated: identifying
     /// signatures passed to `OP_CHECKSIG*` and `OP_CHECKMULTISIG*` requires the
     /// referenced `scriptPubKey` and script execution.

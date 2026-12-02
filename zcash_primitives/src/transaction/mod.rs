@@ -1207,8 +1207,8 @@ impl<A: Authorization> TransactionData<A> {
     /// transparent bundle, which records no input values, so the caller
     /// supplies it; the fee delta is then whatever balances the transaction.
     ///
-    /// Returns an error if the deltas overflow, or if they sum to a negative
-    /// fee (which would create value).
+    /// Returns [`BalanceError::Overflow`] if the final fee exceeds the monetary
+    /// range, or [`BalanceError::Underflow`] if it is negative.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     #[cfg(zcash_unstable = "nu8")]
@@ -1247,6 +1247,8 @@ impl<A: Authorization> TransactionData<A> {
             .set_transparent(transparent_value_balance)
             .expect("fresh value pool delta map");
 
+        // At most five deltas, each bounded by MAX_MONEY, fit in i64. Only the
+        // final fee must fit the monetary range; intermediate sums may exceed it.
         let total = [
             data.value_pool_deltas.transparent_value(),
             data.value_pool_deltas.sapling_value(),
@@ -1256,10 +1258,10 @@ impl<A: Authorization> TransactionData<A> {
         ]
         .into_iter()
         .flatten()
-        .sum::<Option<ZatBalance>>()
-        .ok_or(BalanceError::Overflow)?;
+        .map(i64::from)
+        .sum::<i64>();
         data.value_pool_deltas
-            .set_fee(Zatoshis::try_from(total).map_err(|_| BalanceError::Underflow)?)
+            .set_fee(Zatoshis::from_nonnegative_i64(total)?)
             .expect("fresh value pool delta map");
 
         Ok(data)
@@ -3949,8 +3951,8 @@ impl std::error::Error for V7ValidationError {}
 
 /// Errors that can be returned by [`TransactionData::check_v7_consensus_rules`].
 ///
-/// Each variant corresponds to a transaction-local consensus rule from the
-/// "Consensus Rules" section of [ZIP 248]. Rules that require block or UTXO
+/// Each variant corresponds to a transaction-local consensus rule from
+/// [ZIP 248] or the transaction rules it retains. Rules that require block or UTXO
 /// context are not checked by this method and must be enforced by the consumer
 /// when validating a block or resolving transparent inputs.
 ///
@@ -4048,6 +4050,18 @@ pub enum V7ConsensusError {
     /// A coinbase transaction has Sapling spends. (Bundle-local rule:
     /// `nSpendsSapling` must be 0 for coinbase transactions.)
     CoinbaseSaplingSpends { spend_count: usize },
+    /// A coinbase transaction contains Orchard actions, which are forbidden from NU6.3.
+    CoinbaseOrchardActions,
+    /// An Orchard-family bundle has actions but enables neither spends nor outputs.
+    NoSpendsOrOutputs {
+        /// The bundle whose flags are invalid.
+        bundle_type: BundleType,
+    },
+    /// A transparent input refers to the null outpoint.
+    NullPrevout,
+    /// The transparent delta cannot match any nonnegative input values, or differs
+    /// from the negated output total when there are no inputs.
+    TransparentDeltaMismatch,
     /// The coinbase bundle's value pool delta does not equal
     /// `blockSubsidy - lockboxValue - NSMFeeContribution`, where the
     /// contribution is `floor(6 * TransactionFees / 10)` from the fee delta.
@@ -4174,6 +4188,20 @@ impl core::fmt::Display for V7ConsensusError {
                 "coinbase transaction has {} Sapling spend(s)",
                 spend_count
             ),
+            V7ConsensusError::CoinbaseOrchardActions => {
+                f.write_str("coinbase transaction contains Orchard actions")
+            }
+            V7ConsensusError::NoSpendsOrOutputs { bundle_type } => write!(
+                f,
+                "bundleType {} enables neither spends nor outputs",
+                bundle_type.to_u64()
+            ),
+            V7ConsensusError::NullPrevout => {
+                f.write_str("transparent input refers to the null outpoint")
+            }
+            V7ConsensusError::TransparentDeltaMismatch => {
+                f.write_str("transparent delta is inconsistent with the output total")
+            }
             V7ConsensusError::CoinbaseValueDeltaMismatch { expected, actual } => write!(
                 f,
                 "coinbase bundle value pool delta is {}, but blockSubsidy - lockboxValue - NSMFeeContribution is {}",
@@ -4223,8 +4251,9 @@ impl<A: Authorization> TransactionData<A> {
     /// Checks the transaction-local consensus rules from
     /// [ZIP 248 §Consensus Rules](https://zips.z.cash/zip-0248#consensus-rules).
     ///
-    /// Returns `Ok(())` if all transaction-local rules are satisfied,
-    /// otherwise returns the first violation found.
+    /// Checks bundle availability, balances, coinbase restrictions, expiry heights,
+    /// Orchard-family flags, null transparent prevouts, and input/output presence.
+    /// Returns the first violation found.
     ///
     /// Whether the transaction is a coinbase transaction is determined by the
     /// presence of its coinbase bundle, as ZIP 248 defines it.
@@ -4234,6 +4263,10 @@ impl<A: Authorization> TransactionData<A> {
     /// `orchard_v3` and `ironwood_v3` bundles, respectively. Block- and UTXO-context checks
     /// remain the consumer's responsibility; see [`TransactionBytes::validate_v7`].
     /// Retained bundles return [`V7ConsensusError::UnsupportedBundles`].
+    ///
+    /// This does not verify proofs or signatures, detect repeated prevouts or nullifiers,
+    /// or enforce shielded spend, output, or action count limits. With transparent
+    /// inputs, the consumer must check their actual values and the total output range.
     pub fn check_v7_consensus_rules(&self) -> Result<(), V7ConsensusError> {
         if self.version != TxVersion::V7 {
             return Err(V7ConsensusError::NotV7);
@@ -4512,6 +4545,43 @@ impl<A: Authorization> TransactionData<A> {
             || zip233_amount > Zatoshis::ZERO;
         if !has_output_side {
             return Err(V7ConsensusError::MissingOutputSideCondition);
+        }
+
+        if is_coinbase && self.orchard_bundle.is_some() {
+            return Err(V7ConsensusError::CoinbaseOrchardActions);
+        }
+        for (bundle_type, bundle) in [
+            (BundleType::ORCHARD, self.orchard_bundle.as_ref()),
+            (BundleType::IRONWOOD, self.ironwood_bundle.as_ref()),
+        ] {
+            if bundle.is_some_and(|b| !b.flags().spends_enabled() && !b.flags().outputs_enabled()) {
+                return Err(V7ConsensusError::NoSpendsOrOutputs { bundle_type });
+            }
+        }
+        if self.transparent_bundle.as_ref().is_some_and(|bundle| {
+            bundle
+                .vin
+                .iter()
+                .any(|input| input.prevout() == &transparent::OutPoint::NULL)
+        }) {
+            return Err(V7ConsensusError::NullPrevout);
+        }
+        let output_total: i128 = self.transparent_bundle.as_ref().map_or(0, |bundle| {
+            bundle
+                .vout
+                .iter()
+                .map(|output| i128::from(output.value().into_u64()))
+                .sum()
+        });
+        let transparent_delta = i128::from(i64::from(
+            self.value_pool_deltas
+                .transparent_value()
+                .unwrap_or(ZatBalance::zero()),
+        ));
+        if transparent_delta < -output_total
+            || (tx_in_count == 0 && transparent_delta != -output_total)
+        {
+            return Err(V7ConsensusError::TransparentDeltaMismatch);
         }
 
         Ok(())

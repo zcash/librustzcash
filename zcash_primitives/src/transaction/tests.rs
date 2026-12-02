@@ -951,6 +951,98 @@ fn orchard_with_balance(
     .unwrap()
 }
 
+#[cfg(all(test, zcash_unstable = "nu8"))]
+mod v7_balance_tests {
+    use proptest::test_runner::TestRunner;
+    use zcash_protocol::value::{BalanceError, MAX_BALANCE, MAX_MONEY};
+
+    use super::{
+        Authorized, BranchId, Script, TransactionData, TxIn, ZatBalance, Zatoshis,
+        bundle_with_flags, orchard_with_balance, test_ironwood_bundle, test_orchard_bundle,
+        transparent,
+    };
+
+    /// Largest valid signed monetary balance.
+    const MAX: ZatBalance = ZatBalance::const_from_i64(MAX_BALANCE);
+    /// Both shielded input and output sides are enabled.
+    const SPENDS_AND_OUTPUTS: u8 = 0b11;
+
+    fn balanced(
+        transparent_balance: ZatBalance,
+        orchard_balance: ZatBalance,
+        ironwood_balance: ZatBalance,
+    ) -> Result<TransactionData<Authorized>, BalanceError> {
+        let mut runner = TestRunner::deterministic();
+        let orchard = orchard_with_balance(
+            bundle_with_flags(&test_orchard_bundle(&mut runner), SPENDS_AND_OUTPUTS),
+            orchard_balance,
+        );
+        let ironwood = orchard_with_balance(
+            bundle_with_flags(&test_ironwood_bundle(&mut runner), SPENDS_AND_OUTPUTS),
+            ironwood_balance,
+        );
+        TransactionData::from_parts_v7_balanced(
+            BranchId::Nu8,
+            0,
+            100.into(),
+            transparent_balance,
+            Some(transparent::Bundle {
+                vin: vec![TxIn::from_parts(
+                    transparent::OutPoint::new([1; 32], 0),
+                    Script::default(),
+                    u32::MAX,
+                )],
+                vout: vec![],
+                authorization: transparent::Authorized,
+            }),
+            None,
+            Some(orchard),
+            Some(ironwood),
+        )
+    }
+
+    #[test]
+    fn v7_balanced_fee_accepts_offsetting_deltas() {
+        let data = balanced(MAX, MAX, -MAX).unwrap();
+        assert_eq!(data.fee_amount(), Some(Zatoshis::const_from_u64(MAX_MONEY)));
+        let tx = data.freeze().unwrap();
+        assert_eq!(tx.check_v7_consensus_rules(), Ok(()));
+    }
+
+    #[test]
+    fn v7_balanced_fee_checks_only_the_final_range() {
+        for (transparent, orchard, ironwood, expected) in [
+            (
+                ZatBalance::const_from_i64(-1),
+                ZatBalance::zero(),
+                ZatBalance::zero(),
+                Err(BalanceError::Underflow),
+            ),
+            (
+                MAX,
+                ZatBalance::const_from_i64(1),
+                ZatBalance::zero(),
+                Err(BalanceError::Overflow),
+            ),
+            (-MAX, -MAX, MAX, Err(BalanceError::Underflow)),
+            (MAX, -MAX, ZatBalance::zero(), Ok(Zatoshis::ZERO)),
+            (
+                ZatBalance::const_from_i64(7),
+                ZatBalance::const_from_i64(11),
+                ZatBalance::const_from_i64(-5),
+                Ok(Zatoshis::const_from_u64(13)),
+            ),
+        ] {
+            assert_eq!(
+                balanced(transparent, orchard, ironwood)
+                    .map(|data| data.fee_amount().unwrap_or(Zatoshis::ZERO)),
+                expected,
+                "{transparent:?}, {orchard:?}, {ironwood:?}",
+            );
+        }
+    }
+}
+
 #[test]
 fn legacy_bundle_mapping_refreshes_shielded_deltas() {
     /// Distinct nonzero balances make stale derived entries observable.
@@ -3207,6 +3299,7 @@ mod zip248_tests {
             >,
             ironwood: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
         ) -> TransactionData<Authorized> {
+            let ironwood = super::super::bundle_with_flags(&ironwood, 7);
             let ironwood = super::super::orchard_with_balance(
                 ironwood,
                 vp.ironwood_value().unwrap_or(ZatBalance::zero()),
@@ -3320,7 +3413,11 @@ mod zip248_tests {
             collect_fee(&mut vp, 10);
             vp.set_transparent(ZatBalance::from_i64(-84).unwrap())
                 .unwrap();
-            let tx = make_v7_coinbase(vp, coinbase_bundle(100, 20));
+            let mut tx = make_v7_coinbase(vp, coinbase_bundle(100, 20));
+            tx.transparent_bundle.as_mut().unwrap().vout[0] = ::transparent::bundle::TxOut::new(
+                Zatoshis::const_from_u64(84),
+                ::transparent::address::Script::default(),
+            );
             assert_eq!(tx.check_v7_consensus_rules(), Ok(()));
         }
 
@@ -4072,7 +4169,7 @@ mod zip248_tests {
                 Bundle {
                     vin: vec![],
                     vout: vec![TxOut::new(
-                        Zatoshis::from_u64(1_000).unwrap(),
+                        Zatoshis::try_from(coinbase_delta).unwrap(),
                         Script::default(),
                     )],
                     authorization: TransparentAuthorized,
@@ -4259,17 +4356,18 @@ mod zip248_tests {
             coinbase::is_coinbase,
             zip248,
         };
+        use super::super::{
+            bundle_with_flags, orchard_with_balance, test_ironwood_bundle, test_orchard_bundle,
+        };
         use super::write_framing;
         use alloc::vec;
         use alloc::vec::Vec;
         use proptest::prelude::*;
         use zcash_encoding::CompactSize;
-        #[cfg(not(zcash_unstable = "zip233"))]
-        use zcash_protocol::value::MAX_MONEY;
         use zcash_protocol::{
             consensus::{BlockHeight, BranchId},
             constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
-            value::{ZatBalance, Zatoshis},
+            value::{MAX_MONEY, ZatBalance, Zatoshis},
         };
 
         fn v7_header(branch_id: BranchId) -> Vec<u8> {
@@ -4415,11 +4513,193 @@ mod zip248_tests {
                     3,
                 )],
                 vout: vec![TxOut::new(
-                    Zatoshis::from_u64(1000).unwrap(),
+                    Zatoshis::from_u64(MAX_MONEY).unwrap(),
                     Script::default(),
                 )],
                 authorization: Authorized,
             }
+        }
+
+        fn check_both(data: TransactionData<Authorized>, expected: V7ConsensusError) {
+            // Invalid consensus data remains parseable and identifiable.
+            assert_eq!(data.check_v7_consensus_rules(), Err(expected.clone()));
+            let tx = data.freeze().unwrap();
+            let mut wire = vec![];
+            tx.write(&mut wire).unwrap();
+            let bytes = TransactionBytes::read(&wire[..]).unwrap();
+            assert_eq!(bytes.v7_txid(&()).unwrap(), tx.txid());
+            assert!(matches!(
+                bytes.validate_v7(),
+                Err(V7ValidationError::Consensus(actual)) if actual == expected
+            ));
+        }
+
+        #[test]
+        fn null_prevout_is_rejected_by_both_validators() {
+            let mut effects = transparent_input_effects(true);
+            // One-byte input count, then the previous transaction ID and output index.
+            effects[1..33].fill(0);
+            effects[33..37].copy_from_slice(&u32::MAX.to_le_bytes());
+            let wire = wire_tx(
+                BranchId::Nu8,
+                &[],
+                &[(0, 0, effects)],
+                &[(0, 0, transparent_auth(0))],
+            );
+            let data = TransactionData::<Authorized>::from_bytes(
+                TransactionBytes::read(&wire[..]).unwrap(),
+                BranchId::Nu8,
+            )
+            .unwrap();
+            check_both(data, V7ConsensusError::NullPrevout);
+        }
+
+        #[test]
+        fn output_only_transparent_delta_is_checked_locally() {
+            for claimed_payout in [999, 1001] {
+                let wire = wire_tx(
+                    BranchId::Nu8,
+                    &[
+                        vp_entry(0, 0, -claimed_payout),
+                        vp_entry(1, 0, claimed_payout),
+                    ],
+                    &[
+                        (0, 0, transparent_outputs_only_effects()),
+                        (1, 0, coinbase_effects(claimed_payout as u64, 0)),
+                    ],
+                    &[],
+                );
+                let data = TransactionData::<Authorized>::from_bytes(
+                    TransactionBytes::read(&wire[..]).unwrap(),
+                    BranchId::Nu8,
+                )
+                .unwrap();
+                check_both(data, V7ConsensusError::TransparentDeltaMismatch);
+            }
+        }
+
+        #[test]
+        fn transparent_delta_cannot_imply_negative_spent_value() {
+            let mut runner = proptest::test_runner::TestRunner::deterministic();
+            for shielded_value in [1000i64, 1001] {
+                let mut transparent = transparent_bundle();
+                transparent.vout = vec![::transparent::bundle::TxOut::new(
+                    Zatoshis::const_from_u64(1000),
+                    ::transparent::address::Script::default(),
+                )];
+                let bundle = orchard_with_balance(
+                    test_orchard_bundle(&mut runner),
+                    ZatBalance::from_i64(shielded_value).unwrap(),
+                );
+                let bundle = bundle_with_flags(&bundle, 3);
+                let data = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                    TxVersion::V7,
+                    BranchId::Nu8,
+                    0,
+                    100.into(),
+                    vp_with_bundle_entry(zip248::BundleType::ORCHARD, *bundle.value_balance()),
+                    Some(transparent),
+                    None,
+                    None,
+                    Some(bundle),
+                    None,
+                    None,
+                    Default::default(),
+                    Default::default(),
+                )
+                .unwrap();
+                if shielded_value == 1000 {
+                    data.check_v7_consensus_rules().unwrap();
+                } else {
+                    check_both(data, V7ConsensusError::TransparentDeltaMismatch);
+                }
+            }
+        }
+
+        #[test]
+        fn disabled_orchard_family_bundles_are_rejected_individually() {
+            let mut runner = proptest::test_runner::TestRunner::deterministic();
+            for (kind, bundle) in [
+                (
+                    zip248::BundleType::ORCHARD,
+                    test_orchard_bundle(&mut runner),
+                ),
+                (
+                    zip248::BundleType::IRONWOOD,
+                    test_ironwood_bundle(&mut runner),
+                ),
+            ] {
+                let bundle = orchard_with_balance(bundle, ZatBalance::zero());
+                let bundle = bundle_with_flags(&bundle, 0);
+                let data = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                    TxVersion::V7,
+                    BranchId::Nu8,
+                    0,
+                    100.into(),
+                    zip248::ValuePoolDeltas::empty(),
+                    Some(transparent_bundle()),
+                    None,
+                    None,
+                    (kind == zip248::BundleType::ORCHARD).then(|| bundle.clone()),
+                    (kind == zip248::BundleType::IRONWOOD).then_some(bundle),
+                    None,
+                    Default::default(),
+                    Default::default(),
+                )
+                .unwrap();
+                check_both(
+                    data,
+                    V7ConsensusError::NoSpendsOrOutputs { bundle_type: kind },
+                );
+            }
+        }
+
+        #[test]
+        fn coinbase_orchard_outputs_are_rejected_even_with_spends_disabled() {
+            let mut runner = proptest::test_runner::TestRunner::deterministic();
+            let bundle = orchard_with_balance(test_orchard_bundle(&mut runner), ZatBalance::zero());
+            let bundle = bundle_with_flags(&bundle, 2);
+            let mut deltas = zip248::ValuePoolDeltas::empty();
+            deltas
+                .set_transparent(ZatBalance::from_i64(-1000).unwrap())
+                .unwrap();
+            deltas
+                .set_coinbase(ZatBalance::from_i64(1000).unwrap())
+                .unwrap();
+            let transparent = ::transparent::bundle::Bundle {
+                vin: vec![],
+                vout: vec![::transparent::bundle::TxOut::new(
+                    Zatoshis::const_from_u64(1000),
+                    ::transparent::address::Script::default(),
+                )],
+                authorization: ::transparent::bundle::Authorized,
+            };
+            let coinbase = zip248::CoinbaseBundle::from_parts(
+                100.into(),
+                Zatoshis::const_from_u64(1000),
+                Zatoshis::ZERO,
+                vec![],
+                vec![],
+                None,
+            )
+            .unwrap();
+            let data = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                TxVersion::V7,
+                BranchId::Nu8,
+                0,
+                100.into(),
+                deltas,
+                Some(transparent),
+                None,
+                None,
+                Some(bundle),
+                None,
+                Some(coinbase),
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap();
+            check_both(data, V7ConsensusError::CoinbaseOrchardActions);
         }
 
         #[test]
@@ -4463,10 +4743,10 @@ mod zip248_tests {
         fn coinbase_expiry_must_match_its_encoded_block_height() {
             let raw = wire_tx(
                 BranchId::Nu8,
-                &[],
+                &[vp_entry(0, 0, -1000), vp_entry(1, 0, 1000)],
                 &[
                     (0, 0, transparent_outputs_only_effects()),
-                    (1, 0, coinbase_effects(0, 0)),
+                    (1, 0, coinbase_effects(1000, 0)),
                 ],
                 &[],
             );
@@ -4503,11 +4783,11 @@ mod zip248_tests {
                 zip248::MAX_EXPIRY_HEIGHT + 1,
                 u32::MAX,
             ] {
-                let mut coinbase = coinbase_effects(0, 0);
+                let mut coinbase = coinbase_effects(1000, 0);
                 coinbase[..core::mem::size_of::<u32>()].copy_from_slice(&height.to_le_bytes());
                 let raw = wire_tx(
                     BranchId::Nu8,
-                    &[],
+                    &[vp_entry(0, 0, -1000), vp_entry(1, 0, 1000)],
                     &[(0, 0, transparent_outputs_only_effects()), (1, 0, coinbase)],
                     &[],
                 );
@@ -4922,13 +5202,13 @@ mod zip248_tests {
                 )) if actual == ZatBalance::from_i64(80).unwrap()
             ));
 
+            let mut outputs = transparent_outputs_only_effects();
+            // The fixture has one output after its two one-byte counts.
+            outputs[2..10].copy_from_slice(&84i64.to_le_bytes());
             let accepted = wire_tx(
                 BranchId::Nu8,
                 &[vp_entry(0, 0, -84), vp_entry(1, 0, 74), vp_entry(5, 0, 10)],
-                &[
-                    (0, 0, transparent_outputs_only_effects()),
-                    (1, 0, coinbase_effects(100, 20)),
-                ],
+                &[(0, 0, outputs), (1, 0, coinbase_effects(100, 20))],
                 &[],
             );
             assert!(validate(&accepted).is_ok());
@@ -5140,10 +5420,10 @@ mod zip248_tests {
         fn valid_coinbase_transaction_passes() {
             let bytes = wire_tx(
                 BranchId::Nu8,
-                &[vp_entry(0, 0, -2), vp_entry(1, 0, 2)],
+                &[vp_entry(0, 0, -1000), vp_entry(1, 0, 1000)],
                 &[
                     (0, 0, transparent_outputs_only_effects()),
-                    (1, 0, coinbase_effects(3, 1)),
+                    (1, 0, coinbase_effects(1001, 1)),
                 ],
                 &[],
             );
@@ -5259,6 +5539,7 @@ mod zip248_tests {
                 ).prop_filter("an Orchard bundle is only interesting when present", |b| b.is_some()),
             ) {
                 let bundle = bundle.expect("filtered to Some");
+                let bundle = bundle_with_flags(&bundle, 3);
                 let balance = ZatBalance::from_i64(i64::from(*bundle.value_balance()).abs()).unwrap();
                 let bundle = super::super::orchard_with_balance(bundle, balance);
                 let tx = super::super::super::TransactionData::<super::super::super::Authorized>::from_parts_with_value_pool_deltas(
@@ -5292,6 +5573,7 @@ mod zip248_tests {
                 ).prop_filter("an Ironwood bundle is only interesting when present", |b| b.is_some()),
             ) {
                 let bundle = bundle.expect("filtered to Some");
+                let bundle = bundle_with_flags(&bundle, 7);
                 let value_balance = *bundle.value_balance();
 
                 let mut vp = zip248::ValuePoolDeltas::empty();
@@ -5333,6 +5615,7 @@ mod zip248_tests {
                 ).prop_filter("an Orchard bundle is only interesting when present", |b| b.is_some()),
             ) {
                 let bundle = bundle.expect("filtered to Some");
+                let bundle = bundle_with_flags(&bundle, 3);
 
                 let build = |orchard_delta: i64| {
                     let mut vp = zip248::ValuePoolDeltas::empty();
@@ -5405,6 +5688,8 @@ mod zip248_tests {
             ) {
                 let bundle = bundle.expect("filtered to Some");
                 let ironwood = ironwood.expect("filtered to Some");
+                let bundle = bundle_with_flags(&bundle, 3);
+                let ironwood = bundle_with_flags(&ironwood, 7);
                 let max = i64::try_from(MAX_MONEY).unwrap();
                 let bundle = super::super::orchard_with_balance(
                     bundle,
@@ -6946,6 +7231,8 @@ mod v7_byte_digests {
         );
         let orchard = super::orchard_with_balance(test_orchard_bundle(&mut runner), balance);
         let ironwood = super::orchard_with_balance(test_ironwood_bundle(&mut runner), balance);
+        let orchard = super::bundle_with_flags(&orchard, 3);
+        let ironwood = super::bundle_with_flags(&ironwood, 7);
         let typed = TransactionData::from_parts_with_value_pool_deltas(
             TxVersion::V7,
             BranchId::Nu8,
