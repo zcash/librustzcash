@@ -1124,6 +1124,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::consensus::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA};
 
     #[test]
     fn canonical_denominations_are_the_one_two_five_series_in_range() {
@@ -1549,9 +1550,9 @@ mod tests {
                 expiry_height(&BlockSpacing::UNIFORM, h)
             );
             assert!(Zip318Params.is_canonical_expiry(expiry_height(&BlockSpacing::UNIFORM, h), h));
-            // An ordinary transaction's default expiry delta is 40 blocks before NU7 activation,
-            // and 120 blocks from NU7 activation onward.
-            for ordinary_expiry_delta in [40, 120] {
+            for ordinary_expiry_delta in
+                [BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA]
+            {
                 assert!(!Zip318Params.is_canonical_expiry(h + ordinary_expiry_delta, h));
             }
         }

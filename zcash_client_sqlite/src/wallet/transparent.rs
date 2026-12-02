@@ -49,8 +49,6 @@ use zcash_primitives::transaction::fees::{
     transparent::{InputSize, InputView, p2sh_input_serialized_len},
     zip317,
 };
-#[cfg(not(feature = "spend-index"))]
-use zcash_protocol::consensus::{BranchId, default_tx_expiry_delta};
 use zcash_protocol::{
     TxId,
     consensus::{self, BlockHeight, COINBASE_MATURITY_BLOCKS, NetworkUpgrade},
@@ -58,6 +56,9 @@ use zcash_protocol::{
 };
 use zcash_script::script;
 use zip32::Scope;
+
+#[cfg(not(feature = "spend-index"))]
+use zcash_protocol::consensus::{BranchId, default_tx_expiry_delta};
 #[cfg(feature = "transparent-key-import")]
 use {
     bip32::{PublicKey, PublicKeyBytes},
