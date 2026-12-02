@@ -154,6 +154,19 @@ pub enum Error<FE> {
         /// The configured expiry height.
         expiry_height: BlockHeight,
     },
+    /// A v7 coinbase bundle's height differs from the target block height.
+    #[cfg(zcash_unstable = "nu8")]
+    CoinbaseBlockHeightMismatch {
+        /// The builder's target height.
+        target_height: BlockHeight,
+        /// The height encoded in the bundle.
+        block_height: BlockHeight,
+    },
+    /// A constructed v7 transaction violates a transaction-local consensus rule.
+    #[cfg(zcash_unstable = "nu8")]
+    V7Consensus(super::V7ConsensusError),
+    /// Coinbase construction is not supported by the PCZT builder.
+    CoinbaseUnsupportedByPczt,
     /// The proposed transaction version or the consensus branch id for the target height does not
     /// support a feature required by the transaction under construction, or the proposed
     /// transaction version is not supported on the given consensus branch.
@@ -228,6 +241,19 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "Transaction expiry height {expiry_height} exceeds the ZIP 248 maximum"
             ),
+            #[cfg(zcash_unstable = "nu8")]
+            Error::CoinbaseBlockHeightMismatch {
+                target_height,
+                block_height,
+            } => write!(
+                f,
+                "Coinbase bundle height {block_height} does not match target height {target_height}"
+            ),
+            #[cfg(zcash_unstable = "nu8")]
+            Error::V7Consensus(err) => write!(f, "Invalid v7 transaction: {err}"),
+            Error::CoinbaseUnsupportedByPczt => {
+                f.write_str("PCZT construction does not support coinbase transactions")
+            }
             Error::TargetIncompatible(branch_id, version, pool_type) => match pool_type {
                 None => write!(
                     f,
@@ -355,6 +381,40 @@ impl BundlePadding {
     }
 }
 
+/// The coinbase bundle and gross fees collected from the other transactions in a block.
+///
+/// The caller supplies the block subsidy, lockbox deposit, miner data, and signals in
+/// `bundle`. The builder derives the coinbase and fee value pool deltas and requires
+/// the outputs to exhaust the subsidy less the deposit, plus fees less the ZIP 235
+/// contribution. The caller must verify these inputs against the block and issuance schedule.
+#[cfg(zcash_unstable = "nu8")]
+#[derive(Clone, Debug)]
+pub struct V7CoinbaseConfig {
+    bundle: zip248::CoinbaseBundle,
+    transaction_fees: Zatoshis,
+}
+
+#[cfg(zcash_unstable = "nu8")]
+impl V7CoinbaseConfig {
+    /// Supplies a validated coinbase bundle and the block's gross transaction fees.
+    pub fn new(bundle: zip248::CoinbaseBundle, transaction_fees: Zatoshis) -> Self {
+        Self {
+            bundle,
+            transaction_fees,
+        }
+    }
+
+    /// Returns the coinbase bundle.
+    pub fn bundle(&self) -> &zip248::CoinbaseBundle {
+        &self.bundle
+    }
+
+    /// Returns the gross fees collected from the other transactions in the block.
+    pub fn transaction_fees(&self) -> Zatoshis {
+        self.transaction_fees
+    }
+}
+
 /// Rules for how the builder should be configured for each shielded pool or coinbase tx.
 #[derive(Clone)]
 pub enum BuildConfig {
@@ -365,14 +425,15 @@ pub enum BuildConfig {
         orchard_padding: BundlePadding,
         ironwood_padding: BundlePadding,
     },
-    /// Builds a coinbase transaction.
-    ///
-    /// A coinbase transaction at `TxVersion::V7` must carry a ZIP 248 coinbase
-    /// bundle. The builder cannot yet populate a coinbase bundle (block height,
-    /// subsidy, lockbox, miner data, and value pool deltas), so V7 coinbase
-    /// builds are rejected rather than silently producing a non-coinbase
-    /// transaction. Coinbase builds remain available at [`TxVersion::V6`].
+    /// Builds a pre-v7 coinbase transaction with a transparent coinbase input.
     Coinbase { miner_data: Option<PushValue> },
+    /// Builds a v7 coinbase transaction without a transparent coinbase input.
+    ///
+    /// Selects `TxVersion::V7`. The bundle height must equal the builder's target
+    /// height, and all available value must be paid through transparent, Sapling,
+    /// or Ironwood outputs.
+    #[cfg(zcash_unstable = "nu8")]
+    V7Coinbase(V7CoinbaseConfig),
 }
 
 impl BuildConfig {
@@ -388,6 +449,11 @@ impl BuildConfig {
                 sapling::builder::BundleType::Coinbase,
                 sapling::Anchor::empty_tree(),
             )),
+            #[cfg(zcash_unstable = "nu8")]
+            BuildConfig::V7Coinbase(_) => Some((
+                sapling::builder::BundleType::Coinbase,
+                sapling::Anchor::empty_tree(),
+            )),
         }
     }
 
@@ -397,6 +463,8 @@ impl BuildConfig {
         bundle_version: orchard::bundle::BundleVersion,
     ) -> Option<orchard::builder::Builder> {
         match self {
+            #[cfg(zcash_unstable = "nu8")]
+            BuildConfig::V7Coinbase(_) => None,
             BuildConfig::Standard {
                 orchard_anchor,
                 orchard_padding,
@@ -456,12 +524,27 @@ impl BuildConfig {
                 )
                 .expect("spends-disabled flags are valid for an Ironwood coinbase bundle"),
             ),
+            #[cfg(zcash_unstable = "nu8")]
+            BuildConfig::V7Coinbase(_) => Some(
+                orchard::builder::Builder::new(
+                    orchard::builder::BundleType::Coinbase,
+                    bundle_version,
+                    orchard::bundle::Flags::SPENDS_DISABLED,
+                    orchard::Anchor::empty_tree(),
+                )
+                .expect("spends-disabled flags are valid for an Ironwood coinbase bundle"),
+            ),
         }
     }
 
     /// Returns `true` if this configuration is for building a coinbase transaction.
     pub fn is_coinbase(&self) -> bool {
-        matches!(self, BuildConfig::Coinbase { .. })
+        match self {
+            BuildConfig::Standard { .. } => false,
+            BuildConfig::Coinbase { .. } => true,
+            #[cfg(zcash_unstable = "nu8")]
+            BuildConfig::V7Coinbase(_) => true,
+        }
     }
 }
 
@@ -939,19 +1022,19 @@ impl<P, U> Builder<P, U> {
         }
 
         #[cfg(zcash_unstable = "nu8")]
-        if version == TxVersion::V7 && u32::from(self.expiry_height) > zip248::MAX_EXPIRY_HEIGHT {
+        if version == TxVersion::V7
+            && !self.build_config.is_coinbase()
+            && u32::from(self.expiry_height) > zip248::MAX_EXPIRY_HEIGHT
+        {
             return Err(Error::InvalidExpiryHeight {
                 expiry_height: self.expiry_height,
             });
         }
 
-        // A V7 coinbase transaction must carry a ZIP 248 coinbase bundle, whose
-        // fields (block height, subsidy, lockbox, miner data, and value pool
-        // deltas) this builder does not yet populate. Rejecting the combination
-        // here prevents `build` and `build_for_pczt` from silently constructing
-        // a non-coinbase V7 transaction.
         #[cfg(zcash_unstable = "nu8")]
-        if self.build_config.is_coinbase() && version == TxVersion::V7 {
+        if matches!(self.build_config, BuildConfig::Coinbase { .. }) && version == TxVersion::V7
+            || matches!(self.build_config, BuildConfig::V7Coinbase(_)) && version != TxVersion::V7
+        {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
                 version,
@@ -1019,15 +1102,13 @@ impl<P, U> Builder<P, U> {
     /// the inputs and outputs already added to the builder. Returns
     /// [`Error::TargetIncompatible`] if validation fails.
     ///
-    /// A [`BuildConfig::Coinbase`] builder rejects `TxVersion::V7`: the
-    /// builder cannot yet populate the ZIP 248 coinbase bundle that a V7
-    /// coinbase transaction requires. Coinbase builds remain available at
-    /// [`TxVersion::V6`].
+    /// A [`BuildConfig::Coinbase`] builder rejects `TxVersion::V7`. Use
+    /// `BuildConfig::V7Coinbase` to supply its coinbase bundle and collected fees.
     ///
     /// The same validation is performed at build time to catch inputs/outputs
     /// added after this call.
     ///
-    /// V7 additionally rejects expiry heights above 499,999,999.
+    /// Non-coinbase V7 transactions reject expiry heights above 499,999,999.
     pub fn propose_version<FE>(&mut self, version: TxVersion) -> Result<(), Error<FE>> {
         self.check_version_compatibility(version)?;
         self.tx_version = version;
@@ -1045,6 +1126,8 @@ impl<P: consensus::Parameters> Builder<P, ()> {
     /// [`default_tx_expiry_delta`] for the consensus branch in effect at `target_height`. For a
     /// coinbase transaction, it is set to `target_height`. Override it with
     /// [`Self::with_expiry_height`].
+    /// `BuildConfig::V7Coinbase` selects V7; other configurations use the branch's
+    /// suggested version.
     pub fn new(params: P, target_height: BlockHeight, build_config: BuildConfig) -> Self {
         let consensus_branch_id = BranchId::for_height(&params, target_height);
         // `bundle_version_for_branch` returns `Some` exactly for the branches in
@@ -1054,6 +1137,12 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             bundle_version_for_branch(consensus_branch_id, orchard::ValuePool::Orchard);
         // Default transaction version for the branch.
         let tx_version = TxVersion::suggested_for_branch(consensus_branch_id);
+        #[cfg(zcash_unstable = "nu8")]
+        let tx_version = if matches!(build_config, BuildConfig::V7Coinbase(_)) {
+            TxVersion::V7
+        } else {
+            tx_version
+        };
 
         let orchard_builder = bundle_version.and_then(|v| build_config.orchard_builder(v));
         let orchard_bundle_version = orchard_builder.as_ref().and(bundle_version);
@@ -1145,7 +1234,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// For non-coinbase transactions, setting this to `BlockHeight::from(0)`
     /// disables transaction expiry. Coinbase builders reject overridden expiry
     /// heights that do not match the target block height.
-    /// V7 builders reject heights above 499,999,999 at version proposal and build time.
+    /// Non-coinbase V7 builders reject heights above 499,999,999 at version proposal
+    /// and build time.
     ///
     /// Disabling expiry by setting the height to `BlockHeight::from(0)` is not
     /// recommended: non-expiring transactions are not yet well tested
@@ -1527,7 +1617,11 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     ///
     /// generated during the build process.
     ///
-    /// V7 rejects expiry heights above 499,999,999 before proving or signing.
+    /// Non-coinbase V7 transactions reject expiry heights above 499,999,999 before
+    /// proving or signing. V7 coinbases must exhaust the available subsidy and fees.
+    /// Coinbase builds ignore `fee_rule`; v7 collected fees come from their configuration.
+    /// Returns `Error::CoinbaseBlockHeightMismatch` for a v7 bundle at the wrong height,
+    /// or `Error::V7Consensus` for a transaction-local v7 rule violation.
     /// Returns [`Error::Transaction`] if serialization fails, including when a V7
     /// bundle payload exceeds the maximum block size.
     ///
@@ -1547,6 +1641,17 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error>> {
         match &self.build_config {
+            #[cfg(zcash_unstable = "nu8")]
+            BuildConfig::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _>(
+                |b| Ok(b.build()),
+                |b, sighash_data| authorize_transparent(b, sighash_data, transparent_signing_set),
+                &[],
+                &[],
+                rng,
+                spend_prover,
+                output_prover,
+                None,
+            ),
             BuildConfig::Coinbase { miner_data } => {
                 let target_height = self.target_height;
                 let miner_data = miner_data.clone();
@@ -1633,11 +1738,45 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         //
 
         assert_eq!(self.build_config.is_coinbase(), fee.is_none());
-        if let Some(fee) = fee {
+        #[cfg(zcash_unstable = "nu8")]
+        let coinbase_bundle = if let BuildConfig::V7Coinbase(config) = &self.build_config {
+            if config.bundle.block_height() != self.target_height {
+                return Err(Error::CoinbaseBlockHeightMismatch {
+                    target_height: self.target_height,
+                    block_height: config.bundle.block_height(),
+                });
+            }
+            #[cfg(feature = "transparent-inputs")]
+            if !self.transparent_builder.inputs().is_empty() {
+                return Err(Error::V7Consensus(
+                    super::V7ConsensusError::CoinbaseTransparentInputs {
+                        tx_in_count: self.transparent_builder.inputs().len(),
+                    },
+                ));
+            }
+            Some(config.bundle.clone())
+        } else {
+            None
+        };
+        #[cfg(zcash_unstable = "nu8")]
+        let balance_after_fees = if let BuildConfig::V7Coinbase(config) = &self.build_config {
+            // Add the signed coinbase delta before fees so a negative delta does not
+            // require an intermediate gross reward outside the monetary range.
+            Some(
+                (self.value_balance()? + config.bundle.value_pool_delta(config.transaction_fees))
+                    .and_then(|balance| balance + config.transaction_fees)
+                    .ok_or(BalanceError::Overflow)?,
+            )
+        } else {
+            fee.map(|fee| (self.value_balance()? - fee).ok_or(BalanceError::Underflow))
+                .transpose()?
+        };
+        #[cfg(not(zcash_unstable = "nu8"))]
+        let balance_after_fees = fee
+            .map(|fee| (self.value_balance()? - fee).ok_or(BalanceError::Underflow))
+            .transpose()?;
+        if let Some(balance_after_fees) = balance_after_fees {
             // After fees are accounted for, the value balance of the transaction must be zero.
-            let balance_after_fees =
-                (self.value_balance()? - fee).ok_or(BalanceError::Underflow)?;
-
             match balance_after_fees.cmp(&ZatBalance::zero()) {
                 Ordering::Less => {
                     return Err(Error::InsufficientFunds(-balance_after_fees));
@@ -1746,6 +1885,18 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         if is_v7 && let Some(fee) = fee {
             vp_deltas.set_fee(fee).expect("fresh value pool delta map");
         }
+        #[cfg(zcash_unstable = "nu8")]
+        if let BuildConfig::V7Coinbase(config) = &self.build_config {
+            vp_deltas
+                .set_zec_value(
+                    zip248::BundleId::new(zip248::BundleType::FEE, zip248::BundleVariant::DEFAULT),
+                    config.transaction_fees.into(),
+                )
+                .expect("fresh value pool delta map");
+            vp_deltas
+                .set_coinbase(config.bundle.value_pool_delta(config.transaction_fees))
+                .expect("fresh value pool delta map");
+        }
         #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         vp_deltas
             .set_zip233(self.zip233_amount)
@@ -1771,6 +1922,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
+            #[cfg(zcash_unstable = "nu8")]
+            coinbase_bundle,
+            #[cfg(not(zcash_unstable = "nu8"))]
             None,
             #[cfg(zcash_unstable = "nu8")]
             Default::default(),
@@ -1778,6 +1932,12 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             Default::default(),
         )
         .expect("builder constructs only recognized bundles with empty unrecognized maps");
+        #[cfg(zcash_unstable = "nu8")]
+        if is_v7 {
+            unauthed_tx
+                .check_v7_consensus_rules()
+                .map_err(Error::V7Consensus)?;
+        }
 
         //
         // Signatures -- everything but the signatures must already have been added.
@@ -1986,6 +2146,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
+            #[cfg(zcash_unstable = "nu8")]
+            unauthed_tx.coinbase_bundle().cloned(),
+            #[cfg(not(zcash_unstable = "nu8"))]
             None,
             #[cfg(zcash_unstable = "nu8")]
             Default::default(),
@@ -2014,11 +2177,15 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Experimental ZIP 233 builds reject nonzero ZIP 233 amounts because PCZT cannot
     /// preserve them through extraction.
     /// V7 additionally rejects expiry heights above 499,999,999.
+    /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
+        if self.build_config.is_coinbase() {
+            return Err(Error::CoinbaseUnsupportedByPczt);
+        }
         #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         if self.zip233_amount != Zatoshis::ZERO {
             return Err(Error::Zip233UnsupportedByPczt);
@@ -2262,6 +2429,9 @@ mod testing {
         }
     }
 }
+
+#[cfg(all(test, feature = "circuits", zcash_unstable = "nu8"))]
+mod coinbase_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2653,12 +2823,10 @@ mod tests {
         assert!(builder.orchard_builder.is_none());
     }
 
-    /// A V7 coinbase transaction requires a ZIP 248 coinbase bundle, which the
-    /// builder cannot yet populate. The combination must be rejected rather than
-    /// silently producing a non-coinbase V7 transaction.
+    /// The legacy coinbase configuration cannot supply a v7 coinbase bundle.
     #[test]
     #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
-    fn v7_coinbase_is_rejected_at_propose_version() {
+    fn legacy_coinbase_config_rejects_v7_at_propose_version() {
         let mut builder = Builder::new(
             nu8_test_network(),
             BlockHeight::from_u32(11),
@@ -2677,7 +2845,7 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
-    fn v7_coinbase_is_rejected_at_build() {
+    fn legacy_coinbase_config_rejects_v7_at_build() {
         let mut builder = Builder::new(
             nu8_test_network(),
             BlockHeight::from_u32(11),
@@ -2710,7 +2878,7 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "circuits", zcash_unstable = "nu8"))]
-    fn v7_coinbase_is_rejected_at_build_for_pczt() {
+    fn legacy_coinbase_config_rejects_v7_at_build_for_pczt() {
         let mut builder = Builder::new(
             nu8_test_network(),
             BlockHeight::from_u32(11),
@@ -2728,15 +2896,11 @@ mod tests {
                 UnwrapErr(SysRng),
                 &crate::transaction::fees::zip317::FeeRule::standard()
             ),
-            Err(Error::TargetIncompatible(
-                BranchId::Nu8,
-                TxVersion::V7,
-                None
-            ))
+            Err(Error::CoinbaseUnsupportedByPczt)
         );
     }
 
-    /// V6 coinbase construction is unaffected by the V7 rejection.
+    /// Legacy coinbase construction uses a transparent coinbase input.
     #[test]
     #[cfg(feature = "circuits")]
     fn v6_coinbase_still_builds() {
@@ -3220,7 +3384,7 @@ mod tests {
         any(feature = "circuits", feature = "non-standard-fees"),
         zcash_unstable = "nu8"
     ))]
-    fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
+    pub(super) fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
         zcash_protocol::local_consensus::LocalNetwork {
             nu8: Some(BlockHeight::from_u32(11)),
             ..nu6_3_test_network()
