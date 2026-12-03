@@ -165,6 +165,7 @@ migration_modules!(
     transparent_gap_limit_handling,
     transparent_spend_locator_map,
     transparent_tx_address_observations,
+    transparent_utxo_queue_backfill,
     tree_retained_checkpoints,
     tx_observation_height,
     tx_retrieval_queue,
@@ -328,10 +329,17 @@ pub(super) fn all_migrations<
     //                                                                                                     `--- orchard_ironwood_migration_transfer_change
     //                                                                                                                               |
     //                                                                                                           orchard_ironwood_migration_planned_state
+    //                                                                                                                               |
+    //                                                                                                              transparent_tx_address_observations
+    //                                                                                                                               |
+    //                                                                                                                   repair_funding_attribution
+    //                                                                                                                               |
+    //                                                                                                                   zip48_account_descriptors
+    //                                                                                                                               |
+    //                                                                                                                transparent_utxo_queue_backfill
     //
-    // `transparent_tx_address_observations` depends on every leaf of the graph above, and so it
-    // follows all of them. `repair_funding_attribution` depends on it in turn, and
-    // `zip48_account_descriptors` depends on `repair_funding_attribution`.
+    // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
+    // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
     let rng = Rc::new(Mutex::new(rng));
     vec![
         Box::new(initial_setup::Migration {}),
@@ -469,6 +477,7 @@ pub(super) fn all_migrations<
         Box::new(repair_funding_attribution::Migration {
             params: params.clone(),
         }),
+        Box::new(transparent_utxo_queue_backfill::Migration),
     ]
 }
 
