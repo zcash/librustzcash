@@ -1,0 +1,35 @@
+name: ZIP 248 interoperability
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/zip248-interop.yml'
+      - 'scripts/zip248_interop/**'
+      - 'zcash_primitives/**'
+      - 'zcash_transparent/**'
+      - 'components/zcash_protocol/**'
+      - 'Cargo.toml'
+  workflow_dispatch:
+
+jobs:
+  zakura:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      RUSTFLAGS: '--cfg zcash_unstable="nu8"'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: scripts/zip248_interop/rust
+      - name: Compare live implementations and script enforcement
+        run: cargo test --locked --manifest-path scripts/zip248_interop/rust/Cargo.toml
