@@ -10,6 +10,25 @@ workspace.
 
 ## [Unreleased]
 
+### Added
+- `zcash_address::unified::testing::arb_unknown_typecode` (behind the
+  `test-dependencies` feature).
+
+### Changed
+- `zcash_address::unified::Encoding::{decode, try_from_items}`, and parsing of a
+  `ZcashAddress`, now reject a Revision 0 Unified Address, UFVK, or UIVK that
+  contains no Sapling or Orchard item, with `ParseError::OnlyTransparent`. An item
+  of an unrecognised typecode no longer satisfies this requirement.
+- `zcash_address::unified::testing::arb_shielded_typecode` now generates only the
+  Sapling and Orchard typecodes. Use `arb_unknown_typecode` to generate
+  unrecognised typecodes.
+- `zcash_address::unified::testing::arb_typecodes` now generates only typecode
+  sets that contain a Sapling or Orchard typecode.
+
+### Deprecated
+- `zcash_address::unified::testing::arb_known_shielded_typecode`; use
+  `arb_shielded_typecode`.
+
 ## [0.14.0] - 2026-10-21
 
 ### Added
