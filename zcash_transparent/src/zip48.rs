@@ -120,11 +120,31 @@ impl AccountPrivKey {
 /// account.
 ///
 /// [ZIP 48]: https://zips.z.cash/zip-0048
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct AccountPubKey {
     origin: KeyOrigin,
     key: ExtendedPublicKey<PublicKey>,
 }
+
+/// Compares only the chain code and public key, ignoring the BIP 380 key origin and the
+/// BIP 32 derivation metadata (depth, parent fingerprint, child number).
+///
+/// Nothing binds the master fingerprint in a key origin to the key it prefixes, so two
+/// `KEY_INFO` expressions naming one extended key may carry different origins.
+///
+/// `PartialOrd`, `Ord`, and `Hash` are required to agree with this, so any of them must
+/// be defined over these same two fields. Ordering on those and then breaking ties on
+/// the origin is not an option: that tie-break is reached only for keys that are equal.
+/// An order that does distinguish origins belongs in a comparator over
+/// [`Self::key_info_expression`], not in an `Ord` impl.
+impl PartialEq for AccountPubKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key.attrs().chain_code == other.key.attrs().chain_code
+            && self.key.public_key() == other.key.public_key()
+    }
+}
+
+impl Eq for AccountPubKey {}
 
 impl AccountPubKey {
     /// Attempts to parse a [BIP 388 `KEY_INFO` expression] as a ZIP 48 public key.
@@ -789,6 +809,7 @@ pub enum FullViewingKeyError {
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::String;
     use alloc::vec::Vec;
     use core::num::NonZeroU8;
 
@@ -806,6 +827,12 @@ mod tests {
     /// The length of the version prefix of a Base58Check-encoded transparent address.
     const B58_ADDRESS_PREFIX_LEN: usize = 2;
 
+    /// The length of a BIP 32 master fingerprint, rendered as hex in a key origin.
+    const FINGERPRINT_CHARS: usize = 8;
+
+    /// A master fingerprint that none of the seeds used here derives.
+    const FOREIGN_FINGERPRINT: &str = "deadbeef";
+
     /// Returns the P2SH address that a Base58Check-encoded test vector names.
     ///
     /// The string encoding of a transparent address belongs to `zcash_address`, which
@@ -820,6 +847,69 @@ mod tests {
                 .try_into()
                 .expect("test vector has a 20-byte payload"),
         )
+    }
+
+    /// Returns `key_info` with the master fingerprint in its key origin replaced.
+    ///
+    /// A key origin's fingerprint is parsed verbatim, so this is an edit anyone holding
+    /// the expression can make before passing it on.
+    fn rewrite_fingerprint(key_info: &str, fingerprint: &str) -> String {
+        assert_eq!(fingerprint.len(), FINGERPRINT_CHARS);
+
+        let origin = key_info
+            .strip_prefix('[')
+            .expect("a KEY_INFO expression opens with its key origin");
+
+        format!("[{fingerprint}{}", &origin[FINGERPRINT_CHARS..])
+    }
+
+    /// Returns the ZIP 48 public key that `seed` derives for account zero.
+    fn account_pub_key(params: &MainNetwork, seed: &[u8; 32]) -> AccountPubKey {
+        AccountPrivKey::from_seed(params, seed, AccountId::ZERO)
+            .expect("chance of failure is negligible")
+            .to_account_pubkey()
+    }
+
+    #[test]
+    fn equality_ignores_the_key_origin() {
+        let params = MainNetwork;
+        let key = account_pub_key(&params, &[1; 32]);
+
+        let expression = key.key_info_expression(&params);
+        let rewritten = rewrite_fingerprint(&expression, FOREIGN_FINGERPRINT);
+        assert_ne!(expression, rewritten);
+
+        let relabeled = AccountPubKey::parse_key_info_expression(&rewritten, &params)
+            .expect("rewriting the fingerprint leaves a valid KEY_INFO expression");
+
+        assert_eq!(key, relabeled);
+    }
+
+    #[test]
+    fn a_relabeled_cosigner_key_still_matches_its_seed() {
+        let params = MainNetwork;
+        let seeds = [[1; 32], [2; 32], [3; 32]];
+
+        let mut key_info = seeds
+            .iter()
+            .map(|seed| account_pub_key(&params, seed))
+            .collect::<Vec<_>>();
+
+        let expression = key_info[0].key_info_expression(&params);
+        key_info[0] = AccountPubKey::parse_key_info_expression(
+            &rewrite_fingerprint(&expression, FOREIGN_FINGERPRINT),
+            &params,
+        )
+        .expect("rewriting the fingerprint leaves a valid KEY_INFO expression");
+
+        let fvk = FullViewingKey::standard(NonZeroU8::new(2).unwrap(), key_info)
+            .expect("relabeling does not change the derivation the keys share");
+
+        assert!(
+            fvk.derive_matching_account_priv_key(&seeds[0])
+                .expect("chance of failure is negligible")
+                .is_some(),
+        );
     }
 
     #[test]
