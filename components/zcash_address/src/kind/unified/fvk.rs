@@ -480,6 +480,26 @@ mod tests {
     }
 
     #[test]
+    fn r0_ufvk_with_only_transparent_and_unknown_items_is_rejected() {
+        // ZIP 316 requires a Revision 0 UFVK to contain a Sapling or Orchard item, and
+        // an unrecognised item does not satisfy that requirement.
+        // A data typecode from the range ZIP 316 reserves for experiments.
+        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+        let items = vec![
+            Uitem::Data(Fvk::P2pkh([0; 65])),
+            Uitem::Data(Fvk::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: vec![0; 32],
+            }),
+        ];
+        assert_eq!(
+            Ufvk::try_from_items(Revision::R0, items),
+            Err(ParseError::OnlyTransparent)
+        );
+    }
+
+    #[test]
     fn fvks_are_sorted() {
         let ufvk = Ufvk {
             revision: Revision::R0,
