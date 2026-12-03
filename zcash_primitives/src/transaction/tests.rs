@@ -227,6 +227,74 @@ fn tx_read_write() {
     assert_eq!(&data[..], &encoded[..]);
 }
 
+/// A Sprout bundle with no JoinSplits has no serialization: `nJoinSplit` is zero, so no
+/// `joinSplitPubKey` or `joinSplitSig` follows (protocol spec § 7.1.2), and `read_v4` decodes
+/// that as no Sprout bundle. A `Transaction` built from such a bundle must therefore encode as
+/// a transaction with no Sprout bundle, rather than emitting the two 96 trailing bytes that no
+/// parser assigns to it (which its own txid would still commit to).
+#[test]
+fn v4_transaction_normalizes_an_empty_sprout_bundle() {
+    let data = TransactionData::<Authorized>::from_parts(
+        TxVersion::V4,
+        BranchId::Canopy,
+        0,
+        0u32.into(),
+        None,
+        Some(crate::transaction::components::sprout::Bundle {
+            joinsplits: vec![],
+            joinsplit_pubkey: [1; 32],
+            joinsplit_sig: [2; 64],
+        }),
+        None,
+        None,
+    );
+    let tx = data.freeze().unwrap();
+    assert!(tx.sprout_bundle().is_none());
+
+    let mut bytes = Vec::new();
+    tx.write(&mut bytes).unwrap();
+    // header (4 + 4) | empty vin, vout (1 + 1) | nLockTime, nExpiryHeight (4 + 4)
+    // | valueBalanceSapling (8) | empty Sapling spends, outputs (1 + 1) | nJoinSplit (1)
+    assert_eq!(bytes.len(), 8 + 2 + 8 + 8 + 2 + 1);
+
+    let parsed = Transaction::read(&bytes[..], BranchId::Canopy).unwrap();
+    assert!(parsed.sprout_bundle().is_none());
+    assert_eq!(parsed.txid(), tx.txid());
+    assert_eq!(tx_bytes(&parsed), bytes);
+}
+
+/// A version without JoinSplits has no place for a Sprout bundle, so freezing one that carries
+/// a bundle fails, as serializing a v5 transaction with a Sprout bundle already does.
+#[test]
+fn v1_transaction_rejects_a_sprout_bundle() {
+    let data = TransactionData::<Authorized>::from_parts(
+        TxVersion::Sprout(1),
+        BranchId::Sprout,
+        0,
+        0u32.into(),
+        None,
+        Some(crate::transaction::components::sprout::Bundle {
+            joinsplits: vec![],
+            joinsplit_pubkey: [1; 32],
+            joinsplit_sig: [2; 64],
+        }),
+        None,
+        None,
+    );
+    let err = data.freeze().unwrap_err();
+    assert_eq!(err.kind(), corez::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn v4_transactions_with_joinsplits_keep_their_sprout_bundle() {
+    // From testnet block 280003; it carries one JoinSplit and no Sapling bundle.
+    let data = &self::data::tx_read_write::TX_READ_WRITE;
+    let tx = Transaction::read(&data[..], BranchId::Canopy).unwrap();
+    let bundle = tx.sprout_bundle().expect("the fixture has a Sprout bundle");
+    assert_eq!(bundle.joinsplits.len(), 1);
+    assert_eq!(tx_bytes(&tx), data);
+}
+
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn transaction_size_excludes_absent_shielded_bundles() {
