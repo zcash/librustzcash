@@ -120,11 +120,31 @@ impl AccountPrivKey {
 /// account.
 ///
 /// [ZIP 48]: https://zips.z.cash/zip-0048
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct AccountPubKey {
     origin: KeyOrigin,
     key: ExtendedPublicKey<PublicKey>,
 }
+
+/// Compares only the chain code and public key, ignoring the BIP 380 key origin and the
+/// BIP 32 derivation metadata (depth, parent fingerprint, child number).
+///
+/// Nothing binds the master fingerprint in a key origin to the key it prefixes, so two
+/// `KEY_INFO` expressions naming one extended key may carry different origins.
+///
+/// `PartialOrd`, `Ord`, and `Hash` are required to agree with this, so any of them must
+/// be defined over these same two fields. Ordering on those and then breaking ties on
+/// the origin is not an option: that tie-break is reached only for keys that are equal.
+/// An order that does distinguish origins belongs in a comparator over
+/// [`Self::key_info_expression`], not in an `Ord` impl.
+impl PartialEq for AccountPubKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key.attrs().chain_code == other.key.attrs().chain_code
+            && self.key.public_key() == other.key.public_key()
+    }
+}
+
+impl Eq for AccountPubKey {}
 
 impl AccountPubKey {
     /// Attempts to parse a [BIP 388 `KEY_INFO` expression] as a ZIP 48 public key.
