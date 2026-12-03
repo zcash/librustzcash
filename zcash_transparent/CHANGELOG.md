@@ -10,6 +10,14 @@ workspace.
 
 ## [Unreleased]
 
+### Changed
+- `zcash_transparent::zip48::AccountPubKey`'s `PartialEq` and `Eq` impls now
+  compare only the chain code and public key. They previously also compared the
+  BIP 380 key origin, so two keys with identical key material and different
+  master fingerprints compared unequal.
+  `zip48::FullViewingKey::derive_matching_account_priv_key` now returns the
+  private key for such a participant instead of `None`.
+
 ## [0.11.1] - 2026-11-12
 
 ### Changed
