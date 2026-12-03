@@ -196,6 +196,9 @@ migration_modules!(
     zip48_account_descriptors,
 );
 
+#[cfg(all(test, feature = "transparent-inputs"))]
+mod utxo_queue_backfill_tests;
+
 use std::{rc::Rc, sync::Mutex};
 
 use rand_core::Rng;
