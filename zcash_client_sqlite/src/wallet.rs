@@ -6455,16 +6455,13 @@ mod tests {
     use zcash_keys::keys::UnifiedAddressRequest;
     use zcash_primitives::{
         block::BlockHash,
-        transaction::{
-            Transaction, TxVersion,
-            builder::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA},
-            testing::arb_tx,
-        },
+        transaction::{Transaction, TxVersion, testing::arb_tx},
     };
     use zcash_protocol::{
         TxId,
         consensus::{
-            BlockHeight, BranchId, MAIN_NETWORK, NetworkUpgrade, Parameters, testing::arb_branch_id,
+            BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, BlockHeight, BranchId, MAIN_NETWORK,
+            NU7_DEFAULT_TX_EXPIRY_DELTA, NetworkUpgrade, Parameters, testing::arb_branch_id,
         },
         local_consensus::LocalNetwork,
         value::{ZatBalance, Zatoshis},
