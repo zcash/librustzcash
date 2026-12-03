@@ -207,10 +207,8 @@ pub(crate) fn spent_notes_clause<P: consensus::Parameters>(
 /// - The transaction in which the note was created has been observed as mined.
 /// - No transaction in which the note's nullifier appears has been observed as mined.
 ///
-/// This may over-select nullifiers and return those that have been spent in un-mined transactions
-/// that have not yet expired, or for which the expiry height is unknown. This is fine because
-/// these nullifiers are primarily used to detect the spends of our own notes in scanning; if we
-/// select a few too many nullifiers, it's not a big deal.
+/// Unmined spends do not stop nullifier tracking, regardless of expiry or abandonment.
+/// These nullifiers are used to detect which competing transaction is mined.
 pub(crate) fn get_nullifiers<N, F: Fn(&[u8]) -> Result<N, SqliteClientError>>(
     conn: &Connection,
     protocol: ShieldedPool,
@@ -235,7 +233,6 @@ pub(crate) fn get_nullifiers<N, F: Fn(&[u8]) -> Result<N, SqliteClientError>>(
                    FROM {table_prefix}_received_note_spends rns
                    JOIN transactions stx ON stx.id_tx = rns.transaction_id
                    WHERE stx.mined_height IS NOT NULL  -- the spending tx is mined
-                   OR (stx.expiry_height = 0 AND stx.abandoned = 0)
                  )"
         )),
         NullifierQuery::All => conn.prepare(&format!(

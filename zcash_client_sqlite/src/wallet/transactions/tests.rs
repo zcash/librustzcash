@@ -11,6 +11,8 @@ use zcash_client_backend::{
         },
         wallet::ConfirmationsPolicy,
     },
+    fees::TransactionBalance,
+    proposal::Proposal,
     wallet::OvkPolicy,
 };
 use zcash_primitives::block::BlockHash;
@@ -468,7 +470,7 @@ fn abandonment_preserves_other_active_spends_and_explicit_locks() {
 }
 
 #[test]
-fn abandonment_keeps_nonexpiring_spends_discoverable_by_nullifier() {
+fn nonexpiring_replacements_keep_abandoned_spends_discoverable_by_nullifier() {
     let mut st = fixture();
     for (pool, protocol) in [
         (0, ShieldedPool::Sapling),
@@ -477,8 +479,10 @@ fn abandonment_keeps_nonexpiring_spends_discoverable_by_nullifier() {
         #[cfg(feature = "orchard")]
         (2, ShieldedPool::Ironwood),
     ] {
-        let (funding, _) = tx(st.wallet().conn(), u8::try_from(pool * 2 + 1).unwrap());
-        let (spender, txid) = tx(st.wallet().conn(), u8::try_from(pool * 2 + 2).unwrap());
+        let (funding, _) = tx(st.wallet().conn(), u8::try_from(pool * 3 + 1).unwrap());
+        let (spender, txid) = tx(st.wallet().conn(), u8::try_from(pool * 3 + 2).unwrap());
+        let (replacement, replacement_txid) =
+            tx(st.wallet().conn(), u8::try_from(pool * 3 + 3).unwrap());
         let note = output(&st, funding, pool);
         let (notes, _, _) = POOLS[pool];
         st.wallet()
@@ -505,10 +509,74 @@ fn abandonment_keeps_nonexpiring_spends_discoverable_by_nullifier() {
             )
             .unwrap()
         };
-        assert!(nullifiers(&st).is_empty());
         st.wallet_mut().abandon_transaction(txid).unwrap();
         assert_eq!(nullifiers(&st).len(), 1);
+        spend(st.wallet().conn(), pool, note, replacement);
+        assert_eq!(nullifiers(&st).len(), 1);
+        let tip = st.sapling_activation_height();
+        st.wallet_mut()
+            .set_transaction_status(txid, TransactionStatus::Mined(tip))
+            .unwrap();
+        assert!(nullifiers(&st).is_empty());
+        assert!(!abandoned(st.wallet().conn(), txid));
+        assert!(abandoned(st.wallet().conn(), replacement_txid));
     }
+}
+
+#[test]
+fn scanning_reactivates_abandoned_send_after_nonexpiring_replacement() {
+    let mut st =
+        TestDsl::with_sapling_birthday_account(TestDbFactory::default(), BlockCache::new())
+            .build::<SaplingPoolTester>();
+    let account = st.test_account().cloned().unwrap();
+    st.add_a_single_note_checking_balance(VALUE);
+    let to = SaplingPoolTester::sk_default_address(&SaplingPoolTester::sk(&[0xf5; 32]));
+    let proposal = st.propose_transfer_to(&to, Zatoshis::const_from_u64(90_000));
+    let step = proposal.steps().first();
+    // Omit zero-valued change so only the shared nullifier can reveal this transaction.
+    let proposal = Proposal::single_step(
+        step.transaction_request().clone(),
+        step.payment_pools().clone(),
+        step.transparent_inputs().to_vec(),
+        step.shielded_inputs().cloned(),
+        step.anchor_height().unwrap(),
+        TransactionBalance::new(vec![], step.balance().fee_required()).unwrap(),
+        *proposal.fee_rule(),
+        proposal.min_target_height(),
+        proposal.confirmations_policy(),
+        false,
+        #[cfg(feature = "orchard")]
+        false,
+    )
+    .unwrap();
+    let original = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap()[0];
+    assert_eq!(st.get_total_balance(account.id()), Zatoshis::ZERO);
+    let note = st
+        .wallet()
+        .conn()
+        .query_row(
+            "SELECT s.sapling_received_note_id
+             FROM sapling_received_note_spends s
+             JOIN transactions t ON t.id_tx = s.transaction_id
+             WHERE t.txid = ?",
+            [original.as_ref()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    st.wallet_mut().abandon_transaction(original).unwrap();
+    let (replacement, replacement_txid) = tx(st.wallet().conn(), 1);
+    spend(st.wallet().conn(), 0, note, replacement);
+    let (height, _) = st.generate_next_block_including(original);
+    st.scan_cached_blocks(height, 1);
+    assert_eq!(st.wallet().get_tx_height(original).unwrap(), Some(height));
+    assert!(!abandoned(st.wallet().conn(), original));
+    assert!(abandoned(st.wallet().conn(), replacement_txid));
 }
 
 #[test]
