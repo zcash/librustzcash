@@ -106,13 +106,15 @@ fn test_vectors() -> Vec<TestVector> {
 
 impl TestVector {
     fn compare(&self, input: &[u8], nonce: &[u8], solution: &[u8]) -> Result<(), String> {
-        let expected = Params::new(self.n, self.k)
-            .and_then(|params| {
-                indices_from_minimal(params, solution).map(|indices| (params, indices))
-            })
+        let decoded = Params::new(self.n, self.k).and_then(|params| {
+            self.decode_indices(solution)
+                .map(|indices| (params, indices))
+        });
+        let expected = decoded
+            .as_ref()
             .ok_or(Error(Kind::InvalidParams))
             .and_then(|(params, indices)| {
-                is_valid_solution_recursive(params, input, nonce, &indices)
+                is_valid_solution_recursive(*params, input, nonce, indices)
             })
             .map_err(|error| error.to_string());
         let actual = super::is_valid_solution(self.n, self.k, input, nonce, solution)
@@ -127,8 +129,7 @@ impl TestVector {
             hex::encode(nonce),
             hex::encode(solution),
         );
-        let params = Params::new(self.n, self.k).unwrap();
-        if let Some(indices) = indices_from_minimal(params, solution) {
+        if let Some((params, indices)) = decoded {
             for kernel in Kernel::supported() {
                 if let Some(hasher) = LeafHasher::with_kernel(&params, input, nonce, kernel) {
                     let actual = validate_tree(&params, &indices, |blocks, digests| {
@@ -147,16 +148,25 @@ impl TestVector {
         usize::try_from(self.n / (self.k + 1) + 1).unwrap()
     }
 
-    // Read and write individual bits instead of copying either verifier's
-    // accumulator-based minimal-encoding implementation.
-    fn indices(&self) -> Vec<u32> {
-        self.solution
-            .iter()
-            .flat_map(|byte| (0..8).rev().map(move |bit| u32::from((byte >> bit) & 1)))
-            .collect::<Vec<_>>()
-            .chunks_exact(self.index_bits())
-            .map(|bits| bits.iter().fold(0, |index, bit| (index << 1) | bit))
-            .collect()
+    // Read the wire fields bit by bit so the recursive verifier does not
+    // share the production decoder.
+    fn decode_indices(&self, solution: &[u8]) -> Option<Vec<u32>> {
+        let bits = self.index_bits();
+        let count = 1usize.checked_shl(self.k)?;
+        if solution.len().checked_mul(8)? != count.checked_mul(bits)? {
+            return None;
+        }
+
+        Some(
+            (0..count)
+                .map(|i| {
+                    let start = i * bits;
+                    (start..start + bits).fold(0, |index, offset| {
+                        (index << 1) | u32::from((solution[offset / 8] >> (7 - offset % 8)) & 1)
+                    })
+                })
+                .collect(),
+        )
     }
 
     fn encode(&self, indices: &[u32]) -> Vec<u8> {
@@ -188,7 +198,13 @@ fn random_solved_headers_match_upstream() {
                 "Invalid solution: root hash of tree is non-zero"
             );
         }
-        assert_eq!(vector.encode(&vector.indices()), vector.solution);
+        let indices = vector.decode_indices(&vector.solution).unwrap();
+        let params = Params::new(vector.n, vector.k).unwrap();
+        assert_eq!(
+            indices_from_minimal(params, &vector.solution).as_deref(),
+            Some(indices.as_slice())
+        );
+        assert_eq!(vector.encode(&indices), vector.solution);
     }
 }
 
@@ -198,7 +214,7 @@ fn random_proof_mutations_match_upstream() {
     let rng = &mut run.rng;
     let mut verdicts = BTreeSet::new();
     for vector in test_vectors().into_iter().filter(|vector| vector.valid) {
-        let indices = vector.indices();
+        let indices = vector.decode_indices(&vector.solution).unwrap();
 
         // Reach every tree height and every aligned sibling pair, including
         // merges across the verifier's leaf-hashing batch boundaries.
