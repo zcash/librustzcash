@@ -1124,7 +1124,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::consensus::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA};
+    use crate::zip315::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA};
 
     #[test]
     fn canonical_denominations_are_the_one_two_five_series_in_range() {

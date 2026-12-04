@@ -45,7 +45,7 @@ use core::convert::Infallible;
 
 use super::components::sapling::zip212_enforcement;
 
-pub use zcash_protocol::consensus::{
+pub use zcash_protocol::zip315::{
     BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA,
     OVERWINTER_DEFAULT_TX_EXPIRY_DELTA, default_tx_expiry_delta,
 };

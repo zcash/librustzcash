@@ -14,7 +14,7 @@
 //!
 //! Both bundle ANCHORS — and the spent note's Merkle witness — are DEFERRED to proving time
 //! ([ZIP 374]): a transfer is pre-signed long before it is proven and broadcast, against a bucketed
-//! boundary anchor drawn near its future broadcast height (see
+//! boundary anchor drawn near its future scheduled height (see
 //! [`draw_anchor_boundary`](crate::scheduling::draw_anchor_boundary)), whose tree state does not
 //! exist at build time. The V6 txid and sighash exclude shielded anchors, so the PCZT is built and
 //! signed with ABSENT anchor and witness fields, and the consumer installs the drawn boundary
@@ -33,6 +33,7 @@ use zcash_primitives::transaction::fees::zip317::{
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
+use zcash_protocol::zip315::TargetHeight;
 
 use super::{AccountDerivation, BuildError, finalize_pczt};
 use crate::engine::canonical_transfer_fee;
@@ -92,7 +93,7 @@ pub(crate) enum TransferChange {
 #[allow(clippy::too_many_arguments)]
 pub fn build_transfer_pczt<P, R>(
     params: &P,
-    target_height: u32,
+    target_height: TargetHeight,
     expiry_height: u32,
     orchard_fvk: &FullViewingKey,
     note: orchard::note::Note,
@@ -107,7 +108,7 @@ where
     build_transfer_pczt_with_change(
         rng,
         params,
-        BlockHeight::from_u32(target_height),
+        target_height,
         BlockHeight::from_u32(expiry_height),
         orchard_fvk,
         note,
@@ -135,7 +136,7 @@ where
 pub(crate) fn build_transfer_pczt_with_change<P, R>(
     mut rng: R,
     params: &P,
-    target_height: BlockHeight,
+    target_height: TargetHeight,
     expiry_height: BlockHeight,
     orchard_fvk: &FullViewingKey,
     note: orchard::note::Note,
@@ -149,7 +150,7 @@ where
 {
     let mut builder = DeferredPcztBuilder::new::<Zip317FeeError>(
         params.clone(),
-        target_height,
+        BlockHeight::from(target_height),
         BundlePadding::DEFAULT,
         IRONWOOD_TRANSFER_PADDING,
     )
@@ -187,10 +188,11 @@ where
                 .ok_or_else(|| {
                     BuildError::Balance(format!(
                         "transfer: the funding note ({}) does not cover the crossing ({}) plus \
-                         the fee ({}) at height {target_height}",
+                         the fee ({}) at height {}",
                         u64::from(note_value),
                         u64::from(crossing_value),
                         u64::from(fee),
+                        BlockHeight::from(target_height),
                     ))
                 })?;
             if surplus == Zatoshis::ZERO {
@@ -255,7 +257,7 @@ mod tests {
     /// disposing of any surplus per `change`.
     fn build(
         params: &LocalNetwork,
-        target_height: BlockHeight,
+        target_height: TargetHeight,
         fvk: &FullViewingKey,
         note_value: u64,
         note_seed: u64,
@@ -297,13 +299,14 @@ mod tests {
         ) {
             let fvk = account(account_seed);
             let params = network();
-            let before = FEE_REDUCTION_HEIGHT - 1;
+            let before = TargetHeight::from(FEE_REDUCTION_HEIGHT - 1);
+            let at_reduction = TargetHeight::from(FEE_REDUCTION_HEIGHT);
             let fee_before = canonical_transfer_fee(&params, before).expect("the fee computes");
-            let fee_after = canonical_transfer_fee(&params, FEE_REDUCTION_HEIGHT)
+            let fee_after = canonical_transfer_fee(&params, at_reduction)
                 .expect("the fee computes");
             prop_assert!(fee_after < fee_before, "the fee is reduced at the reduction height");
 
-            for (target_height, fee) in [(before, fee_before), (FEE_REDUCTION_HEIGHT, fee_after)] {
+            for (target_height, fee) in [(before, fee_before), (at_reduction, fee_after)] {
                 let note_value = crossing_value + u64::from(fee);
                 let (pczt, change) = build(
                     &params, target_height, &fvk, note_value, note_seed, crossing_value,
@@ -329,7 +332,7 @@ mod tests {
             // The earlier buffer at the reduced fee: the surplus returns as Orchard change.
             let over_buffered = crossing_value + u64::from(fee_before);
             let (pczt, change) = build(
-                &params, FEE_REDUCTION_HEIGHT, &fvk, over_buffered, note_seed, crossing_value,
+                &params, at_reduction, &fvk, over_buffered, note_seed, crossing_value,
                 TransferChange::ReturnToOrchard,
             ).expect("the surplus is returned as change");
             prop_assert_eq!(change, fee_before - fee_after);
@@ -338,7 +341,7 @@ mod tests {
             prop_assert_eq!(assert_every_spend_is_identifiable(&pczt), 2);
             prop_assert!(matches!(
                 build(
-                    &params, FEE_REDUCTION_HEIGHT, &fvk, over_buffered, note_seed, crossing_value,
+                    &params, at_reduction, &fvk, over_buffered, note_seed, crossing_value,
                     TransferChange::Forbid,
                 ),
                 Err(BuildError::Build(_))
@@ -364,7 +367,7 @@ mod tests {
         let fvk = account(13);
         let derivation = account_derivation(13);
         let params = regtest_network(true);
-        let target_height = BlockHeight::from_u32(TARGET_HEIGHT);
+        let target_height = TargetHeight::from(TARGET_HEIGHT);
         let buffer = canonical_transfer_fee(&params, target_height).expect("the fee computes");
         let crossing_value = 5 * COIN;
         let (note, _path, _anchor) =
@@ -372,7 +375,7 @@ mod tests {
 
         let pczt = build_transfer_pczt(
             &params,
-            TARGET_HEIGHT,
+            target_height,
             TARGET_HEIGHT + EXPIRY_WINDOW,
             &fvk,
             note,

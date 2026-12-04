@@ -13,6 +13,7 @@ use rand_core::SeedableRng;
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::{COIN, Zatoshis};
+use zcash_protocol::zip315::TargetHeight;
 
 use zcash_pool_migration::denomination::{
     DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, plan_denominations,
@@ -300,7 +301,7 @@ fn stores_loads_and_updates_a_migration() {
         MigrationTxKind::Transfer { crossing: 0 },
         vec![1, 2, 3], // a stand-in for the serialized pre-signed PCZT
         Vec::new(),
-        BlockHeight::from_u32(2_000_100),
+        TargetHeight::from(2_000_100),
         BlockHeight::from_u32(2_069_220),
         None,
         TxId::from_bytes([0; 32]),

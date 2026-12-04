@@ -58,7 +58,7 @@ use zcash_script::script;
 use zip32::Scope;
 
 #[cfg(not(feature = "spend-index"))]
-use zcash_protocol::consensus::{BranchId, default_tx_expiry_delta};
+use zcash_protocol::{consensus::BranchId, zip315::default_tx_expiry_delta};
 #[cfg(feature = "transparent-key-import")]
 use {
     bip32::{PublicKey, PublicKeyBytes},
