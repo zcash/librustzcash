@@ -7067,8 +7067,9 @@ mod tests {
         nu6_2: Some(BlockHeight::from_u32(9)),
         nu6_3: Some(BlockHeight::from_u32(10)),
         nu7: Some(BlockHeight::from_u32(11)),
+        nu8: Some(BlockHeight::from_u32(12)),
         #[cfg(zcash_unstable = "nutachyon")]
-        nu_tachyon: Some(BlockHeight::from_u32(12)),
+        nu_tachyon: Some(BlockHeight::from_u32(13)),
     };
 
     /// A nonzero height in any epoch of [`DISTINCT_ACTIVATIONS_NETWORK`].
