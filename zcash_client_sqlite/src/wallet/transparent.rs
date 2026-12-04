@@ -65,6 +65,8 @@ use zcash_protocol::{
 use zcash_script::script;
 use zip32::Scope;
 
+#[cfg(not(feature = "spend-index"))]
+use zcash_protocol::{consensus::BranchId, zip315::default_tx_expiry_delta};
 #[cfg(feature = "transparent-key-import")]
 use {
     bip32::{PublicKey, PublicKeyBytes},
@@ -3893,7 +3895,7 @@ fn mined_address_history_request<P: consensus::Parameters>(
     chain_tip: BlockHeight,
     request_at: Option<SystemTime>,
 ) -> TransactionDataRequest {
-    let expiry_delta = consensus::default_tx_expiry_delta(BranchId::for_height(params, start));
+    let expiry_delta = default_tx_expiry_delta(BranchId::for_height(params, start));
     let end = (chain_tip.min(start + expiry_delta)) + 1;
     TransactionDataRequest::transactions_involving_address(
         receiver,
@@ -4816,12 +4818,11 @@ mod tests {
     };
     use zcash_protocol::{
         TxId,
-        consensus::{
-            self, BlockHeight, H0, NU7_DEFAULT_TX_EXPIRY_DELTA, testing::arb_block_height,
-        },
+        consensus::{self, BlockHeight, H0, testing::arb_block_height},
         local_consensus::LocalNetwork,
         testing::arb_txid,
         value::{Zatoshis, testing::arb_zatoshis},
+        zip315::NU7_DEFAULT_TX_EXPIRY_DELTA,
     };
     #[cfg(feature = "zip-48")]
     use {

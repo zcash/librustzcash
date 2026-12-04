@@ -15,8 +15,9 @@ use zcash_client_backend::{
 use zcash_primitives::transaction::{TxId, fees::zip317};
 use zcash_protocol::{
     PoolType, ShieldedPool,
-    consensus::{self, BlockHeight, BranchId, UPGRADES_IN_ORDER, default_tx_expiry_delta},
+    consensus::{self, BlockHeight, BranchId, UPGRADES_IN_ORDER},
     value::{BalanceError, Zatoshis},
+    zip315::default_tx_expiry_delta,
 };
 
 use crate::{
@@ -1356,9 +1357,10 @@ mod tests {
     use zcash_primitives::{block::BlockHash, transaction::fees::zip317};
     use zcash_protocol::{
         ShieldedPool,
-        consensus::{BlockHeight, BranchId, NetworkUpgrade, default_tx_expiry_delta},
+        consensus::{BlockHeight, BranchId, NetworkUpgrade},
         local_consensus::LocalNetwork,
         value::Zatoshis,
+        zip315::default_tx_expiry_delta,
     };
 
     use crate::{

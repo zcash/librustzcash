@@ -1432,12 +1432,10 @@ mod tests {
     };
     use zcash_protocol::{
         PoolType, TxId,
-        consensus::{
-            BlockHeight, BranchId, Network, NetworkUpgrade, Parameters as _,
-            default_tx_expiry_delta,
-        },
+        consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters as _},
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
+        zip315::default_tx_expiry_delta,
     };
     use zip32::DiversifierIndex;
 
