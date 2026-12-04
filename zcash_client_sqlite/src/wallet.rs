@@ -6460,11 +6460,11 @@ mod tests {
     use zcash_protocol::{
         TxId,
         consensus::{
-            BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, BlockHeight, BranchId, MAIN_NETWORK,
-            NU7_DEFAULT_TX_EXPIRY_DELTA, NetworkUpgrade, Parameters, testing::arb_branch_id,
+            BlockHeight, BranchId, MAIN_NETWORK, NetworkUpgrade, Parameters, testing::arb_branch_id,
         },
         local_consensus::LocalNetwork,
         value::{ZatBalance, Zatoshis},
+        zip315::{BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA},
         zip318::{Zip318Classification, Zip318TxKind},
     };
     use zip321::{Payment, TransactionRequest};
