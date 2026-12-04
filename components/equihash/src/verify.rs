@@ -284,9 +284,23 @@ pub fn is_valid_solution(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_valid_solution, is_valid_solution_iterative, is_valid_solution_recursive};
-    use crate::minimal::minimal_from_indices;
-    use crate::test_vectors::{INVALID_TEST_VECTORS, VALID_TEST_VECTORS};
+    use crate::{
+        minimal::{indices_from_minimal, minimal_from_indices},
+        params::Params,
+        test_vectors::{
+            INVALID_TEST_VECTORS, MAINNET_415000_HEADER, MAINNET_415000_NONCE,
+            MAINNET_415000_SOLUTION, REGTEST_GENESIS_HEADER, REGTEST_GENESIS_NONCE,
+            REGTEST_GENESIS_SOLUTION, VALID_TEST_VECTORS,
+        },
+    };
+
+    use super::{
+        Kind, is_valid_solution, is_valid_solution_iterative, is_valid_solution_recursive,
+    };
+
+    const MAINNET_PARAMS: Params = Params { n: 200, k: 9 };
+    const MAINNET_PROOF_BYTES: usize = 1_344;
+    const MAINNET_INDEX_BITS: usize = 21;
 
     #[test]
     fn valid_test_vectors() {
@@ -326,15 +340,96 @@ mod tests {
     }
 
     #[test]
-    fn zcash_block_headers() {
-        use crate::test_vectors::{
-            MAINNET_415000_HEADER, MAINNET_415000_NONCE, MAINNET_415000_SOLUTION,
-            REGTEST_GENESIS_HEADER, REGTEST_GENESIS_NONCE, REGTEST_GENESIS_SOLUTION,
+    fn mainnet_rejects_truncated_and_overlong_proofs() {
+        let header = hex::decode(MAINNET_415000_HEADER).unwrap();
+        let nonce = hex::decode(MAINNET_415000_NONCE).unwrap();
+        let mut proof = hex::decode(MAINNET_415000_SOLUTION).unwrap();
+        assert_eq!(proof.len(), MAINNET_PROOF_BYTES);
+
+        let check = |malformed: &[u8]| {
+            assert_eq!(
+                indices_from_minimal(MAINNET_PARAMS, malformed),
+                None,
+                "decoder accepted {} bytes",
+                malformed.len()
+            );
+            assert_eq!(
+                is_valid_solution(
+                    MAINNET_PARAMS.n,
+                    MAINNET_PARAMS.k,
+                    &header,
+                    &nonce,
+                    malformed
+                )
+                .unwrap_err()
+                .0,
+                Kind::InvalidParams,
+                "wrong verdict for {} bytes",
+                malformed.len()
+            );
         };
+
+        // Eight packed indices occupy MAINNET_INDEX_BITS bytes.
+        for len in [
+            0,
+            1,
+            MAINNET_PROOF_BYTES - MAINNET_INDEX_BITS,
+            MAINNET_PROOF_BYTES - 1,
+        ] {
+            check(&proof[..len]);
+        }
+        for extra_bytes in [1, MAINNET_INDEX_BITS] {
+            // Keep the original proof intact so ignoring trailing bytes would accept it.
+            proof.resize(MAINNET_PROOF_BYTES + extra_bytes, 0);
+            check(&proof);
+        }
+    }
+
+    #[test]
+    fn mainnet_rejects_well_sized_invalid_proofs() {
+        const INDEX_COUNT: usize = 512;
+        const MAX_INDEX: u32 = (1 << MAINNET_INDEX_BITS) - 1;
+
+        let header = hex::decode(MAINNET_415000_HEADER).unwrap();
+        let nonce = hex::decode(MAINNET_415000_NONCE).unwrap();
+        let error_kind = |proof: &[u8]| {
+            is_valid_solution(MAINNET_PARAMS.n, MAINNET_PARAMS.k, &header, &nonce, proof)
+                .unwrap_err()
+                .0
+        };
+
+        for (byte, index) in [(0, 0), (u8::MAX, MAX_INDEX)] {
+            let proof = [byte; MAINNET_PROOF_BYTES];
+            assert_eq!(
+                indices_from_minimal(MAINNET_PARAMS, &proof)
+                    .unwrap()
+                    .as_slice(),
+                &[index; INDEX_COUNT]
+            );
+            assert_eq!(error_kind(&proof), Kind::DuplicateIdxs, "repeated {index}");
+        }
+
+        let mut proof = hex::decode(MAINNET_415000_SOLUTION).unwrap();
+        let half = MAINNET_PROOF_BYTES / 2;
+        // Reverse the two root children without changing either subtree or their XOR.
+        proof.rotate_left(half);
+        assert_eq!(error_kind(&proof), Kind::OutOfOrder);
+        proof.rotate_right(half);
+
+        // Replace the second index, 1,398,648, with 0. Its hash no longer
+        // collides with index 4,755, and the siblings are now out of order.
+        for bit in MAINNET_INDEX_BITS..2 * MAINNET_INDEX_BITS {
+            proof[bit / 8] &= !(0x80 >> (bit % 8));
+        }
+        assert_eq!(error_kind(&proof), Kind::Collision);
+    }
+
+    #[test]
+    fn zcash_block_headers() {
         for (n, k, header, nonce, solution) in [
             (
-                200,
-                9,
+                MAINNET_PARAMS.n,
+                MAINNET_PARAMS.k,
                 MAINNET_415000_HEADER,
                 MAINNET_415000_NONCE,
                 MAINNET_415000_SOLUTION,
