@@ -1,9 +1,9 @@
 # ZIP 248 digest fixtures
 
 These offline fixtures are copied from `zcash-test-vectors` revision
-`4978c539dc42e557406dee6f55a98571e95248a5`:
+`44b26aed0eb2bc06090a7d3b55c17a684d0144e3`:
 
-https://github.com/nullcopy/zcash-test-vectors/tree/4978c539dc42e557406dee6f55a98571e95248a5
+https://github.com/nullcopy/zcash-test-vectors/tree/44b26aed0eb2bc06090a7d3b55c17a684d0144e3
 
 In a checkout of that revision, regenerate with:
 
@@ -28,9 +28,14 @@ reference material.
 ## Source and scope
 
 The digest algorithms and field encodings follow
-[ZIP 248 at revision `c235d3fd6bf735ad6d7aacf015167c25a6660207`](https://raw.githubusercontent.com/zcash/zips/c235d3fd6bf735ad6d7aacf015167c25a6660207/zips/zip-0248.rst).
+[ZIP 248 at revision `d9a4404fa35331f41c07dba34a0cd7aabad74dc2`](https://raw.githubusercontent.com/zcash/zips/d9a4404fa35331f41c07dba34a0cd7aabad74dc2/zips/zip-0248.rst).
 The common header has four fields. Lock time is encoded and committed in
 transparent effecting data exactly when transparent inputs are present.
+Coinbase effects commit the CompactSize deposit count followed by each
+CompactSize lockbox identifier and little-endian value, under `ZTxIdCoinbasHash`.
+The fixed coinbase inputs deposit 31,250,000 zatoshis into identifier 0.
+The Zakura adaptation converts its scalar deposit to an empty map if zero or
+to a deposit into identifier 0 otherwise. Its original fixtures remain unchanged.
 The version group ID `0x6e755f38` and branch ID `0xfffffffb` are provisional
 values used by the repository's Nu8 fixtures, not assignments made by that ZIP.
 

@@ -383,10 +383,11 @@ impl BundlePadding {
 
 /// The coinbase bundle and gross fees collected from the other transactions in a block.
 ///
-/// The caller supplies the block subsidy, lockbox deposit, miner data, and signals in
+/// The caller supplies the block subsidy, per-lockbox deposits, miner data, and signals in
 /// `bundle`. The builder derives the coinbase and fee value pool deltas and requires
-/// the outputs to exhaust the subsidy less the deposit, plus fees less the ZIP 235
-/// contribution. The caller must verify these inputs against the block and issuance schedule.
+/// the outputs to exhaust the subsidy less the total deposits, plus fees less the ZIP 235
+/// contribution. The caller must verify these inputs against the block, issuance schedule,
+/// and funding streams, including missing expected nonzero deposits.
 #[cfg(zcash_unstable = "nu8")]
 #[derive(Clone, Debug)]
 pub struct V7CoinbaseConfig {

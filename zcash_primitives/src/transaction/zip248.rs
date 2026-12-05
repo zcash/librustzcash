@@ -652,6 +652,40 @@ pub(crate) const NSM_FEE_CONTRIBUTION_NUMERATOR: u64 = 6;
 /// from circulation as the NSM fee contribution.
 pub(crate) const NSM_FEE_CONTRIBUTION_DENOMINATOR: u64 = 10;
 
+/// An open identifier from the ZIP 248 Lockbox Identifier Registry.
+///
+/// Retaining an identifier does not imply that it is assigned or receives
+/// funding at any particular height.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct LockboxId(u64);
+
+impl LockboxId {
+    /// The deferred funding pool.
+    pub const DEFERRED_POOL: Self = Self(0);
+    /// The Future Dev and Legal Defense Fund pool.
+    pub const FDLDF_POOL: Self = Self(1);
+
+    /// Constructs an identifier, or returns `None` if it exceeds CompactSize's
+    /// wire range.
+    pub const fn new(value: u64) -> Option<Self> {
+        if value <= MAX_COMPACT_SIZE as u64 {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the wire identifier.
+    pub const fn to_u64(self) -> u64 {
+        self.0
+    }
+
+    /// Returns whether this implementation recognizes the assigned identifier.
+    pub const fn is_known(self) -> bool {
+        self.0 <= Self::FDLDF_POOL.0
+    }
+}
+
 /// The effecting data of the ZIP 248 coinbase bundle (`bundleType = 1`).
 /// [ZIP 248 §Coinbase Bundle](https://zips.z.cash/zip-0248#coinbase-bundle)
 ///
@@ -661,9 +695,9 @@ pub(crate) const NSM_FEE_CONTRIBUTION_DENOMINATOR: u64 = 10;
 /// and carries the block height that that input was required to encode.
 ///
 /// `block_subsidy` is the whole of the new issuance for the block, and
-/// `lockbox_value` is the part of it that the funding streams deposit into
-/// the deferred pool. The bundle's value pool delta is the subsidy less that
-/// deposit and less the ZIP 235 NSM fee contribution; see
+/// `lockbox_deposits` records the funding stream deposits by lockbox identifier.
+/// The bundle's value pool delta is the subsidy less the total deposits
+/// and less the ZIP 235 NSM fee contribution; see
 /// [`Self::value_pool_delta`].
 ///
 /// The coinbase bundle has no authorizing data.
@@ -671,7 +705,7 @@ pub(crate) const NSM_FEE_CONTRIBUTION_DENOMINATOR: u64 = 10;
 pub struct CoinbaseBundle {
     block_height: BlockHeight,
     block_subsidy: Zatoshis,
-    lockbox_value: Zatoshis,
+    lockbox_deposits: Vec<(LockboxId, Zatoshis)>,
     coinbase_data: Vec<u8>,
     miner_signals: Vec<MinerSignal>,
     poll_digest: Option<PollDigest>,
@@ -684,17 +718,26 @@ impl CoinbaseBundle {
     /// This includes the miner-signal rules: at most [`MAX_MINER_SIGNALS`]
     /// entries, strictly ascending signal codes, and a poll digest present
     /// exactly when the signal list is nonempty.
+    ///
+    /// Deposits must be nonzero, in strictly ascending identifier order, and
+    /// total at most the subsidy. Unknown identifiers are retained; registry
+    /// validation and height-dependent funding amounts are separate checks.
     pub fn from_parts(
         block_height: BlockHeight,
         block_subsidy: Zatoshis,
-        lockbox_value: Zatoshis,
+        lockbox_deposits: Vec<(LockboxId, Zatoshis)>,
         coinbase_data: Vec<u8>,
         miner_signals: Vec<MinerSignal>,
         poll_digest: Option<PollDigest>,
     ) -> Option<Self> {
         let height = u32::from(block_height);
+        let total = lockbox_deposits
+            .iter()
+            .try_fold(Zatoshis::ZERO, |total, (_, value)| total + *value)?;
         if height == 0
-            || lockbox_value > block_subsidy
+            || total > block_subsidy
+            || lockbox_deposits.iter().any(|(_, value)| *value == Zatoshis::ZERO)
+            || lockbox_deposits.windows(2).any(|pair| pair[0].0 >= pair[1].0)
             || coinbase_data.len() > MAX_COINBASE_DATA_LEN
             || miner_signals.len() > MAX_MINER_SIGNALS
             || miner_signals
@@ -708,7 +751,7 @@ impl CoinbaseBundle {
         Some(Self {
             block_height,
             block_subsidy,
-            lockbox_value,
+            lockbox_deposits,
             coinbase_data,
             miner_signals,
             poll_digest,
@@ -725,9 +768,18 @@ impl CoinbaseBundle {
         self.block_subsidy
     }
 
-    /// Returns the part of the block subsidy deposited into the lockbox.
-    pub fn lockbox_value(&self) -> Zatoshis {
-        self.lockbox_value
+    /// Returns nonzero deposits in strictly ascending lockbox identifier order.
+    pub fn lockbox_deposits(&self) -> &[(LockboxId, Zatoshis)] {
+        &self.lockbox_deposits
+    }
+
+    /// Returns the total deposited into all lockboxes.
+    pub fn total_lockbox_deposits(&self) -> Zatoshis {
+        self.lockbox_deposits
+            .iter()
+            .fold(Zatoshis::ZERO, |total, (_, value)| {
+                (total + *value).expect("constructor bounds the total by the subsidy")
+            })
     }
 
     /// Returns the miner-chosen data. Consensus assigns no meaning to it.
@@ -747,7 +799,7 @@ impl CoinbaseBundle {
 
     /// Returns the value that this bundle contributes to the transparent
     /// transaction value pool, given the block's gross transaction fees: the
-    /// block subsidy, less the lockbox deposit and less the
+    /// block subsidy, less the total lockbox deposits and less the
     /// [ZIP 235 §Consensus rule changes](https://zips.z.cash/zip-0235#consensusrulechanges)
     /// NSM fee contribution
     /// `floor(6 * transaction_fees / 10)`.
@@ -759,7 +811,7 @@ impl CoinbaseBundle {
     /// fees; that requires block context and is the consumer's responsibility.
     pub fn value_pool_delta(&self, transaction_fees: Zatoshis) -> ZatBalance {
         let subsidy = i128::from(u64::from(self.block_subsidy));
-        let lockbox = i128::from(u64::from(self.lockbox_value));
+        let lockbox = i128::from(u64::from(self.total_lockbox_deposits()));
         let contribution = (i128::from(u64::from(transaction_fees))
             * i128::from(NSM_FEE_CONTRIBUTION_NUMERATOR))
             / i128::from(NSM_FEE_CONTRIBUTION_DENOMINATOR);
@@ -1216,6 +1268,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coinbase_deposits_enforce_canonical_monetary_domain() {
+        let bundle = |deposits| {
+            CoinbaseBundle::from_parts(
+                BlockHeight::from_u32(1),
+                Zatoshis::const_from_u64(100),
+                deposits,
+                vec![],
+                vec![],
+                None,
+            )
+        };
+        let entry = |id, value| (id, Zatoshis::const_from_u64(value));
+        let deferred = LockboxId::DEFERRED_POOL;
+        let legal = LockboxId::FDLDF_POOL;
+        assert!(bundle(vec![]).is_some());
+        for deposits in [
+            vec![entry(deferred, 0)],
+            vec![entry(deferred, 101)],
+            vec![entry(deferred, 50), entry(legal, 51)],
+            vec![entry(deferred, 1), entry(deferred, 1)],
+            vec![entry(legal, 1), entry(deferred, 1)],
+            vec![
+                entry(deferred, zcash_protocol::value::MAX_MONEY),
+                entry(legal, 1),
+            ],
+        ] {
+            assert!(bundle(deposits).is_none());
+        }
+        let two = bundle(vec![entry(deferred, 60), entry(legal, 40)]).unwrap();
+        assert_eq!(two.total_lockbox_deposits(), Zatoshis::const_from_u64(100));
+        assert_eq!(two.value_pool_delta(Zatoshis::ZERO), ZatBalance::zero());
+        assert_eq!(
+            two.value_pool_delta(Zatoshis::const_from_u64(11)),
+            ZatBalance::const_from_i64(-6)
+        );
+        let unknown = LockboxId::new(253).unwrap();
+        assert!(!unknown.is_known());
+        assert!(bundle(vec![entry(unknown, 1)]).is_some());
+        assert!(LockboxId::new(u64::from(MAX_COMPACT_SIZE)).is_some());
+        assert!(LockboxId::new(u64::from(MAX_COMPACT_SIZE) + 1).is_none());
+    }
+
+    #[test]
     fn coinbase_value_pool_delta_floors_nsm_fee_contribution() {
         /// Subsidy and lockbox leave 80 zatoshis before the fee contribution.
         const SUBSIDY: Zatoshis = Zatoshis::const_from_u64(100);
@@ -1227,7 +1322,7 @@ mod tests {
         let bundle = CoinbaseBundle::from_parts(
             BlockHeight::from_u32(1),
             SUBSIDY,
-            LOCKBOX,
+            vec![(LockboxId::DEFERRED_POOL, LOCKBOX)],
             vec![],
             vec![],
             None,
@@ -1540,7 +1635,7 @@ mod miner_signal_tests {
         CoinbaseBundle::from_parts(
             BlockHeight::from(100u32),
             Zatoshis::from_u64(1_000_000).unwrap(),
-            Zatoshis::ZERO,
+            vec![],
             vec![],
             signals,
             poll_digest,

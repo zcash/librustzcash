@@ -23,10 +23,10 @@ use zcash_encoding::CompactSize;
 use zcash_primitives::transaction::{
     TxVersion, V7ConsensusError, V7ValidationError,
     builder::{BuildConfig, Builder, BundlePadding},
-    bytes::TransactionBytes,
+    bytes::{TransactionBytes, V7EffectBundleBytes},
     fees::fixed,
     sighash::{PrecomputedSighashData, SignableInput as TxInput, V7SignatureContext},
-    zip248::BundleType,
+    zip248::{BundleType, LockboxId},
 };
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId, NetworkType, NetworkUpgrade, Parameters},
@@ -74,6 +74,18 @@ fn bridge(envelope: &Envelope) -> Vec<u8> {
             {
                 payload.extend_from_slice(&envelope.header().lock_time.to_le_bytes());
             }
+            if effecting && bundle.bundle.bundle_type == ReferenceBundleType::COINBASE {
+                // The reference encodes one scalar deferred-pool deposit.
+                let value = u64::from_le_bytes(payload[12..20].try_into().unwrap());
+                let mut deposits = vec![];
+                CompactSize::write(&mut deposits, usize::from(value != 0)).unwrap();
+                if value != 0 {
+                    CompactSize::write_unbounded(&mut deposits, LockboxId::DEFERRED_POOL.to_u64())
+                        .unwrap();
+                    deposits.extend_from_slice(&value.to_le_bytes());
+                }
+                payload.splice(12..20, deposits);
+            }
             CompactSize::write_unbounded(&mut wire, u64::from(bundle.bundle.bundle_type.id()))
                 .unwrap();
             CompactSize::write_unbounded(&mut wire, u64::from(bundle.bundle.variant.id())).unwrap();
@@ -103,6 +115,7 @@ fn live_implementations_agree_on_bundle_digests() {
             .unwrap();
         let ours = TransactionBytes::read(wire).unwrap();
         ours.validate_v7().unwrap();
+        assert_eq!(ours.v7_txid(&()).unwrap().as_ref(), &adapted.txid);
         let body = ours.body().as_v7().unwrap();
         let digests = ours.v7_txid_digests(&()).unwrap();
         let supplied = envelope
@@ -126,6 +139,39 @@ fn live_implementations_agree_on_bundle_digests() {
                     h.update(transparent.sequence_digest.as_bytes());
                     h.update(transparent.outputs_digest.as_bytes());
                     Ok(h.finalize().as_bytes().try_into().unwrap())
+                } else if let V7EffectBundleBytes::Coinbase(coinbase) = entry {
+                    // Project only the old draft's representable deposit maps.
+                    // The current-map root is checked separately against the
+                    // adapted Python oracle through the txid assertion above.
+                    let value = match coinbase.lockbox_deposits() {
+                        [] => 0,
+                        [(id, value)] if *id == LockboxId::DEFERRED_POOL => *value,
+                        _ => panic!("deposit map is not representable in the reference draft"),
+                    };
+                    let mut legacy = vec![];
+                    legacy.extend_from_slice(&u32::from(coinbase.block_height()).to_le_bytes());
+                    legacy.extend_from_slice(&coinbase.block_subsidy().to_le_bytes());
+                    legacy.extend_from_slice(&value.to_le_bytes());
+                    zcash_encoding::Vector::write_bytes(&mut legacy, coinbase.coinbase_data())
+                        .unwrap();
+                    CompactSize::write(&mut legacy, coinbase.miner_signals().len()).unwrap();
+                    for signal in coinbase.miner_signals() {
+                        legacy.extend_from_slice(&[
+                            signal.signal_code().to_u8(),
+                            signal.level_of_support().to_u8(),
+                        ]);
+                    }
+                    if let Some(poll) = coinbase.poll_digest() {
+                        legacy.extend_from_slice(poll.as_bytes());
+                    }
+                    assert_eq!(legacy, bundle.data);
+                    Ok(Params::new()
+                        .hash_length(32)
+                        .personal(b"ZTxIdCoinbasHash")
+                        .hash(&legacy)
+                        .as_bytes()
+                        .try_into()
+                        .unwrap())
                 } else {
                     Ok(entry
                         .effects_digest(&())

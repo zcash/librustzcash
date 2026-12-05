@@ -870,7 +870,7 @@ mod v7 {
         CoinbaseBundleBytes::from_parts(
             BlockHeight::from(100u32),
             1_000_000,
-            0,
+            vec![],
             vec![0x51],
             vec![miner_signal(3, 0x80)],
             Some(poll_digest(0x7E)),
@@ -2639,7 +2639,7 @@ mod v7 {
         let coinbase = CoinbaseBundleBytes::from_parts(
             BlockHeight::from(100u32),
             1_000_000,
-            0,
+            vec![],
             vec![0x51; max],
             vec![],
             None,
@@ -2655,7 +2655,7 @@ mod v7 {
         let over_long = CoinbaseBundleBytes::from_parts(
             BlockHeight::from(100u32),
             1_000_000,
-            0,
+            vec![],
             vec![0x51; max + 1],
             vec![],
             None,
@@ -2669,6 +2669,112 @@ mod v7 {
     }
 
     #[test]
+    fn v7_coinbase_deposit_map_wire_boundaries() {
+        let bundle = |deposits| {
+            CoinbaseBundleBytes::from_parts(
+                BlockHeight::from_u32(100),
+                1_000_000,
+                deposits,
+                vec![],
+                vec![],
+                None,
+            )
+        };
+        for count in [0, 1, 2, 252, 253] {
+            let deposits = (0..count)
+                .map(|id| (zip248::LockboxId::new(id).unwrap(), 1))
+                .collect::<Vec<_>>();
+            let coinbase = bundle(deposits.clone()).unwrap();
+            let mut encoded = vec![];
+            coinbase.write(&mut encoded).unwrap();
+            let mut expected = 100u32.to_le_bytes().to_vec();
+            expected.extend_from_slice(&1_000_000u64.to_le_bytes());
+            CompactSize::write(&mut expected, count as usize).unwrap();
+            for (id, value) in deposits {
+                CompactSize::write_unbounded(&mut expected, id.to_u64()).unwrap();
+                expected.extend_from_slice(&value.to_le_bytes());
+            }
+            expected.extend_from_slice(&[0, 0]); // empty miner data and signals
+            assert_eq!(encoded, expected);
+            assert_eq!(CoinbaseBundleBytes::read(&encoded[..]).unwrap(), coinbase);
+            assert!(coinbase.to_coinbase_bundle().is_ok());
+            for end in 0..encoded.len() {
+                assert!(CoinbaseBundleBytes::read(&encoded[..end]).is_err());
+            }
+        }
+        for ids in [[0, 0], [1, 0]] {
+            let deposits = ids
+                .map(|id| (zip248::LockboxId::new(id).unwrap(), 1))
+                .to_vec();
+            assert!(bundle(deposits).is_err());
+            let mut encoded = 100u32.to_le_bytes().to_vec();
+            encoded.extend_from_slice(&1_000_000u64.to_le_bytes());
+            encoded.push(2);
+            for id in ids {
+                encoded.push(id as u8);
+                encoded.extend_from_slice(&1u64.to_le_bytes());
+            }
+            encoded.extend_from_slice(&[0, 0]);
+            assert!(CoinbaseBundleBytes::read(&encoded[..]).is_err());
+        }
+        let prefix = || {
+            let mut bytes = 100u32.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&1_000_000u64.to_le_bytes());
+            bytes
+        };
+        // Noncanonical and truncated counts, and malicious large count claims.
+        for count in [
+            &[253, 0, 0][..],
+            &[253, 1][..],
+            &[254, 0, 0, 0, 2][..],
+            &[254, 1, 0, 0, 2][..],
+        ] {
+            let mut encoded = prefix();
+            encoded.extend_from_slice(count);
+            assert!(CoinbaseBundleBytes::read(&encoded[..]).is_err());
+        }
+        // Noncanonical, out-of-range and truncated identifiers.
+        for id in [&[253, 0, 0][..], &[253, 1][..], &[254, 1, 0, 0, 2][..]] {
+            let mut encoded = prefix();
+            encoded.push(1);
+            encoded.extend_from_slice(id);
+            encoded.extend_from_slice(&1u64.to_le_bytes());
+            encoded.extend_from_slice(&[0, 0]);
+            assert!(CoinbaseBundleBytes::read(&encoded[..]).is_err());
+        }
+    }
+
+    #[test]
+    fn v7_coinbase_deposit_values_are_validated_after_parsing() {
+        for values in [
+            vec![0],
+            vec![zcash_protocol::value::MAX_MONEY + 1],
+            vec![u64::MAX],
+            vec![600_000, 400_001],
+            vec![zcash_protocol::value::MAX_MONEY, 1],
+        ] {
+            let coinbase = CoinbaseBundleBytes::from_parts(
+                BlockHeight::from_u32(100),
+                1_000_000,
+                values
+                    .into_iter()
+                    .enumerate()
+                    .map(|(id, value)| (zip248::LockboxId::new(id as u64).unwrap(), value))
+                    .collect(),
+                vec![],
+                vec![],
+                None,
+            )
+            .unwrap();
+            let mut wire = vec![];
+            coinbase.write(&mut wire).unwrap();
+            let parsed = CoinbaseBundleBytes::read(&wire[..]).unwrap();
+            assert_eq!(parsed, coinbase);
+            assert!(parsed.to_coinbase_bundle().is_err());
+        }
+    }
+
+    #[test]
     fn v7_coinbase_retains_out_of_domain_field_values() {
         for (height, block_subsidy, lockbox_value) in [
             (BlockHeight::from(0u32), 1_000_000, 0),
@@ -2677,7 +2783,7 @@ mod v7 {
             let coinbase = CoinbaseBundleBytes::from_parts(
                 height,
                 block_subsidy,
-                lockbox_value,
+                vec![(zip248::LockboxId::DEFERRED_POOL, lockbox_value)],
                 vec![],
                 vec![],
                 None,
@@ -2722,7 +2828,7 @@ mod v7 {
                 CoinbaseBundleBytes::from_parts(
                     BlockHeight::from(100u32),
                     1_000_000,
-                    0,
+                    vec![],
                     vec![],
                     codes.iter().map(|&code| miner_signal(code, 0)).collect(),
                     Some(poll_digest(0x11)),
@@ -2733,7 +2839,7 @@ mod v7 {
             let mut encoded = Vec::new();
             encoded.extend_from_slice(&100u32.to_le_bytes());
             encoded.extend_from_slice(&1_000_000u64.to_le_bytes());
-            encoded.extend_from_slice(&0u64.to_le_bytes());
+            CompactSize::write(&mut encoded, 0).unwrap();
             CompactSize::write(&mut encoded, 0).unwrap();
             CompactSize::write(&mut encoded, codes.len()).unwrap();
             for &code in codes {
@@ -2754,7 +2860,7 @@ mod v7 {
         let mut encoded = Vec::new();
         encoded.extend_from_slice(&100u32.to_le_bytes());
         encoded.extend_from_slice(&1_000_000u64.to_le_bytes());
-        encoded.extend_from_slice(&0u64.to_le_bytes());
+        CompactSize::write(&mut encoded, 0).unwrap();
         CompactSize::write(&mut encoded, zcash_encoding::MAX_COMPACT_SIZE as usize).unwrap();
         assert!(CoinbaseBundleBytes::read(&encoded[..]).is_err());
         let body = wire(&[], &[(BundleType::COINBASE.to_u64(), 0, encoded)], &[]);
@@ -2770,7 +2876,7 @@ mod v7 {
         let max = CoinbaseBundleBytes::from_parts(
             BlockHeight::from(100u32),
             1_000_000,
-            0,
+            vec![],
             vec![],
             signals,
             Some(poll_digest(0x11)),
@@ -2790,7 +2896,7 @@ mod v7 {
             CoinbaseBundleBytes::from_parts(
                 BlockHeight::from(100u32),
                 1_000_000,
-                0,
+                vec![],
                 vec![],
                 over,
                 Some(poll_digest(0x11)),
@@ -2811,7 +2917,7 @@ mod v7 {
             let mut buf = Vec::new();
             buf.extend_from_slice(&100u32.to_le_bytes());
             buf.extend_from_slice(&1_000_000u64.to_le_bytes());
-            buf.extend_from_slice(&0u64.to_le_bytes());
+            CompactSize::write(&mut buf, 0).unwrap();
             CompactSize::write(&mut buf, 0).unwrap();
             buf
         };
@@ -2848,7 +2954,7 @@ mod v7 {
             CoinbaseBundleBytes::from_parts(
                 BlockHeight::from(100u32),
                 1_000_000,
-                0,
+                vec![],
                 vec![],
                 vec![miner_signal(1, 2)],
                 None,
@@ -2859,7 +2965,7 @@ mod v7 {
             CoinbaseBundleBytes::from_parts(
                 BlockHeight::from(100u32),
                 1_000_000,
-                0,
+                vec![],
                 vec![],
                 vec![],
                 Some(poll_digest(0x11)),
@@ -2876,7 +2982,7 @@ mod v7 {
         CoinbaseBundleBytes::from_parts(
             BlockHeight::from(100u32),
             1_000_000,
-            0,
+            vec![],
             vec![],
             vec![],
             None,
@@ -2897,7 +3003,7 @@ mod v7 {
         let coinbase = CoinbaseBundleBytes::from_parts(
             BlockHeight::from(100u32),
             1_000_000,
-            0,
+            vec![],
             vec![0x51],
             vec![miner_signal(2, 0x20), miner_signal(9, 0x90)],
             Some(poll_digest(0x7E)),
@@ -2910,7 +3016,7 @@ mod v7 {
         let mut expected = Vec::new();
         expected.extend_from_slice(&100u32.to_le_bytes());
         expected.extend_from_slice(&1_000_000u64.to_le_bytes());
-        expected.extend_from_slice(&0u64.to_le_bytes());
+        CompactSize::write(&mut expected, 0).unwrap();
         CompactSize::write(&mut expected, 1).unwrap();
         expected.push(0x51);
         CompactSize::write(&mut expected, 2).unwrap();
@@ -2932,14 +3038,17 @@ mod v7 {
             let coinbase = CoinbaseBundleBytes::from_parts(
                 BlockHeight::from(100u32),
                 block_subsidy,
-                lockbox_value,
+                vec![(zip248::LockboxId::DEFERRED_POOL, lockbox_value)],
                 vec![0x51],
                 vec![],
                 None,
             )
             .unwrap();
             assert_eq!(coinbase.block_subsidy(), block_subsidy);
-            assert_eq!(coinbase.lockbox_value(), lockbox_value);
+            assert_eq!(
+                coinbase.lockbox_deposits(),
+                &[(zip248::LockboxId::DEFERRED_POOL, lockbox_value)]
+            );
 
             let mut encoded = Vec::new();
             coinbase.write(&mut encoded).unwrap();
@@ -3438,6 +3547,7 @@ mod v7 {
             hash_v7_sapling_effects_bytes, hash_v7_transparent_auth_bytes,
             hash_v7_transparent_effects_bytes,
         };
+        use zcash_protocol::value::Zatoshis;
 
         fn empty_sighash_info() -> TransparentSighashInfoBytes {
             TransparentSighashInfoBytes::v0()
@@ -3632,7 +3742,7 @@ mod v7 {
             let coinbase = CoinbaseBundleBytes::from_parts(
                 BlockHeight::from(123_456u32),
                 312_500_000,
-                31_250_000,
+                vec![(zip248::LockboxId::DEFERRED_POOL, 31_250_000)],
                 b"miner".to_vec(),
                 vec![],
                 None,
@@ -3655,6 +3765,66 @@ mod v7 {
             );
         }
 
+        #[test]
+        fn coinbase_deposit_distribution_changes_effects_and_txid_not_delta() {
+            let deposits = [
+                vec![],
+                vec![(0, 20)],
+                vec![(1, 20)],
+                vec![(0, 10), (1, 10)],
+                vec![(253, 20)],
+            ];
+            let mut roots = vec![];
+            let mut txids = vec![];
+            for deposits in deposits {
+                let raw = CoinbaseBundleBytes::from_parts(
+                    BlockHeight::from_u32(100),
+                    100,
+                    deposits
+                        .iter()
+                        .map(|&(id, value)| (zip248::LockboxId::new(id).unwrap(), value))
+                        .collect(),
+                    vec![],
+                    vec![],
+                    None,
+                )
+                .unwrap();
+                let typed = raw.to_coinbase_bundle().unwrap();
+                let delta = typed.value_pool_delta(Zatoshis::const_from_u64(11));
+                assert_eq!(i64::from(delta), if deposits.is_empty() { 94 } else { 74 });
+                let mut preimage = 100u32.to_le_bytes().to_vec();
+                preimage.extend_from_slice(&100u64.to_le_bytes());
+                CompactSize::write(&mut preimage, deposits.len()).unwrap();
+                for (id, value) in deposits {
+                    CompactSize::write_unbounded(&mut preimage, id).unwrap();
+                    preimage.extend_from_slice(&value.to_le_bytes());
+                }
+                preimage.extend_from_slice(&[0, 0]);
+                let expected = blake2b_simd::Params::new()
+                    .hash_length(32)
+                    .personal(b"ZTxIdCoinbasHash")
+                    .hash(&preimage);
+                let actual = hash_v7_coinbase_effects_bytes(&raw);
+                assert_eq!(actual, expected);
+                assert_eq!(
+                    actual,
+                    crate::transaction::txid::hash_v7_coinbase_effects(&typed)
+                );
+                let tx = v7_tx(v7_body(
+                    vec![zec_delta(1, i64::from(delta))],
+                    vec![V7EffectBundleBytes::Coinbase(raw)],
+                ));
+                roots.push(actual);
+                txids.push(tx.v7_txid(&()).unwrap());
+            }
+            for a in 0..roots.len() {
+                for b in a + 1..roots.len() {
+                    assert_ne!(roots[a], roots[b]);
+                    assert_ne!(txids[a], txids[b]);
+                }
+            }
+        }
+
         /// Nonempty signals commit the compactSize count, both bytes of every
         /// entry in order, and the poll digest.
         #[test]
@@ -3662,7 +3832,7 @@ mod v7 {
             let coinbase = CoinbaseBundleBytes::from_parts(
                 BlockHeight::from(123_456u32),
                 312_500_000,
-                31_250_000,
+                vec![(zip248::LockboxId::DEFERRED_POOL, 31_250_000)],
                 b"miner".to_vec(),
                 vec![miner_signal(2, 0x20), miner_signal(9, 0x90)],
                 Some(poll_digest(0x7E)),

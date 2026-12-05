@@ -674,7 +674,7 @@ mod tests {
             let coinbase = zip248::CoinbaseBundle::from_parts(
                 height,
                 TEST_OUTPUT_VALUE,
-                Zatoshis::ZERO,
+                vec![],
                 vec![],
                 vec![],
                 None,

@@ -517,8 +517,8 @@ pub(crate) fn hash_v7_value_pool_deltas(vp: &super::zip248::ValuePoolDeltas) -> 
 /// Implements [ZIP 248 §T.3.1](https://zips.z.cash/zip-0248#t-3-1-coinbase-effects-digest).
 ///
 /// Hashes the coinbase bundle's effecting data in its field encoding: the block
-/// height, the block subsidy, the part of that subsidy deposited into the
-/// lockbox, the length-prefixed `coinbaseData`, the miner-signal count and
+/// height, the block subsidy, the deposit count and each CompactSize lockbox
+/// identifier and little-endian value, the length-prefixed `coinbaseData`, the miner-signal count and
 /// entries, and the poll digest when the signals are nonempty. The zero signal
 /// count is committed even when there are no signals.
 ///

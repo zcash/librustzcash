@@ -4012,6 +4012,11 @@ pub enum V7ConsensusError {
         /// The coinbase bundle's block height.
         block_height: BlockHeight,
     },
+    /// A coinbase deposit names an unassigned lockbox identifier.
+    UnregisteredLockboxId {
+        /// The retained lockbox identifier.
+        lockbox_id: zip248::LockboxId,
+    },
     /// A value pool delta entry names a bundle type that is not registered for
     /// version 7.
     UnregisteredBundleType {
@@ -4069,7 +4074,7 @@ pub enum V7ConsensusError {
     /// from the negated output total when there are no inputs.
     TransparentDeltaMismatch,
     /// The coinbase bundle's value pool delta does not equal
-    /// `blockSubsidy - lockboxValue - NSMFeeContribution`, where the
+    /// `blockSubsidy - sum(mLockboxDeposits) - NSMFeeContribution`, where the
     /// contribution is `floor(6 * TransactionFees / 10)` from the fee delta.
     /// (Cross-bundle rule.)
     CoinbaseValueDeltaMismatch {
@@ -4157,6 +4162,11 @@ impl core::fmt::Display for V7ConsensusError {
                 f,
                 "bundleType {bundle_type} is not registered for version 7"
             ),
+            V7ConsensusError::UnregisteredLockboxId { lockbox_id } => write!(
+                f,
+                "lockboxId {} is not assigned for version 7",
+                lockbox_id.to_u64()
+            ),
             V7ConsensusError::UnregisteredBundleVariant {
                 bundle_type,
                 bundle_variant,
@@ -4210,7 +4220,7 @@ impl core::fmt::Display for V7ConsensusError {
             }
             V7ConsensusError::CoinbaseValueDeltaMismatch { expected, actual } => write!(
                 f,
-                "coinbase bundle value pool delta is {}, but blockSubsidy - lockboxValue - NSMFeeContribution is {}",
+                "coinbase bundle value pool delta is {}, but blockSubsidy - sum(mLockboxDeposits) - NSMFeeContribution is {}",
                 i64::from(*actual),
                 expected
             ),
@@ -4311,6 +4321,13 @@ impl<A: Authorization> TransactionData<A> {
 
         let coinbase_bundle = self.coinbase_bundle.as_deref();
         let is_coinbase = coinbase_bundle.is_some();
+        if let Some(coinbase) = coinbase_bundle {
+            for &(lockbox_id, _) in coinbase.lockbox_deposits() {
+                if !lockbox_id.is_known() {
+                    return Err(V7ConsensusError::UnregisteredLockboxId { lockbox_id });
+                }
+            }
+        }
         if let Some(coinbase) = coinbase_bundle
             && self.expiry_height != coinbase.block_height()
         {

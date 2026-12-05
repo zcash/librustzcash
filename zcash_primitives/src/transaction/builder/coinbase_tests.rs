@@ -14,7 +14,7 @@ use crate::transaction::{
     fees::zip317,
     sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
     zip248::{
-        BundleType, CoinbaseBundle, LevelOfSupport, MAX_EXPIRY_HEIGHT, MinerSignal,
+        BundleType, CoinbaseBundle, LevelOfSupport, LockboxId, MAX_EXPIRY_HEIGHT, MinerSignal,
         POLL_DIGEST_SIZE, PollDigest, SignalCode,
     },
 };
@@ -29,7 +29,14 @@ fn config(height: u32, subsidy: u64, lockbox: u64, fees: u64) -> V7CoinbaseConfi
         CoinbaseBundle::from_parts(
             height.into(),
             Zatoshis::from_u64(subsidy).unwrap(),
-            Zatoshis::from_u64(lockbox).unwrap(),
+            if lockbox == 0 {
+                vec![]
+            } else {
+                vec![(
+                    LockboxId::DEFERRED_POOL,
+                    Zatoshis::from_u64(lockbox).unwrap(),
+                )]
+            },
             vec![1, 2, 3],
             vec![],
             None,
@@ -109,11 +116,38 @@ fn v7_coinbase_builder_accepts_full_height_range() {
 }
 
 #[test]
+fn v7_coinbase_builder_preserves_both_lockbox_deposits() {
+    let bundle = CoinbaseBundle::from_parts(
+        HEIGHT.into(),
+        Zatoshis::const_from_u64(100),
+        vec![
+            (LockboxId::DEFERRED_POOL, Zatoshis::const_from_u64(12)),
+            (LockboxId::FDLDF_POOL, Zatoshis::const_from_u64(8)),
+        ],
+        vec![],
+        vec![],
+        None,
+    )
+    .unwrap();
+    let tx = build(builder(
+        V7CoinbaseConfig::new(bundle.clone(), Zatoshis::const_from_u64(11)),
+        85,
+    ))
+    .unwrap();
+    assert_eq!(tx.coinbase_bundle(), Some(&bundle));
+    let mut wire = vec![];
+    tx.write(&mut wire).unwrap();
+    let decoded = Transaction::read_and_validate_v7(&wire[..]).unwrap();
+    assert_eq!(decoded.coinbase_bundle(), Some(&bundle));
+    assert_eq!(decoded.txid(), tx.txid());
+}
+
+#[test]
 fn v7_coinbase_builder_preserves_miner_signals_and_elides_zero_deltas() {
     let bundle = CoinbaseBundle::from_parts(
         HEIGHT.into(),
         Zatoshis::ZERO,
-        Zatoshis::ZERO,
+        vec![],
         vec![0xaa],
         vec![MinerSignal::from_parts(
             SignalCode::new(1),

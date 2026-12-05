@@ -471,7 +471,7 @@ mod tests {
             crate::transaction::zip248::CoinbaseBundle::from_parts(
                 BlockHeight::from_u32(100),
                 Zatoshis::const_from_u64(1_000),
-                Zatoshis::ZERO,
+                vec![],
                 vec![],
                 vec![],
                 None,

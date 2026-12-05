@@ -3313,7 +3313,14 @@ mod zip248_tests {
             zip248::CoinbaseBundle::from_parts(
                 BlockHeight::from(100u32),
                 Zatoshis::from_u64(subsidy).unwrap(),
-                Zatoshis::from_u64(lockbox).unwrap(),
+                if lockbox == 0 {
+                    vec![]
+                } else {
+                    vec![(
+                        zip248::LockboxId::DEFERRED_POOL,
+                        Zatoshis::from_u64(lockbox).unwrap(),
+                    )]
+                },
                 vec![],
                 vec![],
                 None,
@@ -3353,6 +3360,34 @@ mod zip248_tests {
                 ZatBalance::from_i64(fee).unwrap(),
             )
             .unwrap();
+        }
+
+        #[test]
+        fn coinbase_unknown_lockbox_is_retained_but_rejected_locally() {
+            let lockbox_id = zip248::LockboxId::new(253).unwrap();
+            let coinbase = zip248::CoinbaseBundle::from_parts(
+                BlockHeight::from_u32(100),
+                Zatoshis::const_from_u64(1),
+                vec![(lockbox_id, Zatoshis::const_from_u64(1))],
+                vec![],
+                vec![],
+                None,
+            )
+            .unwrap();
+            let data = make_v7_coinbase(zip248::ValuePoolDeltas::empty(), coinbase.clone());
+            let expected = V7ConsensusError::UnregisteredLockboxId { lockbox_id };
+            assert_eq!(data.check_v7_consensus_rules(), Err(expected.clone()));
+            let tx = data.freeze().unwrap();
+            let mut wire = vec![];
+            tx.write(&mut wire).unwrap();
+            let parsed = crate::transaction::bytes::TransactionBytes::read(&wire[..]).unwrap();
+            let mut rewritten = vec![];
+            parsed.write(&mut rewritten).unwrap();
+            assert_eq!(rewritten, wire);
+            assert_eq!(parsed.v7_txid(&()).unwrap(), tx.txid());
+            assert_eq!(tx.coinbase_bundle(), Some(&coinbase));
+            assert!(matches!(parsed.validate_v7(),
+                Err(crate::transaction::V7ValidationError::Consensus(error)) if error == expected));
         }
 
         #[test]
@@ -3529,7 +3564,10 @@ mod zip248_tests {
                 zip248::CoinbaseBundle::from_parts(
                     BlockHeight::from(100u32),
                     Zatoshis::from_u64(2).unwrap(),
-                    Zatoshis::from_u64(3).unwrap(),
+                    vec![(
+                        zip248::LockboxId::DEFERRED_POOL,
+                        Zatoshis::from_u64(3).unwrap()
+                    )],
                     vec![],
                     vec![],
                     None,
@@ -3544,7 +3582,7 @@ mod zip248_tests {
                 zip248::CoinbaseBundle::from_parts(
                     BlockHeight::from(100u32),
                     Zatoshis::ZERO,
-                    Zatoshis::ZERO,
+                    vec![],
                     vec![0u8; zip248::MAX_COINBASE_DATA_LEN + 1],
                     vec![],
                     None,
@@ -3559,7 +3597,7 @@ mod zip248_tests {
                 let bundle = zip248::CoinbaseBundle::from_parts(
                     height.into(),
                     Zatoshis::ZERO,
-                    Zatoshis::ZERO,
+                    vec![],
                     vec![],
                     vec![],
                     None,
@@ -3573,7 +3611,7 @@ mod zip248_tests {
             let bundle = crate::transaction::bytes::CoinbaseBundleBytes::from_parts(
                 BlockHeight::from(123_456u32),
                 312_500_000,
-                31_250_000,
+                vec![(zip248::LockboxId::DEFERRED_POOL, 31_250_000)],
                 b"miner data".to_vec(),
                 vec![],
                 None,
@@ -3595,7 +3633,10 @@ mod zip248_tests {
             let bundle = zip248::CoinbaseBundle::from_parts(
                 BlockHeight::from(123_456u32),
                 Zatoshis::from_u64(312_500_000).unwrap(),
-                Zatoshis::from_u64(31_250_000).unwrap(),
+                vec![(
+                    zip248::LockboxId::DEFERRED_POOL,
+                    Zatoshis::from_u64(31_250_000).unwrap(),
+                )],
                 b"miner data".to_vec(),
                 vec![],
                 None,
@@ -3609,6 +3650,8 @@ mod zip248_tests {
             let mut expected = alloc::vec::Vec::new();
             expected.extend_from_slice(&123_456u32.to_le_bytes());
             expected.extend_from_slice(&312_500_000u64.to_le_bytes());
+            CompactSize::write(&mut expected, 1).unwrap();
+            CompactSize::write(&mut expected, 0).unwrap();
             expected.extend_from_slice(&31_250_000u64.to_le_bytes());
             CompactSize::write(&mut expected, b"miner data".len()).unwrap();
             expected.extend_from_slice(b"miner data");
@@ -3801,13 +3844,13 @@ mod zip248_tests {
         }
 
         /// The effecting data of a coinbase bundle at height 100 that issues
-        /// nothing: `blockHeight || blockSubsidy || lockboxValue ||
+        /// nothing: `blockHeight || blockSubsidy || nLockboxDeposits ||
         /// coinbaseDataLen || minerSignalsCount`.
         fn coinbase_effects() -> Vec<u8> {
             let mut buf = Vec::new();
             buf.extend_from_slice(&100u32.to_le_bytes());
             buf.extend_from_slice(&0u64.to_le_bytes());
-            buf.extend_from_slice(&0u64.to_le_bytes());
+            CompactSize::write(&mut buf, 0).unwrap(); // nLockboxDeposits
             CompactSize::write(&mut buf, 0).unwrap(); // coinbaseDataLen
             CompactSize::write(&mut buf, 0).unwrap(); // minerSignalsCount
             buf
@@ -4130,7 +4173,10 @@ mod zip248_tests {
             let coinbase = zip248::CoinbaseBundle::from_parts(
                 BlockHeight::from(1_500_000u32),
                 Zatoshis::from_u64(156_250_000).unwrap(),
-                Zatoshis::from_u64(18_750_000).unwrap(),
+                vec![(
+                    zip248::LockboxId::DEFERRED_POOL,
+                    Zatoshis::from_u64(18_750_000).unwrap(),
+                )],
                 b"a miner was here".to_vec(),
                 vec![],
                 None,
@@ -4434,7 +4480,11 @@ mod zip248_tests {
             let mut buf = Vec::new();
             buf.extend_from_slice(&100u32.to_le_bytes());
             buf.extend_from_slice(&subsidy.to_le_bytes());
-            buf.extend_from_slice(&lockbox.to_le_bytes());
+            CompactSize::write(&mut buf, usize::from(lockbox != 0)).unwrap();
+            if lockbox != 0 {
+                CompactSize::write(&mut buf, 0).unwrap();
+                buf.extend_from_slice(&lockbox.to_le_bytes());
+            }
             CompactSize::write(&mut buf, 0).unwrap();
             CompactSize::write(&mut buf, 0).unwrap();
             buf
@@ -4662,7 +4712,7 @@ mod zip248_tests {
             let coinbase = zip248::CoinbaseBundle::from_parts(
                 100.into(),
                 Zatoshis::const_from_u64(1000),
-                Zatoshis::ZERO,
+                vec![],
                 vec![],
                 vec![],
                 None,
@@ -6022,7 +6072,7 @@ mod v7_byte_digests {
             let bundle = zip248::CoinbaseBundle::from_parts(
                 BlockHeight::from(100u32),
                 Zatoshis::from_u64(1_000_000).unwrap(),
-                Zatoshis::from_u64(0).unwrap(),
+                vec![],
                 vec![0x51],
                 vec![
                     zip248::MinerSignal::from_parts(
@@ -8652,7 +8702,7 @@ mod version_consistency {
         zip248::CoinbaseBundle::from_parts(
             BlockHeight::from(1u32),
             Zatoshis::from_u64(10).unwrap(),
-            Zatoshis::ZERO,
+            vec![],
             vec![],
             vec![],
             None,

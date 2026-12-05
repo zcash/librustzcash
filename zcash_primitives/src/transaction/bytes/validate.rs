@@ -38,7 +38,7 @@ impl TransactionBytes {
     ///   whose bundle type has effecting data;
     /// - authorizing data for a transparent bundle with inputs and for every
     ///   Sapling, Orchard, or Ironwood effecting bundle;
-    /// - coinbase spend restrictions, the Orchard `enableCrossAddress`
+    /// - assigned coinbase lockbox identifiers, coinbase spend restrictions, the Orchard `enableCrossAddress`
     ///   restriction, fee delta signs, the coinbase value pool delta relation,
     ///   equality of coinbase expiry and encoded block heights, value conservation,
     ///   and the input- and output-side conditions.
@@ -48,13 +48,15 @@ impl TransactionBytes {
     /// encodings, signature-hash variants, flag bits) are applied. A bundle whose type or
     /// variant is not registered is rejected rather than converted.
     ///
-    /// The coinbase relation `coinbaseDelta = blockSubsidy - lockboxValue -
+    /// The coinbase relation `coinbaseDelta = blockSubsidy - sum(mLockboxDeposits) -
     /// floor(6 * feeDelta / 10)` is checked using the encoded values. Block
     /// context is still required to verify that `feeDelta` equals the actual
     /// aggregate fees, so that the derived ZIP 235 NSM contribution and miner
     /// fees are correct for the block. This method also leaves coinbase placement
-    /// and the coinbase's expiry height and `blockHeight`, `blockSubsidy`, and `lockboxValue`
-    /// matching the block and issuance schedule to the caller.
+    /// and the coinbase's expiry height and `blockHeight`, `blockSubsidy`, and
+    /// per-lockbox deposits matching the block, issuance schedule, and funding
+    /// streams to the caller, including the presence of every expected nonzero
+    /// deposit and absence of deposits into lockboxes with no funding at that height.
     ///
     /// The transparent delta must equal the negated output total when there are no
     /// inputs, and cannot be less than that total otherwise. With inputs, the caller
