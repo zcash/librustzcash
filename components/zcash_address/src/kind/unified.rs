@@ -192,7 +192,6 @@ impl Typecode {
     }
 
     pub fn preference_order(a: &Self, b: &Self) -> cmp::Ordering {
-        use DataTypecode::*;
         match (a, b) {
             // Data items always have preference over metadata.
             (Typecode::Data(_), Typecode::Metadata(_)) => cmp::Ordering::Less,
@@ -201,26 +200,7 @@ impl Typecode {
             // Metadata items: order by typecode.
             (Typecode::Metadata(a), Typecode::Metadata(b)) => u32::from(*a).cmp(&u32::from(*b)),
 
-            // Data items: known items in priority order.
-            (Typecode::Data(a), Typecode::Data(b)) => match (a, b) {
-                (Orchard, Orchard) | (Sapling, Sapling) | (P2sh, P2sh) | (P2pkh, P2pkh) => {
-                    cmp::Ordering::Equal
-                }
-
-                (Unknown(a), Unknown(b)) => b.cmp(a),
-
-                (Orchard, _) => cmp::Ordering::Less,
-                (_, Orchard) => cmp::Ordering::Greater,
-
-                (Sapling, _) => cmp::Ordering::Less,
-                (_, Sapling) => cmp::Ordering::Greater,
-
-                (P2sh, _) => cmp::Ordering::Less,
-                (_, P2sh) => cmp::Ordering::Greater,
-
-                (P2pkh, _) => cmp::Ordering::Less,
-                (_, P2pkh) => cmp::Ordering::Greater,
-            },
+            (Typecode::Data(a), Typecode::Data(b)) => DataTypecode::preference_order(a, b),
         }
     }
 
