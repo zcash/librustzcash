@@ -8,7 +8,6 @@
 //! This crate provides:
 //!
 //! - the Sprout circuit ([`circuit::sprout`]);
-//! - the creation and the verification of Sprout proofs ([`sprout`]);
 //! - loaders for the Sapling parameters and the Sprout parameters ([`load_parameters`],
 //!   [`parse_parameters`]);
 //! - a Sapling prover that holds loaded Sapling parameters (`prover::LocalTxProver`);
@@ -49,7 +48,6 @@ use std::path::PathBuf;
 
 pub mod circuit;
 mod hashreader;
-pub mod sprout;
 
 #[cfg(any(feature = "local-prover", feature = "bundled-prover"))]
 pub mod prover;
