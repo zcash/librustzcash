@@ -27,13 +27,11 @@ jubjub.workspace = true
 minreq = { version = "2", features = ["https"], optional = true }
 rand_core.workspace = true
 sapling = { workspace = true, features = ["circuit"] }
-tracing.workspace = true
 
 # Dependencies used internally:
 # (Breaking upgrades to these are usually backwards-compatible, but check MSRVs.)
 blake2b_simd.workspace = true
 document-features.workspace = true
-redjubjub.workspace = true
 wagyu-zcash-parameters = { version = "0.2", optional = true }
 
 # Platform-specific dependencies of `default_params_folder`:
