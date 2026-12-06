@@ -62,6 +62,7 @@ pub struct UnifiedAddress {
     #[cfg(feature = "sapling")]
     sapling: Option<PaymentAddress>,
     transparent: Option<TransparentAddress>,
+    pq_p2sh: Option<unified::PqP2shReceiver>,
     unknown: Vec<(u32, Vec<u8>)>,
     expiry_height: Option<consensus::BlockHeight>,
     expiry_time: Option<u64>,
@@ -90,6 +91,7 @@ impl UnifiedAddress {
         #[cfg(feature = "sapling")]
         let mut sapling = None;
         let mut transparent = None;
+        let mut pq_p2sh = None;
 
         let mut unknown: Vec<(u32, Vec<u8>)> = vec![];
         let mut expiry_height = None;
@@ -133,11 +135,8 @@ impl UnifiedAddress {
                     transparent = Some(TransparentAddress::ScriptHash(*data));
                 }
 
-                // `UnifiedAddress` has no field for a post-quantum P2SH receiver, so this
-                // function stores the receiver as an unknown receiver. `to_container`
-                // encodes the unknown receiver unchanged.
                 Uitem::Data(unified::Receiver::PqP2sh(receiver)) => {
-                    unknown.push((Typecode::PQ_P2SH.into(), receiver.to_bytes().to_vec()));
+                    pq_p2sh = Some(*receiver);
                 }
 
                 Uitem::Data(unified::Receiver::Unknown { typecode, data }) => {
@@ -164,6 +163,7 @@ impl UnifiedAddress {
             #[cfg(feature = "sapling")]
             sapling,
             transparent,
+            pq_p2sh,
             unknown,
             expiry_height,
             expiry_time,
@@ -205,6 +205,7 @@ impl UnifiedAddress {
                 #[cfg(feature = "sapling")]
                 sapling,
                 transparent,
+                pq_p2sh: None,
                 unknown: vec![],
                 expiry_height,
                 expiry_time,
@@ -212,6 +213,48 @@ impl UnifiedAddress {
             })
         } else {
             None
+        }
+    }
+
+    /// Constructs a Unified Address that holds a post-quantum P2SH receiver, as specified in
+    /// the draft ZIP *Post-Quantum Transparent Protocol*.
+    ///
+    /// The draft ZIP permits only an Orchard receiver beside a post-quantum P2SH receiver,
+    /// so this function takes no other receiver.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `orchard`: the Orchard receiver of the address, if any.
+    /// - `pq_p2sh`: the post-quantum P2SH receiver of the address.
+    /// - `expiry_height`: the [ZIP 316] expiry height metadata of the address, if any.
+    /// - `expiry_time`: the [ZIP 316] expiry time metadata of the address, in seconds since
+    ///   the Unix epoch, if any.
+    ///
+    /// Outputs: the address. An address without an Orchard receiver has an encoding only
+    /// at [ZIP 316] Revision 2, as a transparent-including (`tu`) address.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    // TODO(zcash/zips#1518): Link the ZIP once it has a number, and drop "draft".
+    pub fn from_pq_p2sh_receiver(
+        #[cfg(feature = "orchard")] orchard: Option<orchard::Address>,
+        pq_p2sh: unified::PqP2shReceiver,
+        expiry_height: Option<consensus::BlockHeight>,
+        expiry_time: Option<u64>,
+    ) -> Self {
+        Self {
+            #[cfg(feature = "orchard")]
+            orchard,
+            #[cfg(feature = "sapling")]
+            sapling: None,
+            transparent: None,
+            pq_p2sh: Some(pq_p2sh),
+            unknown: vec![],
+            expiry_height,
+            expiry_time,
+            unknown_metadata: vec![],
         }
     }
 
@@ -246,14 +289,30 @@ impl UnifiedAddress {
         self.sapling.as_ref()
     }
 
-    /// Returns whether this address has a Transparent receiver.
+    /// Returns whether this address has a P2PKH or P2SH receiver.
+    ///
+    /// A post-quantum P2SH receiver does not count. [`Self::has_pq_p2sh`] reports that
+    /// receiver.
     pub fn has_transparent(&self) -> bool {
         self.transparent.is_some()
     }
 
-    /// Returns the transparent receiver within this Unified Address, if any.
+    /// Returns the P2PKH or P2SH receiver within this Unified Address, if any.
+    ///
+    /// A post-quantum P2SH receiver is not returned. [`Self::pq_p2sh`] returns that
+    /// receiver.
     pub fn transparent(&self) -> Option<&TransparentAddress> {
         self.transparent.as_ref()
+    }
+
+    /// Returns whether this address has a post-quantum P2SH receiver.
+    pub fn has_pq_p2sh(&self) -> bool {
+        self.pq_p2sh.is_some()
+    }
+
+    /// Returns the post-quantum P2SH receiver within this Unified Address, if any.
+    pub fn pq_p2sh(&self) -> Option<&unified::PqP2shReceiver> {
+        self.pq_p2sh.as_ref()
     }
 
     /// Returns the set of unknown receivers of the unified address.
@@ -330,6 +389,9 @@ impl UnifiedAddress {
                     .into(),
                 )
             }),
+            pq_p2sh: self
+                .pq_p2sh
+                .filter(|_| is_requested(Typecode::PQ_P2SH.into())),
             unknown: self
                 .unknown
                 .iter()
@@ -353,6 +415,7 @@ impl UnifiedAddress {
         let has_receiver = pruned.has_orchard()
             || pruned.has_sapling()
             || pruned.has_transparent()
+            || pruned.has_pq_p2sh()
             || !pruned.unknown.is_empty();
         if !has_receiver {
             return Ok(None);
@@ -478,6 +541,10 @@ impl UnifiedAddress {
                 TransparentAddress::ScriptHash(data) => Uitem::Data(unified::Receiver::P2sh(*data)),
             }))
             .chain(
+                self.pq_p2sh
+                    .map(|receiver| Uitem::Data(unified::Receiver::PqP2sh(receiver))),
+            )
+            .chain(
                 self.expiry_height
                     .map(|h| Uitem::Metadata(MetadataItem::ExpiryHeight(h.into()))),
             )
@@ -543,6 +610,7 @@ impl UnifiedAddress {
             TransparentAddress::PublicKeyHash(_) => Typecode::P2PKH,
             TransparentAddress::ScriptHash(_) => Typecode::P2SH,
         }));
+        let result = result.chain(self.pq_p2sh.map(|_| Typecode::PQ_P2SH));
         let result = result.chain(
             self.unknown()
                 .iter()
@@ -1177,6 +1245,109 @@ mod tests {
             unified::Address::decode(&ua.encode(&MAIN_NETWORK)),
             Ok((NetworkType::Main, Revision::R2, container))
         );
+    }
+
+    /// Commitment bytes for the post-quantum P2SH receivers in the tests.
+    const PQ_P2SH_COMMITMENT: [u8; 32] = [0x5A; 32];
+
+    /// A post-quantum P2SH receiver for the Bonsai scheme.
+    fn pq_p2sh_receiver() -> unified::PqP2shReceiver {
+        unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, PQ_P2SH_COMMITMENT)
+    }
+
+    #[test]
+    fn decoded_pq_p2sh_receiver_is_neither_unknown_nor_legacy_transparent() {
+        let container = unified::Address::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(unified::Receiver::PqP2sh(pq_p2sh_receiver()))],
+        )
+        .expect("a post-quantum P2SH receiver alone is a valid Revision 2 address");
+        let ua = UnifiedAddress::try_from(container).expect("the receivers are valid");
+
+        assert_eq!(ua.pq_p2sh(), Some(&pq_p2sh_receiver()));
+        assert!(ua.has_pq_p2sh());
+        assert!(ua.unknown().is_empty());
+        assert!(!ua.has_transparent());
+        assert_eq!(ua.receiver_types(), vec![Typecode::PQ_P2SH]);
+    }
+
+    #[test]
+    fn decoded_address_keeps_unknown_receiver_beside_pq_p2sh_receiver() {
+        // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316, which
+        // has no meaning in any revision.
+        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+        let container = unified::Address::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(unified::Receiver::PqP2sh(pq_p2sh_receiver())),
+                Uitem::Data(unified::Receiver::Unknown {
+                    typecode: EXPERIMENTAL_TYPECODE,
+                    data: vec![0; 32],
+                }),
+            ],
+        )
+        .expect("a decoder accepts an unknown receiver beside a post-quantum P2SH receiver");
+        let encoded = container.encode(&NetworkType::Main);
+
+        let ua = UnifiedAddress::decode(&MAIN_NETWORK, &encoded).expect("the receivers are valid");
+        assert_eq!(ua.pq_p2sh(), Some(&pq_p2sh_receiver()));
+        assert_eq!(ua.unknown(), [(EXPERIMENTAL_TYPECODE, vec![0; 32])]);
+        assert_eq!(ua.encode(&MAIN_NETWORK), encoded);
+    }
+
+    #[test]
+    fn pq_p2sh_only_address_round_trips_through_its_encoding() {
+        #[cfg(feature = "orchard")]
+        let ua = UnifiedAddress::from_pq_p2sh_receiver(None, pq_p2sh_receiver(), None, None);
+        #[cfg(not(feature = "orchard"))]
+        let ua = UnifiedAddress::from_pq_p2sh_receiver(pq_p2sh_receiver(), None, None);
+
+        assert_eq!(
+            UnifiedAddress::decode(&MAIN_NETWORK, &ua.encode(&MAIN_NETWORK)),
+            Ok(ua.clone())
+        );
+        assert_matches!(
+            ua.encode_revision(&MAIN_NETWORK, Revision::R0),
+            Err(UnifiedEncodingError::NotRepresentable { .. })
+        );
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn address_with_orchard_and_pq_p2sh_receivers_round_trips_and_prunes() {
+        let orchard = {
+            let sk =
+                orchard::keys::SpendingKey::from_zip32_seed(&[0; 32], 0, AccountId::ZERO).unwrap();
+            let fvk = orchard::keys::FullViewingKey::from(&sk);
+            fvk.address_at(0u32, orchard::keys::Scope::External)
+        };
+        let ua = UnifiedAddress::from_pq_p2sh_receiver(
+            Some(orchard),
+            pq_p2sh_receiver(),
+            Some(BlockHeight::from_u32(EXPIRY_HEIGHT)),
+            None,
+        );
+
+        let decoded = UnifiedAddress::decode(&MAIN_NETWORK, &ua.encode(&MAIN_NETWORK))
+            .expect("the encoding is a valid unified address");
+        assert_eq!(decoded, ua);
+        assert_eq!(decoded.orchard(), Some(&orchard));
+        assert_eq!(decoded.pq_p2sh(), Some(&pq_p2sh_receiver()));
+
+        let orchard_only = ua
+            .prune_retaining(&[Typecode::ORCHARD, MetadataTypecode::ExpiryHeight.into()])
+            .unwrap()
+            .expect("the Orchard receiver remains");
+        assert!(!orchard_only.has_pq_p2sh());
+        assert!(orchard_only.has_orchard());
+
+        let pq_only = ua
+            .prune_retaining(&[Typecode::PQ_P2SH, MetadataTypecode::ExpiryHeight.into()])
+            .unwrap()
+            .expect("the post-quantum P2SH receiver remains");
+        assert!(pq_only.has_pq_p2sh());
+        assert!(!pq_only.has_orchard());
     }
 
     #[test]
