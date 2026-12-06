@@ -530,7 +530,7 @@ pub(crate) mod private {
         Typecode, Uitem,
     };
     use crate::unified::Revision;
-    use zcash_encoding::{CompactSize, MAX_COMPACT_SIZE};
+    use zcash_encoding::CompactSize;
     use zcash_protocol::consensus::NetworkType;
 
     /// A raw address or viewing key (data item).
@@ -754,35 +754,93 @@ pub(crate) mod private {
             let mut result = vec![];
             while cursor.position() < encoded.len().try_into().unwrap() {
                 let (tc_val, data) = read_raw_item(&mut cursor)?;
-
-                match Typecode::try_from(tc_val)? {
-                    Typecode::Data(dtc) => {
-                        // ZIP 316 gives Typecode 0x01 no meaning in a Revision 0 viewing
-                        // key, so a consumer must treat it as unrecognised instead of as
-                        // a P2SH viewing key item. In an address, 0x01 is a P2SH receiver
-                        // in every revision.
-                        let dtc = if revision == Revision::R0
-                            && !Self::IS_ADDRESS
-                            && dtc == super::DataTypecode::P2sh
-                        {
-                            super::DataTypecode::Unknown(u32::from(dtc))
-                        } else {
-                            dtc
-                        };
-                        result.push(Uitem::Data(Self::Item::parse(dtc, &data)?));
-                    }
-                    Typecode::Metadata(mtc) => {
-                        result.push(Uitem::Metadata(parse_metadata_item(revision, mtc, data)?));
-                    }
-                }
+                result.push(Self::parse_item(revision, tc_val, data)?);
             }
             assert_eq!(cursor.position(), encoded.len().try_into().unwrap());
 
             Ok(result)
         }
 
+        /// Interprets one item of a container of this type.
+        ///
+        /// Preconditions: None.
+        ///
+        /// Inputs:
+        /// - `revision`: the revision of the container that holds the item.
+        /// - `typecode`: the typecode of the item.
+        /// - `data`: the data of the item.
+        ///
+        /// Outputs: the data item or metadata item that `typecode` and `data` encode.
+        /// Returns an error if `typecode` is not permitted in a container of this type at
+        /// `revision`, or if `data` is not valid for an item of that typecode.
+        ///
+        /// Side effects: None.
+        fn parse_item(
+            revision: Revision,
+            typecode: u32,
+            data: Vec<u8>,
+        ) -> Result<Uitem<Self::Item>, ParseError> {
+            match Typecode::try_from(typecode)? {
+                Typecode::Data(dtc) => {
+                    // ZIP 316 gives Typecode 0x01 no meaning in a Revision 0 viewing key,
+                    // so a consumer must treat it as unrecognised instead of as a P2SH
+                    // viewing key item. In an address, 0x01 is a P2SH receiver in every
+                    // revision.
+                    let dtc = if revision == Revision::R0
+                        && !Self::IS_ADDRESS
+                        && dtc == super::DataTypecode::P2sh
+                    {
+                        super::DataTypecode::Unknown(u32::from(dtc))
+                    } else {
+                        dtc
+                    };
+                    Self::Item::parse(dtc, &data).map(Uitem::Data)
+                }
+                Typecode::Metadata(mtc) => {
+                    parse_metadata_item(revision, mtc, data).map(Uitem::Metadata)
+                }
+            }
+        }
+
+        /// Returns the item that a decoder produces from the encoding of `item`.
+        ///
+        /// A caller can construct an unknown data item or an unknown metadata item that
+        /// holds a typecode with a defined meaning. A decoder interprets the encoding of
+        /// such an item according to that meaning, and this function interprets the item
+        /// in the same way.
+        ///
+        /// Preconditions: None.
+        ///
+        /// Inputs:
+        /// - `revision`: the revision of the container that holds the item.
+        /// - `item`: the item to interpret.
+        ///
+        /// Outputs: the interpreted item for an unknown data item or an unknown metadata
+        /// item, and `item` unchanged for every other item. Returns an error if `item` is
+        /// an unknown item that a decoder would reject.
+        ///
+        /// Side effects: None.
+        fn canonical_item(
+            revision: Revision,
+            item: Uitem<Self::Item>,
+        ) -> Result<Uitem<Self::Item>, ParseError> {
+            match &item {
+                Uitem::Data(d) => match d.typecode() {
+                    super::DataTypecode::Unknown(tc) => {
+                        Self::parse_item(revision, tc, d.data().to_vec())
+                    }
+                    _ => Ok(item),
+                },
+                Uitem::Metadata(MetadataItem::Unknown { typecode, data }) => {
+                    Self::parse_item(revision, *typecode, data.clone())
+                }
+                Uitem::Metadata(_) => Ok(item),
+            }
+        }
+
         /// A private function that constructs a unified container with the
-        /// specified items, which must be in ascending typecode order.
+        /// specified items, which must be in ascending typecode order, and each of which
+        /// must be an item that [`Self::parse_item`] can produce.
         fn try_from_items_internal(
             revision: Revision,
             items: Vec<Uitem<Self::Item>>,
@@ -797,13 +855,6 @@ pub(crate) mod private {
                     Uitem::Data(d) => Typecode::Data(d.typecode()),
                     Uitem::Metadata(m) => m.combined_typecode(),
                 };
-                // A typecode is encoded as a CompactSize, so it cannot exceed the
-                // CompactSize bound.
-                if t.typecode_value() > MAX_COMPACT_SIZE {
-                    return Err(ParseError::InvalidTypecodeValue(u64::from(
-                        t.typecode_value(),
-                    )));
-                }
 
                 let t_code = Some(t.typecode_value());
 
@@ -1082,12 +1133,23 @@ pub trait Encoding: private::SealedContainer {
     /// receiver of a type that this library does not recognize. Otherwise it is
     /// encoded with the shielded-only (`zu`) prefix.
     ///
+    /// An unknown data item or an unknown metadata item can hold a typecode with a
+    /// defined meaning. This function interprets such an item in the same way that a
+    /// decoder interprets the encoding of the item. A decoder therefore produces the
+    /// returned container from the encoding of that container.
+    ///
     /// This function will return an error if ZIP 316 invariants are violated.
     fn try_from_items(
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
         items.sort_unstable_by(Uitem::encoding_order);
+        // Only an unknown item can hold a typecode that `Typecode::try_from` rejects, so
+        // `canonical_item` also rejects every typecode above the CompactSize bound.
+        let items = items
+            .into_iter()
+            .map(|item| Self::canonical_item(revision, item))
+            .collect::<Result<Vec<_>, _>>()?;
         Self::try_from_items_internal(revision, items)
     }
 
