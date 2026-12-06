@@ -1117,7 +1117,6 @@ mod tests {
             (BranchId::Nu6_2, 40),
             (BranchId::Nu6_3, 40),
             (BranchId::Nu7, 120),
-            #[cfg(zcash_unstable = "nu8")]
             (BranchId::Nu8, super::NU7_DEFAULT_TX_EXPIRY_DELTA),
             #[cfg(zcash_unstable = "nutachyon")]
             (BranchId::NuTachyon, 120),
