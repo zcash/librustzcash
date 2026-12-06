@@ -1896,6 +1896,15 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
+                // `UnifiedIncomingViewingKey` has no field for a post-quantum P2SH item, so
+                // this function stores the item as an unknown item. `render` encodes the
+                // unknown item unchanged.
+                Uitem::Data(unified::Ivk::PqP2sh(receivers)) => {
+                    unknown.push((
+                        u32::from(unified::Typecode::PQ_P2SH),
+                        receivers.as_bytes().to_vec(),
+                    ));
+                }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -3309,7 +3318,7 @@ mod tests {
 
         // A data typecode that this crate does not know. Metadata typecodes start at 0xC0, so
         // this is a data item: a pool that postdates this crate.
-        const FUTURE_POOL_TYPECODE: u32 = 0x04;
+        const FUTURE_POOL_TYPECODE: u32 = 0x05;
 
         let account_privkey =
             AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO).unwrap();
