@@ -43,8 +43,8 @@ pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
 
 /// Experimental transaction version 7, specified in [ZIP 248](https://zips.z.cash/zip-0248).
 ///
-/// This crate provisionally associates it with the unstable NU8 upgrade;
-/// ZIP 248 does not yet specify deployment.
+/// This crate provisionally associates it with the NU8 upgrade; ZIP 248 does
+/// not yet specify deployment.
 #[cfg(zcash_unstable = "nu8")]
 pub const V7_TX_VERSION: u32 = 7;
 /// The placeholder version group ID for Zcash v7 transactions.

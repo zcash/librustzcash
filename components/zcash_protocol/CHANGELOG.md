@@ -11,9 +11,6 @@ workspace.
 ## [Unreleased]
 
 ### Added
-- `zcash_protocol::consensus::{NetworkUpgrade::Nu8, BranchId::Nu8}` and
-  `zcash_protocol::local_consensus::LocalNetwork::nu8`
-  (require `zcash_unstable="nu8"`).
 - `zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT`
 - `zcash_protocol::consensus::{default_tx_expiry_delta,
   OVERWINTER_DEFAULT_TX_EXPIRY_DELTA, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
