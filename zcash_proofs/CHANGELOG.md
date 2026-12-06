@@ -12,13 +12,21 @@ workspace.
 
 ### Changed
 - Removed dependency on `zcash_primitives` to reduce churn.
+- Removed dependencies on `bellman` and `group`.
 
 ### Removed
+- `zcash_proofs::circuit` module:
+  - `sprout::JoinSplit`
+  - `sprout::{JsInput, JsOutput}`
+  - `sprout::NoteValue`
+  - `sprout::{SpendingKey, PayingKey, UniqueRandomness, CommitmentRandomness}`
+  - `sprout::TREE_DEPTH`
 - `zcash_proofs::sprout` module:
   - `create_proof`
   - `verify_proof`
   - `WITNESS_PATH_SIZE`
 - `zcash_proofs::download_parameters` (use `zcash_proofs::download_sapling_parameters` instead).
+- The `expensive-tests` and `no-expensive-tests` feature flags.
 - Unused `redjubjub` and `tracing` dependencies.
 
 ## [0.31.0-keystone.0] - 2026-11-10

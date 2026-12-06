@@ -20,10 +20,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 # Dependencies exposed in a public API:
 # (Breaking upgrades to these require a breaking upgrade to this crate.)
-bellman.workspace = true
 groth16.workspace = true
 bls12_381.workspace = true
-group.workspace = true
 jubjub.workspace = true
 minreq = { version = "2", features = ["https"], optional = true }
 rand_core.workspace = true
@@ -37,9 +35,6 @@ home = { version = "0.5", optional = true }
 known-folders = { version = "1", optional = true }
 wagyu-zcash-parameters = { version = "0.2", optional = true }
 xdg = { version = "3", optional = true }
-
-[dev-dependencies]
-byteorder.workspace = true
 
 [features]
 default = ["local-prover", "multicore"]
@@ -61,13 +56,7 @@ download-params = ["dep:minreq", "directories"]
 local-prover = ["directories"]
 
 ## Enables multithreading support for creating proofs.
-multicore = ["bellman/multicore", "groth16/multicore"]
-
-## A feature used to isolate tests that are expensive to run. Test-only.
-expensive-tests = []
-
-## A feature used to ensure that expensive tests do not run when running with --all-features
-no-expensive-tests = []
+multicore = ["groth16/multicore"]
 
 [lib]
 bench = false

@@ -25,7 +25,6 @@ use std::path::Path;
 #[cfg(feature = "directories")]
 use std::path::PathBuf;
 
-pub mod circuit;
 mod hashreader;
 
 #[cfg(any(feature = "local-prover", feature = "bundled-prover"))]

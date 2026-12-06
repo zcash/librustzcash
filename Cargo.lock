@@ -7756,13 +7756,10 @@ dependencies = [
 name = "zcash_proofs"
 version = "0.31.0"
 dependencies = [
- "bellman",
  "blake2b_simd",
  "bls12_381",
- "byteorder",
  "document-features",
  "groth16",
- "group 0.14.0",
  "home",
  "jubjub",
  "known-folders",
