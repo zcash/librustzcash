@@ -25,6 +25,47 @@ and all 24 signature contexts/digests. `zakura/vectors.rs` retains the unmodifie
 original answers. The accompanying copyright and Apache-2.0 license cover that
 reference material.
 
+## Branch ID status
+
+These fixtures were generated with the placeholder consensus branch ID
+`0xfffffffb`. `BranchId::Nu8` has since been assigned `0x42e13092`, and the
+fixtures have not been regenerated for it. Until they are:
+
+- In `zip_0248.rs`, every `*.header`, `*.txid`, `*.txid-input` and `*.auth`
+  node, and every signature digest computed from one of those txids, is for the
+  placeholder. The leaf, `*.value-pool-deltas`, `*.effects-bundles`,
+  `*.auth-bundles`, `*.amounts` and `*.scriptpubkeys` nodes do not commit to the
+  branch ID and are still valid.
+- All five `zip_0248_zakura.rs` transactions carry the placeholder in their
+  header, and their txids, authorizing commitments and signature digests are
+  computed for it. `TransactionBytes::validate_v7` rejects them as an
+  unrecognized branch ID.
+- With `--cfg zcash_unstable="nu8"`, the tests that compare a transaction built
+  for `BranchId::Nu8` with those nodes fail. So do
+  `zakura_vectors_match_byte_and_typed_digests_and_all_signatures` and, in
+  `scripts/zip248_interop/`, `live_implementations_agree_on_bundle_digests`,
+  which fails the ZIP 248 interoperability workflow.
+- Three tests still pass the placeholder as a raw value, which keeps them
+  consistent with these fixtures:
+  `v7_indexer_round_trips_unknown_bundle_without_typed_conversion` (in its
+  `WIRE` constant), `sapling_effects_digest_needs_no_anchor` and
+  `orchard_effects_digest_does_not_depend_on_authorizing_data`.
+
+Regenerating for the assigned ID takes more than the commands above:
+
+1. Set `BRANCH_ID = 0x42E13092` in the generator's
+   `zcash_test_vectors/zip_0248.py` and `zcash_test_vectors/zip_0248_zakura.py`.
+2. `zip_0248.py` refuses to emit output that differs from its frozen `EXPECTED`,
+   `PREIMAGE_EXPECTED`, `SIGNATURE_EXPECTED` and `NULL_PREVOUT_EXPECTED`
+   constants. Update the entries that commit to the branch ID from the Python
+   computation, not from Rust output.
+3. Run the commands above. Keep the `all` target: the generator's unit tests
+   compare its output with its own `test-vectors/json` files.
+4. Copy the three files here, change the three raw values named above to
+   `0x42e1_3092`, and remove this section and the other places that describe
+   the branch ID as a placeholder or as provisional, in this file and in
+   `scripts/zip248_interop/README.md`.
+
 ## Source and scope
 
 The digest algorithms and field encodings follow
@@ -36,8 +77,10 @@ CompactSize lockbox identifier and little-endian value, under `ZTxIdCoinbasHash`
 The fixed coinbase inputs deposit 31,250,000 zatoshis into identifier 0.
 The Zakura adaptation converts its scalar deposit to an empty map if zero or
 to a deposit into identifier 0 otherwise. Its original fixtures remain unchanged.
-The version group ID `0x6e755f38` and branch ID `0xfffffffb` are provisional
-values used by the repository's Nu8 fixtures, not assignments made by that ZIP.
+The version group ID `0x6e755f38` is a provisional value used by the
+repository's Nu8 fixtures, not an assignment made by that ZIP. The branch ID
+`0xfffffffb` is the placeholder that the fixtures were generated with; see
+[Branch ID status](#branch-id-status).
 
 Fixtures use the exact field values in
 `zcash_primitives/src/transaction/tests.rs` and

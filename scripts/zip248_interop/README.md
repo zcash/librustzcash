@@ -31,7 +31,8 @@ The revisions do not have the same wire format. This implementation follows
 `zcash/zips` revision `d9a4404fa35331f41c07dba34a0cd7aabad74dc2`.
 The adapter:
 
-- substitutes this repository's provisional version-group and branch IDs;
+- substitutes this repository's provisional version group ID and its NU8
+  branch ID;
 - moves lock time out of the common header and into transparent effecting data
   exactly when transparent inputs exist;
 - uses `ZTxIdHeadersH_v7` and `ZTxIdTranspaH_v7`.
@@ -44,6 +45,14 @@ authorizing bytes, previous-output values,
 scripts, and signature positions are preserved. The frozen proofs and signatures
 are not valid; these are digest and structural/transaction-local checks, not proof
 verification or network compatibility evidence.
+
+The frozen `zip_0248_zakura.rs` was generated with the placeholder branch ID
+`0xfffffffb`, before `BranchId::Nu8` was assigned `0x42e13092`. Until it is
+regenerated, the offline test above fails, and so does
+`live_implementations_agree_on_bundle_digests` below, whose adapter writes the
+assigned ID and compares the result with the frozen bytes. The other live
+checks do not read the frozen file. The fixture directory's `README.md` lists
+what regeneration takes.
 
 ## Live implementation and interpreter checks
 
