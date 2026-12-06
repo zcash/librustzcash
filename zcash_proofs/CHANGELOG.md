@@ -14,6 +14,7 @@ workspace.
 - Removed dependency on `zcash_primitives` to reduce churn.
 
 ### Removed
+- `zcash_proofs::download_parameters` (use `zcash_proofs::download_sapling_parameters` instead).
 - Unused `redjubjub` and `tracing` dependencies.
 
 ## [0.31.0-keystone.0] - 2026-11-10

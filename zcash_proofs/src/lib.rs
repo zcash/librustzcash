@@ -95,21 +95,6 @@ pub fn default_params_folder() -> Option<PathBuf> {
 /// Download the Zcash Sapling parameters if needed, and store them in the default location.
 /// Always checks the sizes and hashes of the files, even if they didn't need to be downloaded.
 ///
-/// A download timeout can be set using the `MINREQ_TIMEOUT` environmental variable.
-///
-/// This mirrors the behaviour of the `fetch-params.sh` script from `zcashd`.
-#[cfg(feature = "download-params")]
-#[deprecated(
-    since = "0.6.0",
-    note = "please replace with `download_sapling_parameters`, and use `download_sprout_parameters` if needed"
-)]
-pub fn download_parameters() -> Result<(), minreq::Error> {
-    download_sapling_parameters(None).map(|_sapling_paths| ())
-}
-
-/// Download the Zcash Sapling parameters if needed, and store them in the default location.
-/// Always checks the sizes and hashes of the files, even if they didn't need to be downloaded.
-///
 /// This mirrors the behaviour of the `fetch-params.sh` script from `zcashd`.
 ///
 /// Use `timeout` to set a timeout in seconds for each file download.
