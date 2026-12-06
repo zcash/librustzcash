@@ -7,7 +7,6 @@
 //!
 //! This crate provides:
 //!
-//! - the Sprout circuit ([`circuit::sprout`]);
 //! - loaders for the Sapling parameters and the Sprout parameters ([`load_parameters`],
 //!   [`parse_parameters`]);
 //! - a Sapling prover that holds loaded Sapling parameters (`prover::LocalTxProver`);
@@ -46,7 +45,6 @@ use std::path::Path;
 #[cfg(feature = "directories")]
 use std::path::PathBuf;
 
-pub mod circuit;
 mod hashreader;
 
 #[cfg(any(feature = "local-prover", feature = "bundled-prover"))]
