@@ -94,7 +94,6 @@ pub fn default_tx_expiry_delta(consensus_branch_id: BranchId) -> u32 {
         | BranchId::Nu6_2
         | BranchId::Nu6_3 => BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
         BranchId::Nu7 => NU7_DEFAULT_TX_EXPIRY_DELTA,
-        #[cfg(zcash_unstable = "nu8")]
         BranchId::Nu8 => NU7_DEFAULT_TX_EXPIRY_DELTA,
         #[cfg(zcash_unstable = "nutachyon")]
         BranchId::NuTachyon => NU7_DEFAULT_TX_EXPIRY_DELTA,
@@ -375,7 +374,6 @@ impl Parameters for MainNetwork {
             NetworkUpgrade::Nu6_2 => Some(BlockHeight(3_364_600)),
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(3_543_405)),
-            #[cfg(zcash_unstable = "nu8")]
             NetworkUpgrade::Nu8 => None,
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => None,
@@ -411,7 +409,6 @@ impl Parameters for TestNetwork {
             NetworkUpgrade::Nu6_2 => Some(BlockHeight(4_052_000)),
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(4_134_000)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(4_465_026)),
-            #[cfg(zcash_unstable = "nu8")]
             NetworkUpgrade::Nu8 => None,
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => None,
@@ -495,10 +492,7 @@ pub enum NetworkUpgrade {
     ///
     /// [Nu7]: https://z.cash/upgrade/nu7/
     Nu7,
-    /// The experimental NU8 upgrade, provisionally associated with ZIP 248.
-    ///
-    /// ZIP 248 does not yet specify deployment.
-    #[cfg(zcash_unstable = "nu8")]
+    /// The NU8 network upgrade.
     Nu8,
     /// The NuTachyon network upgrade.
     #[cfg(zcash_unstable = "nutachyon")]
@@ -522,7 +516,6 @@ impl fmt::Display for NetworkUpgrade {
             NetworkUpgrade::Nu6_2 => write!(f, "Nu6.2"),
             NetworkUpgrade::Nu6_3 => write!(f, "Nu6.3"),
             NetworkUpgrade::Nu7 => write!(f, "Nu7"),
-            #[cfg(zcash_unstable = "nu8")]
             NetworkUpgrade::Nu8 => write!(f, "Nu8"),
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => write!(f, "NuTachyon"),
@@ -547,7 +540,6 @@ impl NetworkUpgrade {
             NetworkUpgrade::Nu6_2 => BranchId::Nu6_2,
             NetworkUpgrade::Nu6_3 => BranchId::Nu6_3,
             NetworkUpgrade::Nu7 => BranchId::Nu7,
-            #[cfg(zcash_unstable = "nu8")]
             NetworkUpgrade::Nu8 => BranchId::Nu8,
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => BranchId::NuTachyon,
@@ -571,7 +563,6 @@ pub const UPGRADES_IN_ORDER: &[NetworkUpgrade] = &[
     NetworkUpgrade::Nu6_2,
     NetworkUpgrade::Nu6_3,
     NetworkUpgrade::Nu7,
-    #[cfg(zcash_unstable = "nu8")]
     NetworkUpgrade::Nu8,
     #[cfg(zcash_unstable = "nutachyon")]
     NetworkUpgrade::NuTachyon,
@@ -804,11 +795,9 @@ pub enum BranchId {
     ///
     /// The consensus branch identifier is `0x77190AD9`.
     Nu7,
-    /// The experimental consensus rules associated with [`NetworkUpgrade::Nu8`].
+    /// The consensus rules to be deployed by [`NetworkUpgrade::Nu8`].
     ///
-    /// The consensus branch identifier `0xffff_fffb` is a placeholder, not an
-    /// assigned identifier.
-    #[cfg(zcash_unstable = "nu8")]
+    /// The consensus branch identifier is `0x42E13092`.
     Nu8,
     /// The consensus rules deployed by [`NetworkUpgrade::NuTachyon`].
     #[cfg(zcash_unstable = "nutachyon")]
@@ -835,8 +824,7 @@ impl TryFrom<u32> for BranchId {
             0x5437_f330 => Ok(BranchId::Nu6_2),
             0x37a5_165b => Ok(BranchId::Nu6_3),
             0x7719_0ad9 => Ok(BranchId::Nu7),
-            #[cfg(zcash_unstable = "nu8")]
-            0xffff_fffb => Ok(BranchId::Nu8),
+            0x42e1_3092 => Ok(BranchId::Nu8),
             #[cfg(zcash_unstable = "nutachyon")]
             0xffff_fffc => Ok(BranchId::NuTachyon),
             _ => Err("Unknown consensus branch ID"),
@@ -859,8 +847,7 @@ impl From<BranchId> for u32 {
             BranchId::Nu6_2 => 0x5437_f330,
             BranchId::Nu6_3 => 0x37a5_165b,
             BranchId::Nu7 => 0x7719_0ad9,
-            #[cfg(zcash_unstable = "nu8")]
-            BranchId::Nu8 => 0xffff_fffb,
+            BranchId::Nu8 => 0x42e1_3092,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => 0xffff_fffc,
         }
@@ -901,7 +888,6 @@ impl BranchId {
             BranchId::Nu6_2 => NetworkUpgrade::Nu6_2,
             BranchId::Nu6_3 => NetworkUpgrade::Nu6_3,
             BranchId::Nu7 => NetworkUpgrade::Nu7,
-            #[cfg(zcash_unstable = "nu8")]
             BranchId::Nu8 => NetworkUpgrade::Nu8,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => NetworkUpgrade::NuTachyon,
@@ -961,7 +947,6 @@ impl BranchId {
             | Nu6_2 => true,
             BranchId::Nu6_3 => true,
             BranchId::Nu7 => false,
-            #[cfg(zcash_unstable = "nu8")]
             BranchId::Nu8 => false,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => false,
@@ -976,7 +961,6 @@ impl BranchId {
             Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
             BranchId::Nu6_3 => true,
             BranchId::Nu7 => true,
-            #[cfg(zcash_unstable = "nu8")]
             BranchId::Nu8 => true,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => true,
@@ -991,7 +975,6 @@ impl BranchId {
             Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
             BranchId::Nu6_3 => true,
             BranchId::Nu7 => true,
-            #[cfg(zcash_unstable = "nu8")]
             BranchId::Nu8 => true,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => true,
@@ -1009,7 +992,6 @@ impl BranchId {
             Nu6_2 => Some(OrchardProtocolRevision::V2),
             Nu6_3 => Some(OrchardProtocolRevision::V3),
             Nu7 => Some(OrchardProtocolRevision::V3),
-            #[cfg(zcash_unstable = "nu8")]
             Nu8 => Some(OrchardProtocolRevision::V3),
             #[cfg(zcash_unstable = "nutachyon")]
             NuTachyon => Some(OrchardProtocolRevision::V3),
@@ -1061,7 +1043,6 @@ pub mod testing {
             BranchId::Nu6_2,
             BranchId::Nu6_3,
             BranchId::Nu7,
-            #[cfg(zcash_unstable = "nu8")]
             BranchId::Nu8,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon,
@@ -1165,6 +1146,8 @@ mod tests {
                 nu7: Some(BlockHeight(20)),
                 #[cfg(zcash_unstable = "nu8")]
                 nu8: Some(BlockHeight(15)),
+                #[cfg(not(zcash_unstable = "nu8"))]
+                nu8: None,
                 #[cfg(zcash_unstable = "nutachyon")]
                 nu_tachyon: Some(BlockHeight(15)),
             };
@@ -1245,6 +1228,17 @@ mod tests {
     }
 
     #[test]
+    fn nu8_branch_id_round_trip() {
+        /// The NU8 consensus branch identifier.
+        const NU8_BRANCH_ID: u32 = 0x42e1_3092;
+
+        assert_eq!(BranchId::try_from(NU8_BRANCH_ID), Ok(BranchId::Nu8));
+        assert_eq!(u32::from(BranchId::Nu8), NU8_BRANCH_ID);
+        assert_eq!(NetworkUpgrade::Nu8.branch_id(), BranchId::Nu8);
+        assert_eq!(BranchId::Nu8.network_upgrade(), Some(NetworkUpgrade::Nu8));
+    }
+
+    #[test]
     fn orchard_protocol_revision() {
         use super::OrchardProtocolRevision;
 
@@ -1267,6 +1261,10 @@ mod tests {
         );
         assert_eq!(
             BranchId::Nu7.orchard_protocol_revision(),
+            Some(OrchardProtocolRevision::V3)
+        );
+        assert_eq!(
+            BranchId::Nu8.orchard_protocol_revision(),
             Some(OrchardProtocolRevision::V3)
         );
         #[cfg(zcash_unstable = "nutachyon")]

@@ -1078,7 +1078,6 @@ impl<P, U> Builder<P, U> {
             let ironwood_branch = match self.consensus_branch_id {
                 BranchId::Nu6_3 => true,
                 BranchId::Nu7 => true,
-                #[cfg(zcash_unstable = "nu8")]
                 BranchId::Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 BranchId::NuTachyon => true,
@@ -2578,7 +2577,6 @@ mod tests {
             nu6_2: Some(BlockHeight::from_u32(9)),
             nu6_3: Some(BlockHeight::from_u32(10)),
             nu7: None,
-            #[cfg(zcash_unstable = "nu8")]
             nu8: None,
             #[cfg(zcash_unstable = "nutachyon")]
             nu_tachyon: None,
@@ -2599,7 +2597,6 @@ mod tests {
             nu6_2: Some(BlockHeight::from_u32(9)),
             nu6_3: Some(BlockHeight::from_u32(10)),
             nu7: Some(BlockHeight::from_u32(11)),
-            #[cfg(zcash_unstable = "nu8")]
             nu8: None,
             #[cfg(zcash_unstable = "nutachyon")]
             nu_tachyon: None,

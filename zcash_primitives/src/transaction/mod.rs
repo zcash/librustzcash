@@ -274,7 +274,6 @@ impl TxVersion {
             BranchId::Nu6_2 => TxVersion::V5,
             BranchId::Nu6_3 => TxVersion::V6,
             BranchId::Nu7 => TxVersion::V6,
-            #[cfg(zcash_unstable = "nu8")]
             BranchId::Nu8 => TxVersion::V6,
             // NuTachyon follows NU8, so it also defaults to the oldest valid
             // format. V7 remains an explicit opt-in.
@@ -298,7 +297,6 @@ impl TxVersion {
                 Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
                 Nu7 => false, // ZIP 2003
-                #[cfg(zcash_unstable = "nu8")]
                 Nu8 => false,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => false,
@@ -308,7 +306,6 @@ impl TxVersion {
                 Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
                 Nu7 => true,
-                #[cfg(zcash_unstable = "nu8")]
                 Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
@@ -318,7 +315,6 @@ impl TxVersion {
                 | Nu6_1 | Nu6_2 => false,
                 Nu6_3 => true, // Ironwood / NU6.3
                 Nu7 => true,   // NU7 retains the existing v6 transaction format.
-                #[cfg(zcash_unstable = "nu8")]
                 Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
@@ -4705,6 +4701,8 @@ pub mod testing {
             BranchId::Nu7 => Just(TxVersion::V6).boxed(),
             #[cfg(zcash_unstable = "nu8")]
             BranchId::Nu8 => Just(TxVersion::V7).boxed(),
+            #[cfg(not(zcash_unstable = "nu8"))]
+            BranchId::Nu8 => Just(TxVersion::V6).boxed(),
             #[cfg(all(zcash_unstable = "nutachyon", zcash_unstable = "nu8"))]
             BranchId::NuTachyon => Just(TxVersion::V7).boxed(),
             #[cfg(all(zcash_unstable = "nutachyon", not(zcash_unstable = "nu8")))]

@@ -7071,7 +7071,6 @@ mod tests {
         nu6_2: Some(BlockHeight::from_u32(9)),
         nu6_3: Some(BlockHeight::from_u32(10)),
         nu7: Some(BlockHeight::from_u32(11)),
-        #[cfg(zcash_unstable = "nu8")]
         nu8: Some(BlockHeight::from_u32(12)),
         #[cfg(zcash_unstable = "nutachyon")]
         nu_tachyon: Some(BlockHeight::from_u32(13)),
