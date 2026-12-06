@@ -129,8 +129,8 @@ pub enum TxVersion {
     V5,
     /// Transaction version 6, specified in [ZIP 229](https://zips.z.cash/zip-0229).
     V6,
-    /// Experimental transaction version 7 for the provisional NU8 network upgrade.
-    /// It is specified in [ZIP 248](https://zips.z.cash/zip-0248).
+    /// Experimental transaction version 7, specified in [ZIP 248](https://zips.z.cash/zip-0248).
+    /// This crate provisionally associates it with the NU8 network upgrade.
     #[cfg(zcash_unstable = "nu8")]
     V7,
 }
