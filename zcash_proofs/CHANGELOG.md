@@ -14,6 +14,10 @@ workspace.
 - Removed dependency on `zcash_primitives` to reduce churn.
 
 ### Removed
+- `zcash_proofs::sprout` module:
+  - `create_proof`
+  - `verify_proof`
+  - `WITNESS_PATH_SIZE`
 - `zcash_proofs::download_parameters` (use `zcash_proofs::download_sapling_parameters` instead).
 - Unused `redjubjub` and `tracing` dependencies.
 

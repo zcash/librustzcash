@@ -27,7 +27,6 @@ use std::path::PathBuf;
 
 pub mod circuit;
 mod hashreader;
-pub mod sprout;
 
 #[cfg(any(feature = "local-prover", feature = "bundled-prover"))]
 pub mod prover;
