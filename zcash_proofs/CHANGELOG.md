@@ -13,6 +13,8 @@ workspace.
 ### Changed
 - Removed dependency on `zcash_primitives` to reduce churn.
 - Removed dependencies on `bellman` and `group`.
+- `zcash_proofs::{load_parameters, parse_parameters}` no longer take a Sprout
+  parameters argument.
 
 ### Removed
 - `zcash_proofs::circuit` module:
@@ -25,6 +27,8 @@ workspace.
   - `create_proof`
   - `verify_proof`
   - `WITNESS_PATH_SIZE`
+- `zcash_proofs::{SPROUT_NAME, download_sprout_parameters}`
+- The `sprout_vk` field of `zcash_proofs::ZcashParameters`.
 - `zcash_proofs::download_parameters` (use `zcash_proofs::download_sapling_parameters` instead).
 - The `expensive-tests` and `no-expensive-tests` feature flags.
 - Unused `redjubjub` and `tracing` dependencies.

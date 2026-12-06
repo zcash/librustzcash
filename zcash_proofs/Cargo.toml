@@ -44,10 +44,10 @@ default = ["local-prover", "multicore"]
 bundled-prover = ["dep:wagyu-zcash-parameters"]
 
 ## Enables APIs for determining the default location on the local filesystem for storing
-## the Sprout and Sapling proving parameters.
+## the Sapling proving parameters.
 directories = ["dep:home", "dep:known-folders", "dep:xdg"]
 
-## Enables APIs for downloading the Sprout and Sapling proving parameters to the default
+## Enables APIs for downloading the Sapling proving parameters to the default
 ## location on the local filesystem.
 download-params = ["dep:minreq", "directories"]
 
