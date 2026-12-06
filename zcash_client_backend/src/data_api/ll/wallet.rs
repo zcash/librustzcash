@@ -11,7 +11,7 @@ use crate::data_api::ORCHARD_SHARD_HEIGHT;
 
 use rayon::{
     iter::{IndexedParallelIterator as _, ParallelIterator},
-    slice::ParallelSliceMut as _,
+    slice::ParallelSlice as _,
 };
 use tracing::{debug, info, trace, warn};
 
@@ -288,25 +288,19 @@ impl<T: LowLevelWalletWrite<Error = SE> + AddressStore<Error = SE, AccountRef = 
 
 /// The note commitment data accumulated by [`put_blocks_rows`] across a sequence of scanned
 /// blocks: exactly the input that the note commitment tree stage of [`put_blocks`] consumes.
-///
-/// Commitment entries are wrapped in `Option` so that downstream subtree construction (see
-/// [`build_subtrees`]) can move them out of the buffer from within a `rayon` parallel iterator;
-/// every entry is `Some` on return from [`put_blocks_rows`].
 #[derive(Default)]
 pub struct PutBlocksRows {
     /// The ordered vector of note commitments for Sapling outputs, beginning at the position
     /// following the final Sapling tree state of the `from_state` argument.
-    pub sapling_commitments: Vec<Option<(sapling::Node, Retention<BlockHeight>)>>,
+    pub sapling_commitments: Vec<(sapling::Node, Retention<BlockHeight>)>,
     /// The ordered vector of note commitments for Orchard outputs, beginning at the position
     /// following the final Orchard tree state of the `from_state` argument.
     #[cfg(feature = "orchard")]
-    pub orchard_commitments:
-        Vec<Option<(orchard::tree::MerkleHashOrchard, Retention<BlockHeight>)>>,
+    pub orchard_commitments: Vec<(orchard::tree::MerkleHashOrchard, Retention<BlockHeight>)>,
     /// The ordered vector of note commitments for Ironwood outputs, beginning at the position
     /// following the final Ironwood tree state of the `from_state` argument.
     #[cfg(feature = "orchard")]
-    pub ironwood_commitments:
-        Vec<Option<(orchard::tree::MerkleHashOrchard, Retention<BlockHeight>)>>,
+    pub ironwood_commitments: Vec<(orchard::tree::MerkleHashOrchard, Retention<BlockHeight>)>,
     /// The note commitment tree positions of outputs received by the wallet, for use with
     /// [`LowLevelWalletWrite::notify_scan_complete`].
     pub note_positions: Vec<(ShieldedPool, Position)>,
@@ -660,11 +654,11 @@ where
                 .collect::<Vec<_>>()
         );
 
-        sapling_commitments.extend(block_commitments.sapling.into_iter().map(Some));
+        sapling_commitments.extend(block_commitments.sapling);
         #[cfg(feature = "orchard")]
-        orchard_commitments.extend(block_commitments.orchard.into_iter().map(Some));
+        orchard_commitments.extend(block_commitments.orchard);
         #[cfg(feature = "orchard")]
-        ironwood_commitments.extend(block_commitments.ironwood.into_iter().map(Some));
+        ironwood_commitments.extend(block_commitments.ironwood);
     }
 
     #[cfg(feature = "transparent-inputs")]
@@ -803,14 +797,14 @@ where
         const CHUNK_SIZE: usize = 1024;
         let sapling_subtrees = build_subtrees::<_, SAPLING_SHARD_HEIGHT>(
             Position::from(from_state.final_sapling_tree().tree_size()),
-            &mut sapling_commitments,
+            &sapling_commitments,
             CHUNK_SIZE,
         );
 
         #[cfg(feature = "orchard")]
         let orchard_subtrees = build_subtrees::<_, ORCHARD_SHARD_HEIGHT>(
             Position::from(from_state.final_orchard_tree().tree_size()),
-            &mut orchard_commitments,
+            &orchard_commitments,
             CHUNK_SIZE,
         );
 
@@ -819,7 +813,7 @@ where
         #[cfg(feature = "orchard")]
         let ironwood_subtrees = build_subtrees::<_, ORCHARD_SHARD_HEIGHT>(
             Position::from(from_state.final_ironwood_tree().tree_size()),
-            &mut ironwood_commitments,
+            &ironwood_commitments,
             CHUNK_SIZE,
         );
 
@@ -1737,10 +1731,6 @@ where
 
 /// Creates subtrees from note commitments in parallel.
 ///
-/// `commitments` is an `&mut [Option<_>]` to emulate move semantics inside a `rayon`
-/// parallel iterator; every entry must be `Some` on entry, and every entry will have been
-/// taken on return.
-///
 /// Returns each located subtree together with the map from checkpointed block height to
 /// note commitment tree position within that subtree.
 ///
@@ -1748,23 +1738,19 @@ where
 /// [`Hashable::combine_pairs`], with at most one call for each level of the subtree.
 pub fn build_subtrees<H, const SHARD_HEIGHT: u8>(
     start_position: Position,
-    commitments: &mut [Option<(H, Retention<BlockHeight>)>],
+    commitments: &[(H, Retention<BlockHeight>)],
     chunk_size: usize,
 ) -> Vec<(LocatedPrunableTree<H>, BTreeMap<BlockHeight, Position>)>
 where
     H: Clone + PartialEq + Hashable + Send + Sync,
 {
     commitments
-        .par_chunks_mut(chunk_size)
+        .par_chunks(chunk_size)
         .enumerate()
         .filter_map(|(i, chunk)| {
             let start = start_position + (i * chunk_size) as u64;
-            let leaves = chunk
-                .iter_mut()
-                .map(|n| n.take().expect("always Some"))
-                .collect::<Vec<_>>();
 
-            LocatedPrunableTree::from_leaves(start, SHARD_HEIGHT.into(), &leaves)
+            LocatedPrunableTree::from_leaves(start, SHARD_HEIGHT.into(), chunk)
         })
         .map(|res| (res.subtree, res.checkpoints))
         .collect()
@@ -2127,9 +2113,9 @@ pub fn batch_checkpoints<SH, #[cfg(feature = "orchard")] OH>(
     last_scanned_height: BlockHeight,
     chain_tip: Option<BlockHeight>,
     anchor_retention: Option<&AnchorRetention>,
-    sapling_commitments: &[Option<(SH, Retention<BlockHeight>)>],
-    #[cfg(feature = "orchard")] orchard_commitments: &[Option<(OH, Retention<BlockHeight>)>],
-    #[cfg(feature = "orchard")] ironwood_commitments: &[Option<(OH, Retention<BlockHeight>)>],
+    sapling_commitments: &[(SH, Retention<BlockHeight>)],
+    #[cfg(feature = "orchard")] orchard_commitments: &[(OH, Retention<BlockHeight>)],
+    #[cfg(feature = "orchard")] ironwood_commitments: &[(OH, Retention<BlockHeight>)],
 ) -> BatchCheckpoints {
     let checkpoint_floor = checkpoint_floor(chain_tip, last_scanned_height);
 
@@ -2212,13 +2198,13 @@ pub fn batch_checkpoints<SH, #[cfg(feature = "orchard")] OH>(
 /// `Checkpoint` retention, which is what identifies the block end here.
 fn block_end_positions<H>(
     start_position: Position,
-    commitments: &[Option<(H, Retention<BlockHeight>)>],
+    commitments: &[(H, Retention<BlockHeight>)],
 ) -> BTreeMap<BlockHeight, Position> {
     commitments
         .iter()
         .enumerate()
-        .filter_map(|(i, entry)| match entry {
-            Some((_, Retention::Checkpoint { id, .. })) => Some((*id, start_position + i as u64)),
+        .filter_map(|(i, (_, retention))| match retention {
+            Retention::Checkpoint { id, .. } => Some((*id, start_position + i as u64)),
             _ => None,
         })
         .collect()
@@ -2241,17 +2227,13 @@ fn block_end_positions<H>(
 /// builds, from that part's first position; an entry at a position it does not build stays in
 /// `missing_checkpoints`, and [`update_tree`] adds it as a checkpoint of the store.
 pub fn assign_block_end_retention<H>(
-    commitments: &mut [Option<(H, Retention<BlockHeight>)>],
+    commitments: &mut [(H, Retention<BlockHeight>)],
     start_position: Position,
     checkpoint_floor: BlockHeight,
     anchor_retention: Option<&AnchorRetention>,
     missing_checkpoints: &mut Vec<(BlockHeight, Checkpoint)>,
 ) {
-    for (index, (_, retention)) in commitments
-        .iter_mut()
-        .enumerate()
-        .filter_map(|(index, entry)| entry.as_mut().map(|entry| (index, entry)))
-    {
+    for (index, (_, retention)) in commitments.iter_mut().enumerate() {
         if let Retention::Checkpoint { id, marking } = retention
             && !keeps_checkpoint(checkpoint_floor, anchor_retention, *id)
         {
@@ -2593,12 +2575,9 @@ mod tests {
         leaves: &[(String, Retention<BlockHeight>)],
         chunk_size: usize,
     ) -> Result<(), TestCaseError> {
-        let expected = subtrees_from_iter::<_, SHARD_HEIGHT>(start_position, leaves, chunk_size);
-        let mut commitments = leaves.iter().cloned().map(Some).collect::<Vec<_>>();
-
         prop_assert_eq!(
-            build_subtrees::<_, SHARD_HEIGHT>(start_position, &mut commitments, chunk_size),
-            expected
+            build_subtrees::<_, SHARD_HEIGHT>(start_position, leaves, chunk_size),
+            subtrees_from_iter::<_, SHARD_HEIGHT>(start_position, leaves, chunk_size)
         );
         Ok(())
     }
@@ -2699,9 +2678,8 @@ mod tests {
             "the subtrees of these leaves have parent nodes that are hashed"
         );
 
-        let mut commitments = leaves.into_iter().map(Some).collect::<Vec<_>>();
         let subtrees =
-            build_subtrees::<_, SAPLING_SHARD_HEIGHT>(start_position, &mut commitments, CHUNK_SIZE);
+            build_subtrees::<_, SAPLING_SHARD_HEIGHT>(start_position, &leaves, CHUNK_SIZE);
 
         assert_eq!(subtrees, expected);
         assert_eq!(
