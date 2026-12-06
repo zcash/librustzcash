@@ -3588,7 +3588,7 @@ mod v7 {
             let mut buf = Vec::new();
             buf.extend_from_slice(&(7u32 | (1 << 31)).to_le_bytes());
             buf.extend_from_slice(&zcash_protocol::constants::V7_VERSION_GROUP_ID.to_le_bytes());
-            buf.extend_from_slice(&0xffff_fffbu32.to_le_bytes());
+            buf.extend_from_slice(&0x42e1_3092u32.to_le_bytes());
             buf.extend_from_slice(&100u32.to_le_bytes());
             buf
         }
@@ -3931,7 +3931,7 @@ mod v7 {
         fn txid_personal() -> [u8; 16] {
             let mut personal = [0; 16];
             personal[..12].copy_from_slice(b"ZcashTxHash_");
-            personal[12..].copy_from_slice(&0xffff_fffbu32.to_le_bytes());
+            personal[12..].copy_from_slice(&0x42e1_3092u32.to_le_bytes());
             personal
         }
 
@@ -3939,7 +3939,7 @@ mod v7 {
         fn auth_personal() -> [u8; 16] {
             let mut personal = [0; 16];
             personal[..12].copy_from_slice(b"ZTxAuthHash_");
-            personal[12..].copy_from_slice(&0xffff_fffbu32.to_le_bytes());
+            personal[12..].copy_from_slice(&0x42e1_3092u32.to_le_bytes());
             personal
         }
 
@@ -4608,7 +4608,7 @@ mod v7 {
             header_preimage.extend_from_slice(&(7u32 | (1 << 31)).to_le_bytes());
             header_preimage
                 .extend_from_slice(&zcash_protocol::constants::V7_VERSION_GROUP_ID.to_le_bytes());
-            header_preimage.extend_from_slice(&0xffff_fffbu32.to_le_bytes());
+            header_preimage.extend_from_slice(&0x42e1_3092u32.to_le_bytes());
             header_preimage.extend_from_slice(&100u32.to_le_bytes());
             let header_digest = h(b"ZTxIdHeadersH_v7", &header_preimage);
             let vp_digest = h(b"ZTxIdVPDeltaHash", &[]);
@@ -4617,7 +4617,7 @@ mod v7 {
 
             let mut personal = [0; 16];
             personal[..12].copy_from_slice(b"ZcashTxHash_");
-            personal[12..].copy_from_slice(&0xffff_fffbu32.to_le_bytes());
+            personal[12..].copy_from_slice(&0x42e1_3092u32.to_le_bytes());
             let mut txid_preimage = header_digest.as_bytes().to_vec();
             txid_preimage.extend_from_slice(vp_digest.as_bytes());
             txid_preimage.extend_from_slice(effects_bundles.as_bytes());
@@ -4627,7 +4627,7 @@ mod v7 {
 
             let mut personal = [0; 16];
             personal[..12].copy_from_slice(b"ZTxAuthHash_");
-            personal[12..].copy_from_slice(&0xffff_fffbu32.to_le_bytes());
+            personal[12..].copy_from_slice(&0x42e1_3092u32.to_le_bytes());
             let actual_auth = tx.v7_auth_commitment(&supplied).unwrap();
             let expected_auth = h(&personal, auth_bundles.as_bytes());
             prop_assert_eq!(actual_auth.as_bytes(), expected_auth.as_bytes());
