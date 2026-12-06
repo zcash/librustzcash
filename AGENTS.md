@@ -142,7 +142,7 @@ since Mermaid layout is hard to reason about in plain text.
 | `zcash_protocol` | Constants, consensus parameters, bounded value types (`Zatoshis`, `ZatBalance`), memo types |
 | `zcash_transparent` | Bitcoin-derived transparent addresses, inputs, outputs, bundles; transparent PCZT support |
 | `zcash_primitives` | Primary transaction data type, transaction builder(s), proving/signing/serialization, low-level fee types |
-| `zcash_proofs` | Sprout circuit and Sapling proving system |
+| `zcash_proofs` | Sapling proving parameter handling and local prover |
 
 ### Keys, Addresses & Wallet Support
 

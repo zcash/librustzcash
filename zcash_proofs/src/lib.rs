@@ -1,7 +1,7 @@
-//! *Zcash circuits and proofs.*
+//! *Zcash Sapling proving parameters and prover.*
 //!
-//! `zcash_proofs` contains the zk-SNARK circuits used by Zcash, and the APIs for creating
-//! and verifying proofs.
+//! `zcash_proofs` contains the APIs for locating, downloading, and loading the Sapling
+//! proving parameters, and a local prover for creating Sapling proofs.
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]

@@ -1,9 +1,8 @@
 # zcash_proofs
 
-This library contains the Sprout zk-SNARK circuit and the APIs for creating and
-verifying Sprout proofs. The Sapling circuits have moved to the `sapling-crypto`
-crate; this crate retains helpers for loading the Sapling proving parameters
-from disk but no longer defines those circuits itself.
+This library contains the APIs for locating, downloading, and loading the Sapling
+proving parameters, and a local prover for creating Sapling proofs. The Sapling
+circuits themselves are defined in the `sapling-crypto` crate.
 
 ## License
 

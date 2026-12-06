@@ -1,6 +1,6 @@
 [package]
 name = "zcash_proofs"
-description = "Zcash zk-SNARK circuits and proving APIs"
+description = "Zcash Sapling proving parameters and local prover"
 version = "0.31.0"
 authors = [
     "Jack Grigg <jack@z.cash>",

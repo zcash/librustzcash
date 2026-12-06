@@ -201,7 +201,7 @@ graph TB
   - transaction builder(s)
   - proving, signing, & serialization
   - low-level fee types
-* `zcash_proofs`: The Sprout circuit & proving system
+* `zcash_proofs`: Sapling proving parameters & local prover
 
 #### Keys, Addresses & Wallet Support
 
