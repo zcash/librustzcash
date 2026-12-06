@@ -1743,6 +1743,9 @@ where
 ///
 /// Returns each located subtree together with the map from checkpointed block height to
 /// note commitment tree position within that subtree.
+///
+/// This function hashes the parent nodes of each subtree through
+/// [`Hashable::combine_pairs`], with at most one call for each level of the subtree.
 pub fn build_subtrees<H, const SHARD_HEIGHT: u8>(
     start_position: Position,
     commitments: &mut [Option<(H, Retention<BlockHeight>)>],
@@ -1756,13 +1759,12 @@ where
         .enumerate()
         .filter_map(|(i, chunk)| {
             let start = start_position + (i * chunk_size) as u64;
-            let end = start + chunk.len() as u64;
+            let leaves = chunk
+                .iter_mut()
+                .map(|n| n.take().expect("always Some"))
+                .collect::<Vec<_>>();
 
-            shardtree::LocatedTree::from_iter(
-                start..end,
-                SHARD_HEIGHT.into(),
-                chunk.iter_mut().map(|n| n.take().expect("always Some")),
-            )
+            LocatedPrunableTree::from_leaves(start, SHARD_HEIGHT.into(), &leaves)
         })
         .map(|res| (res.subtree, res.checkpoints))
         .collect()
