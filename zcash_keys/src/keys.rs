@@ -663,6 +663,11 @@ pub enum AddressGenerationError {
     /// Omitting both shielded receiver types is permitted only for a key that has no shielded
     /// item; see [`ReceiverRequirements::TRANSPARENT_ONLY`].
     NoSatisfiableReceiver,
+    /// The address request requires a post-quantum P2SH receiver, and the requested
+    /// diversifier index is at or beyond the end of the key's list of post-quantum P2SH
+    /// receivers. A watch-only wallet can obtain receivers at further indices only from an
+    /// updated export of the key.
+    PqP2shIndexOutOfRange(DiversifierIndex),
 }
 
 impl fmt::Display for AddressGenerationError {
@@ -712,6 +717,12 @@ impl fmt::Display for AddressGenerationError {
                 write!(
                     f,
                     "The address request permits no receiver that this Unified Viewing Key can provide."
+                )
+            }
+            AddressGenerationError::PqP2shIndexOutOfRange(i) => {
+                write!(
+                    f,
+                    "Index {i:?} is beyond the end of the list of post-quantum P2SH receivers"
                 )
             }
         }
@@ -2327,6 +2338,12 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Returns an error if the this key does not produce a valid receiver for a required receiver
     /// type at the given diversifier index.
+    ///
+    /// The post-quantum P2SH receiver of the address at
+    /// index `j` is entry `j` of this key's list of such receivers. If `j` is at or beyond
+    /// the end of the list, a request that requires the receiver fails with
+    /// `AddressGenerationError::PqP2shIndexOutOfRange`, and a request that allows it omits
+    /// it.
     pub fn address(
         &self,
         _j: DiversifierIndex,
@@ -2428,6 +2445,36 @@ impl UnifiedIncomingViewingKey {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent = None;
 
+        // Under the draft ZIP *Post-Quantum Transparent Protocol*, the address at index `j`
+        // holds entry `j` of the key's list of post-quantum P2SH receivers.
+        if request.pq_p2sh != Omit {
+            let entry = match &self.pq_p2sh {
+                Some(list) => usize::try_from(_j).ok().and_then(|index| list.get(index)),
+                None if request.pq_p2sh == Require => {
+                    return Err(AddressGenerationError::KeyNotAvailable(Typecode::PQ_P2SH));
+                }
+                None => None,
+            };
+            match (request.pq_p2sh, entry) {
+                // Every `ReceiverRequirements` value that permits a post-quantum P2SH
+                // receiver omits the Sapling and the P2PKH receiver, so `sapling` and
+                // `transparent` are `None` here.
+                (_, Some(pq_p2sh)) => {
+                    return Ok(UnifiedAddress::from_pq_p2sh_receiver(
+                        #[cfg(feature = "orchard")]
+                        orchard,
+                        pq_p2sh,
+                        self.expiry_height,
+                        self.expiry_time,
+                    ));
+                }
+                (Require, None) => {
+                    return Err(AddressGenerationError::PqP2shIndexOutOfRange(_j));
+                }
+                _ => {}
+            }
+        }
+
         UnifiedAddress::from_receivers(
             #[cfg(feature = "orchard")]
             orchard,
@@ -2450,6 +2497,11 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Returns an `Err(AddressGenerationError)` if no valid diversifier exists or if the features
     /// required to satisfy the unified address request are not enabled.
+    ///
+    /// The search does not continue past the end of
+    /// this key's list of post-quantum P2SH receivers: a request that requires such a
+    /// receiver at an index beyond the list fails with
+    /// `AddressGenerationError::PqP2shIndexOutOfRange`.
     ///
     /// [`Require`]: ReceiverRequirement::Require
     #[allow(unused_mut)]
@@ -2552,6 +2604,12 @@ impl UnifiedIncomingViewingKey {
                     ));
                 }
 
+                if req.pq_p2sh() == Require && !self.has_pq_p2sh() {
+                    return Err(AddressGenerationError::ReceiverTypeNotSupported(
+                        Typecode::PQ_P2SH,
+                    ));
+                }
+
                 Ok(req)
             }
         }
@@ -2586,6 +2644,20 @@ impl UnifiedIncomingViewingKey {
         } else {
             Omit
         };
+
+        // A key with a list of post-quantum P2SH receivers holds no Sapling or transparent
+        // item. If its only other data item is an Orchard item, the requirements require
+        // both receivers. If it has no other data item, `PQ_P2SH_ONLY` describes it. As for
+        // `TRANSPARENT_ONLY` below, a data item that this build cannot interpret defeats
+        // that conclusion.
+        if self.has_pq_p2sh() {
+            return match (orchard, sapling, p2pkh) {
+                (Omit, Omit, Omit) if !self.has_uninterpretable_data_item() => {
+                    Ok(ReceiverRequirements::PQ_P2SH_ONLY)
+                }
+                _ => ReceiverRequirements::new(orchard, sapling, p2pkh)?.with_pq_p2sh(Require),
+            };
+        }
 
         match (orchard, sapling, p2pkh) {
             // Omitting the shielded receivers is the honest description of a key that has
@@ -4013,8 +4085,17 @@ mod tests {
         use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType};
 
         use crate::keys::{
+            AddressGenerationError,
             ReceiverRequirement::{Allow, Omit, Require},
-            ReceiverRequirementError, ReceiverRequirements, UnifiedIncomingViewingKey,
+            ReceiverRequirementError, ReceiverRequirements, UnifiedAddressRequest,
+            UnifiedIncomingViewingKey,
+        };
+        use zip32::DiversifierIndex;
+
+        #[cfg(feature = "orchard")]
+        use {
+            crate::keys::ReceiverRequirement, alloc::collections::BTreeSet,
+            zcash_address::unified::Typecode,
         };
 
         use crate::encoding::UnifiedEncodingError;
@@ -4163,6 +4244,131 @@ mod tests {
             let changed = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 9, 3]))]);
             assert!(!changed.subsumes(&original));
             assert!(!original.subsumes(&changed));
+        }
+
+        /// The request for an Orchard receiver and a post-quantum P2SH receiver, with the
+        /// given requirement for the latter.
+        #[cfg(feature = "orchard")]
+        fn orchard_and_pq_p2sh_request(pq_p2sh: ReceiverRequirement) -> UnifiedAddressRequest {
+            UnifiedAddressRequest::Custom(
+                ReceiverRequirements::ORCHARD
+                    .with_pq_p2sh(pq_p2sh)
+                    .expect("an Orchard receiver may accompany a post-quantum P2SH receiver"),
+            )
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn address_within_receiver_list_holds_the_entry_at_its_index() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let j = DiversifierIndex::from(1u32);
+            let ua = uivk
+                .address(j, orchard_and_pq_p2sh_request(Require))
+                .expect("index 1 is within the list");
+            assert_eq!(ua.pq_p2sh(), Some(&receiver(2)));
+            assert_eq!(uivk.decrypt_diversifiers(&ua), BTreeSet::from([j]));
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn address_beyond_receiver_list_fails_when_receiver_is_required() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let j = DiversifierIndex::from(2u32);
+            assert!(matches!(
+                uivk.address(j, orchard_and_pq_p2sh_request(Require)),
+                Err(AddressGenerationError::PqP2shIndexOutOfRange(index)) if index == j
+            ));
+            assert!(matches!(
+                uivk.find_address(j, orchard_and_pq_p2sh_request(Require)),
+                Err(AddressGenerationError::PqP2shIndexOutOfRange(index)) if index == j
+            ));
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn address_beyond_receiver_list_omits_receiver_when_receiver_is_allowed() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let ua = uivk
+                .address(
+                    DiversifierIndex::from(2u32),
+                    orchard_and_pq_p2sh_request(Allow),
+                )
+                .expect("the Orchard receiver exists at every index");
+            assert!(ua.has_orchard());
+            assert!(!ua.has_pq_p2sh());
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn required_receiver_from_key_without_receiver_list_is_not_supported() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item()]);
+            assert!(matches!(
+                uivk.receiver_requirements(orchard_and_pq_p2sh_request(Require)),
+                Err(AddressGenerationError::ReceiverTypeNotSupported(
+                    Typecode::PQ_P2SH
+                ))
+            ));
+            assert!(matches!(
+                uivk.address(
+                    DiversifierIndex::new(),
+                    orchard_and_pq_p2sh_request(Require)
+                ),
+                Err(AddressGenerationError::NoSatisfiableReceiver)
+            ));
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn requirements_of_orchard_and_pq_p2sh_key_require_both_receivers() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1]))]);
+            let requirements = uivk.to_receiver_requirements().unwrap();
+            assert_eq!(requirements.orchard(), Require);
+            assert_eq!(requirements.sapling(), Omit);
+            assert_eq!(requirements.p2pkh(), Omit);
+            assert_eq!(requirements.pq_p2sh(), Require);
+
+            let (ua, j) = uivk
+                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .unwrap();
+            assert_eq!(j, DiversifierIndex::new());
+            assert!(ua.has_orchard());
+            assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
+        }
+
+        #[test]
+        fn all_available_keys_of_pq_p2sh_only_key_give_pq_p2sh_only_address() {
+            let uivk = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let (ua, j) = uivk
+                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .expect("index 0 is within the list");
+            assert_eq!(j, DiversifierIndex::new());
+            assert!(!ua.has_orchard());
+            assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
+        }
+
+        #[test]
+        fn reimported_extended_list_keeps_the_receivers_at_earlier_indices() {
+            let first = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let second = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2, 3]))]);
+            let request = UnifiedAddressRequest::PQ_P2SH_ONLY;
+
+            for j in 0u32..2 {
+                let j = DiversifierIndex::from(j);
+                assert_eq!(
+                    first.address(j, request).unwrap(),
+                    second.address(j, request).unwrap()
+                );
+            }
+
+            let j = DiversifierIndex::from(2u32);
+            assert_eq!(
+                second.address(j, request).unwrap().pq_p2sh(),
+                Some(&receiver(3))
+            );
+            assert!(matches!(
+                first.address(j, request),
+                Err(AddressGenerationError::PqP2shIndexOutOfRange(_))
+            ));
         }
 
         #[test]
