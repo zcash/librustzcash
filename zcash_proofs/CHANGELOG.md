@@ -13,6 +13,9 @@ workspace.
 ### Changed
 - Removed dependency on `zcash_primitives` to reduce churn.
 
+### Removed
+- Unused `redjubjub` and `tracing` dependencies.
+
 ## [0.31.0-keystone.0] - 2026-11-10
 
 This is a backport release to enable downstream users that cannot yet

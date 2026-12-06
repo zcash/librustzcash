@@ -7768,9 +7768,7 @@ dependencies = [
  "known-folders",
  "minreq",
  "rand_core 0.10.1",
- "redjubjub",
  "sapling-crypto",
- "tracing",
  "wagyu-zcash-parameters",
  "xdg",
 ]
