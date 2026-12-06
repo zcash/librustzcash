@@ -739,6 +739,10 @@ pub enum ReceiverRequirementError {
     /// See [`ReceiverRequirements::TRANSPARENT_ONLY`] for the one set of requirements that
     /// permits no shielded receiver.
     NoShieldedReceiver,
+    /// A set of receiver requirements would permit a post-quantum P2SH receiver beside a
+    /// Sapling or a P2PKH receiver. The draft ZIP *Post-Quantum Transparent Protocol*
+    /// permits only an Orchard receiver beside a post-quantum P2SH receiver.
+    IncompatibleWithPqP2sh,
 }
 
 impl Display for ReceiverRequirementError {
@@ -751,6 +755,12 @@ impl Display for ReceiverRequirementError {
                 write!(
                     f,
                     "These receiver requirements must permit at least one shielded receiver"
+                )
+            }
+            ReceiverRequirementError::IncompatibleWithPqP2sh => {
+                write!(
+                    f,
+                    "A post-quantum P2SH receiver may not accompany a Sapling or a P2PKH receiver"
                 )
             }
         }
@@ -814,6 +824,13 @@ impl UnifiedAddressRequest {
     /// address.
     pub const TRANSPARENT_ONLY: Self = Self::Custom(ReceiverRequirements::TRANSPARENT_ONLY);
 
+    /// Constructs a new unified address request that requires a post-quantum P2SH receiver
+    /// and no others.
+    ///
+    /// See [`ReceiverRequirements::PQ_P2SH_ONLY`] for the constraints on the resulting
+    /// address.
+    pub const PQ_P2SH_ONLY: Self = Self::Custom(ReceiverRequirements::PQ_P2SH_ONLY);
+
     pub fn custom(
         orchard: ReceiverRequirement,
         sapling: ReceiverRequirement,
@@ -837,6 +854,7 @@ pub struct ReceiverRequirements {
     orchard: ReceiverRequirement,
     sapling: ReceiverRequirement,
     p2pkh: ReceiverRequirement,
+    pq_p2sh: ReceiverRequirement,
 }
 
 impl ReceiverRequirements {
@@ -846,6 +864,8 @@ impl ReceiverRequirements {
     /// receiver. A unified address containing only a transparent receiver cannot be requested
     /// this way; use [`Self::TRANSPARENT_ONLY`], which is applicable only to keys that have no
     /// shielded item at all.
+    ///
+    /// The result omits a post-quantum P2SH receiver.
     pub fn new(
         orchard: ReceiverRequirement,
         sapling: ReceiverRequirement,
@@ -858,7 +878,37 @@ impl ReceiverRequirements {
                 orchard,
                 sapling,
                 p2pkh,
+                pq_p2sh: Omit,
             })
+        }
+    }
+
+    /// Returns these requirements with the given requirement for a post-quantum P2SH
+    /// receiver, as specified in the draft ZIP *Post-Quantum Transparent Protocol*.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `pq_p2sh`: the requirement for inclusion of a post-quantum P2SH receiver.
+    ///
+    /// Outputs: the requirements, or [`ReceiverRequirementError::IncompatibleWithPqP2sh`] if
+    /// `pq_p2sh` is not [`Omit`] and these requirements do not omit both the Sapling and the
+    /// P2PKH receiver. The draft ZIP permits only an Orchard receiver beside a post-quantum
+    /// P2SH receiver. Use [`Self::PQ_P2SH_ONLY`] to request no receiver besides the
+    /// post-quantum P2SH receiver.
+    ///
+    /// Side effects: None.
+    ///
+    /// [`Omit`]: ReceiverRequirement::Omit
+    // TODO(zcash/zips#1518): Link the ZIP once it has a number, and drop "draft".
+    pub fn with_pq_p2sh(
+        self,
+        pq_p2sh: ReceiverRequirement,
+    ) -> Result<Self, ReceiverRequirementError> {
+        if pq_p2sh != Omit && (self.sapling != Omit || self.p2pkh != Omit) {
+            Err(ReceiverRequirementError::IncompatibleWithPqP2sh)
+        } else {
+            Ok(Self { pq_p2sh, ..self })
         }
     }
 
@@ -886,6 +936,24 @@ impl ReceiverRequirements {
         orchard: Omit,
         sapling: Omit,
         p2pkh: Require,
+        pq_p2sh: Omit,
+    };
+
+    /// Constructs a new unified address request that requires a post-quantum P2SH receiver,
+    /// and no others.
+    ///
+    /// An address satisfying these requirements has no shielded receiver, and so is
+    /// representable only as a [ZIP 316] Revision 2 transparent-including (`tu`) unified
+    /// address. This is the appropriate request only for a key whose only data item is a
+    /// post-quantum P2SH item; for a key that also has an Orchard item, request
+    /// [`Self::ORCHARD`] with [`Self::with_pq_p2sh`] instead.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub const PQ_P2SH_ONLY: ReceiverRequirements = Self {
+        orchard: Omit,
+        sapling: Omit,
+        p2pkh: Omit,
+        pq_p2sh: Require,
     };
 
     /// Constructs a new unified address request that includes only the receivers that are allowed
@@ -895,7 +963,8 @@ impl ReceiverRequirements {
     /// Intersection preserves [`Omit`], so its result permits no shielded receiver only if at
     /// least one of the operands already permitted none. In that case the result is no less
     /// honest than the operand it came from and is returned; otherwise the shielded-receiver
-    /// requirement of [`Self::new`] applies.
+    /// requirement of [`Self::new`] applies. The result
+    /// is also subject to the post-quantum P2SH rule of `with_pq_p2sh`.
     ///
     /// This operation is commutative and idempotent, but it is not associative. The rule above
     /// inspects the operands and not only the meet, so an intermediate result that permits no
@@ -909,12 +978,24 @@ impl ReceiverRequirements {
         let orchard = self.orchard.intersect(other.orchard)?;
         let sapling = self.sapling.intersect(other.sapling)?;
         let p2pkh = self.p2pkh.intersect(other.p2pkh)?;
-        match (orchard, sapling, p2pkh) {
+
+        let pq_p2sh = self.pq_p2sh.intersect(other.pq_p2sh)?;
+        if (orchard, sapling, p2pkh, pq_p2sh) == (Omit, Omit, Omit, Require)
+            && (self.is_pq_p2sh_only() || other.is_pq_p2sh_only())
+        {
+            return Ok(Self::PQ_P2SH_ONLY);
+        }
+
+        let intersection = match (orchard, sapling, p2pkh) {
             (Omit, Omit, Require) if self.is_transparent_only() || other.is_transparent_only() => {
                 Ok(Self::TRANSPARENT_ONLY)
             }
             _ => Self::new(orchard, sapling, p2pkh),
-        }
+        }?;
+
+        let intersection = intersection.with_pq_p2sh(pq_p2sh)?;
+
+        Ok(intersection)
     }
 
     /// Construct a new unified address request from its constituent parts.
@@ -934,12 +1015,22 @@ impl ReceiverRequirements {
             orchard,
             sapling,
             p2pkh,
+            pq_p2sh: Omit,
         }
     }
 
     /// Returns whether these requirements permit no shielded receiver.
     fn is_transparent_only(&self) -> bool {
         self.orchard == Omit && self.sapling == Omit
+    }
+
+    /// Returns whether these requirements permit no receiver except a post-quantum P2SH
+    /// receiver, and require that receiver.
+    fn is_pq_p2sh_only(&self) -> bool {
+        self.orchard == Omit
+            && self.sapling == Omit
+            && self.p2pkh == Omit
+            && self.pq_p2sh == Require
     }
 
     /// Returns the [`ReceiverRequirement`] for inclusion of an Orchard receiver.
@@ -955,6 +1046,11 @@ impl ReceiverRequirements {
     /// Returns the [`ReceiverRequirement`] for inclusion of a P2PKH receiver.
     pub fn p2pkh(&self) -> ReceiverRequirement {
         self.p2pkh
+    }
+
+    /// Returns the [`ReceiverRequirement`] for inclusion of a post-quantum P2SH receiver.
+    pub fn pq_p2sh(&self) -> ReceiverRequirement {
+        self.pq_p2sh
     }
 }
 
@@ -3829,5 +3925,101 @@ mod tests {
         assert_zeroize_on_drop::<::sapling::zip32::ExtendedSpendingKey>();
         #[cfg(feature = "orchard")]
         assert_zeroize_on_drop::<::orchard::keys::SpendingKey>();
+    }
+
+    /// Tests of the post-quantum P2SH receiver support of the draft ZIP *Post-Quantum
+    /// Transparent Protocol*.
+    mod pq_p2sh {
+        use crate::keys::{
+            ReceiverRequirement::{Allow, Omit, Require},
+            ReceiverRequirementError, ReceiverRequirements,
+        };
+
+        #[test]
+        fn existing_requirements_omit_pq_p2sh_receiver() {
+            for requirements in [
+                ReceiverRequirements::ALLOW_ALL,
+                ReceiverRequirements::SHIELDED,
+                ReceiverRequirements::ORCHARD,
+                ReceiverRequirements::TRANSPARENT_ONLY,
+            ] {
+                assert_eq!(requirements.pq_p2sh(), Omit);
+            }
+        }
+
+        #[test]
+        fn orchard_requirements_accept_pq_p2sh_requirement() {
+            let requirements = ReceiverRequirements::ORCHARD
+                .with_pq_p2sh(Require)
+                .expect("an Orchard receiver may accompany a post-quantum P2SH receiver");
+            assert_eq!(requirements.orchard(), Require);
+            assert_eq!(requirements.sapling(), Omit);
+            assert_eq!(requirements.p2pkh(), Omit);
+            assert_eq!(requirements.pq_p2sh(), Require);
+        }
+
+        #[test]
+        fn pq_p2sh_requirement_beside_sapling_or_p2pkh_is_rejected() {
+            for requirements in [
+                ReceiverRequirements::ALLOW_ALL,
+                ReceiverRequirements::SHIELDED,
+                ReceiverRequirements::unsafe_new(Require, Omit, Allow),
+            ] {
+                for pq_p2sh in [Allow, Require] {
+                    assert_eq!(
+                        requirements.with_pq_p2sh(pq_p2sh).err(),
+                        Some(ReceiverRequirementError::IncompatibleWithPqP2sh)
+                    );
+                }
+                assert!(requirements.with_pq_p2sh(Omit).is_ok());
+            }
+        }
+
+        #[test]
+        fn pq_p2sh_only_requirements_require_only_pq_p2sh_receiver() {
+            let requirements = ReceiverRequirements::PQ_P2SH_ONLY;
+            assert_eq!(requirements.orchard(), Omit);
+            assert_eq!(requirements.sapling(), Omit);
+            assert_eq!(requirements.p2pkh(), Omit);
+            assert_eq!(requirements.pq_p2sh(), Require);
+        }
+
+        #[test]
+        fn intersection_with_pq_p2sh_only_operand_is_pq_p2sh_only() {
+            let intersected = ReceiverRequirements::PQ_P2SH_ONLY
+                .intersect(&ReceiverRequirements::PQ_P2SH_ONLY)
+                .expect("an operand intersected with itself is compatible");
+            assert_eq!(intersected.orchard(), Omit);
+            assert_eq!(intersected.pq_p2sh(), Require);
+
+            let orchard_allowed = ReceiverRequirements::unsafe_new(Allow, Omit, Omit)
+                .with_pq_p2sh(Allow)
+                .unwrap();
+            let intersected = ReceiverRequirements::PQ_P2SH_ONLY
+                .intersect(&orchard_allowed)
+                .expect("a post-quantum P2SH only operand keeps the intersection so");
+            assert_eq!(intersected.orchard(), Omit);
+            assert_eq!(intersected.pq_p2sh(), Require);
+        }
+
+        #[test]
+        fn intersection_keeps_the_stronger_pq_p2sh_requirement() {
+            let required = ReceiverRequirements::ORCHARD.with_pq_p2sh(Require).unwrap();
+            let allowed = ReceiverRequirements::unsafe_new(Allow, Omit, Omit)
+                .with_pq_p2sh(Allow)
+                .unwrap();
+            let intersected = required.intersect(&allowed).unwrap();
+            assert_eq!(intersected.orchard(), Require);
+            assert_eq!(intersected.pq_p2sh(), Require);
+        }
+
+        #[test]
+        fn intersection_of_required_and_omitted_pq_p2sh_receiver_is_conflict() {
+            let required = ReceiverRequirements::ORCHARD.with_pq_p2sh(Require).unwrap();
+            assert_eq!(
+                required.intersect(&ReceiverRequirements::ORCHARD).err(),
+                Some(ReceiverRequirementError::Conflict)
+            );
+        }
     }
 }
