@@ -24,12 +24,10 @@ use zcash_primitives::{
     transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
 };
 use zcash_protocol::{
-    consensus::{
-        BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NU7_DEFAULT_TX_EXPIRY_DELTA,
-        NetworkUpgrade, Parameters,
-    },
+    consensus::{BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade, Parameters},
     local_consensus::LocalNetwork,
     value::Zatoshis,
+    zip315::NU7_DEFAULT_TX_EXPIRY_DELTA,
 };
 use zip321::{Payment, TransactionRequest};
 
