@@ -3559,6 +3559,9 @@ pub enum Zip48OutputRecipient {
 ///   which the account derives another address.
 /// - [`Error::DataSource`] if more than one output is to an internal address of the account,
 ///   from [`WalletRead::recognize_internal_addresses`].
+/// - [`PcztError::ForeignOutputDerivation`] if an output that is not to an address of the
+///   account carries a derivation from the seed of `cosigner`. A Signer that holds that seed
+///   might then treat the output as an output of the account.
 ///
 /// This function does not write to the wallet. Once the user accepts `pczt`, call
 /// [`expose_pczt_change`] so that the wallet does not reserve its change address for other
@@ -3587,16 +3590,25 @@ where
 
     let mut input_addresses = vec![];
     let mut output_addresses = vec![];
+    // The indices of the outputs that carry a derivation from the seed of the cosigner.
+    let mut outputs_derived_from_seed = vec![];
     let updater = Updater::new(pczt).update_transparent_with(|updater| {
         for input in updater.bundle().inputs() {
             input_addresses.push(TransparentAddress::from_script_from_chain(
                 input.script_pubkey(),
             ));
         }
-        for output in updater.bundle().outputs() {
+        for (index, output) in updater.bundle().outputs().iter().enumerate() {
             output_addresses.push(TransparentAddress::from_script_pubkey(
                 output.script_pubkey(),
             ));
+            if output
+                .bip32_derivation()
+                .values()
+                .any(|derivation| derivation.seed_fingerprint() == &seed_fingerprint.to_bytes())
+            {
+                outputs_derived_from_seed.push(index);
+            }
         }
         Ok(())
     })?;
@@ -3705,6 +3717,12 @@ where
                 address_index,
                 exposed_at,
             ));
+        }
+    }
+
+    for output_index in outputs_derived_from_seed {
+        if recipients.get(output_index) == Some(&Zip48OutputRecipient::Foreign) {
+            return Err(PcztError::ForeignOutputDerivation { output_index }.into());
         }
     }
 

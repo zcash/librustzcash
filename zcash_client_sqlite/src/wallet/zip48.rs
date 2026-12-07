@@ -214,7 +214,7 @@ pub(crate) mod tests {
         bip32::ChildNumber,
         pczt::roles::{
             combiner::Combiner, prover::Prover, signer::Signer, spend_finalizer::SpendFinalizer,
-            tx_extractor::TransactionExtractor, verifier::Verifier,
+            tx_extractor::TransactionExtractor, updater::Updater, verifier::Verifier,
         },
         zcash_client_backend::{
             data_api::{
@@ -1958,6 +1958,72 @@ pub(crate) mod tests {
                 &SeedFingerprint::from_seed(&OTHER_MULTISIG_SEEDS[0]).unwrap(),
             ),
             Err(Error::AddressNotRecognized(_))
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_cosigner_derivations_reject_own_derivation_on_foreign_output() {
+        /// The public key that the planted derivations name. Its bytes are arbitrary; the
+        /// check under test reads only the seed fingerprint of each derivation.
+        const PLANTED_PUBKEY: [u8; 33] = [0x02; 33];
+
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+
+        // A payment to another multisig, which the creator labels with a derivation.
+        let foreign = other_2_of_3_fvk()
+            .derive_address(zip32::Scope::Internal, NonHardenedChildIndex::ZERO)
+            .0;
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Transparent(foreign).to_zcash_address(st.network()),
+            TRANSPARENT_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+        let (pczt, _, _) = create_pczt(&mut st, account, &fvk, &proposal);
+        let foreign_index = 0;
+        let plant = |seed: &[u8; 32]| {
+            let derivation = Bip32Derivation::parse(
+                SeedFingerprint::from_seed(seed).unwrap().to_bytes(),
+                vec![],
+            )
+            .unwrap();
+            Updater::new(pczt.clone())
+                .update_transparent_with(|mut updater| {
+                    updater.update_output_with(foreign_index, |mut output| {
+                        output.set_bip32_derivation(PLANTED_PUBKEY, derivation);
+                        Ok(())
+                    })
+                })
+                .unwrap()
+                .finish()
+        };
+
+        let (cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
+        let verify = |pczt| {
+            add_zip48_cosigner_derivations(
+                cosigner_st.wallet(),
+                cosigner_account,
+                pczt,
+                &keys[0].to_account_pubkey(),
+                &SeedFingerprint::from_seed(&COSIGNER_SEEDS[0]).unwrap(),
+            )
+        };
+
+        // A derivation from another seed is left for its Signer.
+        assert_matches!(verify(plant(&OUTSIDER_SEED)), Ok(_));
+        // A derivation from the cosigner's own seed is rejected.
+        assert_matches!(
+            verify(plant(&COSIGNER_SEEDS[0])),
+            Err(Error::Pczt(PcztError::ForeignOutputDerivation { output_index }))
+                if output_index == foreign_index
         );
     }
 

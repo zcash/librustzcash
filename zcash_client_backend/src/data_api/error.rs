@@ -237,6 +237,14 @@ pub enum PcztError {
     /// output of the PCZT.
     #[cfg(feature = "zip-48")]
     Zip48CosignerDerivation(zcash_keys::keys::transparent::zip48::CosignerDerivationError),
+
+    /// The transparent output at the given index is not to an address of the account, but
+    /// carries a BIP 32 derivation from the seed of the participant that verifies it. A Signer
+    /// that holds that seed might then treat the output as an output of the account.
+    ForeignOutputDerivation {
+        /// The index of the transparent output.
+        output_index: usize,
+    },
 }
 
 /// The ways in which a ZIP 316 Revision 2 recipient address's expiry metadata can
@@ -486,6 +494,10 @@ impl fmt::Display for PcztError {
             PcztError::Zip48CosignerDerivation(e) => write!(
                 f,
                 "The derivation of a key of the ZIP 48 cosigner cannot be computed: {e}."
+            ),
+            PcztError::ForeignOutputDerivation { output_index } => write!(
+                f,
+                "Transparent output {output_index} is not to an address of the account, but carries a derivation from the seed of this participant."
             ),
         }
     }
