@@ -1944,7 +1944,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             ironwood_bundle,
             coinbase_bundle,
             Default::default(),
-            Default::default(),
         )
         .expect("builder constructs only recognized bundles with empty unrecognized maps");
         if is_v7 {
@@ -2150,7 +2149,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             orchard_bundle,
             ironwood_bundle,
             unauthed_tx.coinbase_bundle().cloned(),
-            Default::default(),
             Default::default(),
         )
         .expect("builder constructs only recognized bundles with empty unrecognized maps");

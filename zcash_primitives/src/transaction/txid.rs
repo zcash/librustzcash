@@ -29,10 +29,10 @@ use {
     super::{
         bytes::transparent::TransparentEffectsBytes,
         bytes::{
-            CoinbaseBundleBytes, OrchardActionBytes, TransparentAuthBytes, V7AuthBundleBytes,
-            V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
-            V7SaplingBundleBytes, ValuePoolDeltaBytes,
+            CoinbaseBundleBytes, OrchardActionBytes, TransparentAuthBytes, V7OrchardAuthBytes,
+            V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, ValuePoolDeltaBytes,
         },
+        uninterpreted,
         zip248::{BundleDigestProvider, BundleId, BundleType, BundleVariant},
     },
     alloc::{collections::BTreeMap, vec::Vec},
@@ -1218,8 +1218,7 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
     type IronwoodDigest = Option<Blake2bHash>;
     type CoinbaseDigest = Option<Blake2bHash>;
     type ValuePoolDeltasDigest = Option<Blake2bHash>;
-    type UnrecognizedEffectDigest = Vec<(BundleId, Blake2bHash)>;
-    type UnrecognizedAuthDigest = ();
+    type UnrecognizedBundleDigest = Vec<(BundleId, Blake2bHash)>;
 
     type Digest = Zip244Digests<Blake2bHash>;
 
@@ -1309,24 +1308,16 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         (version == TxVersion::V7).then(|| hash_v7_value_pool_deltas(value_pool_deltas))
     }
 
-    fn digest_unrecognized_effects(
+    fn digest_unrecognized_bundles(
         &self,
-        bundles: &BTreeMap<BundleType, V7EffectBundleBytes>,
+        bundles: &BTreeMap<BundleType, uninterpreted::Bundle>,
         provider: &impl BundleDigestProvider,
-    ) -> Result<Self::UnrecognizedEffectDigest, V7DigestError> {
+    ) -> Result<Self::UnrecognizedBundleDigest, V7DigestError> {
         let mut digests = Vec::with_capacity(bundles.len());
         for bundle in bundles.values() {
-            digests.push((bundle.digest_key(), bundle.effects_digest(provider)?));
+            digests.push((bundle.id(), bundle.effects().effects_digest(provider)?));
         }
         Ok(digests)
-    }
-
-    fn digest_unrecognized_auth(
-        &self,
-        _bundles: &BTreeMap<BundleType, V7AuthBundleBytes>,
-        _provider: &impl BundleDigestProvider,
-    ) -> Result<Self::UnrecognizedAuthDigest, V7DigestError> {
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1339,8 +1330,7 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         #[cfg(feature = "orchard")] ironwood_digest: Self::IronwoodDigest,
         coinbase_digest: Self::CoinbaseDigest,
         value_pool_deltas_digest: Self::ValuePoolDeltasDigest,
-        unrecognized_effect_digest: Self::UnrecognizedEffectDigest,
-        _unrecognized_auth_digest: Self::UnrecognizedAuthDigest,
+        unrecognized_bundle_digest: Self::UnrecognizedBundleDigest,
     ) -> Self::Digest {
         Zip244Digests {
             header_digest,
@@ -1359,7 +1349,7 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
             ironwood_digest: None,
             coinbase_digest,
             value_pool_deltas_digest,
-            unknown_effect_digests: unrecognized_effect_digest,
+            unknown_effect_digests: unrecognized_bundle_digest,
         }
     }
 }
@@ -1749,8 +1739,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     /// The coinbase bundle has no authorizing data, so it contributes no entry.
     type CoinbaseDigest = ();
     type ValuePoolDeltasDigest = ();
-    type UnrecognizedEffectDigest = ();
-    type UnrecognizedAuthDigest = Vec<(BundleId, Blake2bHash)>;
+    type UnrecognizedBundleDigest = Vec<(BundleId, Blake2bHash)>;
 
     fn digest_header(
         &self,
@@ -1838,21 +1827,13 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     ) -> Self::ValuePoolDeltasDigest {
     }
 
-    fn digest_unrecognized_effects(
+    fn digest_unrecognized_bundles(
         &self,
-        _bundles: &BTreeMap<BundleType, V7EffectBundleBytes>,
-        _provider: &impl BundleDigestProvider,
-    ) -> Result<Self::UnrecognizedEffectDigest, V7DigestError> {
-        Ok(())
-    }
-
-    fn digest_unrecognized_auth(
-        &self,
-        bundles: &BTreeMap<BundleType, V7AuthBundleBytes>,
+        bundles: &BTreeMap<BundleType, uninterpreted::Bundle>,
         provider: &impl BundleDigestProvider,
-    ) -> Result<Self::UnrecognizedAuthDigest, V7DigestError> {
+    ) -> Result<Self::UnrecognizedBundleDigest, V7DigestError> {
         let mut digests = Vec::with_capacity(bundles.len());
-        for bundle in bundles.values() {
+        for bundle in bundles.values().filter_map(uninterpreted::Bundle::auth) {
             digests.push((bundle.digest_key(), bundle.auth_digest(provider)?));
         }
         Ok(digests)
@@ -1868,8 +1849,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         #[cfg(feature = "orchard")] ironwood_digest: Self::IronwoodDigest,
         _coinbase_digest: Self::CoinbaseDigest,
         _value_pool_deltas_digest: Self::ValuePoolDeltasDigest,
-        _unrecognized_effect_digest: Self::UnrecognizedEffectDigest,
-        unrecognized_auth_digest: Self::UnrecognizedAuthDigest,
+        unrecognized_bundle_digest: Self::UnrecognizedBundleDigest,
     ) -> Self::Digest {
         let (txversion, consensus_branch_id) = tx_context;
 
@@ -1897,7 +1877,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
                 sapling_v7.as_ref(),
                 orchard_v7.as_ref(),
                 ironwood_v7.as_ref(),
-                &unrecognized_auth_digest,
+                &unrecognized_bundle_digest,
             ));
 
             let mut personal = [0; 16];
@@ -2115,15 +2095,17 @@ mod digest_path_tests {
             .iter()
             .map(|bundle| (bundle.bundle_type(), bundle.clone()))
             .collect();
+        let bundles =
+            crate::transaction::uninterpreted::from_maps(effects.clone(), auth.clone()).unwrap();
         let effect_digests =
-            <TxIdDigester as TransactionDigest<Authorized>>::digest_unrecognized_effects(
+            <TxIdDigester as TransactionDigest<Authorized>>::digest_unrecognized_bundles(
                 &TxIdDigester,
-                &effects,
+                &bundles,
                 &(),
             )
             .unwrap();
         let auth_digests = BlockTxCommitmentDigester
-            .digest_unrecognized_auth(&auth, &())
+            .digest_unrecognized_bundles(&bundles, &())
             .unwrap();
         assert_eq!(effect_digests.len(), effects.len());
         assert_eq!(auth_digests.len(), auth.len());

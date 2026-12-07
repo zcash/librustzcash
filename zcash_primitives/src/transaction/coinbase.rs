@@ -219,7 +219,7 @@ pub fn is_coinbase<A: Authorization>(tx: &TransactionData<A>) -> bool {
         TxVersion::V7 => {
             tx.coinbase_bundle().is_some()
                 || tx
-                    .uninterpreted_effect_bundles()
+                    .uninterpreted_bundles()
                     .contains_key(&super::zip248::BundleType::COINBASE)
         }
         _ => tx
@@ -490,7 +490,6 @@ mod tests {
             #[cfg(feature = "orchard")]
             None,
             coinbase_bundle,
-            Default::default(),
             Default::default(),
         )
         .unwrap()

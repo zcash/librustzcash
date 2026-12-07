@@ -891,7 +891,7 @@ mod v7 {
     use proptest::strategy::ValueTree;
 
     use super::*;
-    use crate::transaction::zip248::{SuppliedBundleDigests, V7DigestError};
+    use crate::transaction::zip248::V7DigestError;
 
     fn v7_transparent() -> TransparentBundleBytes {
         let effects = TransparentEffectsBytes::from_parts(
@@ -1436,7 +1436,6 @@ mod v7 {
     fn retained_constructor(
         effects: BTreeMap<BundleType, V7EffectBundleBytes>,
         auth: BTreeMap<BundleType, V7AuthBundleBytes>,
-        coinbase: Option<zip248::CoinbaseBundle>,
     ) -> io::Result<TransactionData<Authorized>> {
         TransactionData::from_parts_with_value_pool_deltas(
             TxVersion::V7,
@@ -1452,98 +1451,58 @@ mod v7 {
             None,
             #[cfg(feature = "orchard")]
             None,
-            coinbase,
-            effects,
-            auth,
+            None,
+            crate::transaction::uninterpreted::from_maps(effects, auth)?,
         )
     }
 
     #[test]
-    fn retained_v7_auth_only_coinbase_preserves_typed_effect() {
+    fn v7_coinbase_with_auth_projects_to_typed_effects_but_rejects_authorized_conversion() {
         let coinbase = v7_coinbase();
-        let auth = opaque_auth(BundleType::COINBASE, vec![0x00, 0xAA, 0xFF]);
         let bytes = v7_tx(v7_body_with_auth(
             vec![],
             vec![V7EffectBundleBytes::Coinbase(coinbase.clone())],
-            vec![auth.clone()],
+            vec![opaque_auth(BundleType::COINBASE, vec![0x00, 0xAA, 0xFF])],
         ));
-        let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
-        assert_eq!(
-            data.coinbase_bundle(),
-            Some(&coinbase.to_coinbase_bundle().unwrap())
-        );
-        assert!(data.uninterpreted_effect_bundles().is_empty());
-        assert_eq!(
-            data.uninterpreted_auth_bundles(),
-            &BTreeMap::from([(BundleType::COINBASE, auth.clone())]),
-        );
-        assert_eq!(
-            data.clone().freeze().unwrap_err().kind(),
-            io::ErrorKind::InvalidInput,
-        );
         let mut wire = Vec::new();
         bytes.write(&mut wire).unwrap();
-        let parsed = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
-        assert_eq!(parsed.txid(), bytes.v7_txid(&()).unwrap());
-        let key = auth.digest_key();
-        assert_eq!(
-            parsed.auth_commitment(&()),
-            Err(V7DigestError::MissingAuthDigest { key }),
-        );
-        let mut provider = SuppliedBundleDigests::new();
-        provider
-            .insert_auth(
-                key,
-                blake2b_simd::Params::new().hash_length(32).hash(&[0xAA]),
-            )
-            .unwrap();
-        assert_eq!(
-            parsed.auth_commitment(&provider).unwrap(),
-            bytes.v7_auth_commitment(&provider).unwrap(),
-        );
-        let mut output = Vec::new();
-        assert!(parsed.write(&mut output).is_err());
-        assert!(output.is_empty());
-        assert_eq!(TransactionBytes::read(&wire[..]).unwrap(), bytes);
-        #[cfg(all(feature = "sapling", feature = "orchard"))]
-        assert_eq!(
-            data.check_v7_consensus_rules(),
-            Err(crate::transaction::V7ConsensusError::UnsupportedBundles),
-        );
-    }
+        let parsed = TransactionBytes::read(&wire[..]).unwrap();
+        assert_eq!(parsed, bytes);
 
-    #[test]
-    fn retained_v7_constructor_accepts_typed_coinbase_with_retained_auth() {
-        let coinbase = v7_coinbase().to_coinbase_bundle().unwrap();
-        let auth = opaque_auth(BundleType::COINBASE, vec![0xAA]);
-        let data = retained_constructor(
-            BTreeMap::new(),
-            BTreeMap::from([(BundleType::COINBASE, auth.clone())]),
-            Some(coinbase.clone()),
+        assert_eq!(
+            TransactionData::from_bytes(parsed.clone(), BranchId::Nu8)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData,
+        );
+        assert_eq!(
+            Transaction::read(&wire[..], BranchId::Nu8)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData,
+        );
+
+        let projected = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
+            parsed,
+            BranchId::Nu8,
         )
         .unwrap();
-        assert_eq!(data.coinbase_bundle(), Some(&coinbase));
-        assert!(data.uninterpreted_effect_bundles().is_empty());
         assert_eq!(
-            data.uninterpreted_auth_bundles(),
-            &BTreeMap::from([(BundleType::COINBASE, auth)]),
+            projected.coinbase_bundle(),
+            Some(&coinbase.to_coinbase_bundle().unwrap()),
         );
-    }
-
-    #[test]
-    fn retained_v7_constructor_rejects_auth_without_any_matching_effect() {
-        for bundle_type in [
-            BundleType::COINBASE,
-            BundleType::new(99).expect("bundle type is in range"),
-        ] {
-            let auth = opaque_auth(bundle_type, vec![0xAA]);
-            assert_eq!(
-                retained_constructor(BTreeMap::new(), BTreeMap::from([(bundle_type, auth)]), None,)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::InvalidInput,
-            );
-        }
+        assert!(projected.uninterpreted_bundles().is_empty());
+        assert!(crate::transaction::coinbase::is_coinbase(&projected));
+        let cached = Transaction::from_effects(projected, &()).unwrap();
+        assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
+        #[cfg(all(feature = "sapling", feature = "orchard"))]
+        assert!(matches!(
+            bytes.validate_v7(),
+            Err(crate::transaction::V7ValidationError::ProhibitedBundleEntry {
+                bundle_type,
+                map: crate::transaction::V7BundleMap::AuthBundles,
+            }) if bundle_type == BundleType::COINBASE.to_u64()
+        ));
     }
 
     #[test]
@@ -1556,7 +1515,6 @@ mod v7 {
                     BundleType::TRANSPARENT,
                     opaque_auth(BundleType::TRANSPARENT, vec![0xAA]),
                 )]),
-                None,
             )
             .unwrap_err()
             .kind(),
@@ -1572,7 +1530,6 @@ mod v7 {
             retained_constructor(
                 BTreeMap::from([(BundleType::TRANSPARENT, effects)]),
                 BTreeMap::from([(BundleType::TRANSPARENT, auth)]),
-                None,
             )
             .unwrap_err()
             .kind(),
@@ -1630,11 +1587,9 @@ mod v7 {
                         BranchId::Sprout,
                     )
                     .unwrap();
-                assert!(projected.uninterpreted_auth_bundles().is_empty());
-                assert_eq!(
-                    projected.uninterpreted_effect_bundles(),
-                    &BTreeMap::from([(bundle_type, effect.clone())])
-                );
+                let retained = &projected.uninterpreted_bundles()[&bundle_type];
+                assert!(retained.auth().is_none());
+                assert_eq!(retained.effects(), &effect);
                 assert_eq!(
                     crate::transaction::txid::to_txid_v7(
                         BranchId::Nu8.into(),
@@ -1645,18 +1600,18 @@ mod v7 {
                 let cached = Transaction::from_effects(projected, &()).unwrap();
                 assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
                 assert_eq!(
-                    cached.uninterpreted_effect_bundles(),
-                    &BTreeMap::from([(bundle_type, effect.clone())])
+                    cached.uninterpreted_bundles()[&bundle_type].effects(),
+                    &effect
                 );
             }
             let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
             assert_eq!(
-                data.uninterpreted_effect_bundles(),
-                &BTreeMap::from([(bundle_type, effect)]),
+                data.uninterpreted_bundles()[&bundle_type].effects(),
+                &effect,
             );
             assert_eq!(
-                data.uninterpreted_auth_bundles(),
-                &BTreeMap::from([(bundle_type, auth)]),
+                data.uninterpreted_bundles()[&bundle_type].auth(),
+                Some(&auth),
             );
             assert_eq!(
                 data.freeze().unwrap_err().kind(),
@@ -1713,6 +1668,10 @@ mod v7 {
                 BundleVariant::new(UNKNOWN_VARIANT).expect("bundle variant is in range"),
             ),
             BundleId::new(
+                BundleType::COINBASE,
+                BundleVariant::new(UNKNOWN_VARIANT).expect("bundle variant is in range"),
+            ),
+            BundleId::new(
                 BundleType::SAPLING,
                 BundleVariant::new(UNKNOWN_VARIANT).expect("bundle variant is in range"),
             ),
@@ -1732,19 +1691,44 @@ mod v7 {
                 OpaqueAuthBundleBytes::from_parts(key, vec![4, 5]).unwrap(),
             );
             for auth in [vec![auth], vec![]] {
-                let bytes = v7_tx(v7_body_with_auth(vec![], vec![effect.clone()], auth));
+                let bytes = v7_tx(v7_body_with_auth(
+                    vec![],
+                    vec![effect.clone()],
+                    auth.clone(),
+                ));
                 let mut wire = Vec::new();
                 bytes.write(&mut wire).unwrap();
+                let parsed = TransactionBytes::read(&wire[..]).unwrap();
+                let authorized =
+                    TransactionData::<Authorized>::from_bytes(parsed.clone(), BranchId::Nu8)
+                        .unwrap();
+                let retained = &authorized.uninterpreted_bundles()[&key.bundle_type()];
+                assert_eq!(retained.effects(), &effect);
+                assert_eq!(retained.auth(), auth.first());
+                let is_coinbase = key.bundle_type() == BundleType::COINBASE;
+                assert!(authorized.coinbase_bundle().is_none());
+                assert_eq!(
+                    crate::transaction::coinbase::is_coinbase(&authorized),
+                    is_coinbase
+                );
                 let data = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                    TransactionBytes::read(&wire[..]).unwrap(),
+                    parsed,
                     BranchId::Sprout,
                 )
                 .unwrap();
                 assert_eq!(
-                    data.uninterpreted_effect_bundles(),
-                    &BTreeMap::from([(key.bundle_type(), effect.clone())])
+                    crate::transaction::coinbase::is_coinbase(&data),
+                    is_coinbase
                 );
-                assert!(data.uninterpreted_auth_bundles().is_empty());
+                assert_eq!(
+                    data.uninterpreted_bundles()[&key.bundle_type()].effects(),
+                    &effect
+                );
+                assert!(
+                    data.uninterpreted_bundles()[&key.bundle_type()]
+                        .auth()
+                        .is_none()
+                );
                 assert_eq!(
                     data.txid_digests(&()).unwrap_err(),
                     crate::transaction::zip248::V7DigestError::MissingEffectsDigest { key }
@@ -1776,8 +1760,8 @@ mod v7 {
                 let cached = Transaction::from_effects(data, &supplied).unwrap();
                 let cloned = cached.clone();
                 assert_eq!(
-                    cloned.uninterpreted_effect_bundles(),
-                    cached.uninterpreted_effect_bundles()
+                    cloned.uninterpreted_bundles(),
+                    cached.uninterpreted_bundles()
                 );
                 assert_eq!(
                     Transaction::from_effects(cloned.into_data(), &supplied)
@@ -1789,8 +1773,8 @@ mod v7 {
                 assert_eq!(cached, other);
                 assert_eq!(cached.txid(), bytes.v7_txid(&supplied).unwrap());
                 assert_eq!(
-                    cached.uninterpreted_effect_bundles(),
-                    other.uninterpreted_effect_bundles()
+                    cached.uninterpreted_bundles(),
+                    other.uninterpreted_bundles()
                 );
                 let data = cached.into_data();
                 for version in [TxVersion::V5, TxVersion::V6] {

@@ -697,7 +697,6 @@ mod tests {
                 None,
                 Some(coinbase),
                 Default::default(),
-                Default::default(),
             )
             .unwrap()
             .freeze()

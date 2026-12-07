@@ -485,7 +485,6 @@ mod context_tests {
             None,
             None,
             Default::default(),
-            Default::default(),
         )
         .unwrap()
     }
@@ -509,10 +508,12 @@ mod context_tests {
             None,
             None,
             None,
-            [(UNKNOWN_BUNDLE.bundle_type(), effects)]
-                .into_iter()
-                .collect(),
-            [(UNKNOWN_BUNDLE.bundle_type(), auth)].into_iter().collect(),
+            [(
+                UNKNOWN_BUNDLE.bundle_type(),
+                crate::transaction::uninterpreted::Bundle::from_parts(effects, Some(auth)).unwrap(),
+            )]
+            .into_iter()
+            .collect(),
         )
         .unwrap()
     }
@@ -656,7 +657,6 @@ mod context_tests {
             None,
             None,
             Default::default(),
-            Default::default(),
         )
         .unwrap();
         let data = PrecomputedSighashData::new(
@@ -728,7 +728,6 @@ mod context_tests {
             None,
             None,
             None,
-            Default::default(),
             Default::default(),
         )
         .unwrap();

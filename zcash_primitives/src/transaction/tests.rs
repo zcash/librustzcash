@@ -463,7 +463,6 @@ fn v7_fee_delta_matches_zip248_digests() {
         None,
         None,
         Default::default(),
-        Default::default(),
     )
     .unwrap()
     .freeze()
@@ -526,7 +525,6 @@ fn v7_data_with_deltas(
         ironwood_bundle,
         None,
         Default::default(),
-        Default::default(),
     )
     .unwrap()
 }
@@ -582,7 +580,6 @@ fn retained_v7_constructor_rejects_nondefault_value_pool_delta_for_typed_slot() 
         None,
         None,
         None,
-        Default::default(),
         Default::default(),
     )
     .unwrap_err();
@@ -2334,7 +2331,6 @@ fn zip_0233() {
             None,
             None,
             Default::default(),
-            Default::default(),
         )
         .unwrap()
     };
@@ -2509,7 +2505,6 @@ mod v7_signature_digest_vectors {
             Some(orchard),
             Some(ironwood),
             None,
-            Default::default(),
             Default::default(),
         )
         .unwrap();
@@ -2914,7 +2909,6 @@ mod v7_signature_digest_vectors {
             None,
             None,
             Default::default(),
-            Default::default(),
         )
         .unwrap()
     }
@@ -3000,7 +2994,6 @@ fn v7_txid_digester_builds_the_complete_tree() {
         None,
         None,
         None,
-        Default::default(),
         Default::default(),
     )
     .unwrap();
@@ -3146,14 +3139,17 @@ mod zip248_tests {
         let inspected =
             crate::transaction::TransactionData::from_bytes(tx2, BranchId::Nu8).unwrap();
         assert_eq!(
-            inspected.uninterpreted_effect_bundles()[&id.bundle_type()]
+            inspected.uninterpreted_bundles()[&id.bundle_type()]
+                .effects()
                 .as_opaque()
                 .unwrap()
                 .payload(),
             &[0xDE, 0xAD, 0xBE, 0xEF],
         );
         assert_eq!(
-            inspected.uninterpreted_auth_bundles()[&id.bundle_type()]
+            inspected.uninterpreted_bundles()[&id.bundle_type()]
+                .auth()
+                .unwrap()
                 .as_opaque()
                 .unwrap()
                 .payload(),
@@ -3230,7 +3226,6 @@ mod zip248_tests {
                 None,
                 None,
                 Default::default(),
-                Default::default(),
             )
             .unwrap()
         }
@@ -3301,7 +3296,6 @@ mod zip248_tests {
                 None,
                 None,
                 Default::default(),
-                Default::default(),
             )
             .unwrap()
         }
@@ -3335,7 +3329,6 @@ mod zip248_tests {
                 None,
                 Some(ironwood),
                 None,
-                Default::default(),
                 Default::default(),
             )
             .unwrap()
@@ -3377,7 +3370,6 @@ mod zip248_tests {
                 None,
                 None,
                 Some(coinbase),
-                Default::default(),
                 Default::default(),
             )
             .unwrap()
@@ -3541,7 +3533,6 @@ mod zip248_tests {
                 None,
                 None,
                 Some(coinbase_bundle(100, 20)),
-                Default::default(),
                 Default::default(),
             )
             .unwrap();
@@ -3816,7 +3807,6 @@ mod zip248_tests {
                 None,
                 None,
                 Default::default(),
-                Default::default(),
             )
             .unwrap();
             assert_eq!(
@@ -4081,7 +4071,8 @@ mod zip248_tests {
 
             let inspected =
                 crate::transaction::TransactionData::from_bytes(tx, BranchId::Nu8).unwrap();
-            let retained = &inspected.uninterpreted_effect_bundles()[&zip248::BundleType::SAPLING];
+            let retained =
+                inspected.uninterpreted_bundles()[&zip248::BundleType::SAPLING].effects();
             assert_eq!(retained.bundle_variant(), unknown_variant);
             assert_eq!(retained.as_opaque().unwrap().payload(), &opaque);
             assert!(Transaction::read(&buf[..], BranchId::Nu8).is_err());
@@ -4110,32 +4101,6 @@ mod zip248_tests {
             CompactSize::write(&mut buf, 0).unwrap();
 
             assert!(Transaction::read(&buf[..], BranchId::Nu8).is_err());
-        }
-
-        #[test]
-        fn retains_coinbase_in_auth_bundles() {
-            let mut buf = v7_header(BranchId::Nu8);
-            CompactSize::write(&mut buf, 0).unwrap(); // no VP deltas
-            // A coinbase effect bundle, and an auth bundle for it: the
-            // registry marks the coinbase mAuthBundles column as prohibited.
-            CompactSize::write(&mut buf, 1).unwrap();
-            write_framing(&mut buf, 1, 0, &coinbase_effects());
-            CompactSize::write(&mut buf, 1).unwrap();
-            write_framing(&mut buf, 1, 0, &[0xAA]);
-
-            let tx = Transaction::read(&buf[..], BranchId::Nu8).unwrap();
-            assert!(tx.uninterpreted_effect_bundles().is_empty());
-            assert_eq!(
-                tx.uninterpreted_auth_bundles()[&zip248::BundleType::COINBASE]
-                    .as_opaque()
-                    .unwrap()
-                    .payload(),
-                &[0xAA],
-            );
-            assert_eq!(
-                tx.check_v7_consensus_rules(),
-                Err(super::super::super::V7ConsensusError::UnsupportedBundles),
-            );
         }
 
         #[test]
@@ -4312,7 +4277,6 @@ mod zip248_tests {
                 None,
                 Some(coinbase.clone()),
                 Default::default(),
-                Default::default(),
             )
             .unwrap()
             .freeze()
@@ -4400,7 +4364,6 @@ mod zip248_tests {
                         orchard,
                         ironwood,
                         None,
-                        Default::default(),
                         Default::default(),
                     )
                     .unwrap()
@@ -4758,7 +4721,6 @@ mod zip248_tests {
                     None,
                     None,
                     Default::default(),
-                    Default::default(),
                 )
                 .unwrap();
                 if shielded_value == 1000 {
@@ -4796,7 +4758,6 @@ mod zip248_tests {
                     (kind == zip248::BundleType::ORCHARD).then(|| bundle.clone()),
                     (kind == zip248::BundleType::IRONWOOD).then_some(bundle),
                     None,
-                    Default::default(),
                     Default::default(),
                 )
                 .unwrap();
@@ -4859,7 +4820,6 @@ mod zip248_tests {
                 Some(bundle),
                 None,
                 Some(coinbase),
-                Default::default(),
                 Default::default(),
             )
             .unwrap();
@@ -5739,7 +5699,6 @@ mod zip248_tests {
                     None,
                     None,
                     Default::default(),
-                    Default::default(),
                 )
                 .unwrap()
                 .freeze()
@@ -5771,7 +5730,6 @@ mod zip248_tests {
                     Some(bundle),
                     None,
                     None,
-                    Default::default(),
                     Default::default(),
                 )
                 .unwrap()
@@ -5823,7 +5781,6 @@ mod zip248_tests {
                     None,
                     Some(bundle),
                     None,
-                    Default::default(),
                     Default::default(),
                 )
                 .unwrap()
@@ -5881,7 +5838,6 @@ mod zip248_tests {
                         )),
                         None,
                         None,
-                        Default::default(),
                         Default::default(),
                     )
                     .unwrap()
@@ -5968,7 +5924,6 @@ mod zip248_tests {
                     Some(ironwood),
                     None,
                     Default::default(),
-                    Default::default(),
                 )
                 .unwrap()
                 .freeze()
@@ -6006,7 +5961,6 @@ mod zip248_tests {
                 None,
                 None,
                 Default::default(),
-                Default::default(),
             )
             .unwrap()
         }
@@ -6037,7 +5991,6 @@ mod zip248_tests {
                 orchard,
                 ironwood,
                 None,
-                Default::default(),
                 Default::default(),
             )
             .unwrap()
@@ -6189,7 +6142,6 @@ mod zip248_tests {
                     #[cfg(feature = "orchard")]
                     None,
                     None,
-                    Default::default(),
                     Default::default(),
                 )
                 .unwrap();
@@ -6356,7 +6308,6 @@ mod v7_byte_digests {
             orchard,
             ironwood,
             coinbase,
-            Default::default(),
             Default::default(),
         )
         .unwrap()
@@ -6534,7 +6485,12 @@ mod v7_byte_digests {
             to_txid_v7(BranchId::Nu8.into(), &effects.txid_digests(&()).unwrap()),
             bytes.v7_txid(&()).unwrap()
         );
-        assert!(effects.uninterpreted_auth_bundles().is_empty());
+        assert!(
+            effects
+                .uninterpreted_bundles()
+                .values()
+                .all(|bundle| bundle.auth().is_none())
+        );
         assert!(
             effects
                 .sapling_bundle()
@@ -6720,8 +6676,7 @@ mod v7_byte_digests {
                 let _: Option<
                     &::transparent::bundle::Bundle<::transparent::bundle::EffectsOnly, Zatoshis>,
                 > = data.transparent_bundle();
-                assert!(data.uninterpreted_auth_bundles().is_empty());
-                assert!(data.uninterpreted_effect_bundles().is_empty());
+                assert!(data.uninterpreted_bundles().is_empty());
                 assert_eq!(data.coinbase_bundle(), full.coinbase_bundle());
                 if let Some(bundle) = data.sapling_bundle() {
                     let effects = bundle;
@@ -6919,8 +6874,12 @@ mod v7_byte_digests {
             let data =
                 TransactionData::<EffectsOnly>::from_effects_bytes(bytes.clone(), BranchId::Nu8)
                     .unwrap();
-            assert!(data.uninterpreted_auth_bundles().is_empty());
-            let effect = &data.uninterpreted_effect_bundles()[&key.bundle_type()];
+            assert!(
+                data.uninterpreted_bundles()
+                    .values()
+                    .all(|bundle| bundle.auth().is_none())
+            );
+            let effect = data.uninterpreted_bundles()[&key.bundle_type()].effects();
             assert_eq!(effect.digest_key(), key);
             assert_eq!(
                 effect,
@@ -6982,13 +6941,23 @@ mod v7_byte_digests {
             let bytes = retained_bytes(key, true);
             let original =
                 TransactionData::<Authorized>::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
-            assert!(!original.uninterpreted_auth_bundles().is_empty());
+            assert!(
+                original
+                    .uninterpreted_bundles()
+                    .values()
+                    .any(|bundle| bundle.auth().is_some())
+            );
             let effects = original.clone().into_effects().unwrap();
             assert_eq!(
-                effects.uninterpreted_effect_bundles(),
-                original.uninterpreted_effect_bundles()
+                effects.uninterpreted_bundles()[&key.bundle_type()].effects(),
+                original.uninterpreted_bundles()[&key.bundle_type()].effects()
             );
-            assert!(effects.uninterpreted_auth_bundles().is_empty());
+            assert!(
+                effects
+                    .uninterpreted_bundles()
+                    .values()
+                    .all(|bundle| bundle.auth().is_none())
+            );
             assert_eq!(
                 effects.value_pool_deltas().iter().collect::<Vec<_>>(),
                 original.value_pool_deltas().iter().collect::<Vec<_>>()
@@ -7002,10 +6971,15 @@ mod v7_byte_digests {
                 Transaction::read_with_bundle_digests(&wire[..], BranchId::Nu8, &provider).unwrap();
             let cached = complete.into_effects().unwrap();
             assert_eq!(cached.txid(), expected);
-            assert!(cached.uninterpreted_auth_bundles().is_empty());
+            assert!(
+                cached
+                    .uninterpreted_bundles()
+                    .values()
+                    .all(|bundle| bundle.auth().is_none())
+            );
             assert_eq!(
-                cached.uninterpreted_effect_bundles(),
-                effects.uninterpreted_effect_bundles()
+                cached.uninterpreted_bundles(),
+                effects.uninterpreted_bundles()
             );
             assert!(matches!(
                 Transaction::from_effects(cached.clone().into_data(), &()),
@@ -7476,7 +7450,6 @@ mod v7_byte_digests {
             None,
             None,
             Default::default(),
-            Default::default(),
         )
         .unwrap();
 
@@ -7548,7 +7521,6 @@ mod v7_byte_digests {
             Some(orchard),
             Some(ironwood),
             None,
-            Default::default(),
             Default::default(),
         )
         .unwrap();
@@ -7811,7 +7783,6 @@ mod v7_byte_digests {
             None,
             None,
             Default::default(),
-            Default::default(),
         )
         .unwrap();
         let bytes = byte_tx(&typed);
@@ -7971,7 +7942,6 @@ mod v7_byte_digests {
             None,
             None,
             Default::default(),
-            Default::default(),
         )
         .unwrap();
         let bytes = byte_tx(&typed);
@@ -8103,7 +8073,6 @@ mod v7_byte_digests {
                 None,
                 None,
                 Default::default(),
-                Default::default(),
             )
             .unwrap()
         };
@@ -8150,7 +8119,6 @@ mod v7_byte_digests {
                 Some(orchard),
                 None,
                 None,
-                Default::default(),
                 Default::default(),
             )
             .unwrap()
@@ -8252,8 +8220,7 @@ mod v7_byte_digests {
             None,
             None,
             None,
-            effects,
-            auth,
+            crate::transaction::uninterpreted::from_maps(effects, auth)?,
         )
     }
 
@@ -8271,10 +8238,11 @@ mod v7_byte_digests {
             assert_eq!(data.consensus_branch_id(), BranchId::Nu8);
             assert!(data.transparent_bundle().is_some());
             assert!(data.sapling_bundle().is_none());
-            assert_eq!(data.uninterpreted_effect_bundles().len(), 1);
-            assert_eq!(data.uninterpreted_auth_bundles().len(), 1);
-            let effect = &data.uninterpreted_effect_bundles()[&key.bundle_type()];
-            let auth = &data.uninterpreted_auth_bundles()[&key.bundle_type()];
+            assert_eq!(data.uninterpreted_bundles().len(), 1);
+            let bundle = &data.uninterpreted_bundles()[&key.bundle_type()];
+            assert_eq!(bundle.id(), key);
+            let effect = bundle.effects();
+            let auth = bundle.auth().unwrap();
             assert_eq!(effect.digest_key(), key);
             assert_eq!(auth.digest_key(), key);
             assert_eq!(
@@ -8311,7 +8279,7 @@ mod v7_byte_digests {
     }
 
     #[test]
-    fn retained_v7_clone_and_all_mappings_preserve_both_maps() {
+    fn retained_v7_clone_and_all_mappings_preserve_joined_bundles() {
         let data = TransactionData::from_bytes(retained_bytes(retained_key(), true), BranchId::Nu8)
             .unwrap();
         let mapped = data.clone().map_bundles::<Authorized>(|b| b, |b| b, |b| b);
@@ -8322,12 +8290,8 @@ mod v7_byte_digests {
         let authorized = data.clone().map_authorization::<Authorized>((), (), ());
         for preserved in [data.clone(), mapped, tried, authorized] {
             assert_eq!(
-                preserved.uninterpreted_effect_bundles(),
-                data.uninterpreted_effect_bundles()
-            );
-            assert_eq!(
-                preserved.uninterpreted_auth_bundles(),
-                data.uninterpreted_auth_bundles()
+                preserved.uninterpreted_bundles(),
+                data.uninterpreted_bundles()
             );
             assert_eq!(preserved.transparent_bundle(), data.transparent_bundle());
             assert_eq!(
@@ -8364,12 +8328,8 @@ mod v7_byte_digests {
         for colliding in [mapped, tried] {
             assert!(colliding.transparent_bundle().is_some());
             assert_eq!(
-                colliding.uninterpreted_effect_bundles(),
-                data.uninterpreted_effect_bundles(),
-            );
-            assert_eq!(
-                colliding.uninterpreted_auth_bundles(),
-                data.uninterpreted_auth_bundles(),
+                colliding.uninterpreted_bundles(),
+                data.uninterpreted_bundles(),
             );
             for provider in [&SuppliedBundleDigests::new(), &supplied] {
                 assert_eq!(
@@ -8516,8 +8476,8 @@ mod v7_byte_digests {
         let normal = PrecomputedSighashData::new(data(), &supplied).unwrap();
         let zip244 = PrecomputedSighashData::new_zip244(data(), &supplied).unwrap();
         assert_eq!(
-            normal.tx().uninterpreted_auth_bundles(),
-            zip244.tx().uninterpreted_auth_bundles(),
+            normal.tx().uninterpreted_bundles(),
+            zip244.tx().uninterpreted_bundles(),
         );
     }
 
@@ -8526,8 +8486,12 @@ mod v7_byte_digests {
         let key = retained_key();
         let bytes = retained_bytes(key, false);
         let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
-        assert_eq!(data.uninterpreted_effect_bundles().len(), 1);
-        assert!(data.uninterpreted_auth_bundles().is_empty());
+        assert_eq!(data.uninterpreted_bundles().len(), 1);
+        assert!(
+            data.uninterpreted_bundles()[&key.bundle_type()]
+                .auth()
+                .is_none()
+        );
         assert_eq!(
             data.digest(BlockTxCommitmentDigester, &()).unwrap(),
             bytes.v7_auth_commitment(&()).unwrap(),
@@ -9034,7 +8998,6 @@ mod version_consistency {
             ironwood,
             coinbase,
             Default::default(),
-            Default::default(),
         )
         .unwrap()
     }
@@ -9410,7 +9373,6 @@ mod v7_bundle_versions {
                 orchard,
                 ironwood,
                 None,
-                Default::default(),
                 Default::default(),
             )
             .unwrap(),

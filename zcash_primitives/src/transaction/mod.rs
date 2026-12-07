@@ -18,6 +18,7 @@ mod sighash_v6;
 mod sighash_v7;
 
 pub mod txid;
+pub mod uninterpreted;
 pub mod util;
 pub mod zip248;
 
@@ -57,11 +58,7 @@ use {
 
 #[cfg(all(feature = "sapling", feature = "orchard"))]
 use alloc::string::String;
-use alloc::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::{borrow::Cow, collections::BTreeMap, vec::Vec};
 
 use self::bytes::V4SaplingBundleBytes;
 use self::bytes::transparent::TransparentBundleBytes;
@@ -626,7 +623,7 @@ impl Transaction<EffectsOnly> {
             )));
         }
         {
-            if data.version != TxVersion::V7 && !data.uninterpreted_effect_bundles.is_empty() {
+            if data.version != TxVersion::V7 && !data.uninterpreted_bundles.is_empty() {
                 return Err(EffectsTransactionError::InconsistentData(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "retained effects require the version 7 transaction format",
@@ -662,8 +659,8 @@ impl Transaction<EffectsOnly> {
 /// - Per-protocol bundle fields: transparent, Sprout (pre-v5), Sapling,
 ///   Orchard, Ironwood, and the v7 coinbase bundle.
 ///
-/// Uninterpreted effecting and authorizing payloads are retained in separate byte
-/// maps for inspection and digesting, but prevent typed serialization and freezing.
+/// Uninterpreted bundle components are retained together for inspection and
+/// digesting, but prevent typed serialization and freezing.
 /// Value pool delta entries carry no payload, so entries for unknown bundle types or
 /// variants remain in [`zip248::ValuePoolDeltas`] when their amounts are within
 /// the typed monetary range. Use the byte layer ([`TransactionBytes`]) to parse
@@ -691,8 +688,7 @@ pub struct TransactionData<A: Authorization> {
     #[cfg(feature = "orchard")]
     ironwood_bundle: Option<Box<orchard::Bundle<A::OrchardAuth, ZatBalance>>>,
     coinbase_bundle: Option<Box<zip248::CoinbaseBundle>>,
-    uninterpreted_effect_bundles: BTreeMap<BundleType, V7EffectBundleBytes>,
-    uninterpreted_auth_bundles: BTreeMap<BundleType, V7AuthBundleBytes>,
+    uninterpreted_bundles: BTreeMap<BundleType, uninterpreted::Bundle>,
 }
 
 impl<A: Authorization> fmt::Debug for TransactionData<A> {
@@ -713,15 +709,7 @@ impl<A: Authorization> fmt::Debug for TransactionData<A> {
             .field("orchard_bundle", &self.orchard_bundle)
             .field("ironwood_bundle", &self.ironwood_bundle);
         debug.field("coinbase_bundle", &self.coinbase_bundle);
-        debug
-            .field(
-                "uninterpreted_effect_bundles",
-                &self.uninterpreted_effect_bundles,
-            )
-            .field(
-                "uninterpreted_auth_bundles",
-                &self.uninterpreted_auth_bundles,
-            );
+        debug.field("uninterpreted_bundles", &self.uninterpreted_bundles);
         debug.finish()
     }
 }
@@ -743,8 +731,7 @@ impl Clone for TransactionData<Authorized> {
             #[cfg(feature = "orchard")]
             ironwood_bundle: self.ironwood_bundle.clone(),
             coinbase_bundle: self.coinbase_bundle.clone(),
-            uninterpreted_effect_bundles: self.uninterpreted_effect_bundles.clone(),
-            uninterpreted_auth_bundles: self.uninterpreted_auth_bundles.clone(),
+            uninterpreted_bundles: self.uninterpreted_bundles.clone(),
         }
     }
 }
@@ -766,8 +753,7 @@ impl Clone for TransactionData<EffectsOnly> {
             #[cfg(feature = "orchard")]
             ironwood_bundle: self.ironwood_bundle.clone(),
             coinbase_bundle: self.coinbase_bundle.clone(),
-            uninterpreted_effect_bundles: self.uninterpreted_effect_bundles.clone(),
-            uninterpreted_auth_bundles: self.uninterpreted_auth_bundles.clone(),
+            uninterpreted_bundles: self.uninterpreted_bundles.clone(),
         }
     }
 }
@@ -1015,7 +1001,6 @@ impl<A: Authorization> TransactionData<A> {
             #[cfg(feature = "orchard")]
             None,
             None,
-            BTreeMap::new(),
             BTreeMap::new(),
         )
         .expect("derived default-variant deltas and empty retained maps are consistent")
@@ -1342,7 +1327,6 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle,
             None,
             BTreeMap::new(),
-            BTreeMap::new(),
         )
         .expect("derived default-variant deltas and empty retained maps are consistent")
     }
@@ -1361,10 +1345,8 @@ impl<A: Authorization> TransactionData<A> {
     /// # Errors
     ///
     /// Returns an error if retained entries have mismatched map keys, conflicting
-    /// variants, duplicate a typed bundle slot, or contain inconsistent effecting
-    /// and authorizing fields. Non-v7 transactions cannot contain retained entries.
-    /// Each retained authorizing entry must have matching retained effects, except
-    /// coinbase authorizing data may accompany a typed coinbase bundle.
+    /// variants, or duplicate a typed bundle slot.
+    /// Non-v7 transactions cannot contain retained entries.
     /// Typed bundles require default-variant value pool deltas.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_with_value_pool_deltas(
@@ -1385,8 +1367,7 @@ impl<A: Authorization> TransactionData<A> {
             orchard::Bundle<A::OrchardAuth, ZatBalance>,
         >,
         coinbase_bundle: Option<zip248::CoinbaseBundle>,
-        uninterpreted_effect_bundles: BTreeMap<BundleType, V7EffectBundleBytes>,
-        uninterpreted_auth_bundles: BTreeMap<BundleType, V7AuthBundleBytes>,
+        uninterpreted_bundles: BTreeMap<BundleType, uninterpreted::Bundle>,
     ) -> io::Result<Self> {
         let typed_slots = [
             (BundleType::TRANSPARENT, transparent_bundle.is_some()),
@@ -1411,71 +1392,33 @@ impl<A: Authorization> TransactionData<A> {
             }
         }
         {
-            if version != TxVersion::V7
-                && (!uninterpreted_effect_bundles.is_empty()
-                    || !uninterpreted_auth_bundles.is_empty())
-            {
+            if version != TxVersion::V7 && !uninterpreted_bundles.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "retained bundles require transaction version 7",
                 ));
             }
-            if let Some(key) = v7_retained_bundle_collision(
-                &typed_slots,
-                &uninterpreted_effect_bundles,
-                &uninterpreted_auth_bundles,
-            ) {
+            if let Some(key) = v7_retained_bundle_collision(&typed_slots, &uninterpreted_bundles) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     alloc::format!("{}", V7DigestError::DuplicateBundleType { key }),
                 ));
             }
-            for (bundle_type, key) in uninterpreted_effect_bundles
-                .iter()
-                .map(|(bundle_type, entry)| (bundle_type, entry.digest_key()))
-                .chain(
-                    uninterpreted_auth_bundles
-                        .iter()
-                        .map(|(bundle_type, entry)| (bundle_type, entry.digest_key())),
-                )
-            {
+            for (bundle_type, bundle) in &uninterpreted_bundles {
+                let key = bundle.id();
                 if *bundle_type != key.bundle_type() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "retained bundle map key differs from its entry's bundle type",
                     ));
                 }
-                let variants = [
-                    value_pool_deltas.bundle_variant(*bundle_type),
-                    uninterpreted_effect_bundles
-                        .get(bundle_type)
-                        .map(|b| b.bundle_variant()),
-                    uninterpreted_auth_bundles
-                        .get(bundle_type)
-                        .map(|b| b.bundle_variant()),
-                    typed_slots
-                        .iter()
-                        .any(|&(slot, present)| slot == *bundle_type && present)
-                        .then_some(BundleVariant::DEFAULT),
-                ];
-                if variants
-                    .into_iter()
-                    .flatten()
-                    .any(|v| v != key.bundle_variant())
+                if value_pool_deltas
+                    .bundle_variant(*bundle_type)
+                    .is_some_and(|v| v != key.bundle_variant())
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "bundle type has conflicting variants",
-                    ));
-                }
-            }
-            for (bundle_type, auth) in &uninterpreted_auth_bundles {
-                if let Some(effect) = uninterpreted_effect_bundles.get(bundle_type) {
-                    auth.validate_for_effect(effect)?;
-                } else if *bundle_type != BundleType::COINBASE || coinbase_bundle.is_none() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "retained authorizing entry has no corresponding effecting entry",
                     ));
                 }
             }
@@ -1495,8 +1438,7 @@ impl<A: Authorization> TransactionData<A> {
             #[cfg(feature = "orchard")]
             ironwood_bundle: ironwood_bundle.map(Box::new),
             coinbase_bundle: coinbase_bundle.map(Box::new),
-            uninterpreted_effect_bundles,
-            uninterpreted_auth_bundles,
+            uninterpreted_bundles,
         })
     }
 
@@ -1519,8 +1461,9 @@ impl<A: Authorization> TransactionData<A> {
                 .is_none_or(|bundle| bundle.vin.is_empty())
         {
             return self
-                .uninterpreted_effect_bundles
+                .uninterpreted_bundles
                 .get(&BundleType::TRANSPARENT)
+                .map(uninterpreted::Bundle::effects)
                 .and_then(|bundle| match bundle {
                     V7EffectBundleBytes::Transparent(effects) => Some(effects.lock_time()),
                     _ => None,
@@ -1592,22 +1535,13 @@ impl<A: Authorization> TransactionData<A> {
         &self.value_pool_deltas
     }
 
-    /// Returns effecting entries not interpreted by this build.
+    /// Returns bundle components not interpreted by this build.
     ///
     /// These include unknown bundle types, unsupported variants of known types, and
     /// protocol bundles whose typed support is disabled. Entries retain their exact
-    /// type and variant identifiers.
-    pub fn uninterpreted_effect_bundles(&self) -> &BTreeMap<BundleType, V7EffectBundleBytes> {
-        &self.uninterpreted_effect_bundles
-    }
-
-    /// Returns authorizing entries not interpreted by this build.
-    ///
-    /// These include unknown bundle types, unsupported variants of known types, and
-    /// protocol bundles whose typed support is disabled. Entries retain their exact
-    /// type and variant identifiers.
-    pub fn uninterpreted_auth_bundles(&self) -> &BTreeMap<BundleType, V7AuthBundleBytes> {
-        &self.uninterpreted_auth_bundles
+    /// type and variant identifiers, effects, and any authorizing data.
+    pub fn uninterpreted_bundles(&self) -> &BTreeMap<BundleType, uninterpreted::Bundle> {
+        &self.uninterpreted_bundles
     }
 
     /// Removes and returns the Sapling bundle, if present.
@@ -1766,8 +1700,7 @@ impl<A: Authorization> TransactionData<A> {
                 #[cfg(feature = "orchard")]
                 (BundleType::IRONWOOD, self.ironwood_bundle.is_some()),
             ],
-            &self.uninterpreted_effect_bundles,
-            &self.uninterpreted_auth_bundles,
+            &self.uninterpreted_bundles,
         ) {
             return Err(V7DigestError::DuplicateBundleType { key });
         }
@@ -1794,8 +1727,7 @@ impl<A: Authorization> TransactionData<A> {
             digester.digest_ironwood(version, self.ironwood_bundle.as_deref())?,
             digester.digest_coinbase(version, self.coinbase_bundle.as_deref()),
             digester.digest_value_pool_deltas(version, &self.value_pool_deltas),
-            digester.digest_unrecognized_effects(&self.uninterpreted_effect_bundles, provider)?,
-            digester.digest_unrecognized_auth(&self.uninterpreted_auth_bundles, provider)?,
+            digester.digest_unrecognized_bundles(&self.uninterpreted_bundles, provider)?,
         ))
     }
 
@@ -1877,8 +1809,7 @@ impl<A: Authorization> TransactionData<A> {
             #[cfg(feature = "orchard")]
             ironwood_bundle: f_orchard(self.ironwood_bundle.map(|b| *b)).map(Box::new),
             coinbase_bundle: self.coinbase_bundle,
-            uninterpreted_effect_bundles: self.uninterpreted_effect_bundles,
-            uninterpreted_auth_bundles: self.uninterpreted_auth_bundles,
+            uninterpreted_bundles: self.uninterpreted_bundles,
         };
         data.refresh_legacy_shielded_deltas();
         data
@@ -1929,8 +1860,7 @@ impl<A: Authorization> TransactionData<A> {
             #[cfg(feature = "orchard")]
             ironwood_bundle: f_orchard(self.ironwood_bundle.map(|b| *b))?.map(Box::new),
             coinbase_bundle: self.coinbase_bundle,
-            uninterpreted_effect_bundles: self.uninterpreted_effect_bundles,
-            uninterpreted_auth_bundles: self.uninterpreted_auth_bundles,
+            uninterpreted_bundles: self.uninterpreted_bundles,
         };
         data.refresh_legacy_shielded_deltas();
         Ok(data)
@@ -2040,8 +1970,7 @@ impl<A: Authorization> TransactionData<A> {
             #[cfg(feature = "orchard")]
             ironwood_bundle: map_orchard(self.ironwood_bundle.map(|bundle| *bundle)),
             coinbase_bundle: self.coinbase_bundle,
-            uninterpreted_effect_bundles: self.uninterpreted_effect_bundles,
-            uninterpreted_auth_bundles: self.uninterpreted_auth_bundles,
+            uninterpreted_bundles: self.uninterpreted_bundles,
         }
     }
 }
@@ -2136,7 +2065,10 @@ impl TransactionData<EffectsOnly> {
                     )?);
                 }
                 effects => {
-                    uninterpreted.insert(bundle_type, effects);
+                    uninterpreted.insert(
+                        bundle_type,
+                        uninterpreted::Bundle::from_parts(effects, None)?,
+                    );
                 }
             }
         }
@@ -2156,7 +2088,6 @@ impl TransactionData<EffectsOnly> {
             ironwood_bundle,
             coinbase_bundle,
             uninterpreted,
-            BTreeMap::new(),
         )
     }
 }
@@ -2232,16 +2163,17 @@ impl TransactionData<Authorized> {
                 ))
             }),
             coinbase_bundle: self.coinbase_bundle,
-            uninterpreted_effect_bundles: self.uninterpreted_effect_bundles,
-            uninterpreted_auth_bundles: BTreeMap::new(),
+            uninterpreted_bundles: self
+                .uninterpreted_bundles
+                .into_iter()
+                .map(|(key, bundle)| (key, bundle.into_effects()))
+                .collect(),
         })
     }
 
     /// Rejects retained byte entries that typed serialization cannot interpret.
     fn reject_unrecognized_bundles(&self) -> io::Result<()> {
-        if !self.uninterpreted_effect_bundles.is_empty()
-            || !self.uninterpreted_auth_bundles.is_empty()
-        {
+        if !self.uninterpreted_bundles.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "retained bundles cannot be frozen or serialized as typed transactions",
@@ -2516,20 +2448,11 @@ fn disabled_protocol(protocol: &str) -> io::Error {
 /// Finds retained entries that collide with occupied typed bundle slots.
 fn v7_retained_bundle_collision(
     typed_slots: &[(BundleType, bool)],
-    effects: &BTreeMap<BundleType, V7EffectBundleBytes>,
-    auth: &BTreeMap<BundleType, V7AuthBundleBytes>,
+    bundles: &BTreeMap<BundleType, uninterpreted::Bundle>,
 ) -> Option<zip248::BundleId> {
     for &(bundle_type, present) in typed_slots {
-        if present {
-            if let Some(bundle) = effects.get(&bundle_type) {
-                return Some(bundle.digest_key());
-            }
-            if let Some(bundle) = auth.get(&bundle_type)
-                && !(bundle_type == BundleType::COINBASE
-                    && bundle.bundle_variant() == BundleVariant::DEFAULT)
-            {
-                return Some(bundle.digest_key());
-            }
+        if present && let Some(bundle) = bundles.get(&bundle_type) {
+            return Some(bundle.id());
         }
     }
     None
@@ -2651,6 +2574,7 @@ impl Transaction {
     ///
     /// Returns an error if parsing, typed conversion, or version consistency checks fail, or
     /// if a retained effecting bundle needs an externally supplied digest.
+    /// See [`TransactionData::from_bytes`] for typed conversion requirements.
     pub fn read<R: Read>(reader: R, consensus_branch_id: BranchId) -> io::Result<Self> {
         Self::read_with_bundle_digests(reader, consensus_branch_id, &())
     }
@@ -2665,6 +2589,7 @@ impl Transaction {
     ///
     /// Returns an error if parsing, typed conversion, or version consistency checks fail, or
     /// if a required effecting digest is unavailable.
+    /// See [`TransactionData::from_bytes`] for typed conversion requirements.
     pub fn read_with_bundle_digests<R: Read>(
         reader: R,
         consensus_branch_id: BranchId,
@@ -2769,6 +2694,8 @@ impl TransactionData<Authorized> {
     ///
     /// Returns an error for an unrecognized encoded branch ID, values outside
     /// the typed monetary range, or malformed supported bundle payloads.
+    /// Variant-0 coinbase effects with authorizing data cannot be represented
+    /// as an authorized typed bundle; use [`TransactionBytes`] to inspect them.
     pub fn from_bytes(bytes: TransactionBytes, consensus_branch_id: BranchId) -> io::Result<Self> {
         let version = bytes.version();
         let lock_time = bytes.lock_time();
@@ -2919,7 +2846,14 @@ impl TransactionData<Authorized> {
         lock_time: u32,
         expiry_height: BlockHeight,
     ) -> io::Result<Self> {
-        let retained_types: BTreeSet<_> = body
+        if body.coinbase().is_some() && body.auth_bundle(BundleType::COINBASE).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "variant-0 coinbase bundle cannot have typed authorizing data",
+            ));
+        }
+
+        let retained_types: Vec<_> = body
             .effect_bundles()
             .iter()
             .filter(|bundle| match bundle {
@@ -2931,62 +2865,47 @@ impl TransactionData<Authorized> {
                 _ => false,
             })
             .map(V7EffectBundleBytes::bundle_type)
-            .chain(
-                body.auth_bundles()
-                    .iter()
-                    .filter(|bundle| match bundle {
-                        V7AuthBundleBytes::Opaque(_) => true,
-                        V7AuthBundleBytes::Sapling(_) => !cfg!(feature = "sapling"),
-                        V7AuthBundleBytes::Orchard(_) | V7AuthBundleBytes::Ironwood(_) => {
-                            !cfg!(feature = "orchard")
-                        }
-                        _ => false,
-                    })
-                    .map(V7AuthBundleBytes::bundle_type),
-            )
             .collect();
-        let mut uninterpreted_effect_bundles = BTreeMap::new();
-        let mut uninterpreted_auth_bundles = BTreeMap::new();
+        let mut uninterpreted_bundles = BTreeMap::new();
         for bundle_type in retained_types {
-            // Coinbase has no typed authorizing slot, so its effecting bundle
-            // remains interpretable even when it carries opaque authorizing data.
-            if !(bundle_type == BundleType::COINBASE && body.coinbase().is_some())
-                && let Some(bundle) = v7_effect_for_conversion(&mut body, bundle_type)
-            {
-                uninterpreted_effect_bundles.insert(bundle_type, bundle.into_owned());
-            }
-            if let Some(bundle) = v7_auth_for_conversion(&mut body, bundle_type) {
-                uninterpreted_auth_bundles.insert(bundle_type, bundle.into_owned());
-            }
+            let auth = v7_auth_for_conversion(&mut body, bundle_type).map(Cow::into_owned);
+            let effects = v7_effect_for_conversion(&mut body, bundle_type)
+                .expect("retained types are collected from the unique effecting entries");
+            uninterpreted_bundles.insert(
+                bundle_type,
+                uninterpreted::Bundle::from_parts(effects.into_owned(), auth)?,
+            );
         }
         let value_pool_deltas = body.to_value_pool_deltas()?;
-        let transparent_bundle = (!uninterpreted_effect_bundles
-            .contains_key(&BundleType::TRANSPARENT))
-        .then(|| v7_effect_for_conversion(&mut body, BundleType::TRANSPARENT))
-        .flatten()
-        .map(|effects| {
-            let effects = match effects {
-                Cow::Borrowed(V7EffectBundleBytes::Transparent(effects)) => effects.clone(),
-                Cow::Owned(V7EffectBundleBytes::Transparent(effects)) => effects,
-                _ => unreachable!("only interpreted transparent effects are converted"),
-            };
-            let auth =
-                v7_auth_for_conversion(&mut body, BundleType::TRANSPARENT).map(|auth| match auth {
-                    Cow::Borrowed(V7AuthBundleBytes::Transparent(auth)) => auth.clone(),
-                    Cow::Owned(V7AuthBundleBytes::Transparent(auth)) => auth,
-                    _ => unreachable!("only interpreted transparent authorizing data is converted"),
-                });
-            TransparentBundleBytes::from_parts(effects, auth)?.into_authorized()
-        })
-        .transpose()?
-        .flatten();
+        let transparent_bundle = (!uninterpreted_bundles.contains_key(&BundleType::TRANSPARENT))
+            .then(|| v7_effect_for_conversion(&mut body, BundleType::TRANSPARENT))
+            .flatten()
+            .map(|effects| {
+                let effects = match effects {
+                    Cow::Borrowed(V7EffectBundleBytes::Transparent(effects)) => effects.clone(),
+                    Cow::Owned(V7EffectBundleBytes::Transparent(effects)) => effects,
+                    _ => unreachable!("only interpreted transparent effects are converted"),
+                };
+                let auth =
+                    v7_auth_for_conversion(&mut body, BundleType::TRANSPARENT).map(
+                        |auth| match auth {
+                            Cow::Borrowed(V7AuthBundleBytes::Transparent(auth)) => auth.clone(),
+                            Cow::Owned(V7AuthBundleBytes::Transparent(auth)) => auth,
+                            _ => unreachable!(
+                                "only interpreted transparent authorizing data is converted"
+                            ),
+                        },
+                    );
+                TransparentBundleBytes::from_parts(effects, auth)?.into_authorized()
+            })
+            .transpose()?
+            .flatten();
         let coinbase_bundle = body
             .coinbase()
-            .filter(|_| !uninterpreted_effect_bundles.contains_key(&BundleType::COINBASE))
             .map(CoinbaseBundleBytes::to_coinbase_bundle)
             .transpose()?;
         #[cfg(feature = "sapling")]
-        let sapling_bundle = (!uninterpreted_effect_bundles.contains_key(&BundleType::SAPLING))
+        let sapling_bundle = (!uninterpreted_bundles.contains_key(&BundleType::SAPLING))
             .then(|| v7_effect_for_conversion(&mut body, BundleType::SAPLING))
             .flatten()
             .map(|effects| {
@@ -3012,7 +2931,7 @@ impl TransactionData<Authorized> {
             })
             .transpose()?;
         #[cfg(feature = "orchard")]
-        let orchard_bundle = (!uninterpreted_effect_bundles.contains_key(&BundleType::ORCHARD))
+        let orchard_bundle = (!uninterpreted_bundles.contains_key(&BundleType::ORCHARD))
             .then(|| v7_effect_for_conversion(&mut body, BundleType::ORCHARD))
             .flatten()
             .map(|effects| {
@@ -3045,7 +2964,7 @@ impl TransactionData<Authorized> {
             })
             .transpose()?;
         #[cfg(feature = "orchard")]
-        let ironwood_bundle = (!uninterpreted_effect_bundles.contains_key(&BundleType::IRONWOOD))
+        let ironwood_bundle = (!uninterpreted_bundles.contains_key(&BundleType::IRONWOOD))
             .then(|| v7_effect_for_conversion(&mut body, BundleType::IRONWOOD))
             .flatten()
             .map(|effects| {
@@ -3093,8 +3012,7 @@ impl TransactionData<Authorized> {
             #[cfg(feature = "orchard")]
             ironwood_bundle,
             coinbase_bundle,
-            uninterpreted_effect_bundles,
-            uninterpreted_auth_bundles,
+            uninterpreted_bundles,
         )
     }
 }
@@ -3584,10 +3502,8 @@ pub trait TransactionDigest<A: Authorization> {
     type CoinbaseDigest;
     /// The digest type produced for a version 7 value pool delta map.
     type ValuePoolDeltasDigest;
-    /// The digest type produced for retained effecting entries.
-    type UnrecognizedEffectDigest;
-    /// The digest type produced for retained authorizing entries.
-    type UnrecognizedAuthDigest;
+    /// The digest type produced for uninterpreted bundles.
+    type UnrecognizedBundleDigest;
 
     type Digest;
 
@@ -3669,23 +3585,19 @@ pub trait TransactionDigest<A: Authorization> {
         value_pool_deltas: &zip248::ValuePoolDeltas,
     ) -> Self::ValuePoolDeltasDigest;
 
-    /// Digests retained effecting entries relevant to this strategy.
+    /// Digests the retained bundle components relevant to this strategy.
+    ///
+    /// Transaction ID digesters use only effects. Block transaction commitment
+    /// digesters use only authorizing data and omit bundles without it.
+    ///
+    /// # Errors
     ///
     /// Returns an error if a required digest is unavailable from `provider`.
-    fn digest_unrecognized_effects(
+    fn digest_unrecognized_bundles(
         &self,
-        bundles: &BTreeMap<BundleType, V7EffectBundleBytes>,
+        bundles: &BTreeMap<BundleType, uninterpreted::Bundle>,
         provider: &impl BundleDigestProvider,
-    ) -> Result<Self::UnrecognizedEffectDigest, V7DigestError>;
-
-    /// Digests retained authorizing entries relevant to this strategy.
-    ///
-    /// Returns an error if a required digest is unavailable from `provider`.
-    fn digest_unrecognized_auth(
-        &self,
-        bundles: &BTreeMap<BundleType, V7AuthBundleBytes>,
-        provider: &impl BundleDigestProvider,
-    ) -> Result<Self::UnrecognizedAuthDigest, V7DigestError>;
+    ) -> Result<Self::UnrecognizedBundleDigest, V7DigestError>;
 
     #[allow(clippy::too_many_arguments)]
     fn combine(
@@ -3697,8 +3609,7 @@ pub trait TransactionDigest<A: Authorization> {
         #[cfg(feature = "orchard")] ironwood_digest: Self::IronwoodDigest,
         coinbase_digest: Self::CoinbaseDigest,
         value_pool_deltas_digest: Self::ValuePoolDeltasDigest,
-        unrecognized_effect_digest: Self::UnrecognizedEffectDigest,
-        unrecognized_auth_digest: Self::UnrecognizedAuthDigest,
+        unrecognized_bundle_digest: Self::UnrecognizedBundleDigest,
     ) -> Self::Digest;
 }
 
@@ -4297,9 +4208,7 @@ impl<A: Authorization> TransactionData<A> {
         if self.version != TxVersion::V7 {
             return Err(V7ConsensusError::NotV7);
         }
-        if !self.uninterpreted_effect_bundles.is_empty()
-            || !self.uninterpreted_auth_bundles.is_empty()
-        {
+        if !self.uninterpreted_bundles.is_empty() {
             return Err(V7ConsensusError::UnsupportedBundles);
         }
         if !TxVersion::V7.valid_in_branch(self.consensus_branch_id) {
