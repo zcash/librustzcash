@@ -21,6 +21,10 @@ use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
 
 use crate::encoding::ReadBytesExt;
 
+pub(crate) mod digest;
+#[cfg(test)]
+pub(crate) mod fixtures;
+
 /// The size in bytes of the commitment of a PQ output.
 pub const PQ_COMMITMENT_SIZE: usize = 32;
 

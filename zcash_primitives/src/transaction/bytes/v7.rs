@@ -924,7 +924,11 @@ fn parse_auth(
             V7EffectBundleBytes::Transparent(effects),
         ) => {
             let mut reader = payload;
-            let auth = TransparentAuthBytes::read(&mut reader, effects.inputs().len())?;
+            let auth = TransparentAuthBytes::read_with_pq(
+                &mut reader,
+                effects.inputs().len(),
+                effects.pq_inputs().len(),
+            )?;
             require_empty(reader, "transparent authorizing data")?;
             Ok(V7AuthBundleBytes::Transparent(auth))
         }

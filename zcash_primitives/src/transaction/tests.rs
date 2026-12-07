@@ -2432,9 +2432,14 @@ mod v7_signature_digest_vectors {
     const SEQUENCE: [u32; 2] = [0x0102_0304, 0xffff_ffff];
     /// The personalization of every variant 0 signature digest.
     const PERSONAL: &[u8; 16] = b"ZcashSigHash_v7_";
-    /// The digest prefix length: S.1 through S.6, with one-byte encodings of the bundle
-    /// type and variant.
-    const PREFIX_LEN: usize = 1 + 32 + 32 + 32 + 1 + 1;
+    /// The digest prefix length: S.1 through S.6, S.4b included, with one-byte
+    /// encodings of the bundle type and variant.
+    const PREFIX_LEN: usize = 1 + 32 + 32 + 32 + 32 + 1 + 1;
+    /// S.4b with no post-quantum inputs, as [ZIP 248 §S.4b] gives it.
+    ///
+    /// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq-spent-outputs-digest
+    const EMPTY_PQ_SPENT_OUTPUTS_DIGEST: &str =
+        "a75ca9c4c29a38765ce37eeae16602daa650c1b1e89c2b08373602761da37aa9";
 
     fn scripts() -> [Script; 2] {
         let mut script_1 = SCRIPT[1].to_vec();
@@ -2659,6 +2664,8 @@ mod v7_signature_digest_vectors {
         preimage.extend_from_slice(amounts);
         // S.4
         preimage.extend_from_slice(scripts);
+        // S.4b: none of these transactions has a post-quantum input.
+        preimage.extend_from_slice(&hex::decode(EMPTY_PQ_SPENT_OUTPUTS_DIGEST).unwrap());
         // S.5 and S.6, each `0` as a one-byte compactSize.
         preimage.push(bundle_type);
         preimage.push(0x00);
@@ -3937,6 +3944,7 @@ mod zip248_tests {
             CompactSize::write(&mut effects, 1).unwrap();
             effects.extend_from_slice(&1_000u64.to_le_bytes());
             CompactSize::write(&mut effects, 0).unwrap();
+            effects.extend_from_slice(&[0, 0]); // pq_in_count, pq_out_count
 
             let transparent = zip248::BundleType::TRANSPARENT;
             let variant = zip248::BundleVariant::DEFAULT;
@@ -3968,6 +3976,8 @@ mod zip248_tests {
             let mut effects = Vec::new();
             CompactSize::write(&mut effects, 0).unwrap(); // nIn
             CompactSize::write(&mut effects, 0).unwrap(); // nOut
+            CompactSize::write(&mut effects, 0).unwrap(); // nPqIn
+            CompactSize::write(&mut effects, 0).unwrap(); // nPqOut
             let buf = v7_with_effect_bundle(
                 zip248::BundleType::TRANSPARENT,
                 zip248::BundleVariant::DEFAULT,
@@ -4491,6 +4501,7 @@ mod zip248_tests {
             CompactSize::write(&mut buf, 1).unwrap();
             buf.extend_from_slice(&1000i64.to_le_bytes());
             CompactSize::write(&mut buf, 0).unwrap();
+            buf.extend_from_slice(&[0, 0]); // pq_in_count, pq_out_count
             buf
         }
 
@@ -4505,6 +4516,7 @@ mod zip248_tests {
                 buf.extend_from_slice(&1000i64.to_le_bytes());
                 CompactSize::write(&mut buf, 0).unwrap();
             }
+            buf.extend_from_slice(&[0, 0]); // pq_in_count, pq_out_count
             buf.extend_from_slice(&0u32.to_le_bytes()); // lock_time
             buf
         }

@@ -1,4 +1,3 @@
-use blake2b_simd::Params;
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
 use ripemd::{Digest, Ripemd160};
@@ -23,14 +22,13 @@ use zcash_encoding::CompactSize;
 use zcash_primitives::transaction::{
     TxVersion, V7ConsensusError, V7ValidationError,
     builder::{BuildConfig, Builder, BundlePadding},
-    bytes::{TransactionBytes, V7EffectBundleBytes},
+    bytes::TransactionBytes,
     fees::fixed,
     sighash::{PrecomputedSighashData, SignableInput as TxInput, V7SignatureContext},
-    zip248::{BundleType, LockboxId},
+    zip248::BundleType,
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId, NetworkType, NetworkUpgrade, Parameters},
-    constants::V7_VERSION_GROUP_ID,
+    consensus::{BlockHeight, NetworkType, NetworkUpgrade, Parameters},
     value::Zatoshis,
 };
 
@@ -41,76 +39,37 @@ mod vectors;
 /// Expected corpus size; a missing or truncated input must not silently pass.
 const VECTOR_COUNT: usize = 5;
 
-fn bridge(envelope: &Envelope) -> Vec<u8> {
-    let mut wire = vec![];
-    for field in [
-        TxVersion::V7.header(),
-        V7_VERSION_GROUP_ID,
-        u32::from(BranchId::Nu8),
-        envelope.header().expiry_height,
-    ] {
-        wire.extend_from_slice(&field.to_le_bytes());
-    }
-    CompactSize::write(&mut wire, envelope.value_pool_deltas().len()).unwrap();
-    for delta in envelope.value_pool_deltas() {
-        CompactSize::write_unbounded(&mut wire, u64::from(delta.bundle.bundle_type.id())).unwrap();
-        CompactSize::write_unbounded(&mut wire, u64::from(delta.bundle.variant.id())).unwrap();
-        wire.extend_from_slice(&delta.value.get().to_le_bytes());
-    }
-    for (effecting, bundles) in [
-        (true, envelope.effect_bundles()),
-        (false, envelope.auth_bundles()),
-    ] {
-        CompactSize::write(&mut wire, bundles.len()).unwrap();
-        for bundle in bundles {
-            let mut payload = bundle.data.clone();
-            if effecting
-                && bundle.bundle.bundle_type == ReferenceBundleType::TRANSPARENT
-                && CompactSize::read(&payload[..]).unwrap() > 0
-            {
-                payload.extend_from_slice(&envelope.header().lock_time.to_le_bytes());
-            }
-            if effecting && bundle.bundle.bundle_type == ReferenceBundleType::COINBASE {
-                // The reference encodes one scalar deferred-pool deposit.
-                let value = u64::from_le_bytes(payload[12..20].try_into().unwrap());
-                let mut deposits = vec![];
-                CompactSize::write(&mut deposits, usize::from(value != 0)).unwrap();
-                if value != 0 {
-                    CompactSize::write_unbounded(&mut deposits, LockboxId::DEFERRED_POOL.to_u64())
-                        .unwrap();
-                    deposits.extend_from_slice(&value.to_le_bytes());
-                }
-                payload.splice(12..20, deposits);
-            }
-            CompactSize::write_unbounded(&mut wire, u64::from(bundle.bundle.bundle_type.id()))
-                .unwrap();
-            CompactSize::write_unbounded(&mut wire, u64::from(bundle.bundle.variant.id())).unwrap();
-            CompactSize::write(&mut wire, payload.len()).unwrap();
-            wire.extend_from_slice(&payload);
-        }
-    }
-    wire
-}
-
 #[test]
 fn live_implementations_agree_on_bundle_digests() {
     assert_eq!(vectors::TEST_VECTORS.len(), VECTOR_COUNT);
     for source in vectors::TEST_VECTORS {
-        let old_wire = hex::decode(source.tx).unwrap();
-        let envelope = Envelope::read(&old_wire[..]).unwrap();
+        let wire = hex::decode(source.tx).unwrap();
+        let envelope = Envelope::read(&wire[..]).unwrap();
         let native_txid = envelope.txid(|_| None).unwrap();
         let native_auth = envelope.auth_digest(|_| None).unwrap();
         assert_eq!(hex::encode(native_txid.as_ref()), source.txid);
         assert_eq!(hex::encode(native_auth.as_bytes()), source.auth_digest);
-        let wire = bridge(&envelope);
-        ReferenceTransaction::read(&old_wire[..], zakura_protocol::consensus::BranchId::Nu7_1)
+        ReferenceTransaction::read(&wire[..], zakura_protocol::consensus::BranchId::Nu8)
             .unwrap()
             .check_v7_transaction_rules()
             .unwrap();
         let ours = TransactionBytes::read(&wire[..]).unwrap();
         ours.validate_v7().unwrap();
+        // The whole transaction: both implementations read the same bytes.
+        assert_eq!(
+            ours.v7_txid(&()).unwrap().as_ref(),
+            native_txid.as_ref(),
+            "{}",
+            source.bundles
+        );
+        assert_eq!(
+            ours.v7_auth_commitment(&()).unwrap().as_bytes(),
+            native_auth.as_bytes(),
+            "{}",
+            source.bundles
+        );
+        // Each bundle: our digest of it, combined by the reference.
         let body = ours.body().as_v7().unwrap();
-        let digests = ours.v7_txid_digests(&()).unwrap();
         let supplied = envelope
             .txid_with_bundle_digests::<core::convert::Infallible>(|bundle| {
                 let entry = body
@@ -120,59 +79,12 @@ fn live_implementations_agree_on_bundle_digests() {
                         entry.bundle_type().to_u64() == u64::from(bundle.bundle.bundle_type.id())
                     })
                     .unwrap();
-                if entry.bundle_type() == BundleType::TRANSPARENT {
-                    // The drafts differ only in the transparent root personalization
-                    // and its lock time. Compare the unchanged child commitments.
-                    let transparent = digests.transparent_digests().unwrap();
-                    let mut h = Params::new()
-                        .hash_length(32)
-                        .personal(b"ZTxIdTranspaHash")
-                        .to_state();
-                    h.update(transparent.prevouts_digest.as_bytes());
-                    h.update(transparent.sequence_digest.as_bytes());
-                    h.update(transparent.outputs_digest.as_bytes());
-                    Ok(h.finalize().as_bytes().try_into().unwrap())
-                } else if let V7EffectBundleBytes::Coinbase(coinbase) = entry {
-                    // Project only the old draft's representable deposit maps.
-                    // The reference has no deposit-map root, so ours is not
-                    // compared here.
-                    let value = match coinbase.lockbox_deposits() {
-                        [] => 0,
-                        [(id, value)] if *id == LockboxId::DEFERRED_POOL => *value,
-                        _ => panic!("deposit map is not representable in the reference draft"),
-                    };
-                    let mut legacy = vec![];
-                    legacy.extend_from_slice(&u32::from(coinbase.block_height()).to_le_bytes());
-                    legacy.extend_from_slice(&coinbase.block_subsidy().to_le_bytes());
-                    legacy.extend_from_slice(&value.to_le_bytes());
-                    zcash_encoding::Vector::write_bytes(&mut legacy, coinbase.coinbase_data())
-                        .unwrap();
-                    CompactSize::write(&mut legacy, coinbase.miner_signals().len()).unwrap();
-                    for signal in coinbase.miner_signals() {
-                        legacy.extend_from_slice(&[
-                            signal.signal_code().to_u8(),
-                            signal.level_of_support().to_u8(),
-                        ]);
-                    }
-                    if let Some(poll) = coinbase.poll_digest() {
-                        legacy.extend_from_slice(poll.as_bytes());
-                    }
-                    assert_eq!(legacy, bundle.data);
-                    Ok(Params::new()
-                        .hash_length(32)
-                        .personal(b"ZTxIdCoinbasHash")
-                        .hash(&legacy)
-                        .as_bytes()
-                        .try_into()
-                        .unwrap())
-                } else {
-                    Ok(entry
-                        .effects_digest(&())
-                        .unwrap()
-                        .as_bytes()
-                        .try_into()
-                        .unwrap())
-                }
+                Ok(entry
+                    .effects_digest(&())
+                    .unwrap()
+                    .as_bytes()
+                    .try_into()
+                    .unwrap())
             })
             .unwrap();
         assert_eq!(native_txid, supplied, "{}", source.bundles);
@@ -198,12 +110,11 @@ fn live_implementations_agree_on_bundle_digests() {
 }
 
 fn check_rules(envelope: Envelope, reference: TransactionRuleError, ours: V7ConsensusError) {
-    let mut original = vec![];
-    envelope.write(&mut original).unwrap();
-    let tx = ReferenceTransaction::read(&original[..], zakura_protocol::consensus::BranchId::Nu7_1)
-        .unwrap();
+    let mut wire = vec![];
+    envelope.write(&mut wire).unwrap();
+    let tx =
+        ReferenceTransaction::read(&wire[..], zakura_protocol::consensus::BranchId::Nu8).unwrap();
     assert_eq!(tx.check_v7_transaction_rules(), Err(reference));
-    let wire = bridge(&envelope);
     assert!(matches!(
         TransactionBytes::read(&wire[..]).unwrap().validate_v7(),
         Err(V7ValidationError::Consensus(actual)) if actual == ours

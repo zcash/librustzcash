@@ -1,30 +1,50 @@
 # ZIP 248 digest fixtures
 
-`zip_0248.rs` holds 151 named digest nodes. They are computed by the Python
+`zip_0248.rs` holds 190 named digest nodes. They are computed by the Python
 generator `zcash_test_vectors/zip_0248.py` of `zcash-test-vectors` revision
 `44b26aed0eb2bc06090a7d3b55c17a684d0144e3`:
 
 https://github.com/nullcopy/zcash-test-vectors/tree/44b26aed0eb2bc06090a7d3b55c17a684d0144e3
 
-with the two identifiers below replaced while it runs. `signature_effects.txt`
-is an unmodified copy of that revision's
+run through the script under [Regenerating](#regenerating), which replaces two
+identifiers and three functions of the generator and adds four fixtures.
+`signature_effects.txt` is an unmodified copy of that revision's
 `zcash_test_vectors/zip_0248_data/signature_effects.txt`.
 
 Generation does not inspect a librustzcash checkout. Ordinary Rust tests require
 neither Python nor network access. Rust digest bytes are in raw order, not
 reversed txid display order.
 
-## Identifiers
+## Differences from the generator at that revision
 
-| Field | Value here | Value in the generator at that revision |
+| What | Value here | Value in the generator |
 | --- | --- | --- |
 | Version group ID | `0x8787a320` | `0x6e755f38` |
 | Consensus branch ID (`BranchId::Nu8`) | `0x42e13092` | `0xfffffffb` |
+| Transparent effects digest (T.3.0) | commits to `pq_effects_digest` (T.3.0d) after the outputs digest | three sub-digests |
+| Transparent auth digest (A.1.0) | ends with `pq_auth_digest` (A.1.0c) | the records of the inputs only |
+| Signature digest | commits to `pq_spent_outputs_digest` (S.4b) after S.4 | no S.4b |
 
-The generator's own `test-vectors/rust/zip_0248.rs` therefore differs from the
-file here in 77 nodes: every `*.header`, `*.txid`, `*.txid-input` and `*.auth`
-node, and every signature digest. The other 74 nodes commit to neither
-identifier and are equal.
+The last three rows are the post-quantum (PQ) transparent inputs and outputs
+that [zcash/zips pull request 1518](https://github.com/zcash/zips/pull/1518)
+adds to ZIP 248. They change transactions that have no PQ entry: every
+transparent bundle encodes two PQ counts, and the three digests exist with
+empty lists.
+
+Of the generator's 151 nodes, 89 differ from its own
+`test-vectors/rust/zip_0248.rs`: every `*.header`, `*.txid`, `*.txid-input`
+and `*.auth` node, every signature digest, and the `effects-leaf`,
+`auth-leaf`, `effects-bundles` and `auth-bundles` nodes of the fixtures with a
+transparent bundle. The other 62 are equal.
+
+The other 39 nodes belong to the four fixtures that the script adds:
+`pq-mixed`, `pq-only`, `pq-outputs` and `pq-coinbase`. Their field values are
+those of the `MIXED`, `PQ_ONLY`, `PQ_OUTPUTS` and `COINBASE` transactions of
+`crates/zcash_primitives/src/transaction/v7/tests/pq_vectors.rs` in
+`zakura-core/common` at revision `704335f4778d4054889c8dba18e9c24c8d1078fa`.
+The values that file pins (four transaction IDs, four authorizing data
+commitments and the four inner transparent digests of `MIXED`) are equal to the
+nodes computed here.
 
 ## Regenerating
 
@@ -45,13 +65,139 @@ from zcash_test_vectors import zip_0248 as g
 # The generator's own frozen answers hold before anything is replaced.
 g.checked_nodes(g.generate())
 
+# The identifiers.
 g.VERSION_GROUP_ID = 0x8787A320
 g.BRANCH_ID = 0x42E13092
+
+# The post-quantum (PQ) lists of the transparent bundle and their three digests.
+h, le, cs, vector = g.h, g.le, g.compact_size, g.vector
+
+
+def pq_lists(pq_inputs=(), pq_outputs=()):
+    """pq_in_count, the PQ inputs, pq_out_count and the PQ outputs, as serialized."""
+    return (
+        cs(len(pq_inputs))
+        + b"".join(prevout + le(sequence, 4) for prevout, sequence in pq_inputs)
+        + cs(len(pq_outputs))
+        + b"".join(pq_outputs)
+    )
+
+
+def pq_output(value, commitment_byte, pq_format=0, scheme=1):
+    """The 42-byte encoding of a PQ output, which is also that of a PQ coin."""
+    return le(value, 8, signed=True) + bytes([pq_format, scheme]) + g.repeat(commitment_byte)
+
+
+def pq_auth(pq_scripts=()):
+    """A.1.0c: the authorizing records of the PQ inputs, with no count."""
+    return h(b"ZTxAuthPqTrnHash", b"".join(g.SIGHASH_INFO + vector(s) for s in pq_scripts))
+
+
+def transparent_effects(inputs, outputs, lock_time=g.LOCK_TIME, pq_inputs=(), pq_outputs=()):
+    """T.3.0: a, b, c, d, then the lock time iff there is an input of either kind."""
+    return h(
+        b"ZTxIdTranspaH_v7",
+        h(b"ZTxIdPrevoutHash", b"".join(prevout for prevout, _ in inputs))
+        + h(b"ZTxIdSequencHash", b"".join(le(sequence, 4) for _, sequence in inputs))
+        + h(
+            b"ZTxIdOutputsHash",
+            b"".join(le(value, 8, signed=True) + vector(script) for value, script in outputs),
+        )
+        + h(b"ZTxIdPqTrnspHash", pq_lists(pq_inputs, pq_outputs))
+        + (le(lock_time, 4) if inputs or pq_inputs else b""),
+    )
+
+
+def transparent_auth(scripts, pq_scripts=()):
+    """A.1.0: the records of the legacy inputs, then A.1.0c once."""
+    return h(
+        b"ZTxAuthTransHash",
+        b"".join(g.SIGHASH_INFO + vector(script) for script in scripts) + pq_auth(pq_scripts),
+    )
+
+
+def signature_vectors(txid, values, scripts, contexts, pq_spent=()):
+    """S.1 to S.7, with S.4b (the spent PQ coins) between S.4 and S.5."""
+    amounts = h(b"ZTxTrAmountsHash", b"".join(le(v, 8, signed=True) for v in values))
+    scriptkeys = h(b"ZTxTrScriptsHash", b"".join(vector(s) for s in scripts))
+    spent = h(b"ZTxPqSpentOutHsh", b"".join(pq_spent))
+    nodes = {"txid-input": txid, "amounts": amounts, "scriptpubkeys": scriptkeys}
+    for name, kind, context in contexts:
+        preimage = b"\x00" + txid + amounts + scriptkeys + spent
+        preimage += cs(kind) + cs(0) + context
+        nodes[name] = h(b"ZcashSigHash_v7_", preimage)
+    return nodes
+
+
+g.transparent_effects = transparent_effects
+g.transparent_auth = transparent_auth
+g.signature_vectors = signature_vectors
+
+fixtures = g.generate()
+
+# Fixtures with PQ entries. The field values are those of the `MIXED`, `PQ_ONLY`,
+# `PQ_OUTPUTS` and `COINBASE` transactions of zakura-core/common's `pq_vectors.rs`.
+PQ_LOCK_TIME = 2_999_990
+LEGACY_INPUT = (g.outpoint(0x01, 0), 0xFFFFFFFF)
+LEGACY_SCRIPT_SIG = b"\x51"
+LEGACY_OUTPUTS = [(300, b"\x52"), (200, b"\x53")]
+PQ_INPUTS = [(g.outpoint(0x02, 5), 0xFFFFFFFE), (g.outpoint(0x03, 1), 0)]
+PQ_SCRIPT_SIGS = [bytes.fromhex("02aabb0151"), bytes.fromhex("0151")]
+PQ_OUTPUTS = [pq_output(400, 0x11), pq_output(600, 0x22)]
+# Height 3,000,001, subsidy 156,250,000, one deposit of 18,750,000 into lockbox 0, no
+# miner data and no signals.
+COINBASE_HEIGHT = 3_000_001
+COINBASE_PAYLOAD = (
+    le(COINBASE_HEIGHT, 4) + le(156_250_000, 8) + cs(1) + cs(0) + le(18_750_000, 8) + cs(0) + cs(0)
+)
+
+
+def pq_fixture(
+    deltas, inputs, outputs, pq_inputs, pq_outputs, scripts, pq_scripts,
+    other_effects=(), expiry_height=g.EXPIRY_HEIGHT,
+):
+    effects = transparent_effects(inputs, outputs, PQ_LOCK_TIME, pq_inputs, pq_outputs)
+    auth = transparent_auth(scripts, pq_scripts) if inputs or pq_inputs else None
+    nodes = g.transaction(
+        deltas,
+        [(0, 0, effects), *other_effects],
+        [] if auth is None else [(0, 0, auth)],
+        expiry_height,
+    )
+    nodes["effects-leaf"] = effects
+    nodes["pq-effects-leaf"] = h(b"ZTxIdPqTrnspHash", pq_lists(pq_inputs, pq_outputs))
+    if auth is not None:
+        nodes["auth-leaf"] = auth
+        nodes["pq-auth-leaf"] = pq_auth(pq_scripts)
+    return nodes
+
+
+fixtures["pq-mixed"] = pq_fixture(
+    [(0, 0, 1000), (5, 0, -1000)],
+    [LEGACY_INPUT], LEGACY_OUTPUTS, PQ_INPUTS, PQ_OUTPUTS, [LEGACY_SCRIPT_SIG], PQ_SCRIPT_SIGS,
+)
+# S.4b of the coins that the two PQ inputs spend.
+fixtures["pq-mixed"]["pq-spent-outputs"] = h(
+    b"ZTxPqSpentOutHsh", pq_output(700, 0x33) + pq_output(800, 0x44)
+)
+fixtures["pq-only"] = pq_fixture(
+    [(0, 0, 500), (5, 0, -500)], [], [], PQ_INPUTS, PQ_OUTPUTS, [], PQ_SCRIPT_SIGS,
+)
+fixtures["pq-outputs"] = pq_fixture(
+    [(0, 0, 100), (5, 0, -100)],
+    [LEGACY_INPUT], [], [], [pq_output(400, 0x55), pq_output(500, 0x66)], [LEGACY_SCRIPT_SIG], [],
+)
+fixtures["pq-coinbase"] = pq_fixture(
+    [(0, 0, -137_500_000), (1, 0, 137_500_000)],
+    [], [], [], [pq_output(137_500_000, 0x77)], [], [],
+    other_effects=[(1, 0, h(b"ZTxIdCoinbasHash", COINBASE_PAYLOAD))],
+    expiry_height=COINBASE_HEIGHT,
+)
 
 nodes = sorted(
     (
         {"name": f"{fixture}.{node}", "digest": digest}
-        for fixture, fixture_nodes in g.generate().items()
+        for fixture, fixture_nodes in fixtures.items()
         for node, digest in fixture_nodes.items()
     ),
     key=lambda node: node["name"],
@@ -68,11 +214,12 @@ with contextlib.redirect_stdout(out):
 sys.stdout.write(out.getvalue())
 ```
 
-The generator reads `VERSION_GROUP_ID` and `BRANCH_ID` each time it builds a
-header or a personalization, so replacing the two module values is enough. Its
-`EXPECTED`, `PREIMAGE_EXPECTED`, `SIGNATURE_EXPECTED` and
-`NULL_PREVOUT_EXPECTED` tables are for its own identifiers; the script checks
-them before the replacement, and nothing checks the 77 changed nodes against a
+The generator looks up `VERSION_GROUP_ID`, `BRANCH_ID`, `transparent_effects`,
+`transparent_auth` and `signature_vectors` in its module each time it uses
+them, so replacing the five module values is enough. Its `EXPECTED`,
+`PREIMAGE_EXPECTED`, `SIGNATURE_EXPECTED` and `NULL_PREVOUT_EXPECTED` tables
+are for its own identifiers and digests; the script checks them before the
+replacement, and nothing checks the changed and the added nodes against a
 frozen table afterwards.
 
 Expected values come from this Python computation. Do not replace them with
@@ -80,14 +227,20 @@ Rust digest output.
 
 ## Source and scope
 
-The digest algorithms and field encodings follow
-[ZIP 248 at revision `d9a4404fa35331f41c07dba34a0cd7aabad74dc2`](https://raw.githubusercontent.com/zcash/zips/d9a4404fa35331f41c07dba34a0cd7aabad74dc2/zips/zip-0248.rst).
-The common header has four fields. Lock time is encoded and committed in
-transparent effecting data exactly when transparent inputs are present.
+The digest algorithms and field encodings follow ZIP 248 as amended by
+zcash/zips pull request 1518, read at its commit
+`0a150a665ae03131999416af4b74490a6a3b7f04`: `zips/zip-0248.rst`, and
+`zips/draft-valargroup-post-quantum-transparent-protocol.md` for the encoding
+of a PQ output.
+The common header has four fields. The transparent effecting data is the legacy
+inputs, the legacy outputs, the PQ inputs and the PQ outputs, each list behind
+its count. Lock time is encoded and committed in transparent effecting data
+exactly when legacy or PQ inputs are present. The transparent authorizing data
+is one record per legacy input, then one per PQ input.
 Coinbase effects commit the CompactSize deposit count followed by each
 CompactSize lockbox identifier and little-endian value, under `ZTxIdCoinbasHash`.
 The fixed coinbase inputs deposit 31,250,000 zatoshis into identifier 0.
-That revision of the ZIP requires a nonzero version group ID and assigns none.
+That text requires a nonzero version group ID and assigns none.
 `0x8787a320` is the value proposed for it.
 
 Fixtures use the exact field values in
@@ -109,7 +262,7 @@ directly to obtain bundle digests.
 ## Coverage
 
 The Rust consumers read by name the 42 nodes that the generator's frozen tables
-cover. The existing preimage tests also remain.
+cover, and 23 nodes of the PQ fixtures. The existing preimage tests also remain.
 
 | Python fixture | Rust test / constants |
 | --- | --- |
@@ -121,6 +274,8 @@ cover. The existing preimage tests also remain.
 | `unknown-indexer`, `unknown-keys` | `v7_indexer_round_trips_unknown_bundle_without_typed_conversion`, `unknown_bundle_keys_match_independent_digests`: both txids and auth commitments |
 | `signature-mixed` | `v7_variant0_signature_digests_match_independent_vectors`: all eleven `expected_digest` signatures |
 | `signature-null-prevout` | `sighash.rs`'s `context_tests::v7_null_prevout_commits_input_amounts_and_scripts`: S.2 txid, S.3 amounts, S.4 scripts, and Sapling binding sighash |
+| `pq-mixed`, `pq-only`, `pq-outputs`, `pq-coinbase` | `bytes/pq.rs`'s `pq_fixtures_match_independent_digests`: T.3.0, T.3.0d, A.1.0, A.1.0c, txid, auth; `transparent_digest_preimages_have_the_pq_digests`: the handwritten preimages of `pq-only` and `pq-mixed` |
+| `pq-mixed` | `pq/digest.rs`'s `digests_of_the_mixed_fixture_match_independent_values`: T.3.0d and A.1.0c over typed and byte-layer lists, and S.4b |
 
 The generator also covers T.1/T.2/T.3/A.1 for the byte-layer
 `multi_bundle_txid_and_auth_match_independent_preimages`,
@@ -146,6 +301,17 @@ Ironwood actions 0/1 and binding. Its S.3/S.4/S.7 inputs exactly match
 `v7_signature_digest_vectors`; S.2 is computed from an explicitly specified
 transparent-only envelope. Shielded contexts here are encoding-only inputs;
 they do not claim that the envelope contains those shielded bundles.
+
+The PQ fixtures are built in `zcash_primitives/src/transaction/pq/fixtures.rs`
+from the same field values as in the script. `pq-mixed` has one legacy input,
+two legacy outputs, two PQ inputs and two PQ outputs; `pq-only` has the PQ
+entries alone, so its legacy sub-digests are over empty lists and its lock time
+is committed because of a PQ input; `pq-outputs` has one legacy input and two
+PQ outputs; `pq-coinbase` is a coinbase transaction that pays one PQ output,
+with no lock time and no authorizing data. `pq-mixed.pq-spent-outputs` is S.4b
+of the two coins that the PQ inputs spend, worth 700 and 800 zatoshis with
+commitments of `0x33` and `0x44` bytes. The PQ input scripts are fixed bytes,
+not valid spends.
 
 ### Seeded signature input provenance
 
@@ -176,17 +342,17 @@ integration fixtures are outside this generator's scope.
 
 `zakura/vectors.rs` is an unmodified copy of
 `crates/zcash_primitives/src/transaction/v7/tests/vectors.rs` from
-`zakura-core/common` revision `a50463f481bccb8eff0ac2429bb206293f22174d`
-(SHA-256 `cacc9fea8b74e8e290ace9f78146e40795b18354d555d1bc4792671b3fc96145`).
-`zakura/COPYRIGHT` and `zakura/LICENSE-APACHE` cover it.
+`zakura-core/common` revision `704335f4778d4054889c8dba18e9c24c8d1078fa`
+(SHA-256 `92dd771f40e8407ace5b2021d5ed840f2df2f8cff36a11ebff7c2a004203151b`).
+`zakura/COPYRIGHT` and `zakura/LICENSE-APACHE` cover the Zakura-derived
+material.
 
-That revision implements an earlier draft of the v7 format, with other
-identifiers and with the lock time in the common header, so its transactions do
-not parse here and no test in this workspace reads the file.
+The file has five version 7 transactions with shielded bundles, the coins that
+their transparent inputs spend, and their transaction IDs, authorizing data
+commitments and 23 signature digests. None has a PQ input or output. No
+adaptation is applied: `zakura_tests.rs` reads each transaction as it is,
+through the byte layer and through the typed layer, and compares every one of
+those values.
 
-The live harness in `scripts/zip248_interop/` is stale: it is pinned to the same
-revision. It reads this file, rewrites each transaction to this repository's
-format, and compares bundle digests and transaction rules with that revision's
-code. It no longer reads `zip_0248_zakura.rs`, an adaptation of the corpus to
-the placeholder identifiers, which is not in this directory any more. It
-compares no whole transaction ID until it is pinned to a current revision.
+The live harness in `scripts/zip248_interop/` is pinned to the same revision
+and reads the same file.

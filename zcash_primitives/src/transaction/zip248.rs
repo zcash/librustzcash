@@ -380,6 +380,15 @@ pub enum V7DigestError {
         /// The number of supplied scripts.
         scripts: usize,
     },
+    /// Signature hashing requires the coin that each post-quantum transparent input
+    /// spends.
+    #[cfg(zcash_unstable = "nu8")]
+    MismatchedPqSpentOutputs {
+        /// The number of post-quantum inputs of the transaction.
+        expected: usize,
+        /// The number of supplied coins.
+        supplied: usize,
+    },
     /// A retained entry duplicates a typed bundle slot.
     DuplicateBundleType {
         /// The retained entry that conflicts with the typed bundle.
@@ -449,6 +458,13 @@ impl fmt::Display for V7DigestError {
                 write!(
                     f,
                     "signature hashing needs {expected} previous outputs, but has {amounts} amounts and {scripts} scripts"
+                )
+            }
+            #[cfg(zcash_unstable = "nu8")]
+            Self::MismatchedPqSpentOutputs { expected, supplied } => {
+                write!(
+                    f,
+                    "signature hashing needs the coins of {expected} post-quantum inputs, but has {supplied}"
                 )
             }
             Self::DuplicateBundleType { key } => write!(

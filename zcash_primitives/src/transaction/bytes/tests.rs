@@ -4181,6 +4181,8 @@ mod v7 {
             transparent_effects.extend_from_slice(h(b"ZTxIdSequencHash", &sequences).as_bytes());
             transparent_effects
                 .extend_from_slice(h(b"ZTxIdOutputsHash", &outputs_bytes).as_bytes());
+            // T.3.0d: the two zero counts of the empty PQ lists.
+            transparent_effects.extend_from_slice(h(b"ZTxIdPqTrnspHash", &[0, 0]).as_bytes());
             transparent_effects.extend_from_slice(&0u32.to_le_bytes());
             let transparent_effects = h(b"ZTxIdTranspaH_v7", &transparent_effects);
 
@@ -4193,13 +4195,15 @@ mod v7 {
             push_tagged(&mut effect_entries, 2, 0, &sapling_effects);
             push_tagged(&mut effect_entries, 3, 0, &orchard_effects);
 
-            // A.1.0: each input's sighash info followed by its scriptSig.
+            // A.1.0: each input's sighash info followed by its scriptSig, then
+            // A.1.0c over no PQ records.
             let mut transparent_auth = Vec::new();
             for script in [&[0x61, 0x62][..], &[0x63][..]] {
                 transparent_auth.extend_from_slice(&sighash_info());
                 transparent_auth.extend_from_slice(&compact(script.len() as u64));
                 transparent_auth.extend_from_slice(script);
             }
+            transparent_auth.extend_from_slice(h(b"ZTxAuthPqTrnHash", &[]).as_bytes());
             let transparent_auth = h(b"ZTxAuthTransHash", &transparent_auth);
 
             // A.1.2: anchor, proofs, each sighash-info-prefixed spend
@@ -4382,12 +4386,16 @@ mod v7 {
             transparent_effects
                 .extend_from_slice(h(b"ZTxIdSequencHash", &3u32.to_le_bytes()).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdOutputsHash", &[]).as_bytes());
+            transparent_effects.extend_from_slice(h(b"ZTxIdPqTrnspHash", &[0, 0]).as_bytes());
             transparent_effects.extend_from_slice(&0u32.to_le_bytes());
+            // Four 32-byte digests and the lock time.
+            assert_eq!(transparent_effects.len(), 132);
 
             let mut auth_preimage = Vec::new();
             auth_preimage.extend_from_slice(&sighash_info());
             auth_preimage.extend_from_slice(&compact(1));
             auth_preimage.extend_from_slice(&[0x61]);
+            auth_preimage.extend_from_slice(h(b"ZTxAuthPqTrnHash", &[]).as_bytes());
 
             let mut effects_entry = Vec::new();
             push_tagged(
@@ -4429,6 +4437,9 @@ mod v7 {
             transparent_effects.extend_from_slice(h(b"ZTxIdPrevoutHash", &[]).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdSequencHash", &[]).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdOutputsHash", &output_bytes).as_bytes());
+            transparent_effects.extend_from_slice(h(b"ZTxIdPqTrnspHash", &[0, 0]).as_bytes());
+            // Four 32-byte digests and no lock time.
+            assert_eq!(transparent_effects.len(), 128);
 
             let mut effects_entry = Vec::new();
             push_tagged(

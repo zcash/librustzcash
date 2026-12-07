@@ -9,7 +9,6 @@ license = "Apache-2.0"
 [workspace]
 
 [dependencies]
-blake2b_simd = "1"
 hex = "0.4"
 rand = "0.10"
 rand_core = "0.10"
@@ -21,9 +20,9 @@ zcash_primitives = { path = "../../../zcash_primitives", features = ["transparen
 zcash_protocol = { path = "../../../components/zcash_protocol", features = ["local-consensus"] }
 zcash_encoding = { path = "../../../components/zcash_encoding" }
 transparent = { package = "zcash_transparent", path = "../../../zcash_transparent", features = ["transparent-inputs"] }
-zakura_primitives = { package = "zakura-primitives", git = "https://github.com/zakura-core/common", rev = "a50463f481bccb8eff0ac2429bb206293f22174d", default-features = false, features = ["backend-halo2", "std"] }
-zakura_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common", rev = "a50463f481bccb8eff0ac2429bb206293f22174d" }
-zakura_script = { package = "zakura-zcash-script", git = "https://github.com/zakura-core/common", rev = "a50463f481bccb8eff0ac2429bb206293f22174d" }
+zakura_primitives = { package = "zakura-primitives", git = "https://github.com/zakura-core/common", rev = "704335f4778d4054889c8dba18e9c24c8d1078fa", default-features = false, features = ["backend-halo2", "std"] }
+zakura_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common", rev = "704335f4778d4054889c8dba18e9c24c8d1078fa" }
+zakura_script = { package = "zakura-zcash-script", git = "https://github.com/zakura-core/common", rev = "704335f4778d4054889c8dba18e9c24c8d1078fa" }
 
 [profile.test]
 opt-level = 3

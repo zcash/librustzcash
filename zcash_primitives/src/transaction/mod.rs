@@ -31,6 +31,9 @@ pub mod zip248;
 ))]
 pub mod tests;
 
+#[cfg(all(test, feature = "sapling", feature = "orchard", zcash_unstable = "nu8"))]
+mod zakura_tests;
+
 #[cfg(all(test, zcash_unstable = "nu8"))]
 mod zip248_vectors;
 
@@ -3492,10 +3495,19 @@ pub struct TransparentDigests<A> {
     /// The v7 transparent lock time, present exactly when there are inputs.
     #[cfg(zcash_unstable = "nu8")]
     pub(crate) lock_time: Option<u32>,
+    /// The [ZIP 248 §T.3.0d] digest of the post-quantum inputs and outputs. Version 7
+    /// digests always have it; digests of earlier versions never do.
+    ///
+    /// [ZIP 248 §T.3.0d]: https://zips.z.cash/zip-0248#t-3-0d-pq-effects-digest
+    #[cfg(zcash_unstable = "nu8")]
+    pub(crate) pq_effects_digest: Option<A>,
 }
 
 impl<A> TransparentDigests<A> {
-    /// Constructs transparent sub-digests without a v7 lock time.
+    /// Constructs transparent sub-digests without a v7 lock time and without the v7
+    /// digest of the post-quantum lists.
+    ///
+    /// [`txid::to_txid`] returns `None` for version 7 digests that contain them.
     pub fn from_parts(prevouts_digest: A, sequence_digest: A, outputs_digest: A) -> Self {
         Self {
             prevouts_digest,
@@ -3503,6 +3515,8 @@ impl<A> TransparentDigests<A> {
             outputs_digest,
             #[cfg(zcash_unstable = "nu8")]
             lock_time: None,
+            #[cfg(zcash_unstable = "nu8")]
+            pq_effects_digest: None,
         }
     }
 
@@ -3513,6 +3527,16 @@ impl<A> TransparentDigests<A> {
     #[cfg(zcash_unstable = "nu8")]
     pub fn with_lock_time(mut self, lock_time: Option<u32>) -> Self {
         self.lock_time = lock_time;
+        self
+    }
+
+    /// Sets the [ZIP 248 §T.3.0d] digest, which every version 7 transparent effects
+    /// digest commits to.
+    ///
+    /// [ZIP 248 §T.3.0d]: https://zips.z.cash/zip-0248#t-3-0d-pq-effects-digest
+    #[cfg(zcash_unstable = "nu8")]
+    pub(crate) fn with_pq_effects_digest(mut self, pq_effects_digest: A) -> Self {
+        self.pq_effects_digest = Some(pq_effects_digest);
         self
     }
 }

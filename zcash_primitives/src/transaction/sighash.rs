@@ -18,7 +18,8 @@ use zcash_protocol::value::Zatoshis;
 
 #[cfg(zcash_unstable = "nu8")]
 use super::{
-    TxId, sighash_v7::v7_signature_hash_precomputed, txid::to_txid_v7, zip248::BundleType,
+    TxId, pq::digest::pq_spent_outputs_digest, sighash_v7::v7_signature_hash_precomputed,
+    txid::to_txid_v7, zip248::BundleType,
 };
 
 #[derive(Debug)]
@@ -38,8 +39,9 @@ pub enum SignableInput<'a> {
 
 /// The bundle-defined context of a [ZIP 248 variant 0] signature.
 ///
-/// Every variant 0 signature commits to the whole transaction and to the amounts and
-/// `scriptPubKey`s of all transparent inputs; the context additionally identifies the
+/// Every variant 0 signature commits to the whole transaction, to the amounts and
+/// `scriptPubKey`s of all legacy transparent inputs, and to the coins that all
+/// post-quantum transparent inputs spend; the context additionally identifies the
 /// signature's position within its bundle. Binding signatures have an empty context.
 ///
 /// [ZIP 248 variant 0]: https://zips.z.cash/zip-0248#variant-0-signature-digest
@@ -162,6 +164,10 @@ pub struct PrecomputedSighashData<A: Authorization> {
     /// The shared ZIP 248 S.2 digest, present only for version 7.
     #[cfg(zcash_unstable = "nu8")]
     v7_txid: Option<TxId>,
+    /// The shared ZIP 248 S.4b digest of the coins that the post-quantum inputs spend,
+    /// present only for version 7.
+    #[cfg(zcash_unstable = "nu8")]
+    v7_pq_spent_outputs_digest: Option<Blake2bHash>,
 }
 
 #[cfg(feature = "sapling")]
@@ -322,16 +328,21 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         transparent_inputs_digests: Option<TransparentInputsDigests>,
     ) -> Result<Self, V7DigestError> {
         #[cfg(zcash_unstable = "nu8")]
-        let (transparent_inputs_digests, v7_txid) = if tx.version == TxVersion::V7 {
+        let (transparent_inputs_digests, v7_txid, v7_pq_spent_outputs_digest) = if tx.version
+            == TxVersion::V7
+        {
             let TxDigests::Zip244(parts) = &tx_digests else {
                 unreachable!("version 7 uses ZIP 248 digests");
             };
             (
                 Some(transparent_inputs_digests.unwrap_or_else(TransparentInputsDigests::empty)),
                 Some(to_txid_v7(tx.consensus_branch_id.into(), parts)),
+                // S.4b. No caller can supply the coins that post-quantum inputs spend
+                // yet, so a transaction that has such an input is refused here.
+                Some(pq_spent_outputs_digest(&tx, &[])?),
             )
         } else {
-            (transparent_inputs_digests, None)
+            (transparent_inputs_digests, None, None)
         };
         Ok(PrecomputedSighashData {
             tx,
@@ -339,6 +350,8 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             transparent_inputs_digests,
             #[cfg(zcash_unstable = "nu8")]
             v7_txid,
+            #[cfg(zcash_unstable = "nu8")]
+            v7_pq_spent_outputs_digest,
         })
     }
 
@@ -393,6 +406,9 @@ impl<A: Authorization> PrecomputedSighashData<A> {
                     context,
                     self.v7_txid.as_ref().expect("version 7 caches its txid"),
                     inputs_digests.expect("version 7 caches its input digests"),
+                    self.v7_pq_spent_outputs_digest
+                        .as_ref()
+                        .expect("version 7 caches its spent PQ outputs digest"),
                 )
             }
             TxDigests::Zip244(txid_parts) if self.tx.version.has_ironwood() => {
@@ -795,6 +811,11 @@ mod context_tests {
         let empty = TransparentInputsDigests::empty();
         assert_eq!(inputs.amounts(), empty.amounts());
         assert_eq!(inputs.scripts(), empty.scripts());
+        // The value that ZIP 248 gives for S.4b with no post-quantum inputs.
+        assert_eq!(
+            hex::encode(data.v7_pq_spent_outputs_digest.unwrap().as_bytes()),
+            "a75ca9c4c29a38765ce37eeae16602daa650c1b1e89c2b08373602761da37aa9",
+        );
         let context = SignableInput::V7(V7SignatureContext::SaplingBinding);
         assert_eq!(
             data.signature_hash(&context).as_ref(),
@@ -804,6 +825,7 @@ mod context_tests {
             let data = PrecomputedSighashData::new(empty_tx(version), &()).unwrap();
             assert!(data.v7_txid.is_none());
             assert!(data.transparent_inputs_digests.is_none());
+            assert!(data.v7_pq_spent_outputs_digest.is_none());
         }
     }
 }

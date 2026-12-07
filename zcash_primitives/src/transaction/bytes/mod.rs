@@ -61,6 +61,8 @@ use {
 #[cfg(zcash_unstable = "nu8")]
 mod coinbase;
 mod orchard;
+#[cfg(zcash_unstable = "nu8")]
+mod pq;
 mod sapling;
 mod sprout;
 pub mod transparent;
@@ -77,6 +79,7 @@ pub(crate) use self::v7::{
 pub use self::{
     coinbase::CoinbaseBundleBytes,
     orchard::{OrchardSignatureBytes, V7OrchardAuthBytes, V7OrchardBundleBytes},
+    pq::PqOutputBytes,
     sapling::{SaplingSignatureBytes, SighashInfoBytes, V7SaplingAuthBytes, V7SaplingBundleBytes},
     transparent::{
         TransparentAuthBytes, TransparentBundleBytes, TransparentEffectsBytes,
