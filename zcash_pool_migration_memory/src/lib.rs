@@ -43,6 +43,7 @@ use zcash_pool_migration::engine::{
     MigrationBackend, MigrationCrypto, MigrationState, MigrationTransaction, MigrationTransferId,
     MigrationTxState, PoolMigrationRead, PoolMigrationWrite, ProvedTransaction,
 };
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_pool_migration::scheduling::SchedulingParams;
 
@@ -329,7 +330,9 @@ impl MockBackend {
 impl MigrationBackend for MockBackend {
     type Error = core::convert::Infallible;
 
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+    type Crossing = OrchardToIronwood;
+
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
         Ok(self.notes.clone())
     }
 
@@ -487,7 +490,9 @@ impl CommitMock {
 impl MigrationBackend for CommitMock {
     type Error = core::convert::Infallible;
 
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+    type Crossing = OrchardToIronwood;
+
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
         Ok(self
             .wallet_notes
             .iter()
@@ -567,9 +572,11 @@ impl PoolMigrationWrite for CommitMock {
 }
 
 impl MigrationCrypto for CommitMock {
-    type Error = core::convert::Infallible;
+    fn source_key(&self) -> Option<&FullViewingKey> {
+        Some(&self.fvk)
+    }
 
-    fn orchard_fvk(&self) -> Option<&FullViewingKey> {
+    fn destination_key(&self) -> Option<&FullViewingKey> {
         Some(&self.fvk)
     }
 

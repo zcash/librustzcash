@@ -217,7 +217,7 @@ fn reconciliation_drops_the_unfundable_tail_for_a_many_equal_note_source() {
 
     // The reconciled plan is actually fundable from the source notes.
     let source = backend
-        .spendable_orchard_note_values()
+        .spendable_source_note_values()
         .expect("the mock source notes are available");
     assert!(
         plan_preparation(&source, &kept, prep_tx_fee).is_ok(),
