@@ -58,6 +58,10 @@ impl RusqliteMigration for Migration {
         // cached under the unique index, and failing here would leave the wallet unable to
         // open, so the entry goes to the account that was added first. The other accounts keep
         // their viewing keys, and a lookup of the item does not find them.
+        //
+        // Earlier versions also accepted an item that holds the same public key more than
+        // once. This version cannot decode such a viewing key, so the migration fails with an
+        // error that names the account, instead of leaving an account that fails on each read.
         let mut p2sh_items = vec![];
         let mut stmt = transaction.prepare("SELECT id, uuid, uivk FROM accounts ORDER BY id")?;
         let mut rows = stmt.query([])?;
@@ -69,6 +73,11 @@ impl RusqliteMigration for Migration {
                 .map_err(|e| WalletMigrationError::UnparsableViewingKey(account_uuid, e))?;
             for item in uivk.items_as_parsed() {
                 if let Uitem::Data(Ivk::P2sh(data)) = item {
+                    // This version of the crate cannot decode an item that repeats a public
+                    // key, so the account would fail on every read after this migration.
+                    if has_repeated_public_key(data) {
+                        return Err(WalletMigrationError::RepeatedP2shPublicKey(account_uuid));
+                    }
                     let canonical = canonical_p2sh_item(data).unwrap_or_else(|| data.clone());
                     p2sh_items.push((account_id, canonical));
                 }
@@ -99,15 +108,13 @@ impl RusqliteMigration for Migration {
 /// chain code followed by a 33-byte compressed public key.
 const P2SH_KEY_ENCODING_LEN: usize = 65;
 
-/// Returns the encoding of the P2SH viewing key item `item` with its key information vector
-/// sorted into the canonical order of [ZIP 316], or `None` if the item is already canonical
-/// or is not well formed.
-///
-/// The standard ZIP 48 descriptor template sorts the keys of each derived script, so the
-/// order of the key information vector does not change any derived address.
-///
-/// [ZIP 316]: https://zips.z.cash/zip-0316
-fn canonical_p2sh_item(item: &[u8]) -> Option<Vec<u8>> {
+/// The offset of the compressed public key in a key information vector entry, after the
+/// chain code.
+const P2SH_KEY_PUBKEY_OFFSET: usize = 32;
+
+/// Returns the offset at which the key information vector of the P2SH viewing key item
+/// `item` starts, or `None` if the item is not well formed.
+fn p2sh_item_keys_start(item: &[u8]) -> Option<usize> {
     let mut cursor = Cursor::new(item);
     let template_len = usize::try_from(CompactSize::read(&mut cursor).ok()?).ok()?;
     cursor.set_position(cursor.position().checked_add(u64::try_from(template_len).ok()?)?);
@@ -120,15 +127,41 @@ fn canonical_p2sh_item(item: &[u8]) -> Option<Vec<u8>> {
     {
         return None;
     }
+    Some(keys_start)
+}
 
+/// Returns whether the key information vector of the P2SH viewing key item `item` holds the
+/// same public key more than once. Returns `false` if the item is not well formed.
+fn has_repeated_public_key(item: &[u8]) -> bool {
+    p2sh_item_keys_start(item).is_some_and(|keys_start| {
+        let mut pubkeys = HashSet::new();
+        item[keys_start..]
+            .as_chunks::<P2SH_KEY_ENCODING_LEN>()
+            .0
+            .iter()
+            .any(|key| !pubkeys.insert(&key[P2SH_KEY_PUBKEY_OFFSET..]))
+    })
+}
+
+/// Returns the encoding of the P2SH viewing key item `item` with its key information vector
+/// sorted into the canonical order of [ZIP 316], or `None` if the item is already canonical
+/// or is not well formed.
+///
+/// The standard ZIP 48 descriptor template sorts the keys of each derived script, so the
+/// order of the key information vector does not change any derived address.
+///
+/// [ZIP 316]: https://zips.z.cash/zip-0316
+fn canonical_p2sh_item(item: &[u8]) -> Option<Vec<u8>> {
+    let keys_start = p2sh_item_keys_start(item)?;
     let mut keys = item[keys_start..]
-        .chunks_exact(P2SH_KEY_ENCODING_LEN)
-        .collect::<Vec<_>>();
+        .as_chunks::<P2SH_KEY_ENCODING_LEN>()
+        .0
+        .to_vec();
     if keys.is_sorted() {
         return None;
     }
     keys.sort_unstable();
-    Some([&item[..keys_start], &keys.concat()].concat())
+    Some([&item[..keys_start], keys.as_flattened()].concat())
 }
 
 #[cfg(test)]
@@ -139,7 +172,7 @@ mod tests {
 
     #[cfg(feature = "zip-48")]
     use {
-        super::{DEPENDENCIES, P2SH_KEY_ENCODING_LEN},
+        super::{DEPENDENCIES, P2SH_KEY_ENCODING_LEN, P2SH_KEY_PUBKEY_OFFSET},
         crate::{
             AccountRef, GapLimits, WalletDb,
             testing::db::{test_clock, test_rng},
@@ -274,10 +307,11 @@ mod tests {
     fn reverse_p2sh_keys(item: &[u8], n_keys: usize) -> Vec<u8> {
         let keys_start = item.len() - n_keys * P2SH_KEY_ENCODING_LEN;
         let mut keys = item[keys_start..]
-            .chunks_exact(P2SH_KEY_ENCODING_LEN)
-            .collect::<Vec<_>>();
+            .as_chunks::<P2SH_KEY_ENCODING_LEN>()
+            .0
+            .to_vec();
         keys.reverse();
-        [&item[..keys_start], &keys.concat()].concat()
+        [&item[..keys_start], keys.as_flattened()].concat()
     }
 
     /// Returns the encodings of `ufvk` and its UIVK with the keys of each P2SH item in
@@ -468,5 +502,52 @@ mod tests {
         };
         assert!(address_count(first) > 0);
         assert_eq!(address_count(second), 0);
+    }
+
+    #[cfg(feature = "zip-48")]
+    #[test]
+    fn migrate_rejects_a_p2sh_item_with_a_repeated_public_key() {
+        let network = Network::TestNetwork;
+        let ufvk = p2sh_only_ufvk();
+        let n_keys = ufvk.p2sh().unwrap().key_info().len();
+        let uivk = ufvk.to_unified_incoming_viewing_key();
+
+        // Copy the public key of the first entry into the second entry, and keep the chain
+        // code of the second entry.
+        let (_, revision, raw_uivk) = Uivk::decode(&uivk.encode(&network).unwrap()).unwrap();
+        let raw_uivk = Uivk::try_from_items(
+            revision,
+            raw_uivk
+                .items_as_parsed()
+                .iter()
+                .map(|item| match item {
+                    Uitem::Data(Ivk::P2sh(data)) => {
+                        let mut data = data.clone();
+                        let first = data.len() - n_keys * P2SH_KEY_ENCODING_LEN;
+                        let second = first + P2SH_KEY_ENCODING_LEN;
+                        let pubkey = data[first + P2SH_KEY_PUBKEY_OFFSET..second].to_vec();
+                        data[second + P2SH_KEY_PUBKEY_OFFSET..second + P2SH_KEY_ENCODING_LEN]
+                            .copy_from_slice(&pubkey);
+                        Uitem::Data(Ivk::P2sh(data))
+                    }
+                    item => item.clone(),
+                })
+                .collect(),
+        )
+        .unwrap();
+
+        let account_uuid = Uuid::from_u128(0xAAAA);
+        let (_, result) = migrate_with_accounts(&[AccountRow {
+            uuid: account_uuid,
+            ufvk: None,
+            uivk: raw_uivk.encode(&NetworkType::Test),
+        }]);
+        assert_matches!(
+            result,
+            Err(MigratorError::Migration {
+                error: WalletMigrationError::RepeatedP2shPublicKey(uuid),
+                ..
+            }) if uuid.expose_uuid() == account_uuid
+        );
     }
 }

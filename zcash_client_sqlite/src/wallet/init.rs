@@ -69,6 +69,11 @@ pub enum WalletMigrationError {
     /// The stored unified viewing key of the account cannot be decoded.
     UnparsableViewingKey(AccountUuid, zcash_address::unified::ParseError),
 
+    /// The stored unified viewing key of the account has a P2SH viewing key item that holds
+    /// the same public key more than once. This version of the crate cannot decode such a
+    /// key, so the account must be removed with an earlier version before the migration.
+    RepeatedP2shPublicKey(AccountUuid),
+
     /// Some other unexpected violation of database business rules occurred
     Other(Box<SqliteClientError>),
 }
@@ -157,6 +162,13 @@ impl fmt::Display for WalletMigrationError {
                 write!(
                     f,
                     "The viewing key of account {} cannot be decoded: {e}",
+                    account.expose_uuid(),
+                )
+            }
+            WalletMigrationError::RepeatedP2shPublicKey(account) => {
+                write!(
+                    f,
+                    "The P2SH viewing key item of account {} holds the same public key more than once",
                     account.expose_uuid(),
                 )
             }
