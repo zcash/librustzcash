@@ -6458,6 +6458,10 @@ mod tests {
     use rusqlite::{Connection, named_params};
     use sapling::zip32::ExtendedSpendingKey;
     use secrecy::{ExposeSecret, Secret, SecretVec};
+    use transparent::{
+        address::Script,
+        bundle::{Authorized as TransparentAuthorized, OutPoint},
+    };
     use uuid::Uuid;
     use zcash_client_backend::{
         data_api::{
@@ -6476,9 +6480,10 @@ mod tests {
         wallet::OvkPolicy,
     };
     use zcash_keys::keys::UnifiedAddressRequest;
+    use zcash_primitives::transaction::components::transparent::{Bundle as TransparentBundle, pq};
     use zcash_primitives::{
         block::BlockHash,
-        transaction::{Transaction, TxVersion, testing::arb_tx},
+        transaction::{Transaction, TransactionData, TxVersion, testing::arb_tx},
     };
     use zcash_protocol::{
         TxId,
@@ -7218,6 +7223,46 @@ mod tests {
                 fallback_height,
             )?;
         }
+    }
+
+    #[test]
+    fn parse_tx_returns_stored_v7_pq_lists() {
+        let prevout = OutPoint::new([1; 32], 2);
+        let value = Zatoshis::const_from_u64(1000);
+        let transparent = TransparentBundle::from_parts(
+            vec![],
+            vec![],
+            vec![pq::Input::new(prevout.clone(), Script::default(), 3).unwrap()],
+            vec![pq::Output::new(
+                value,
+                pq::Scheme::BONSAI,
+                pq::Commitment::from_bytes([4; pq::COMMITMENT_BYTES]),
+            )],
+            TransparentAuthorized,
+        );
+        let tx = TransactionData::from_parts_v7(
+            BranchId::Nu8,
+            5,
+            BlockHeight::from_u32(100),
+            ZatBalance::zero(),
+            |outpoint| (outpoint == &prevout).then_some(value),
+            Zatoshis::ZERO,
+            Zatoshis::ZERO,
+            Some(transparent),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        check_parse_tx_returns_stored_tx(
+            &tx,
+            BlockHeight::from_u32(1),
+            BlockHeight::from_u32(2),
+            BlockHeight::from_u32(3),
+        )
+        .unwrap();
     }
 
     /// A stored unmined transaction with a zero expiry height (e.g. a coinbase
