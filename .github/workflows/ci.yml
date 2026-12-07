@@ -532,14 +532,15 @@ jobs:
               --no-default-features \
               --features "$feature"
           done
-      - name: Test PCZT V5 and V6 compatibility and reject V7
+      - name: Test PCZT compatibility and NuTachyon V7 workflows
         shell: bash
         run: |
           for cfg in '' '--cfg zcash_unstable="nutachyon"'; do
             RUSTFLAGS="$cfg" cargo test -p pczt --lib --no-default-features \
-              --features zcp-builder,signer,spend-finalizer -- \
+              --features zcp-builder,signer,spend-finalizer,io-finalizer -- \
               roles::creator::tests::tx_version_follows_branch \
-              roles::creator::tests::v7_parts_are_rejected \
+              roles::creator::tests::nutachyon_defaults_to_v7 \
+              roles::signer::tests::io_finalizer_and_signer_succeed_with_absent_ironwood_anchor \
               extraction_tests::
           done
       # `circuits` enables proof creation only for a protocol that is already
