@@ -1,7 +1,7 @@
 //! Functions for transparent input support in the wallet.
 use core::ops::Range;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     num::TryFromIntError,
     ops::DerefMut,
     rc::Rc,
@@ -38,6 +38,7 @@ use zcash_keys::{
         transparent::{
             IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::{GapLimits, ReconcileOutcome, generate_address_list},
+            zip48::P2shFullViewingKey,
         },
     },
 };
@@ -72,7 +73,7 @@ use super::{
 };
 use crate::{
     AccountRef, AccountUuid, AddressRef, TxRef, UtxoId,
-    error::SqliteClientError,
+    error::{SqliteClientError, Zip48AddressError},
     util::Clock,
     wallet::{
         common::tx_unexpired_condition,
@@ -1524,6 +1525,9 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
                 accounts.uuid AS account_uuid,
                 u.transaction_id AS creating_tx_id,
                 addresses.imported_transparent_receiver_script,
+                addresses.transparent_child_index,
+                accounts.ufvk AS account_ufvk,
+                accounts.p2sh_ivk_item_cache IS NOT NULL AS has_p2sh_item,
                 t.mined_height AS received_height
          FROM transparent_received_outputs u
          JOIN transactions t ON t.id_tx = u.transaction_id
@@ -1673,32 +1677,46 @@ pub(crate) fn get_spendable_transparent_outputs_for_addresses<P: consensus::Para
 
     let mut rows = stmt_utxos.query(&sql_params[..])?;
 
+    let mut p2sh_items = P2shItemCache::new();
     let mut utxos = Vec::<WalletTransparentOutput<_>>::new();
     while let Some(row) = rows.next()? {
         let output = to_unspent_transparent_output(conn, row)?;
-        utxos.push(with_p2sh_input_size(row, output)?);
+        utxos.push(with_p2sh_input_size(params, row, output, &mut p2sh_items)?);
     }
 
     Ok(utxos)
 }
 
+/// The P2SH viewing key items of the accounts whose outputs a query returns, each decoded
+/// from the account's UFVK at most once.
+type P2shItemCache = HashMap<AccountUuid, P2shFullViewingKey>;
+
 /// Returns `output`, read from `row` of a [`spendable_transparent_outputs_query`], with the
-/// serialized size of an input that spends it, if the output was received at a standalone
-/// P2SH address whose redeem script the wallet stores.
+/// serialized size of an input that spends it, if the output was received at a P2SH address
+/// whose redeem script the wallet knows: an imported standalone script, or the script that the
+/// P2SH viewing key item of a ZIP 48 account derives for the address.
 ///
-/// The size stays unknown for a redeem script that has no known input size. Returns
-/// [`SqliteClientError::UnparsableRedeemScript`] if the stored redeem script cannot be parsed.
-fn with_p2sh_input_size(
+/// The size stays unknown for a redeem script that has no known input size.
+///
+/// Returns:
+/// - [`SqliteClientError::UnparsableRedeemScript`] if the stored redeem script cannot be
+///   parsed.
+/// - [`SqliteClientError::Zip48Address`] if the redeem script of a ZIP 48 address cannot be
+///   derived.
+fn with_p2sh_input_size<P: consensus::Parameters>(
+    params: &P,
     row: &Row,
     output: WalletTransparentOutput<AccountUuid>,
+    p2sh_items: &mut P2shItemCache,
 ) -> Result<WalletTransparentOutput<AccountUuid>, SqliteClientError> {
-    let redeem_script = row
-        .get::<_, Option<Vec<u8>>>("imported_transparent_receiver_script")?
-        .map(|rs_bytes| {
-            script::FromChain::parse(&script::Code(rs_bytes))
-                .map_err(SqliteClientError::UnparsableRedeemScript)
-        })
-        .transpose()?;
+    let redeem_script =
+        match row.get::<_, Option<Vec<u8>>>("imported_transparent_receiver_script")? {
+            Some(rs_bytes) => Some(
+                script::FromChain::parse(&script::Code(rs_bytes))
+                    .map_err(SqliteClientError::UnparsableRedeemScript)?,
+            ),
+            None => zip48_redeem_script(params, row, output.recipient_address(), p2sh_items)?,
+        };
 
     Ok(
         match redeem_script.as_ref().and_then(p2sh_input_serialized_len) {
@@ -1706,6 +1724,83 @@ fn with_p2sh_input_size(
             None => output,
         },
     )
+}
+
+/// Returns the redeem script of the ZIP 48 address at which the output of `row` was received,
+/// or `None` if the receiving account has no P2SH viewing key item or the address is
+/// standalone.
+///
+/// Returns [`SqliteClientError::Zip48Address`] if the account's P2SH viewing key item cannot be
+/// read, or if the script derived for the address's scope and index does not commit to
+/// `address`.
+fn zip48_redeem_script<P: consensus::Parameters>(
+    params: &P,
+    row: &Row,
+    address: &TransparentAddress,
+    p2sh_items: &mut P2shItemCache,
+) -> Result<Option<script::FromChain>, SqliteClientError> {
+    let Some(key_scope) = KeyScope::decode(row.get("key_scope")?)?.as_transparent() else {
+        return Ok(None);
+    };
+    let derivation = AddressDerivation::from_p2sh_item_presence(row.get("has_p2sh_item")?);
+    let Some(scope) = derivation
+        .zip32_scope(key_scope)
+        .map_err(|_| SqliteClientError::UnsupportedStoredAddressScope(key_scope))?
+    else {
+        return Ok(None);
+    };
+
+    let address_index = row
+        .get::<_, Option<u32>>("transparent_child_index")?
+        .and_then(NonHardenedChildIndex::from_index)
+        .ok_or(SqliteClientError::Zip48Address(
+            Zip48AddressError::InvalidChildIndex(*address),
+        ))?;
+
+    let account_uuid = AccountUuid(row.get("account_uuid")?);
+    let p2sh_item = match p2sh_items.entry(account_uuid) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(decode_p2sh_item(
+            params,
+            account_uuid,
+            row.get("account_ufvk")?,
+        )?),
+    };
+
+    let (derived_address, redeem_script) = p2sh_item.derive_address(scope, address_index);
+    if &derived_address != address {
+        return Err(SqliteClientError::Zip48Address(
+            Zip48AddressError::DerivationMismatch(*address),
+        ));
+    }
+    Ok(Some(redeem_script.weaken()))
+}
+
+/// Returns the P2SH viewing key item of the account `account_uuid`, decoded from its stored
+/// UFVK encoding `ufvk`.
+///
+/// Returns [`SqliteClientError::Zip48Address`] if the UFVK is absent or cannot be decoded, or
+/// if it has no P2SH viewing key item.
+fn decode_p2sh_item<P: consensus::Parameters>(
+    params: &P,
+    account_uuid: AccountUuid,
+    ufvk: Option<String>,
+) -> Result<P2shFullViewingKey, SqliteClientError> {
+    let ufvk = ufvk.ok_or(SqliteClientError::Zip48Address(
+        Zip48AddressError::MissingViewingKey(account_uuid),
+    ))?;
+    UnifiedFullViewingKey::decode(params, &ufvk)
+        .map_err(|e| {
+            SqliteClientError::Zip48Address(Zip48AddressError::UnparsableViewingKey(
+                account_uuid,
+                e,
+            ))
+        })?
+        .p2sh()
+        .cloned()
+        .ok_or(SqliteClientError::Zip48Address(
+            Zip48AddressError::MissingP2shItem(account_uuid),
+        ))
 }
 
 /// Returns the spendable transparent outputs received by the given `account` whose total
@@ -1816,6 +1911,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
 
     let mut rows = stmt_utxos.query(&sql_params[..])?;
 
+    let mut p2sh_items = P2shItemCache::new();
     let mut utxos = Vec::<WalletTransparentOutput<_>>::new();
     let mut accumulated_value: u64 = 0;
     // Running total of the serialized size of the transparent inputs gathered so far.
@@ -1832,7 +1928,14 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
             break;
         }
 
-        let output = with_p2sh_input_size(row, to_unspent_transparent_output(conn, row)?)?;
+        // `propose_transfer` gathers the inputs of a ZIP 48 account here, so the size of a
+        // ZIP 48 input must be known here, as it is for a standalone P2SH input.
+        let output = with_p2sh_input_size(
+            params,
+            row,
+            to_unspent_transparent_output(conn, row)?,
+            &mut p2sh_items,
+        )?;
 
         // If we have a target bound, stop once the post-fee accumulated value reaches it.
         if let Some(target) = target_zat {

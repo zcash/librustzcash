@@ -117,7 +117,10 @@ pub(crate) fn get_full_viewing_key<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::{BTreeMap, HashMap};
+    use std::{
+        collections::{BTreeMap, HashMap},
+        convert::Infallible,
+    };
 
     use ::transparent::{
         address::{Script, TransparentAddress},
@@ -132,9 +135,21 @@ pub(crate) mod tests {
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
             chain::ChainState,
-            testing::{AddressType, TestBuilder, TestState},
-            wallet::{ConfirmationsPolicy, TargetHeight, decrypt_and_store_transaction},
+            testing::{
+                AddressType, InitialChainState, TestBuilder, TestState,
+                single_output_change_strategy,
+            },
+            wallet::{
+                ConfirmationsPolicy, ProposeTransferErrT, TargetHeight,
+                decrypt_and_store_transaction,
+                input_selection::{GreedyInputSelector, SpendPolicy, TransparentSpendPolicy},
+            },
         },
+        fees::{
+            ChangeValue, StandardFeeRule, TransparentChangePolicy,
+            standard::SingleOutputChangeStrategy,
+        },
+        proposal::Proposal,
         wallet::{
             Exposure, TransparentAddressMetadata, TransparentAddressSource, WalletTransparentOutput,
         },
@@ -144,6 +159,7 @@ pub(crate) mod tests {
         zip48::{self, AccountPrivKey},
     };
     use zcash_keys::{
+        address::Address,
         encoding::AddressCodec,
         keys::{
             AddressGenerationError, ReceiverRequirement, UnifiedAddressRequest,
@@ -153,16 +169,28 @@ pub(crate) mod tests {
     };
     use zcash_primitives::{
         block::BlockHash,
-        transaction::{TransactionData, TxVersion},
+        transaction::{
+            TransactionData, TxVersion,
+            fees::{
+                FeeRule as _,
+                transparent::{InputSize, OutputView as _, p2sh_input_serialized_len},
+                zip317,
+            },
+        },
     };
     use zcash_protocol::{
-        consensus::{BranchId, MainNetwork, Parameters as _, TestNetwork},
+        ShieldedPool,
+        consensus::{
+            BlockHeight, BranchId, MainNetwork, NetworkUpgrade, Parameters as _, TestNetwork,
+            ZIP212_GRACE_PERIOD,
+        },
         local_consensus::LocalNetwork,
         value::Zatoshis,
     };
+    use zip321::{Payment, TransactionRequest};
 
     use crate::{
-        AccountUuid, GapLimits,
+        AccountUuid, GapLimits, ReceivedNoteId,
         error::{SqliteClientError, Zip48Error},
         testing::{
             BlockCache,
@@ -173,25 +201,16 @@ pub(crate) mod tests {
 
     #[cfg(feature = "pczt-tests")]
     use {
-        std::convert::Infallible,
         zcash_client_backend::{
             data_api::{
                 CoinbaseFilter, InputSource as _,
                 error::Error,
-                testing::single_output_change_strategy,
-                wallet::input_selection::{
-                    GreedyInputSelector, LockFilter, LockedInputPolicy, SpendPolicy,
-                    TransparentSpendPolicy,
-                },
+                wallet::input_selection::{LockFilter, LockedInputPolicy},
             },
-            fees::{ChangeError, StandardFeeRule, TransactionBalance},
-            proposal::Proposal,
+            fees::TransactionBalance,
             wallet::OvkPolicy,
         },
-        zcash_keys::address::Address,
-        zcash_primitives::transaction::fees::zip317::FeeError,
-        zcash_protocol::{PoolType, ShieldedPool},
-        zip321::{Payment, TransactionRequest},
+        zcash_protocol::PoolType,
     };
 
     /// The key information vector of a testnet 2-of-3 ZIP 48 account.
@@ -218,8 +237,7 @@ pub(crate) mod tests {
     #[cfg(feature = "pczt-tests")]
     const FUNDING_OUTPOINT: OutPoint = OutPoint::fake();
 
-    /// The recipient of the payment proposed from the ZIP 48 account in the spending test.
-    #[cfg(feature = "pczt-tests")]
+    /// The transparent recipient of the payments proposed from the ZIP 48 account.
     const PAYMENT_RECIPIENT: TransparentAddress = TransparentAddress::PublicKeyHash([7; 20]);
 
     /// The value of the payment proposed from the ZIP 48 account in the spending test.
@@ -235,6 +253,13 @@ pub(crate) mod tests {
 
     /// The value of each test output received by the ZIP 48 account.
     const RECEIVED_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+    /// The outpoints of the outputs funding the ZIP 48 account in the spending tests.
+    const FUNDING_OUTPOINTS: [OutPoint; 2] = [OutPoint::new([5; 32], 0), OutPoint::new([6; 32], 0)];
+
+    /// The amount by which the payment of the fee test exceeds [`RECEIVED_VALUE`], so that
+    /// it spends two received outputs.
+    const PAYMENT_EXCESS: Zatoshis = Zatoshis::const_from_u64(20_000);
 
     /// The outpoints of the outputs received by the ZIP 48 account in the receiving test, at
     /// its first and last external and internal gap addresses.
@@ -798,6 +823,143 @@ pub(crate) mod tests {
         );
     }
 
+    /// The errors of [`propose`].
+    type ProposeErr = ProposeTransferErrT<
+        TestDb,
+        Infallible,
+        GreedyInputSelector<TestDb>,
+        SingleOutputChangeStrategy<TestDb>,
+    >;
+
+    /// Returns a wallet with a ZIP 48 account for `fvk`, which has received an output of
+    /// [`RECEIVED_VALUE`] at each of its first [`FUNDING_OUTPOINTS`]`.len()` external addresses.
+    ///
+    /// The chain starts once NU5 is active and ZIP 212 is enforced, as a PCZT with shielded
+    /// outputs requires.
+    fn funded_zip48_account(
+        fvk: &zip48::FullViewingKey,
+    ) -> (TestState<BlockCache, TestDb, LocalNetwork>, AccountUuid) {
+        let initial_chain_state = |network: &LocalNetwork| {
+            let birthday_height = std::cmp::max(
+                network.activation_height(NetworkUpgrade::Nu5).unwrap(),
+                network.activation_height(NetworkUpgrade::Canopy).unwrap() + ZIP212_GRACE_PERIOD,
+            );
+            ChainState::empty(birthday_height - 1, BlockHash([0; 32]))
+        };
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_initial_chain_state(|_, network| InitialChainState {
+                chain_state: initial_chain_state(network),
+                prior_sapling_roots: vec![],
+                #[cfg(feature = "orchard")]
+                prior_orchard_roots: vec![],
+            })
+            .build();
+        let birthday = AccountBirthday::from_parts(initial_chain_state(st.network()), None);
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", fvk, &birthday, None)
+            .unwrap();
+
+        // Scan a block paying someone else, so that the wallet knows the chain tip.
+        let not_our_key = ExtendedSpendingKey::master(&[])
+            .expect("the derivation path yields a valid key")
+            .to_diversifiable_full_viewing_key();
+        let (tip, _, _) =
+            st.generate_next_block(&not_our_key, AddressType::DefaultExternal, RECEIVED_VALUE);
+        st.scan_cached_blocks(tip, 1);
+
+        for (index, outpoint) in (0..).map(child_index).zip(FUNDING_OUTPOINTS) {
+            receive(
+                &mut st,
+                &fvk.derive_address(zip32::Scope::External, index).0,
+                outpoint,
+            );
+        }
+        (st, account.id())
+    }
+
+    /// Proposes paying `request` from `account` under `change_policy`, spending transparent
+    /// funds.
+    fn propose(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+        account: AccountUuid,
+        request: TransactionRequest,
+        change_policy: TransparentChangePolicy,
+    ) -> Result<Proposal<StandardFeeRule, ReceivedNoteId>, ProposeErr> {
+        st.propose_transfer_with_policy(
+            account,
+            &GreedyInputSelector::new(),
+            &single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Sapling)
+                .with_transparent_change_policy(change_policy),
+            request,
+            ConfirmationsPolicy::MIN,
+            &SpendPolicy::default().with_transparent(TransparentSpendPolicy::any_account_addr()),
+        )
+    }
+
+    /// Returns the serialized size of an output paying `address`.
+    fn output_size(address: TransparentAddress) -> usize {
+        TxOut::new(Zatoshis::ZERO, address.script().into()).serialized_size()
+    }
+
+    #[test]
+    fn zip48_transfer_fee_sizes_p2sh_inputs() {
+        let fvk = testnet_2_of_3_fvk();
+        let (mut st, account) = funded_zip48_account(&fvk);
+
+        // A payment that no single funding output covers.
+        let payment_value = (RECEIVED_VALUE + PAYMENT_EXCESS).unwrap();
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Transparent(PAYMENT_RECIPIENT).to_zcash_address(st.network()),
+            payment_value,
+        )])
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+
+        // The fee is that of ZIP 317 for the size of 2-of-3 P2SH multisig inputs, paying a
+        // P2PKH output and change.
+        let step = proposal.steps().first();
+        assert_eq!(step.transparent_inputs().len(), FUNDING_OUTPOINTS.len());
+        let input_sizes = (0..)
+            .map(child_index)
+            .take(FUNDING_OUTPOINTS.len())
+            .map(|index| {
+                let redeem_script = fvk.derive_address(zip32::Scope::External, index).1;
+                InputSize::Known(p2sh_input_serialized_len(&redeem_script.weaken()).unwrap())
+            });
+        let change_address = fvk
+            .derive_address(zip32::Scope::Internal, NonHardenedChildIndex::ZERO)
+            .0;
+        let expected_fee = zip317::FeeRule::standard()
+            .fee_required(
+                st.network(),
+                BlockHeight::from(proposal.min_target_height()),
+                input_sizes,
+                [PAYMENT_RECIPIENT, change_address].map(output_size),
+                0,
+                0,
+                0,
+                0,
+            )
+            .unwrap();
+        assert_eq!(step.balance().fee_required(), expected_fee);
+        let funded = (RECEIVED_VALUE + RECEIVED_VALUE).unwrap();
+        assert_eq!(
+            step.balance().proposed_change(),
+            [ChangeValue::transparent(
+                ((funded - payment_value).unwrap() - expected_fee).unwrap()
+            )]
+        );
+    }
+
     #[test]
     #[cfg(feature = "pczt-tests")]
     fn zip48_outputs_cannot_be_spent_yet() {
@@ -854,21 +1016,6 @@ pub(crate) mod tests {
             PAYMENT_VALUE,
         )])
         .unwrap();
-
-        // Proposing a spend fails, because the size of a ZIP 48 input is unknown.
-        assert_matches!(
-            st.propose_transfer_with_policy(
-                account.id(),
-                &GreedyInputSelector::new(),
-                &single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Sapling),
-                request.clone(),
-                ConfirmationsPolicy::MIN,
-                &SpendPolicy::default().with_transparent(TransparentSpendPolicy::any_account_addr()),
-            ),
-            Err(Error::Change(ChangeError::StrategyError(
-                FeeError::UnknownP2shInputs(outpoints)
-            ))) if outpoints == [FUNDING_OUTPOINT]
-        );
 
         // A proposal that spends it, with the remainder as fee.
         let utxo = WalletTransparentOutput::from_parts(

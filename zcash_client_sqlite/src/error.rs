@@ -38,7 +38,7 @@ use {
     crate::wallet::transparent::SchedulingError,
     ::transparent::address::TransparentAddress,
     zcash_keys::{
-        encoding::TransparentCodecError,
+        encoding::{TransparentCodecError, UnifiedDecodingError},
         keys::transparent::{TransparentKeyScope, gap_limits::GapAddressesError},
     },
 };
@@ -264,6 +264,12 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     UnparsableRedeemScript(zcash_script::script::Error),
 
+    /// The wallet cannot derive the redeem script of a stored [ZIP 48] address.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    #[cfg(feature = "transparent-inputs")]
+    Zip48Address(Zip48AddressError),
+
     /// A ZIP 48 multisig account cannot be imported or read.
     #[cfg(feature = "zip-48")]
     Zip48(Zip48Error),
@@ -302,6 +308,65 @@ pub enum SqliteClientError {
     /// the `zcash_client_backend` release this crate is built against; encountering it
     /// means this crate needs updating to translate the new variant.
     BackendError(BackendError),
+}
+
+/// The errors of deriving the redeem script of a stored [ZIP 48] address, as reported by
+/// [`SqliteClientError::Zip48Address`].
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(feature = "transparent-inputs")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Zip48AddressError {
+    /// The stored address has no valid non-hardened child index.
+    InvalidChildIndex(TransparentAddress),
+    /// The account has a P2SH viewing key item, but the wallet stores no UFVK for it.
+    MissingViewingKey(AccountUuid),
+    /// The stored UFVK of the account cannot be decoded.
+    UnparsableViewingKey(AccountUuid, UnifiedDecodingError),
+    /// The stored UFVK of the account has no P2SH viewing key item.
+    MissingP2shItem(AccountUuid),
+    /// The address that the account derives at the stored scope and child index is not the
+    /// stored address.
+    DerivationMismatch(TransparentAddress),
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl fmt::Display for Zip48AddressError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Zip48AddressError::InvalidChildIndex(address) => write!(
+                f,
+                "The stored ZIP 48 address {address:?} has no valid non-hardened child index"
+            ),
+            Zip48AddressError::MissingViewingKey(account) => write!(
+                f,
+                "Account {account:?} has a P2SH viewing key item but no stored UFVK"
+            ),
+            Zip48AddressError::UnparsableViewingKey(account, e) => write!(
+                f,
+                "The stored UFVK of account {account:?} cannot be decoded: {e}"
+            ),
+            Zip48AddressError::MissingP2shItem(account) => write!(
+                f,
+                "The stored UFVK of account {account:?} has no P2SH viewing key item"
+            ),
+            Zip48AddressError::DerivationMismatch(address) => write!(
+                f,
+                "The stored ZIP 48 address {address:?} does not match its derivation"
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl error::Error for Zip48AddressError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Zip48AddressError::UnparsableViewingKey(_, e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 /// The errors of importing and reading a [ZIP 48] multisig account, as reported by
@@ -396,6 +461,8 @@ impl error::Error for SqliteClientError {
             SqliteClientError::HistoricalFrontierInvalid(e) => Some(e),
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::FeeRuleError(e) => Some(&**e),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::Zip48Address(e) => Some(e),
             #[cfg(feature = "zip-48")]
             SqliteClientError::Zip48(e) => Some(e),
             _ => None,
@@ -488,6 +555,8 @@ impl fmt::Display for SqliteClientError {
                 f,
                 "The stored redeem script of a standalone P2SH address cannot be parsed: {e:?}"
             ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::Zip48Address(e) => write!(f, "{e}"),
             #[cfg(feature = "zip-48")]
             SqliteClientError::Zip48(e) => write!(f, "{e}"),
             SqliteClientError::Zip32AccountIndexOutOfRange => write!(
