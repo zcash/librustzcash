@@ -11,6 +11,8 @@ pub mod bytes;
 pub mod coinbase;
 pub mod components;
 pub mod fees;
+#[cfg(zcash_unstable = "nu8")]
+pub mod pq;
 pub mod sighash;
 mod sighash_v4;
 mod sighash_v5;
