@@ -8,8 +8,11 @@ pub(crate) mod shape;
 
 #[cfg(feature = "orchard")]
 use {
+    crate::{build::BuildError, pczt_spends::RealSpendError},
+    alloc::vec::Vec,
+    shape::BundleShape,
     zcash_primitives::transaction::{
-        builder::{DeferredPcztBuilder, Error as BuilderError},
+        builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
         fees::zip317::FeeError as Zip317FeeError,
     },
     zcash_protocol::{
@@ -66,6 +69,33 @@ pub(crate) trait Spendable: Pool {
     ) -> Result<(), BuilderError<Zip317FeeError>>
     where
         P: Parameters;
+
+    /// The shape a bundle of this pool occupies, before padding, when it holds `spends` spends
+    /// and `change_outputs` change outputs.
+    fn occupied_shape(spends: usize, change_outputs: usize) -> BundleShape;
+
+    /// The notes of the change outputs a built transaction carries in this pool, in the order
+    /// they were added to its builder, each with its index in the built bundle. `values` are the
+    /// outputs' values, in that order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Build`] if the built bundle does not hold those outputs.
+    fn recover_change_outputs<P>(
+        built: &PcztResult<P>,
+        values: &[Zatoshis],
+    ) -> Result<Vec<(u32, Self::Note)>, BuildError>
+    where
+        P: Parameters;
+
+    /// The nullifiers of `pczt`'s real spends in this pool, the ones whose witness is deferred,
+    /// in bundle order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RealSpendError`] if a deferred-witness spend's nullifier is malformed, or if
+    /// there is none.
+    fn real_spend_nullifiers(pczt: &pczt::Pczt) -> Result<Vec<[u8; 32]>, RealSpendError>;
 }
 
 /// A pool a migration moves value into.

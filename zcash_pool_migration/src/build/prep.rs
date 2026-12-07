@@ -50,22 +50,27 @@
 //! - *locatable outputs*: it returns each requested output's real post-shuffle action index, so the
 //!   caller can find the notes on-chain and spend the feeder notes in a later layer.
 //! - *pure*: no database, wallet-backend, or network access; the RNG is a parameter.
+//!
+//! [`PREP_TX_ACTIONS`]: crate::preparation::PREP_TX_ACTIONS
 
 use alloc::vec::Vec;
 
 use rand_core::{CryptoRng, Rng};
 
 use orchard::keys::FullViewingKey;
-use zcash_primitives::transaction::builder::{BundlePadding, DeferredPcztBuilder};
-use zcash_primitives::transaction::fees::zip317::{
-    FeeError as Zip317FeeError, FeeRule as Zip317FeeRule,
+use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
+use zcash_protocol::{
+    consensus::{BlockHeight, Parameters},
+    value::Zatoshis,
 };
-use zcash_protocol::consensus::{BlockHeight, Parameters};
 
-use super::{AccountDerivation, BuildError, finalize_pczt, output_action_index};
+use super::{AccountDerivation, BuildError, finalize_pczt};
 use crate::{
-    pools::{Spendable, orchard_family::Orchard},
-    preparation::{PREP_TX_ACTIONS, PrepOutput},
+    pools::{
+        Pool, Spendable,
+        crossing::{Crossing, OrchardToIronwood},
+    },
+    preparation::PrepOutput,
 };
 
 /// One built preparation output: its real post-shuffle action index, the planner output it
@@ -120,6 +125,8 @@ pub type PlacedPrepOutput = (u32, PrepOutput, orchard::note::Note);
 /// pass a seeded one. This keeps the builder pure.
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374
+///
+/// [`PREP_TX_ACTIONS`]: crate::preparation::PREP_TX_ACTIONS
 #[allow(clippy::too_many_arguments)]
 pub fn build_prep_tx<P, R>(
     params: &P,
@@ -129,9 +136,49 @@ pub fn build_prep_tx<P, R>(
     spends: Vec<orchard::note::Note>,
     outputs: &[PrepOutput],
     account_derivation: Option<&AccountDerivation>,
-    mut rng: R,
+    rng: R,
 ) -> Result<(pczt::Pczt, Vec<PlacedPrepOutput>), BuildError>
 where
+    P: Parameters + Clone,
+    R: Rng + CryptoRng,
+{
+    build_prep_tx_for::<OrchardToIronwood, _, _>(
+        params,
+        BlockHeight::from_u32(target_height),
+        BlockHeight::from_u32(expiry_height),
+        orchard_fvk,
+        spends,
+        outputs,
+        account_derivation,
+        rng,
+    )
+}
+
+/// One built preparation output of the crossing `C`: its index in the built bundle, the planner
+/// output it realizes, and its recovered source-pool note.
+pub(crate) type PlacedOutput<C> = (
+    u32,
+    PrepOutput,
+    <<C as Crossing>::Source as Spendable>::Note,
+);
+
+/// Builds a preparation transaction of the crossing `C` as an unproven PCZT: spend `spends` and
+/// pay each of `outputs` as change in the source pool, padded to [`Crossing::PREPARATION_SHAPE`],
+/// returning each output's index in the built bundle and its recovered note. See
+/// [`build_prep_tx`], its Orchard -> Ironwood instance.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_prep_tx_for<C, P, R>(
+    params: &P,
+    target_height: BlockHeight,
+    expiry_height: BlockHeight,
+    source_key: &<C::Source as Pool>::ViewingKey,
+    spends: Vec<<C::Source as Spendable>::Note>,
+    outputs: &[PrepOutput],
+    account_derivation: Option<&AccountDerivation>,
+    mut rng: R,
+) -> Result<(pczt::Pczt, Vec<PlacedOutput<C>>), BuildError>
+where
+    C: Crossing,
     P: Parameters + Clone,
     R: Rng + CryptoRng,
 {
@@ -143,36 +190,25 @@ where
     if outputs.is_empty() {
         return Err(BuildError::Balance("preparation: no outputs".into()));
     }
-    let logical_actions = spends.len() + outputs.len();
-    if logical_actions > PREP_TX_ACTIONS {
+    let logical_actions = C::Source::occupied_shape(spends.len(), outputs.len()).logical_actions();
+    let budget = C::PREPARATION_SHAPE.logical_actions();
+    if logical_actions > budget {
         return Err(BuildError::Balance(format!(
-            "preparation: {logical_actions} logical actions exceed the \
-             {PREP_TX_ACTIONS}-action budget"
+            "preparation: {logical_actions} logical actions exceed the {budget}-action budget"
         )));
     }
 
-    // An Orchard-only send-to-self whose bundle is padded to exactly PREP_TX_ACTIONS actions with
-    // orchard's fabricated dummies (`pad_to_minimum`); the Ironwood pool is unused (its bundle
-    // type is irrelevant: nothing is added to it, so no Ironwood bundle is emitted).
-    let mut builder = DeferredPcztBuilder::new::<Zip317FeeError>(
-        params.clone(),
-        BlockHeight::from_u32(target_height),
-        BundlePadding {
-            bundle_required: false,
-            pad_to_minimum: Some(PREP_TX_ACTIONS as u8),
-        },
-        BundlePadding::DEFAULT,
-    )
-    .map_err(|e| BuildError::Build(format!("preparation: builder: {e}")))?
-    .with_expiry_height(BlockHeight::from_u32(expiry_height));
+    let mut builder = C::preparation_builder(params.clone(), target_height)
+        .map_err(|e| BuildError::Build(format!("preparation: builder: {e}")))?
+        .with_expiry_height(expiry_height);
 
     for note in spends {
-        Orchard::add_spend(&mut builder, orchard_fvk, note)
+        C::Source::add_spend(&mut builder, source_key, note)
             .map_err(|e| BuildError::Build(format!("preparation: add spend: {e}")))?;
     }
 
     for output in outputs {
-        Orchard::add_change_output(&mut builder, orchard_fvk, output.value())
+        C::Source::add_change_output(&mut builder, source_key, output.value())
             .map_err(|e| BuildError::Build(format!("preparation: add output: {e}")))?;
     }
 
@@ -180,52 +216,14 @@ where
         .build_for_pczt(&mut rng, &Zip317FeeRule::standard())
         .map_err(|e| BuildError::Build(format!("preparation: build: {e}")))?;
 
-    // Un-shuffle and RECOVER: map each requested output to its real action index (the fabricated
-    // dummies occupy the remaining actions) and reconstruct its note plaintext from the built
-    // bundle — the recipient and rseed from the output, and rho from the paired spend's
-    // nullifier. The recovered note is fixed at build time (mining only assigns its tree
-    // position), which is what lets the engine sign this output's future spender now.
-    let bundle = build_result
-        .pczt_parts
-        .orchard
-        .as_ref()
-        .ok_or_else(|| BuildError::Build("preparation: no orchard bundle was built".into()))?;
-    let note_version = bundle.bundle_version().note_version();
-    let placed: Vec<PlacedPrepOutput> = outputs
-        .iter()
-        .enumerate()
-        .map(|(i, &out)| {
-            let ai = output_action_index(&build_result.orchard_meta, i)?;
-            let action = bundle.actions().get(ai as usize).ok_or_else(|| {
-                BuildError::Build(format!("preparation: no action at index {ai}"))
-            })?;
-            let recipient = action.output().recipient().ok_or_else(|| {
-                BuildError::Build("preparation: built output lacks its recipient".into())
-            })?;
-            let rseed = action.output().rseed().ok_or_else(|| {
-                BuildError::Build("preparation: built output lacks its rseed".into())
-            })?;
-            // rho of an action's output note is the action's nullifier; the two share one
-            // canonical base-field encoding, so the public byte round-trip cannot fail.
-            let rho = orchard::note::Rho::from_bytes(&action.spend().nullifier().to_bytes())
-                .into_option()
-                .ok_or_else(|| {
-                    BuildError::Build("preparation: nullifier is not a valid rho".into())
-                })?;
-            let note = orchard::note::Note::from_parts(
-                recipient,
-                orchard::value::NoteValue::from_raw(u64::from(out.value())),
-                rho,
-                rseed,
-                note_version,
-            )
-            .into_option()
-            .ok_or_else(|| {
-                BuildError::Build("preparation: recovered note parts are invalid".into())
-            })?;
-            Ok((ai, out, note))
-        })
-        .collect::<Result<_, BuildError>>()?;
+    // Un-shuffle and recover: each requested output's index in the built bundle (padding
+    // occupies the rest) and its note, which the engine signs this output's future spender with.
+    let values: Vec<Zatoshis> = outputs.iter().map(|o| o.value()).collect();
+    let placed = C::Source::recover_change_outputs(&build_result, &values)?
+        .into_iter()
+        .zip(outputs)
+        .map(|((index, note), &output)| (index, output, note))
+        .collect();
 
     let finalized = finalize_pczt(rng, params, build_result.pczt_parts, account_derivation)?;
     Ok((finalized, placed))
@@ -249,6 +247,7 @@ mod tests {
     use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 
     use crate::denomination::zat;
+    use crate::preparation::PREP_TX_ACTIONS;
 
     /// The ZIP-317 fee of a padded [`PREP_TX_ACTIONS`]-action preparation transaction (each action
     /// costs one marginal fee), which the planner reserves per transaction.

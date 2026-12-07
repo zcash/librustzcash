@@ -84,7 +84,7 @@ use crate::{
 };
 #[cfg(feature = "orchard")]
 use crate::{
-    pools::shape::to_usize,
+    pools::{Spendable, shape::to_usize},
     satisfiability::{DuenessTargets, UnsatisfiableCause},
     signing_rounds::{PREPARATION_ACTIONS, TRANSFER_ACTIONS},
 };
@@ -3634,11 +3634,9 @@ where
     .map_err(RebuildError::Build)?;
     // Refresh the nullifier cache from the rebuilt PCZT, for uniformity with the commit path; the
     // rebuild spends the same funding note, so the cached value is in fact stable.
-    let spend_nullifiers: Vec<[u8; 32]> = crate::pczt_spends::real_spend_nullifiers(&pczt)
-        .map_err(RebuildError::RealSpends)?
-        .into_iter()
-        .map(|(_, nf)| nf.to_bytes())
-        .collect();
+    let spend_nullifiers: Vec<[u8; 32]> =
+        <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(&pczt)
+            .map_err(RebuildError::RealSpends)?;
     // The rebuilt transaction's own id, derived before signing consumes the PCZT (signing does
     // not affect it — see `crate::pczt_txid`).
     let txid = crate::pczt_txid::pczt_txid(&pczt).map_err(RebuildError::TxId)?;
@@ -4353,11 +4351,9 @@ where
             // Cache the real-spend nullifiers off the built PCZT before it is consumed by
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
-            let spend_nullifiers = crate::pczt_spends::real_spend_nullifiers(&pczt)
-                .map_err(CommitError::RealSpends)?
-                .into_iter()
-                .map(|(_, nf)| nf.to_bytes())
-                .collect();
+            let spend_nullifiers =
+                <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(&pczt)
+                    .map_err(CommitError::RealSpends)?;
             let (bytes, txid, tx_state) = finish_built_pczt(&mut *self.rng, pczt, self.signing)?;
             if matches!(self.signing, Signing::External) {
                 self.unsigned.push(UnsignedMigrationTx {
@@ -4551,11 +4547,9 @@ where
             // Cache the real-spend nullifiers off the built PCZT before it is consumed by
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
-            let spend_nullifiers = crate::pczt_spends::real_spend_nullifiers(&pczt)
-                .map_err(CommitError::RealSpends)?
-                .into_iter()
-                .map(|(_, nf)| nf.to_bytes())
-                .collect();
+            let spend_nullifiers =
+                <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(&pczt)
+                    .map_err(CommitError::RealSpends)?;
             let (bytes, txid, tx_state) = finish_built_pczt(&mut *self.rng, pczt, self.signing)?;
             if matches!(self.signing, Signing::External) {
                 self.unsigned.push(UnsignedMigrationTx {

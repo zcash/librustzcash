@@ -52,6 +52,21 @@ pub(crate) trait Crossing {
     ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
     where
         P: Parameters;
+
+    /// An empty builder for a preparation transaction expected to be mined at `target_height`,
+    /// with its source-pool bundle padded to [`Self::PREPARATION_SHAPE`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the builder's error if the transaction format in effect at `target_height` cannot
+    /// defer anchors to proving time.
+    #[cfg(feature = "orchard")]
+    fn preparation_builder<P>(
+        params: P,
+        target_height: BlockHeight,
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+    where
+        P: Parameters;
 }
 
 /// The Orchard -> Ironwood crossing of [ZIP 318].
@@ -88,6 +103,42 @@ impl Crossing for OrchardToIronwood {
             IRONWOOD_TRANSFER_PADDING,
         )
     }
+
+    /// An Orchard-only send-to-self padded with fabricated dummies; nothing is added to the
+    /// Ironwood pool, so no Ironwood bundle is emitted.
+    #[cfg(feature = "orchard")]
+    fn preparation_builder<P>(
+        params: P,
+        target_height: BlockHeight,
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
+        DeferredPcztBuilder::new(
+            params,
+            target_height,
+            ORCHARD_PREPARATION_PADDING,
+            BundlePadding::DEFAULT,
+        )
+    }
+}
+
+/// The Orchard -> Ironwood preparation transaction's Orchard bundle padding: exactly the
+/// actions of [`OrchardToIronwood::PREPARATION_SHAPE`].
+#[cfg(feature = "orchard")]
+const ORCHARD_PREPARATION_PADDING: BundlePadding = BundlePadding {
+    bundle_required: false,
+    pad_to_minimum: Some(const_padding(
+        OrchardToIronwood::PREPARATION_SHAPE.orchard_actions(),
+    )),
+};
+
+/// Narrows a bundle's action count to a builder padding target. Evaluated in const context only,
+/// where an out-of-range value fails compilation rather than truncating.
+#[cfg(feature = "orchard")]
+const fn const_padding(actions: u32) -> u8 {
+    assert!(actions <= u8::MAX as u32, "padding target exceeds u8::MAX");
+    actions as u8
 }
 
 /// The Orchard -> Ironwood transfer's Ironwood bundle padding: a SINGLE unpadded action. Every
