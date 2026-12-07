@@ -2552,6 +2552,10 @@ pub trait MigrationProver {
     /// The prover's error type.
     type Error;
 
+    /// The crossing whose transactions this prover proves: it resolves witnesses and anchors in
+    /// the crossing's source and destination pools.
+    type Crossing: Crossing;
+
     /// Prove a pre-signed transfer against the boundary its schedule drew.
     ///
     /// This is where a transfer's DEFERRED anchors and witnesses (ZIP 374) are finally resolved and
@@ -2938,7 +2942,7 @@ pub fn prove_transfer<C, P, R>(
 ) -> Result<ProveOutcome, ProveError<P::Error>>
 where
     C: zcash_protocol::consensus::Parameters,
-    P: MigrationProver,
+    P: MigrationProver<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     let tx = state
@@ -3147,7 +3151,7 @@ pub fn prove_preparation<P>(
     anchor: BlockHeight,
 ) -> Result<ProveOutcome, ProveError<P::Error>>
 where
-    P: MigrationProver,
+    P: MigrationProver<Crossing = OrchardToIronwood>,
 {
     let tx = state
         .transactions()
@@ -5753,6 +5757,8 @@ mod commit_tests {
     impl MigrationProver for CommitMock {
         type Error = core::convert::Infallible;
 
+        type Crossing = OrchardToIronwood;
+
         fn prove_transfer(
             &mut self,
             pczt: pczt::Pczt,
@@ -8198,6 +8204,8 @@ mod commit_tests {
 
     impl MigrationProver for FailingProver {
         type Error = MockProveError;
+
+        type Crossing = OrchardToIronwood;
 
         fn prove_transfer(
             &mut self,

@@ -922,6 +922,8 @@ where
 {
     type Error = ProverError<W>;
 
+    type Crossing = OrchardToIronwood;
+
     fn prove_transfer(
         &mut self,
         pczt: ::pczt::Pczt,
