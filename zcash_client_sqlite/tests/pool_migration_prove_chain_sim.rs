@@ -68,6 +68,7 @@ use zcash_pool_migration::engine::{
     self, MigrationState, MigrationStatus, MigrationTransferId, MigrationTxKind, MigrationTxState,
     PoolMigrationRead, PoolMigrationWrite,
 };
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{
     self, AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold,
 };
@@ -131,6 +132,8 @@ impl MigrationTestStore {
 
 impl PoolMigrationRead for MigrationTestStore {
     type Error = Infallible;
+
+    type Crossing = OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         Ok(self.state.clone())

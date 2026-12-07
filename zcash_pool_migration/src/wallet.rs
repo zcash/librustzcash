@@ -360,6 +360,8 @@ where
 {
     type Error = AdapterError<W, St>;
 
+    type Crossing = St::Crossing;
+
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         self.store.get_migration().map_err(Error::Store)
     }
@@ -990,6 +992,8 @@ mod tests {
     impl PoolMigrationRead for NoStore {
         type Error = core::convert::Infallible;
 
+        type Crossing = OrchardToIronwood;
+
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(None)
         }
@@ -1053,7 +1057,7 @@ mod tests {
         P: Parameters + Clone,
         W: WalletRead<AccountId = <W as InputSource>::AccountId> + InputSource + 'a,
         <W as InputSource>::AccountId: Copy,
-        St: PoolMigrationWrite,
+        St: PoolMigrationWrite<Crossing = OrchardToIronwood>,
         R: Rng + CryptoRng,
     {
         let _ = commit_preparation::<P, WalletMigration<'a, W, St>, R>;

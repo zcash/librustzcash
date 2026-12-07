@@ -158,6 +158,10 @@ pub trait PoolMigrationRead {
     /// The store's own error type.
     type Error;
 
+    /// The crossing of the migrations this store holds. A store holds migrations of a single
+    /// crossing: a backend that migrates along another crossing uses another store.
+    type Crossing: Crossing;
+
     /// The migration currently in progress, if any: PENDING-ONLY. A migration whose status is
     /// terminal ([`MigrationStatus::is_terminal`]) is retained history and is NOT reported here —
     /// persisting a terminal state through
@@ -3942,7 +3946,7 @@ pub fn commit_preparation<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters + Clone,
     B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
+        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
@@ -3988,7 +3992,7 @@ pub fn build_preparation_unsigned<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters + Clone,
     B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
+        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
@@ -4020,7 +4024,7 @@ fn commit_preparation_inner<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters + Clone,
     B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
+        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
@@ -4076,7 +4080,7 @@ pub fn commit_preparation_with_funding<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters + Clone,
     B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
+        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
@@ -4134,7 +4138,7 @@ impl<'a, P, B, R> Committer<'a, P, B, R>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
     B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
+        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
@@ -5059,6 +5063,8 @@ pub(crate) mod tests {
     impl PoolMigrationRead for MockBackend {
         type Error = core::convert::Infallible;
 
+        type Crossing = OrchardToIronwood;
+
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             // Pending-only, per the trait contract: a terminal state is history.
             Ok(self.stored.clone().filter(|s| !s.is_terminal()))
@@ -5644,6 +5650,8 @@ mod commit_tests {
 
     impl PoolMigrationRead for CommitMock {
         type Error = core::convert::Infallible;
+
+        type Crossing = OrchardToIronwood;
 
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             // Pending-only, per the trait contract: a terminal state is history.
