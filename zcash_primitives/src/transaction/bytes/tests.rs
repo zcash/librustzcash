@@ -1608,6 +1608,81 @@ mod v7 {
         assert_eq!(parsed.txid(), bytes.v7_txid(&digests).unwrap());
     }
 
+    #[test]
+    fn v7_read_rejects_unsupported_effect_before_payload_length() {
+        for id in [
+            BundleId::new(BundleType::new(253).unwrap(), BundleVariant::DEFAULT),
+            BundleId::new(BundleType::TRANSPARENT, BundleVariant::new(7).unwrap()),
+            BundleId::new(BundleType::SAPLING, BundleVariant::new(7).unwrap()),
+            BundleId::new(BundleType::FEE, BundleVariant::DEFAULT),
+        ] {
+            let mut wire = Vec::new();
+            TxVersion::V7.write(&mut wire).unwrap();
+            wire.extend_from_slice(&u32::from(BranchId::Nu8).to_le_bytes());
+            wire.extend_from_slice(&100u32.to_le_bytes());
+            CompactSize::write(&mut wire, 0).unwrap();
+            CompactSize::write(&mut wire, 304_000).unwrap();
+            CompactSize::write(&mut wire, id.bundle_type().to_u64() as usize).unwrap();
+            CompactSize::write(&mut wire, id.bundle_variant().to_u64() as usize).unwrap();
+            let identifier_end = wire.len();
+            CompactSize::write(&mut wire, MAX_BLOCK_BYTES).unwrap();
+
+            let mut reader = wire.as_slice();
+            let error = Transaction::read(&mut reader, BranchId::Nu8).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                alloc::format!("{error}"),
+                alloc::format!("{}", V7DigestError::MissingEffectsDigest { key: id }),
+            );
+            assert_eq!(reader, &wire[identifier_end..]);
+        }
+    }
+
+    #[test]
+    fn v7_read_unsupported_effects_preserve_lossless_and_provider_paths() {
+        let ids = [
+            BundleId::new(BundleType::SAPLING, BundleVariant::new(7).unwrap()),
+            BundleId::new(BundleType::new(253).unwrap(), BundleVariant::DEFAULT),
+        ];
+        let effects = ids
+            .iter()
+            .map(|&id| {
+                V7EffectBundleBytes::Opaque(
+                    OpaqueEffectBundleBytes::from_parts(id, vec![0xAA]).unwrap(),
+                )
+            })
+            .collect();
+        let auth = vec![V7AuthBundleBytes::Opaque(
+            OpaqueAuthBundleBytes::from_parts(ids[1], vec![0xBB]).unwrap(),
+        )];
+        let bytes = v7_tx(v7_body_with_auth(vec![], effects, auth));
+        let mut wire = Vec::new();
+        bytes.write(&mut wire).unwrap();
+        assert_eq!(TransactionBytes::read(&wire[..]).unwrap(), bytes);
+
+        let mut digests = zip248::SuppliedBundleDigests::new();
+        for id in ids {
+            digests
+                .insert_effects(
+                    id,
+                    blake2b_simd::Params::new().hash_length(32).hash(b"effects"),
+                )
+                .unwrap();
+        }
+        let tx = Transaction::read_with_bundle_digests(&wire[..], BranchId::Nu8, &digests).unwrap();
+        assert_eq!(tx.txid(), bytes.v7_txid(&digests).unwrap());
+        assert_eq!(tx.uninterpreted_bundles().len(), ids.len());
+        assert_eq!(
+            tx.uninterpreted_bundles()[&ids[1].bundle_type()]
+                .auth()
+                .unwrap()
+                .as_opaque()
+                .unwrap()
+                .payload(),
+            &[0xBB],
+        );
+    }
+
     #[cfg(any(not(feature = "sapling"), not(feature = "orchard")))]
     #[test]
     fn retained_v7_disabled_protocol_entries_preserve_exact_bytes() {
@@ -1675,6 +1750,10 @@ mod v7 {
             let mut wire = Vec::new();
             bytes.write(&mut wire).unwrap();
             assert_eq!(TransactionBytes::read(&wire[..]).unwrap(), bytes);
+            let tx = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
+            assert_eq!(tx.txid(), bytes.v7_txid(&()).unwrap());
+            assert_eq!(tx.uninterpreted_bundles()[&bundle_type].effects(), &effect);
+            assert_eq!(tx.uninterpreted_bundles()[&bundle_type].auth(), Some(&auth));
         }
     }
 
@@ -3370,7 +3449,7 @@ mod v7 {
         let mut encoded = Vec::new();
         write_bundle_data_framing(&mut encoded, id, &data).unwrap();
 
-        let (parsed_id, parsed_data) = read_bundle_data_framing(&encoded[..]).unwrap();
+        let (parsed_id, parsed_data) = read_bundle_data_framing(&encoded[..], |_| Ok(())).unwrap();
         assert_eq!(parsed_id, id);
         assert_eq!(parsed_data, data);
     }

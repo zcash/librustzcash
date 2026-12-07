@@ -52,7 +52,7 @@ use super::TxVersion;
 use {
     super::{
         TxId, Zip244Digests,
-        zip248::{BundleDigestProvider, V7DigestError},
+        zip248::{BundleDigestProvider, BundleId, V7DigestError},
     },
     blake2b_simd::Hash as Blake2bHash,
 };
@@ -65,6 +65,8 @@ pub mod transparent;
 mod v7;
 #[cfg(all(feature = "sapling", feature = "orchard"))]
 mod validate;
+
+pub(super) use self::v7::has_recognized_effect_codec;
 
 #[cfg(test)]
 pub(crate) use self::v7::{
@@ -408,9 +410,15 @@ impl TransactionBytes {
     }
 
     /// Reads the remaining wire fields after the version header has been consumed.
-    pub(crate) fn read_after_version<R: Read>(
+    pub(crate) fn read_after_version<R: Read>(reader: R, version: TxVersion) -> io::Result<Self> {
+        Self::read_after_version_with_effects_check(reader, version, |_| Ok(()))
+    }
+
+    /// Checks V7 effecting identifiers before collecting their payloads.
+    pub(crate) fn read_after_version_with_effects_check<R: Read>(
         mut reader: R,
         version: TxVersion,
+        check_effect: impl Fn(BundleId) -> io::Result<()>,
     ) -> io::Result<Self> {
         match version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
@@ -485,7 +493,8 @@ impl TransactionBytes {
                 let expiry_height = reader.read_u32_le()?.into();
                 validate_v7_branch_id(Some(consensus_branch_id))
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                let body = V7TransactionBodyBytes::read(&mut reader)?;
+                let body =
+                    V7TransactionBodyBytes::read_with_effects_check(&mut reader, check_effect)?;
                 Self::from_v7_parts(consensus_branch_id, expiry_height, body)
             }
         }

@@ -2618,9 +2618,19 @@ impl Transaction {
     ///
     /// Returns an error if parsing, typed conversion, or version consistency checks fail, or
     /// if a retained effecting bundle needs an externally supplied digest.
+    /// Unsupported V7 effecting identifiers are rejected before their payloads are read.
     /// See [`TransactionData::from_bytes`] for typed conversion requirements.
     pub fn read<R: Read>(reader: R, consensus_branch_id: BranchId) -> io::Result<Self> {
-        Self::read_with_bundle_digests(reader, consensus_branch_id, &())
+        Self::read_with_effects_check(reader, consensus_branch_id, &(), |key| {
+            if bytes::has_recognized_effect_codec(key.bundle_type(), key.bundle_variant()) {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    alloc::format!("{}", V7DigestError::MissingEffectsDigest { key }),
+                ))
+            }
+        })
     }
 
     /// Reads a transaction, resolving retained bundle digests with `provider`.
@@ -2639,6 +2649,15 @@ impl Transaction {
         consensus_branch_id: BranchId,
         provider: &impl BundleDigestProvider,
     ) -> io::Result<Self> {
+        Self::read_with_effects_check(reader, consensus_branch_id, provider, |_| Ok(()))
+    }
+
+    fn read_with_effects_check<R: Read>(
+        reader: R,
+        consensus_branch_id: BranchId,
+        provider: &impl BundleDigestProvider,
+        check_effect: impl Fn(BundleId) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let mut reader = HashReader::new(reader);
         let version = TxVersion::read(&mut reader)?;
         let (bytes, legacy_hash) = match version {
@@ -2647,7 +2666,11 @@ impl Transaction {
                 (bytes, reader.into_hash().into())
             }
             _ => (
-                TransactionBytes::read_after_version(reader.into_base_reader(), version)?,
+                TransactionBytes::read_after_version_with_effects_check(
+                    reader.into_base_reader(),
+                    version,
+                    check_effect,
+                )?,
                 [0; 32],
             ),
         };

@@ -122,8 +122,11 @@ fn read_value_pool_deltas<R: Read>(mut reader: R) -> io::Result<Vec<ValuePoolDel
     Ok(entries)
 }
 
-/// Reads the TLV framing of one bundle data map entry.
-pub(crate) fn read_bundle_data_framing<R: Read>(mut reader: R) -> io::Result<(BundleId, Vec<u8>)> {
+/// Checks an entry's identifier before allocating and reading its payload.
+pub(crate) fn read_bundle_data_framing<R: Read>(
+    mut reader: R,
+    check_bundle: impl Fn(BundleId) -> io::Result<()>,
+) -> io::Result<(BundleId, Vec<u8>)> {
     let bundle_type = BundleType::new(CompactSize::read(&mut reader)?).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -136,6 +139,8 @@ pub(crate) fn read_bundle_data_framing<R: Read>(mut reader: R) -> io::Result<(Bu
             "bundleVariant exceeds the compactSize range",
         )
     })?;
+    let id = BundleId::new(bundle_type, bundle_variant);
+    check_bundle(id)?;
     let data_len = CompactSize::read_t::<_, usize>(&mut reader)?;
     // The payload is allocated before it is read, so bound the claimed length
     // by something a transaction could actually contain: no bundle can exceed
@@ -148,7 +153,7 @@ pub(crate) fn read_bundle_data_framing<R: Read>(mut reader: R) -> io::Result<(Bu
     }
     let mut data = alloc::vec![0u8; data_len];
     reader.read_exact(&mut data)?;
-    Ok((BundleId::new(bundle_type, bundle_variant), data))
+    Ok((id, data))
 }
 
 /// Writes the TLV framing of one bundle data map entry.
@@ -169,12 +174,13 @@ pub(crate) fn write_bundle_data_framing<W: Write>(
 fn read_bundle_data_map<R: Read>(
     mut reader: R,
     map_name: &str,
+    check_bundle: impl Fn(BundleId) -> io::Result<()>,
 ) -> io::Result<BTreeMap<BundleType, (BundleVariant, Vec<u8>)>> {
     let count = CompactSize::read_t::<_, usize>(&mut reader)?;
     let mut data_by_type: BTreeMap<BundleType, (BundleVariant, Vec<u8>)> = BTreeMap::new();
     let mut last_type: Option<BundleType> = None;
     for _ in 0..count {
-        let (id, data) = read_bundle_data_framing(&mut reader)?;
+        let (id, data) = read_bundle_data_framing(&mut reader, &check_bundle)?;
         let bundle_type = id.bundle_type();
         let bundle_variant = id.bundle_variant();
         if let Some(previous) = last_type
@@ -722,10 +728,18 @@ impl V7TransactionBodyBytes {
     }
 
     /// Reads a version 7 body from its wire encoding.
-    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+    pub fn read<R: Read>(reader: R) -> io::Result<Self> {
+        Self::read_with_effects_check(reader, |_| Ok(()))
+    }
+
+    /// Checks effecting identifiers before collecting their payloads.
+    pub(super) fn read_with_effects_check<R: Read>(
+        mut reader: R,
+        check_effect: impl Fn(BundleId) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let value_pool_deltas = read_value_pool_deltas(&mut reader)?;
-        let effect_bundles = read_bundle_data_map(&mut reader, "mEffectBundles")?;
-        let auth_bundles = read_bundle_data_map(&mut reader, "mAuthBundles")?;
+        let effect_bundles = read_bundle_data_map(&mut reader, "mEffectBundles", check_effect)?;
+        let auth_bundles = read_bundle_data_map(&mut reader, "mAuthBundles", |_| Ok(()))?;
         Self::from_maps(value_pool_deltas, effect_bundles, auth_bundles)
     }
 
