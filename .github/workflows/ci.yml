@@ -534,7 +534,7 @@ jobs:
               --no-default-features \
               --features "$feature"
           done
-      - name: Test PCZT compatibility and NuTachyon V7 workflows
+      - name: Test PCZT compatibility, activation, and NuTachyon V7 workflows
         shell: bash
         run: |
           for cfg in '' '--cfg zcash_unstable="nutachyon"'; do
@@ -543,6 +543,8 @@ jobs:
               roles::creator::tests::tx_version_follows_branch \
               roles::creator::tests::nutachyon_defaults_to_v7 \
               roles::signer::tests::io_finalizer_and_signer_succeed_with_absent_ironwood_anchor \
+              roles::creator::tests::v7_creation_rejects_pre_nu8_branches \
+              roles::creator::tests::v7_creation_uses_target_height_not_expiry \
               extraction_tests::
           done
       # The `circuits` feature adds proof creation to both shielded protocols.

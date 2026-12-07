@@ -1386,10 +1386,16 @@ mod extraction_tests {
 
     #[test]
     fn nu8_pczt_extracts_as_v7() {
-        let pczt = Creator::new_v7(10_000_000, 133, Some([0; 32]), Some([0; 32]))
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = Creator::new_v7(
+            BranchId::Nu8.into(),
+            10_000_000,
+            133,
+            Some([0; 32]),
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
 
         let tx_data: TransactionData<EffectsOnly> = pczt.into_effects().unwrap();
         assert_eq!(tx_data.version(), TxVersion::V7);
@@ -1425,7 +1431,7 @@ mod extraction_tests {
         const RNG_SEED: [u8; 32] = [0; 32];
 
         fn empty() -> Pczt {
-            Creator::new_v7(EXPIRY_DISABLED, COIN_TYPE, None, None)
+            Creator::new_v7(BranchId::Nu8.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
                 .unwrap()
                 .build()
                 .unwrap()
@@ -1495,7 +1501,7 @@ mod extraction_tests {
         #[test]
         fn v7_expiry_height_is_checked_at_creation_and_import() {
             for expiry in [EXPIRY_DISABLED, MAX_V7_EXPIRY_HEIGHT] {
-                let pczt = Creator::new_v7(expiry, COIN_TYPE, None, None)
+                let pczt = Creator::new_v7(BranchId::Nu8.into(), expiry, COIN_TYPE, None, None)
                     .unwrap()
                     .build()
                     .unwrap();
@@ -1506,7 +1512,7 @@ mod extraction_tests {
             }
             let invalid = MAX_V7_EXPIRY_HEIGHT + 1;
             assert!(matches!(
-                Creator::new_v7(invalid, COIN_TYPE, None, None),
+                Creator::new_v7(BranchId::Nu8.into(), invalid, COIN_TYPE, None, None),
                 Err(CreatorError::InvalidExpiryHeight)
             ));
             let mut pczt = empty();

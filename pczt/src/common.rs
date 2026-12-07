@@ -16,13 +16,6 @@ pub(crate) const FLAG_HAS_SIGHASH_SINGLE: u8 = 0b0000_0100;
 pub(crate) const FLAG_SHIELDED_MODIFIABLE: u8 = 0b1000_0000;
 
 /// ZIP 248 expiry heights are below the timestamp interpretation threshold.
-#[cfg(any(
-    test,
-    zcash_unstable = "nutachyon",
-    feature = "io-finalizer",
-    feature = "signer",
-    feature = "tx-extractor"
-))]
 pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = 499_999_999;
 
 /// A placeholder anchor used internally when parsing a shielded bundle for an
