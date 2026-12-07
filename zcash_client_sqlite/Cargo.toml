@@ -124,6 +124,7 @@ zcash_primitives = { workspace = true, features = ["test-dependencies", "non-sta
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zcash_client_backend = { workspace = true, features = ["test-dependencies", "unstable-serialization", "unstable-spanning-tree"] }
 zcash_address = { workspace = true, features = ["test-dependencies"] }
+zcash_script = { workspace = true, features = ["signature-validation"] }
 # The backend's shared conformance suite and proptest strategies, so the pool-migration store is
 # exercised by the ONE per-store framework instead of hand-rolled fixtures. The `WalletMigration`
 # adapter that the end-to-end proving simulation drives comes from `wallet`, which the `orchard`

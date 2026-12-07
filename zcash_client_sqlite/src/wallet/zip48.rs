@@ -202,13 +202,25 @@ pub(crate) mod tests {
     };
 
     #[cfg(feature = "pczt-tests")]
-    use zcash_client_backend::{
-        data_api::{
-            CoinbaseFilter, InputSource as _,
-            wallet::input_selection::{LockFilter, LockedInputPolicy},
+    use {
+        crate::testing::db::test_rng,
+        ::transparent::sighash::{SighashType, SignableInput as TransparentSignableInput},
+        pczt::roles::{
+            combiner::Combiner, prover::Prover, signer::Signer, spend_finalizer::SpendFinalizer,
+            tx_extractor::TransactionExtractor, verifier::Verifier,
         },
-        fees::TransactionBalance,
-        wallet::OvkPolicy,
+        zcash_client_backend::wallet::OvkPolicy,
+        zcash_primitives::transaction::{
+            Transaction,
+            sighash::{PrecomputedSighashData, SignableInput},
+        },
+        zcash_proofs::prover::LocalTxProver,
+        zcash_protocol::TxId,
+        zcash_script::{
+            interpreter::{CallbackTransactionSignatureChecker, Flags},
+            script::{self as zs_script, Evaluable as _},
+            signature::{HashType, SignedOutputs},
+        },
     };
 
     /// The key information vector of a testnet 2-of-3 ZIP 48 account.
@@ -227,24 +239,8 @@ pub(crate) mod tests {
     /// The number of addresses to reserve when a single one is needed.
     const SINGLE_ADDRESS: usize = 1;
 
-    /// The value of the output received by the ZIP 48 account in the spending test.
-    #[cfg(feature = "pczt-tests")]
-    const FUNDING_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
-
-    /// The outpoint of the output received by the ZIP 48 account in the spending test.
-    #[cfg(feature = "pczt-tests")]
-    const FUNDING_OUTPOINT: OutPoint = OutPoint::fake();
-
     /// The transparent recipient of the payments proposed from the ZIP 48 account.
     const PAYMENT_RECIPIENT: TransparentAddress = TransparentAddress::PublicKeyHash([7; 20]);
-
-    /// The value of the payment proposed from the ZIP 48 account in the spending test.
-    #[cfg(feature = "pczt-tests")]
-    const PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(400_000);
-
-    /// The index of the payment in the transaction request of the spending test.
-    #[cfg(feature = "pczt-tests")]
-    const PAYMENT_INDEX: usize = 0;
 
     /// The internal (`/1/0`) address of the account of [`TESTNET_KEY_INFO`].
     const TESTNET_INTERNAL_ADDRESS_0: &str = "t2F3c1kD7q3zGDu5AckkGcoK5sSarh3hU91";
@@ -268,6 +264,32 @@ pub(crate) mod tests {
 
     /// The value paid to each recipient of the change tests.
     const P2SH_PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(5_000);
+
+    /// The values paid to the transparent and to the shielded recipient in the spending tests.
+    const TRANSPARENT_PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(50_000);
+    const SHIELDED_PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(60_000);
+
+    /// The seeds of the participants of the multisigs whose outputs the spending tests sign.
+    #[cfg(feature = "pczt-tests")]
+    const COSIGNER_SEEDS: [[u8; 32]; 3] = [[1; 32], [2; 32], [3; 32]];
+
+    /// The number of signatures that the multisig of [`COSIGNER_SEEDS`] requires.
+    #[cfg(feature = "pczt-tests")]
+    const THRESHOLD: u8 = 2;
+
+    /// The thresholds and numbers of participants of the multisigs that the spending test
+    /// spends from, among [`COSIGNER_SEEDS`].
+    #[cfg(feature = "pczt-tests")]
+    const MULTISIG_SHAPES: [(u8, usize); 3] = [(2, 3), (1, 2), (3, 3)];
+
+    /// The value paid from the change of a first spend, which leaves change again.
+    #[cfg(feature = "pczt-tests")]
+    const CHANGE_PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(20_000);
+
+    /// The number of addresses of each scope among which the spending tests look up the
+    /// derivation of a script.
+    #[cfg(feature = "pczt-tests")]
+    const ADDRESS_SEARCH_LIMIT: u32 = 20;
 
     /// The TEX recipient of a payment that a ZIP 48 account cannot make.
     const TEX_RECIPIENT: [u8; 20] = [8; 20];
@@ -1109,99 +1131,414 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    #[cfg(feature = "pczt-tests")]
-    fn zip48_outputs_cannot_be_spent_yet() {
-        let mut st = TestBuilder::new()
-            .with_data_store_factory(TestDbFactory::default())
-            .with_block_cache(BlockCache::new())
-            .build();
-        let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
-            None,
-        );
-        let account = st
-            .wallet_mut()
-            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
-            .unwrap();
-
-        // Scan a block paying someone else, so that the wallet knows the chain tip.
+    /// A request paying [`PAYMENT_RECIPIENT`] and a Sapling address that the wallets of the
+    /// tests do not track.
+    fn transparent_and_shielded_request(
+        st: &TestState<BlockCache, TestDb, LocalNetwork>,
+    ) -> TransactionRequest {
         let not_our_key = ExtendedSpendingKey::master(&[])
             .expect("the derivation path yields a valid key")
             .to_diversifiable_full_viewing_key();
-        let (tip, _, _) =
-            st.generate_next_block(&not_our_key, AddressType::DefaultExternal, FUNDING_VALUE);
-        st.scan_cached_blocks(tip, 1);
+        TransactionRequest::new(vec![
+            Payment::without_memo(
+                Address::Transparent(PAYMENT_RECIPIENT).to_zcash_address(st.network()),
+                TRANSPARENT_PAYMENT_VALUE,
+            ),
+            Payment::without_memo(
+                Address::Sapling(Box::new(not_our_key.default_address().1))
+                    .to_zcash_address(st.network()),
+                SHIELDED_PAYMENT_VALUE,
+            ),
+        ])
+        .unwrap()
+    }
 
-        let external_0 = testnet_address(TESTNET_EXTERNAL_ADDRESS_0);
-        let output = WalletTransparentOutput::from_parts(
-            FUNDING_OUTPOINT,
-            TxOut::new(FUNDING_VALUE, external_0.script().into()),
-            Some(tip),
-            None,
-            None,
-            None,
+    #[test]
+    fn zip48_change_is_transparent_with_shielded_recipients() {
+        let (mut st, account) = funded_zip48_account(&testnet_2_of_3_fvk());
+        let request = transparent_and_shielded_request(&st);
+
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeFromTransparentInputs,
         )
         .unwrap();
-        st.wallet_mut()
-            .put_received_transparent_utxo(&output)
+
+        let step = proposal.steps().first();
+        assert_eq!(step.payment_pools().len(), 2);
+        assert_matches!(
+            step.balance().proposed_change(),
+            [change] if change.output_pool() == PoolType::TRANSPARENT && !change.is_ephemeral()
+        );
+    }
+
+    /// Returns the private keys of the participants of a `threshold`-of-`seeds.len()` multisig,
+    /// and its full viewing key.
+    #[cfg(feature = "pczt-tests")]
+    fn signing_multisig(
+        threshold: u8,
+        seeds: &[[u8; 32]],
+    ) -> (Vec<AccountPrivKey>, zip48::FullViewingKey) {
+        let keys = seeds
+            .iter()
+            .map(|seed| AccountPrivKey::from_seed(&TestNetwork, seed, zip32::AccountId::ZERO))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let fvk = zip48::FullViewingKey::standard(
+            NonZeroU8::new(threshold).unwrap(),
+            keys.iter().map(AccountPrivKey::to_account_pubkey).collect(),
+        )
+        .unwrap();
+        (keys, fvk)
+    }
+
+    /// Returns the scope and index at which `fvk` derives the address to which `script_pubkey`
+    /// pays, among the first [`ADDRESS_SEARCH_LIMIT`] addresses of each scope.
+    #[cfg(feature = "pczt-tests")]
+    fn address_path(
+        fvk: &zip48::FullViewingKey,
+        script_pubkey: &[u8],
+    ) -> (zip32::Scope, NonHardenedChildIndex) {
+        [zip32::Scope::External, zip32::Scope::Internal]
+            .into_iter()
+            .flat_map(|scope| (0..ADDRESS_SEARCH_LIMIT).map(move |i| (scope, child_index(i))))
+            .find(|(scope, index)| {
+                fvk.derive_address(*scope, *index).0.script().to_bytes() == script_pubkey
+            })
+            .unwrap()
+    }
+
+    /// Checks that the scriptSig of each transparent input of `tx`, built from `pczt`, satisfies
+    /// the script of the coin it spends.
+    #[cfg(feature = "pczt-tests")]
+    fn check_transparent_scripts(pczt: &pczt::Pczt, tx: &Transaction) {
+        let sighash_data =
+            PrecomputedSighashData::new_zip244(pczt.clone().into_effects().unwrap()).unwrap();
+        let bundle = tx.transparent_bundle().unwrap();
+        for (index, (txin, input)) in bundle
+            .vin
+            .iter()
+            .zip(pczt.transparent().inputs())
+            .enumerate()
+        {
+            let coin_script = Script(zs_script::Code(input.script_pubkey().clone()));
+            let sighasher = |script_code: &zs_script::Code, hash_type: &HashType| {
+                let hash_type = match (hash_type.signed_outputs(), hash_type.anyone_can_pay()) {
+                    (SignedOutputs::All, false) => SighashType::ALL,
+                    _ => return None,
+                };
+                let script_code = Script(script_code.clone());
+                let signable_input = TransparentSignableInput::from_parts(
+                    bundle,
+                    hash_type,
+                    index,
+                    &script_code,
+                    &coin_script,
+                    Zatoshis::from_u64(*input.value()).unwrap(),
+                )
+                .unwrap();
+                let sighash =
+                    sighash_data.signature_hash(&SignableInput::Transparent(signable_input));
+                Some(*sighash.as_ref())
+            };
+            let checker = CallbackTransactionSignatureChecker {
+                sighash: &sighasher,
+                lock_time: tx.lock_time().into(),
+                is_final: txin.sequence() == u32::MAX,
+            };
+            assert_eq!(
+                zs_script::Raw::from_raw_parts(
+                    txin.script_sig().0.to_bytes(),
+                    input.script_pubkey().clone()
+                )
+                .eval(Flags::all(), &checker),
+                Ok(true)
+            );
+        }
+    }
+
+    /// Signs a copy of `pczt` with `key`, for each input spending from the address of the
+    /// multisig at the given path.
+    #[cfg(feature = "pczt-tests")]
+    fn sign(
+        pczt: &pczt::Pczt,
+        key: &AccountPrivKey,
+        input_paths: &[(zip32::Scope, NonHardenedChildIndex)],
+    ) -> pczt::Pczt {
+        let mut signer = Signer::new(pczt.clone()).unwrap();
+        for (index, (scope, address_index)) in input_paths.iter().enumerate() {
+            signer
+                .sign_transparent(index, &key.derive_signing_key(*scope, *address_index))
+                .unwrap();
+        }
+        signer.finish()
+    }
+
+    /// Proves `pczt`, combines it with the `signed` copies, and extracts and stores the
+    /// resulting transaction, which is checked to be valid. Returns its ID.
+    #[cfg(feature = "pczt-tests")]
+    fn finish_and_store(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+        pczt: pczt::Pczt,
+        signed: Vec<pczt::Pczt>,
+    ) -> TxId {
+        let prover = LocalTxProver::bundled();
+        let proven = Prover::new(pczt)
+            .create_sapling_proofs(test_rng(), &prover, &prover)
+            .unwrap()
+            .finish();
+        let combined = Combiner::new([vec![proven], signed].concat())
+            .combine()
             .unwrap();
 
-        // The output is spendable as far as input selection is concerned.
+        // The finalized P2SH script signatures are valid.
+        let finalized = SpendFinalizer::new(combined.clone())
+            .finalize_spends()
+            .unwrap();
+        let (spend_vk, output_vk) = prover.verifying_keys();
+        let tx = TransactionExtractor::new(finalized.clone())
+            .with_sapling(&spend_vk, &output_vk)
+            .extract(test_rng())
+            .unwrap();
+        check_transparent_scripts(&finalized, &tx);
+
+        let txid = st
+            .extract_and_store_transaction_from_pczt(combined)
+            .unwrap();
+        assert_eq!(txid, tx.txid());
+        txid
+    }
+
+    /// Creates a PCZT for `proposal` from `account`, and checks the redeem scripts it carries.
+    ///
+    /// Returns the PCZT, the path of the address that each input spends from, and the internal
+    /// address index of its change.
+    #[cfg(feature = "pczt-tests")]
+    #[allow(clippy::type_complexity)]
+    fn create_pczt(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+        account: AccountUuid,
+        fvk: &zip48::FullViewingKey,
+        proposal: &Proposal<StandardFeeRule, ReceivedNoteId>,
+    ) -> (
+        pczt::Pczt,
+        Vec<(zip32::Scope, NonHardenedChildIndex)>,
+        NonHardenedChildIndex,
+    ) {
+        let pczt = st
+            .create_pczt_from_proposal::<Infallible, _, Infallible>(
+                account,
+                OvkPolicy::Discard,
+                proposal,
+                None,
+            )
+            .unwrap();
+
+        // Each input carries the redeem script of the address it spends from, and no
+        // derivation, which only its participants can add. The change output pays an internal
+        // address of the account, and carries its redeem script.
+        let mut input_paths = vec![];
+        let mut change_indices = vec![];
+        Verifier::new(pczt.clone())
+            .with_transparent::<Infallible, _>(|bundle| {
+                for input in bundle.inputs() {
+                    let (scope, index) = address_path(fvk, &input.script_pubkey().to_bytes());
+                    let redeem_script = fvk.derive_address(scope, index).1;
+                    assert_eq!(input.redeem_script(), &Some(redeem_script.weaken()));
+                    assert!(input.bip32_derivation().is_empty());
+                    input_paths.push((scope, index));
+                }
+                for output in bundle.outputs() {
+                    if let Some(redeem_script) = output.redeem_script() {
+                        let (scope, index) = address_path(fvk, &output.script_pubkey().to_bytes());
+                        assert_eq!(scope, zip32::Scope::Internal);
+                        assert_eq!(redeem_script, &fvk.derive_address(scope, index).1);
+                        assert_eq!(*output.value(), change_value(proposal));
+                        change_indices.push(index);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let change_index = assert_matches!(change_indices[..], [index] => index);
+        (pczt, input_paths, change_index)
+    }
+
+    /// Spends `proposal` from `account` through a PCZT that a threshold of `keys` sign.
+    ///
+    /// Returns the ID of the transaction, and the internal address index of its change.
+    #[cfg(feature = "pczt-tests")]
+    fn spend_via_pczt(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+        account: AccountUuid,
+        keys: &[AccountPrivKey],
+        fvk: &zip48::FullViewingKey,
+        proposal: &Proposal<StandardFeeRule, ReceivedNoteId>,
+    ) -> (TxId, NonHardenedChildIndex) {
+        let (pczt, input_paths, change_index) = create_pczt(st, account, fvk, proposal);
+        let threshold = usize::from(fvk.to_p2sh_full_viewing_key().threshold().get());
+        let signed = keys
+            .iter()
+            .take(threshold)
+            .map(|key| sign(&pczt, key, &input_paths))
+            .collect();
+        (finish_and_store(st, pczt, signed), change_index)
+    }
+
+    /// Mines the transaction `txid`, and checks that the account received `change_value` at
+    /// its internal address `change_index`.
+    #[cfg(feature = "pczt-tests")]
+    fn check_change_received(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+        account: AccountUuid,
+        fvk: &zip48::FullViewingKey,
+        txid: TxId,
+        change_index: NonHardenedChildIndex,
+        change_value: Zatoshis,
+    ) {
+        let change_address = fvk.derive_address(zip32::Scope::Internal, change_index).0;
+        assert_matches!(
+            st.wallet().get_transparent_address_metadata(account, &change_address),
+            Ok(Some(meta)) if matches!(
+                meta.source(),
+                TransparentAddressSource::Zip48 { scope: zip32::Scope::Internal, address_index }
+                    if *address_index == change_index
+            ) && matches!(meta.exposure(), Exposure::Exposed { .. })
+        );
+        let (height, _) = st.generate_next_block_including(txid);
+        st.scan_cached_blocks(height, 1);
         assert_matches!(
             st.wallet()
-                .get_spendable_transparent_outputs(
-                    &external_0,
-                    TargetHeight::from(tip + 1),
+                .get_transparent_balances(
+                    account,
+                    TargetHeight::from(height + 1),
                     ConfirmationsPolicy::MIN,
-                    CoinbaseFilter::AllTransparentOutputs,
-                    LockFilter::Policy(&LockedInputPolicy::Exclude),
                 )
-                .as_deref(),
-            Ok([utxo]) if utxo.outpoint() == &FUNDING_OUTPOINT
+                .unwrap()
+                .get(&change_address),
+            Some((_, balance)) if balance.spendable_value() == change_value
         );
-        let request = TransactionRequest::new(vec![Payment::without_memo(
-            Address::Transparent(PAYMENT_RECIPIENT).to_zcash_address(st.network()),
-            PAYMENT_VALUE,
-        )])
-        .unwrap();
+    }
 
-        // A proposal that spends it, with the remainder as fee.
-        let utxo = WalletTransparentOutput::from_parts(
-            FUNDING_OUTPOINT,
-            TxOut::new(FUNDING_VALUE, external_0.script().into()),
-            Some(tip),
-            None,
-            None,
-            None,
+    /// Returns the value of the single change output of `proposal`.
+    #[cfg(feature = "pczt-tests")]
+    fn change_value(proposal: &Proposal<StandardFeeRule, ReceivedNoteId>) -> Zatoshis {
+        assert_matches!(
+            proposal.steps().first().balance().proposed_change(),
+            [change] if change.output_pool() == PoolType::TRANSPARENT => change.value()
         )
-        .unwrap();
-        let proposal = Proposal::single_step(
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_spend_via_pczt() {
+        for (threshold, participants) in MULTISIG_SHAPES {
+            let (keys, fvk) = signing_multisig(threshold, &COSIGNER_SEEDS[..participants]);
+            let (mut st, account) = funded_zip48_account(&fvk);
+            let request = transparent_and_shielded_request(&st);
+            let proposal = propose(
+                &mut st,
+                account,
+                request,
+                TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+            )
+            .unwrap();
+
+            let (txid, change_index) = spend_via_pczt(&mut st, account, &keys, &fvk, &proposal);
+            assert_eq!(change_index, NonHardenedChildIndex::ZERO);
+            check_change_received(
+                &mut st,
+                account,
+                &fvk,
+                txid,
+                change_index,
+                change_value(&proposal),
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_spend_change_via_pczt() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let transparent_request = |st: &TestState<_, _, _>, value| {
+            TransactionRequest::new(vec![Payment::without_memo(
+                Address::Transparent(PAYMENT_RECIPIENT).to_zcash_address(st.network()),
+                value,
+            )])
+            .unwrap()
+        };
+
+        // Spend every funding output, leaving only the change.
+        let request = transparent_request(&st, (RECEIVED_VALUE + PAYMENT_EXCESS).unwrap());
+        let proposal = propose(
+            &mut st,
+            account,
             request,
-            BTreeMap::from([(PAYMENT_INDEX, PoolType::TRANSPARENT)]),
-            vec![utxo],
-            None,
-            tip,
-            TransactionBalance::new(vec![], (FUNDING_VALUE - PAYMENT_VALUE).unwrap()).unwrap(),
-            StandardFeeRule::Zip317,
-            TargetHeight::from(tip + 1),
-            ConfirmationsPolicy::MIN,
-            // is_shielding
-            false,
-            // ironwood_active
-            false,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+        let (txid, first_change) = spend_via_pczt(&mut st, account, &keys, &fvk, &proposal);
+        check_change_received(
+            &mut st,
+            account,
+            &fvk,
+            txid,
+            first_change,
+            change_value(&proposal),
+        );
+
+        // Spend the change, from the internal address, with change to the next one.
+        let request = transparent_request(&st, CHANGE_PAYMENT_VALUE);
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+        let change_address = fvk.derive_address(zip32::Scope::Internal, first_change).0;
+        assert_matches!(
+            proposal.steps().first().transparent_inputs(),
+            [input] if input.recipient_address() == &change_address
+        );
+        let (txid, second_change) = spend_via_pczt(&mut st, account, &keys, &fvk, &proposal);
+        assert_eq!(second_change, child_index(1));
+        check_change_received(
+            &mut st,
+            account,
+            &fvk,
+            txid,
+            second_change,
+            change_value(&proposal),
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_pczt_requires_an_outgoing_viewing_key_policy() {
+        let (mut st, account) = funded_zip48_account(&testnet_2_of_3_fvk());
+        let request = transparent_and_shielded_request(&st);
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeFromTransparentInputs,
         )
         .unwrap();
 
-        // Building a transaction that spends it is not supported.
+        // The account has no outgoing viewing key for its shielded outputs.
         assert_matches!(
             st.create_pczt_from_proposal::<Infallible, _, Infallible>(
-                account.id(),
+                account,
                 OvkPolicy::Sender,
                 &proposal,
                 None,
             ),
-            Err(Error::ProposalNotSupported)
+            Err(Error::KeyNotAvailable(PoolType::TRANSPARENT))
         );
     }
 

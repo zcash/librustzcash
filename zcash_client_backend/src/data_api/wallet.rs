@@ -106,8 +106,10 @@ use {
     transparent::bundle::TxOut,
 };
 
+#[cfg(any(feature = "transparent-key-import", feature = "pczt"))]
+use zcash_script::script as zs_script;
 #[cfg(feature = "transparent-key-import")]
-use zcash_script::script::{self as zs_script, Evaluable};
+use zcash_script::script::Evaluable;
 
 #[cfg(feature = "pczt")]
 use {
@@ -1694,6 +1696,10 @@ struct BuildState<P, AccountId> {
         Zatoshis,
         StepOutputIndex,
     )>,
+    /// The redeem scripts of the entries of `transparent_output_meta` that pay P2SH addresses
+    /// of the account, by index.
+    #[cfg(feature = "pczt")]
+    transparent_output_redeem_scripts: HashMap<usize, zs_script::Redeem>,
     #[cfg(feature = "transparent-inputs")]
     utxos_spent: Vec<OutPoint>,
 }
@@ -2175,8 +2181,18 @@ where
                     TransparentAddressSource::StandaloneAddress => {
                         return Err(Error::KeyNotAvailable(PoolType::Transparent));
                     }
-                    TransparentAddressSource::Zip48 { .. } => {
-                        return Err(Error::ProposalNotSupported);
+                    TransparentAddressSource::Zip48 {
+                        scope,
+                        address_index,
+                    } => {
+                        let redeem_script = ufvk
+                            .p2sh()
+                            .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                            .derive_address(*scope, *address_index)
+                            .1
+                            .weaken();
+                        utxos_spent.push(outpoint.clone());
+                        builder.add_transparent_p2sh_input(redeem_script, outpoint, txout)?;
                     }
                 }
 
@@ -2582,6 +2598,11 @@ where
         }
     }
 
+    // The redeem scripts of the transparent outputs that pay P2SH addresses of the account, by
+    // index in `transparent_output_meta`.
+    #[cfg(feature = "pczt")]
+    let mut transparent_output_redeem_scripts = HashMap::new();
+
     // Add any transparent change outputs, sending them to the next available internal-scope
     // (change) transparent addresses of the account. As with ephemeral addresses above, this
     // reserves the internal addresses even if transaction construction subsequently fails.
@@ -2606,11 +2627,26 @@ where
                 transparent_change_outputs.len()
             );
 
-            for ((change_index, change_value), (change_address, _)) in transparent_change_outputs
-                .iter()
-                .zip(addresses_and_metadata)
+            #[cfg_attr(not(feature = "pczt"), allow(unused_variables))]
+            for ((change_index, change_value), (change_address, change_metadata)) in
+                transparent_change_outputs
+                    .iter()
+                    .zip(addresses_and_metadata)
             {
                 builder.add_transparent_output(&change_address, change_value.value())?;
+                #[cfg(feature = "pczt")]
+                if let TransparentAddressSource::Zip48 {
+                    scope,
+                    address_index,
+                } = change_metadata.source()
+                {
+                    let (_, redeem_script) = ufvk
+                        .p2sh()
+                        .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                        .derive_address(*scope, *address_index);
+                    transparent_output_redeem_scripts
+                        .insert(transparent_output_meta.len(), redeem_script);
+                }
                 transparent_output_meta.push((
                     TransparentBuildRecipient::InternalTransparent {
                         receiving_account: account_id,
@@ -2636,6 +2672,8 @@ where
         ironwood_output_meta,
         sapling_output_meta,
         transparent_output_meta,
+        #[cfg(feature = "pczt")]
+        transparent_output_redeem_scripts,
         #[cfg(feature = "transparent-inputs")]
         utxos_spent,
     })
@@ -2731,10 +2769,10 @@ where
             TransparentAddressSource::StandaloneAddress => {
                 return Err(Error::AddressNotRecognized(_address));
             }
-            // Unreachable in practice: inputs from ZIP 48 multisig addresses are rejected when
-            // the proposed transaction is constructed.
+            // Unreachable in practice: a unified spending key has no P2SH item, so building a
+            // transaction that spends from a ZIP 48 multisig address fails before this point.
             TransparentAddressSource::Zip48 { .. } => {
-                return Err(Error::ProposalNotSupported);
+                return Err(Error::KeyNotAvailable(PoolType::Transparent));
             }
         }
     }
@@ -3327,12 +3365,10 @@ where
                                 scope,
                                 address_index,
                             } => Some((index, *scope, *address_index)),
-                            // TODO: ZIP 48 spending replaces this arm. Until then, inputs from
-                            // ZIP 48 multisig addresses are rejected when the proposed transaction
-                            // is constructed, and this closure cannot return a wallet error.
-                            TransparentAddressSource::Zip48 { .. } => unreachable!(
-                                "ZIP 48 inputs are rejected by build_proposed_transaction"
-                            ),
+                            // The wallet knows the key origins of the participants of a ZIP 48
+                            // multisig, but not the ZIP 32 seed fingerprints that a derivation
+                            // names; each participant adds its own.
+                            TransparentAddressSource::Zip48 { .. } => None,
                             #[cfg(feature = "transparent-key-import")]
                             TransparentAddressSource::StandalonePubkey(_)
                             | TransparentAddressSource::StandaloneScript(_)
@@ -3374,10 +3410,14 @@ where
                 build_state.transparent_output_meta.len(),
                 updater.bundle().outputs().len(),
             );
+            let mut redeem_scripts = build_state.transparent_output_redeem_scripts;
             for (index, (recipient, _, _, _)) in
                 build_state.transparent_output_meta.into_iter().enumerate()
             {
                 updater.update_output_with(index, |mut output_updater| {
+                    if let Some(redeem_script) = redeem_scripts.remove(&index) {
+                        output_updater.set_redeem_script(redeem_script)?;
+                    }
                     let (pczt_recipient, external_address) =
                         PcztRecipient::from_transparent_recipient(recipient);
                     if let Some(user_address) = external_address {
