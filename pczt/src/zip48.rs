@@ -11,6 +11,15 @@
 //! descriptor at the claimed path and checks it against the PCZT, so a path that points
 //! elsewhere fails rather than relabelling the transaction.
 //!
+//! The descriptor holds the account-level extended public key of each participant. Anyone
+//! who reads a PCZT that carries it can derive every address of the account, and so can
+//! find all of its transactions and its balance. Before a PCZT goes to a party that does not
+//! already hold the descriptor, such as a relay, remove the field with
+//! [`Redactor`](crate::roles::redactor::Redactor).
+//!
+//! Neither field has a version. Their keys identify their formats: a change to the format
+//! of a field must use a new key, and must not change the value under an existing key.
+//!
 //! [ZIP 48]: https://zips.z.cash/zip-0048
 
 use alloc::vec::Vec;
@@ -34,10 +43,16 @@ use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 ///
 /// The value is UTF-8, in the form `zcash_keys::keys::transparent::zip48::FullViewingKey::multipath_descriptor`
 /// emits: no BIP 380 checksum, and no whitespace.
+///
+/// The value reveals every address of the account. See the [module documentation](self)
+/// for when to remove it.
 pub const PROPRIETARY_DESCRIPTOR: &str = "zip48:descriptor";
 
 /// The per-input and per-change-output proprietary field holding a [`Zip48Path`], encoded
 /// as [`Zip48Path::to_bytes`].
+///
+/// The value has no version byte. The key identifies the format, so a different encoding
+/// must use a new key.
 pub const PROPRIETARY_PATH: &str = "zip48:path";
 
 /// The encoded length of a [`PROPRIETARY_PATH`] value.
@@ -157,6 +172,12 @@ pub struct Zip48Verification {
 /// Nothing is written unless every input spends the address `fvk` derives at its path and
 /// carries that address's redeem script, and every `Some` output pays the address `fvk`
 /// derives at its path.
+///
+/// The descriptor that this function writes holds the account-level extended public key of
+/// each participant, so it reveals every address of the account to anyone who reads the
+/// PCZT. Remove [`PROPRIETARY_DESCRIPTOR`] with
+/// [`Redactor`](crate::roles::redactor::Redactor) before the PCZT goes to a party that does
+/// not already hold the descriptor.
 ///
 /// Returns an error if the transparent bundle cannot be parsed ([`AttachError::Parser`])
 /// or updated ([`AttachError::Updater`]), if either slice's length does not match the
