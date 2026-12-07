@@ -136,11 +136,14 @@ impl BundleShape {
     /// Returns [`zip317::FeeError::Balance`] if the fee exceeds the valid range of [`Zatoshis`].
     ///
     /// [ZIP 317]: https://zips.z.cash/zip-0317
-    pub fn zip317_fee<P: Parameters>(
+    pub fn zip317_fee<P>(
         &self,
         params: &P,
         target_height: BlockHeight,
-    ) -> Result<Zatoshis, zip317::FeeError> {
+    ) -> Result<Zatoshis, zip317::FeeError>
+    where
+        P: Parameters,
+    {
         zip317::FeeRule::standard().fee_required(
             params,
             target_height,
@@ -169,7 +172,10 @@ impl AddAssign for BundleShape {
 }
 
 impl Sum for BundleShape {
-    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+    fn sum<I>(iter: I) -> Self
+    where
+        I: Iterator<Item = Self>,
+    {
         iter.fold(Self::EMPTY, Self::plus)
     }
 }
