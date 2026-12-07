@@ -120,6 +120,7 @@ pub(crate) mod tests {
     use std::{
         collections::{BTreeMap, HashMap},
         convert::Infallible,
+        num::NonZeroU8,
     };
 
     use ::transparent::{
@@ -135,6 +136,7 @@ pub(crate) mod tests {
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
             chain::ChainState,
+            error::Error,
             testing::{
                 AddressType, InitialChainState, TestBuilder, TestState,
                 single_output_change_strategy,
@@ -146,7 +148,7 @@ pub(crate) mod tests {
             },
         },
         fees::{
-            ChangeValue, StandardFeeRule, TransparentChangePolicy,
+            ChangeError, ChangeValue, StandardFeeRule, TransparentChangePolicy,
             standard::SingleOutputChangeStrategy,
         },
         proposal::Proposal,
@@ -179,7 +181,7 @@ pub(crate) mod tests {
         },
     };
     use zcash_protocol::{
-        ShieldedPool,
+        PoolType, ShieldedPool,
         consensus::{
             BlockHeight, BranchId, MainNetwork, NetworkUpgrade, Parameters as _, TestNetwork,
             ZIP212_GRACE_PERIOD,
@@ -200,17 +202,13 @@ pub(crate) mod tests {
     };
 
     #[cfg(feature = "pczt-tests")]
-    use {
-        zcash_client_backend::{
-            data_api::{
-                CoinbaseFilter, InputSource as _,
-                error::Error,
-                wallet::input_selection::{LockFilter, LockedInputPolicy},
-            },
-            fees::TransactionBalance,
-            wallet::OvkPolicy,
+    use zcash_client_backend::{
+        data_api::{
+            CoinbaseFilter, InputSource as _,
+            wallet::input_selection::{LockFilter, LockedInputPolicy},
         },
-        zcash_protocol::PoolType,
+        fees::TransactionBalance,
+        wallet::OvkPolicy,
     };
 
     /// The key information vector of a testnet 2-of-3 ZIP 48 account.
@@ -260,6 +258,19 @@ pub(crate) mod tests {
     /// The amount by which the payment of the fee test exceeds [`RECEIVED_VALUE`], so that
     /// it spends two received outputs.
     const PAYMENT_EXCESS: Zatoshis = Zatoshis::const_from_u64(20_000);
+
+    /// The seeds of the participants of a multisig that the wallets of the tests do not track.
+    const OTHER_MULTISIG_SEEDS: [[u8; 32]; 3] = [[7; 32], [8; 32], [9; 32]];
+
+    /// The number of P2SH recipients of the change sizing test: their 32-byte outputs total
+    /// 2 bytes more than a multiple of the 34-byte ZIP 317 output grace size.
+    const P2SH_RECIPIENT_COUNT: u32 = 16;
+
+    /// The value paid to each recipient of the change tests.
+    const P2SH_PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(5_000);
+
+    /// The TEX recipient of a payment that a ZIP 48 account cannot make.
+    const TEX_RECIPIENT: [u8; 20] = [8; 20];
 
     /// The outpoints of the outputs received by the ZIP 48 account in the receiving test, at
     /// its first and last external and internal gap addresses.
@@ -957,6 +968,144 @@ pub(crate) mod tests {
             [ChangeValue::transparent(
                 ((funded - payment_value).unwrap() - expected_fee).unwrap()
             )]
+        );
+    }
+
+    /// Returns the full viewing key of a 2-of-3 multisig that the wallets of the tests do not
+    /// track.
+    fn other_2_of_3_fvk() -> zip48::FullViewingKey {
+        zip48::FullViewingKey::standard(
+            NonZeroU8::new(2).unwrap(),
+            OTHER_MULTISIG_SEEDS
+                .iter()
+                .map(|seed| {
+                    AccountPrivKey::from_seed(&TestNetwork, seed, zip32::AccountId::ZERO)
+                        .unwrap()
+                        .to_account_pubkey()
+                })
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn zip48_change_is_sized_as_p2sh() {
+        let fvk = testnet_2_of_3_fvk();
+        let (mut st, account) = funded_zip48_account(&fvk);
+
+        // Payments to P2SH addresses whose outputs total 2 bytes more than a multiple of the
+        // ZIP 317 output grace size, so that sizing the change output as a P2PKH one (2 bytes
+        // longer than a P2SH one) would add a logical action.
+        let other = other_2_of_3_fvk();
+        let recipients = (0..P2SH_RECIPIENT_COUNT)
+            .map(|i| {
+                other
+                    .derive_address(zip32::Scope::External, child_index(i))
+                    .0
+            })
+            .collect::<Vec<_>>();
+        let request = TransactionRequest::new(
+            recipients
+                .iter()
+                .map(|address| {
+                    Payment::without_memo(
+                        Address::Transparent(*address).to_zcash_address(st.network()),
+                        P2SH_PAYMENT_VALUE,
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+
+        let step = proposal.steps().first();
+        let input_size = InputSize::Known(
+            p2sh_input_serialized_len(
+                &fvk.derive_address(zip32::Scope::External, NonHardenedChildIndex::ZERO)
+                    .1
+                    .weaken(),
+            )
+            .unwrap(),
+        );
+        let fee_with_change = |change_address: TransparentAddress| {
+            zip317::FeeRule::standard()
+                .fee_required(
+                    st.network(),
+                    BlockHeight::from(proposal.min_target_height()),
+                    vec![input_size.clone(); step.transparent_inputs().len()],
+                    recipients
+                        .iter()
+                        .copied()
+                        .chain([change_address])
+                        .map(output_size),
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+                .unwrap()
+        };
+        let change_address = fvk
+            .derive_address(zip32::Scope::Internal, NonHardenedChildIndex::ZERO)
+            .0;
+        assert_eq!(
+            step.balance().fee_required(),
+            fee_with_change(change_address)
+        );
+        assert_ne!(
+            step.balance().fee_required(),
+            fee_with_change(PAYMENT_RECIPIENT)
+        );
+    }
+
+    #[test]
+    fn zip48_unreceivable_change_is_rejected() {
+        let (mut st, account) = funded_zip48_account(&testnet_2_of_3_fvk());
+
+        // Shielded change, as a payment to a shielded recipient requires under these policies.
+        let not_our_key = ExtendedSpendingKey::master(&[])
+            .expect("the derivation path yields a valid key")
+            .to_diversifiable_full_viewing_key();
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Sapling(Box::new(not_our_key.default_address().1))
+                .to_zcash_address(st.network()),
+            P2SH_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        for policy in [
+            TransparentChangePolicy::ShieldChange,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        ] {
+            assert_matches!(
+                propose(&mut st, account, request.clone(), policy),
+                Err(Error::Change(ChangeError::UnsupportedChangePool(
+                    PoolType::SAPLING
+                )))
+            );
+        }
+
+        // An ephemeral output, which a payment to a TEX address requires.
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Tex(TEX_RECIPIENT).to_zcash_address(st.network()),
+            P2SH_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        assert_matches!(
+            propose(
+                &mut st,
+                account,
+                request,
+                TransparentChangePolicy::TransparentChangeAllowed
+            ),
+            Err(Error::Change(ChangeError::UnsupportedChangePool(
+                PoolType::TRANSPARENT
+            )))
         );
     }
 
