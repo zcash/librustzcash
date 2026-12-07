@@ -113,9 +113,7 @@ use zcash_script::script::Evaluable;
 
 #[cfg(all(feature = "pczt", feature = "zip-48"))]
 use {
-    secp256k1::PublicKey,
-    zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48},
-    zip32::fingerprint::SeedFingerprint,
+    secp256k1::PublicKey, zcash_keys::keys::transparent::zip48, zip32::fingerprint::SeedFingerprint,
 };
 
 #[cfg(feature = "pczt")]
@@ -131,6 +129,7 @@ use {
     serde::{Deserialize, Serialize},
     std::collections::BTreeMap,
     transparent::pczt::Bip32Derivation,
+    zcash_keys::keys::transparent::NonHardenedChildIndex,
     zcash_note_encryption::{Domain, ShieldedOutput, try_output_recovery_with_pkd_esk},
     zcash_protocol::{consensus::NetworkConstants, value::BalanceError},
 };
@@ -3511,9 +3510,8 @@ pub enum Zip48OutputRecipient {
 ///
 /// Each transparent input must spend from an address of the account that the wallet tracks.
 /// A transparent output is to an address of the account if the wallet tracks it, or if it is
-/// the one change output that [`WalletWrite::expose_internal_addresses`] recognizes, which
-/// marks it as exposed. Other change is reported as [`Zip48OutputRecipient::Foreign`], and
-/// nothing is recorded for it. The function sets the redeem script of each input and output at
+/// the one change output that [`WalletRead::recognize_internal_addresses`] recognizes. Other
+/// change is reported as [`Zip48OutputRecipient::Foreign`]. The function sets the redeem script of each input and output at
 /// an address of the account, and the derivation of the key of `cosigner` with the full ZIP 48
 /// path `m/48'/<coin_type>'/<account>'/133000'/<scope>/<address_index>`.
 ///
@@ -3530,16 +3528,17 @@ pub enum Zip48OutputRecipient {
 ///   multisig, or if the wallet stores a scope and index for an address of the account from
 ///   which the account derives another address.
 /// - [`Error::DataSource`] if more than one output is to an internal address of the account,
-///   from [`WalletWrite::expose_internal_addresses`].
+///   from [`WalletRead::recognize_internal_addresses`].
 ///
-/// The wallet is written to only after the derivations of all inputs are computed, so the
-/// errors above that concern the inputs or `cosigner` leave the wallet unchanged.
+/// This function does not write to the wallet. Once the user accepts `pczt`, call
+/// [`expose_pczt_change`] so that the wallet does not reserve its change address for other
+/// change.
 ///
 /// [ZIP 48]: https://zips.z.cash/zip-0048
 #[cfg(all(feature = "pczt", feature = "zip-48"))]
 #[allow(clippy::type_complexity)]
 pub fn add_zip48_cosigner_derivations<DbT>(
-    wallet_db: &mut DbT,
+    wallet_db: &DbT,
     account_id: <DbT as WalletRead>::AccountId,
     pczt: pczt::Pczt,
     cosigner: &zip48::AccountPubKey,
@@ -3549,7 +3548,7 @@ pub fn add_zip48_cosigner_derivations<DbT>(
     Error<<DbT as WalletRead>::Error, Infallible, Infallible, Infallible, Infallible, Infallible>,
 >
 where
-    DbT: WalletWrite,
+    DbT: WalletRead,
 {
     let fvk = wallet_db
         .get_zip48_full_viewing_key(account_id)
@@ -3650,7 +3649,7 @@ where
         }
     }
     let change_indices = wallet_db
-        .expose_internal_addresses(
+        .recognize_internal_addresses(
             account_id,
             &change_candidates
                 .iter()
@@ -3701,6 +3700,48 @@ where
         .finish();
 
     Ok((pczt, recipients))
+}
+
+/// Marks the change output of `pczt`, if it pays an internal-scope transparent address of
+/// `account_id`, as exposed at the current chain tip height, so that the wallet does not
+/// reserve that address for other change.
+///
+/// The change address is recognized as [`WalletWrite::expose_internal_addresses`] recognizes
+/// it. Returns the address index of the change address, or `None` if no transparent output of
+/// `pczt` pays an internal address of the account.
+///
+/// Returns [`Error::DataSource`] if more than one transparent output pays an internal address
+/// of the account, from [`WalletWrite::expose_internal_addresses`]. The wallet is then left
+/// unchanged.
+#[cfg(feature = "pczt")]
+#[allow(clippy::type_complexity)]
+pub fn expose_pczt_change<DbT>(
+    wallet_db: &mut DbT,
+    account_id: <DbT as WalletRead>::AccountId,
+    pczt: &pczt::Pczt,
+) -> Result<
+    Option<NonHardenedChildIndex>,
+    Error<<DbT as WalletRead>::Error, Infallible, Infallible, Infallible, Infallible, Infallible>,
+>
+where
+    DbT: WalletWrite,
+{
+    let mut output_addresses = vec![];
+    Updater::new(pczt.clone()).update_transparent_with(|updater| {
+        for output in updater.bundle().outputs() {
+            output_addresses.extend(TransparentAddress::from_script_pubkey(
+                output.script_pubkey(),
+            ));
+        }
+        Ok(())
+    })?;
+
+    Ok(wallet_db
+        .expose_internal_addresses(account_id, &output_addresses)
+        .map_err(Error::DataSource)?
+        .into_iter()
+        .flatten()
+        .next())
 }
 
 /// Returns the redeem script of the address `address` of the ZIP 48 account `fvk` at `path`,

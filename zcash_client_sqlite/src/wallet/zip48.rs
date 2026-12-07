@@ -221,6 +221,7 @@ pub(crate) mod tests {
                 error::PcztError,
                 wallet::{
                     Zip48AccountAddress, Zip48OutputRecipient, add_zip48_cosigner_derivations,
+                    expose_pczt_change,
                 },
             },
             wallet::OvkPolicy,
@@ -1822,7 +1823,7 @@ pub(crate) mod tests {
                 let (mut cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
                 let seed_fp = SeedFingerprint::from_seed(&seed).unwrap();
                 let (updated, recipients) = add_zip48_cosigner_derivations(
-                    cosigner_st.wallet_mut(),
+                    cosigner_st.wallet(),
                     cosigner_account,
                     pczt.clone(),
                     &key.to_account_pubkey(),
@@ -1835,7 +1836,19 @@ pub(crate) mod tests {
                 ));
                 assert_eq!(recipients, [Zip48OutputRecipient::Foreign, change]);
 
-                // The change, beyond the cosigner's window, is now exposed in its wallet.
+                // The change, beyond the cosigner's window, is exposed in its wallet only once
+                // the cosigner accepts the PCZT.
+                assert_matches!(
+                    cosigner_st
+                        .wallet()
+                        .get_transparent_address_metadata(cosigner_account, &change_address),
+                    Ok(None)
+                );
+                assert_eq!(
+                    expose_pczt_change(cosigner_st.wallet_mut(), cosigner_account, &updated)
+                        .unwrap(),
+                    Some(change_index)
+                );
                 assert_matches!(
                     cosigner_st
                         .wallet()
@@ -1886,13 +1899,13 @@ pub(crate) mod tests {
         let key = keys[0].to_account_pubkey();
         let seed_fp = SeedFingerprint::from_seed(&COSIGNER_SEEDS[0]).unwrap();
 
-        let (mut cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
+        let (cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
         let change_address = fvk.derive_address(zip32::Scope::Internal, change_index).0;
 
         // A key that does not participate is rejected before anything is recorded.
         assert_matches!(
             add_zip48_cosigner_derivations(
-                cosigner_st.wallet_mut(),
+                cosigner_st.wallet(),
                 cosigner_account,
                 pczt.clone(),
                 &AccountPrivKey::from_seed(&TestNetwork, &OUTSIDER_SEED, zip32::AccountId::ZERO)
@@ -1913,7 +1926,7 @@ pub(crate) mod tests {
 
         // The other multisig's address is reported as an external payment.
         let (_, recipients) = add_zip48_cosigner_derivations(
-            cosigner_st.wallet_mut(),
+            cosigner_st.wallet(),
             cosigner_account,
             pczt.clone(),
             &key,
@@ -1933,10 +1946,10 @@ pub(crate) mod tests {
 
         // Inputs that do not spend from the account.
         let (keys, other_fvk) = signing_multisig(THRESHOLD, &OTHER_MULTISIG_SEEDS);
-        let (mut other_st, other_account) = funded_zip48_account(&other_fvk);
+        let (other_st, other_account) = funded_zip48_account(&other_fvk);
         assert_matches!(
             add_zip48_cosigner_derivations(
-                other_st.wallet_mut(),
+                other_st.wallet(),
                 other_account,
                 pczt,
                 &keys[0].to_account_pubkey(),
@@ -1976,10 +1989,10 @@ pub(crate) mod tests {
             )
             .unwrap();
 
-        let (mut cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
+        let (cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
         assert_matches!(
             add_zip48_cosigner_derivations(
-                cosigner_st.wallet_mut(),
+                cosigner_st.wallet(),
                 cosigner_account,
                 pczt,
                 &keys[0].to_account_pubkey(),
@@ -2068,9 +2081,9 @@ pub(crate) mod tests {
             .zip(COSIGNER_SEEDS)
             .take(usize::from(THRESHOLD))
             .map(|(key, seed)| {
-                let (mut cosigner_st, cosigner_account) = funded_zip48_account(fvk);
+                let (cosigner_st, cosigner_account) = funded_zip48_account(fvk);
                 let (updated, _) = add_zip48_cosigner_derivations(
-                    cosigner_st.wallet_mut(),
+                    cosigner_st.wallet(),
                     cosigner_account,
                     pczt.clone(),
                     &key.to_account_pubkey(),
@@ -2160,6 +2173,50 @@ pub(crate) mod tests {
             (vec![(THRESHOLD, THRESHOLD); input_paths.len()], true)
         );
         assert_eq!(finish_and_store(&mut st, pczt, signed), txid);
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_cosigner_derivations_do_not_reserve_change() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let (mut cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
+        let key = keys[1].to_account_pubkey();
+        let seed_fp = SeedFingerprint::from_seed(&COSIGNER_SEEDS[1]).unwrap();
+
+        // The cosigner verifies as many PCZTs as its gap window has internal addresses, each
+        // paying change to a different one, and accepts none of them.
+        for _ in 0..KeysGapLimits::default().internal() {
+            let request = transparent_and_shielded_request(&st);
+            let proposal = propose(
+                &mut st,
+                account,
+                request,
+                TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+            )
+            .unwrap();
+            let (pczt, _, _) = create_pczt(&mut st, account, &fvk, &proposal);
+            add_zip48_cosigner_derivations(
+                cosigner_st.wallet(),
+                cosigner_account,
+                pczt,
+                &key,
+                &seed_fp,
+            )
+            .unwrap();
+        }
+
+        // The cosigner can still reserve change for a PCZT that it creates.
+        let request = transparent_and_shielded_request(&cosigner_st);
+        let proposal = propose(
+            &mut cosigner_st,
+            cosigner_account,
+            request,
+            TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+        )
+        .unwrap();
+        let (_, _, change_index) = create_pczt(&mut cosigner_st, cosigner_account, &fvk, &proposal);
+        assert_eq!(change_index, NonHardenedChildIndex::ZERO);
     }
 
     #[test]

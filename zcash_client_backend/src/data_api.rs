@@ -2656,6 +2656,23 @@ pub trait WalletRead {
         addresses: &[TransparentAddress],
     ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error>;
 
+    /// Recognizes each of `addresses` as an internal-scope (change) transparent address of the
+    /// given account, without writing to the wallet.
+    ///
+    /// An address is recognized if the wallet tracks it as an internal address of the account,
+    /// or if the account derives it within one gap limit of internal addresses after the last
+    /// one that the wallet tracks. An address further away is not recognized.
+    ///
+    /// Returns, for each address in order, its address index if it was recognized, and `None`
+    /// otherwise. Returns an error if more than one address is recognized, as a transaction has
+    /// at most one change output.
+    #[cfg(feature = "transparent-inputs")]
+    fn recognize_internal_addresses(
+        &self,
+        account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, Self::Error>;
+
     /// Returns the maximum block height at which a transparent output belonging to the wallet has
     /// been observed.
     ///

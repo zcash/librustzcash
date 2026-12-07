@@ -713,32 +713,43 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
     Ok((gap_start, addresses_to_reserve))
 }
 
-/// Recognizes each of `addresses` as an internal-scope address of the given account, and marks
-/// the recognized address as exposed at the current chain tip height.
+/// The internal-scope addresses of an account that [`recognize_internal_addresses`] finds.
+pub(crate) struct RecognizedInternalAddresses {
+    /// For each address in order, its address index if it was recognized.
+    indices: Vec<Option<NonHardenedChildIndex>>,
+    /// The derived addresses that the wallet does not track, up to the last one recognized.
+    untracked: Vec<(Address, TransparentAddress, NonHardenedChildIndex)>,
+}
+
+impl RecognizedInternalAddresses {
+    /// Returns, for each address in order, its address index if it was recognized.
+    pub(crate) fn into_indices(self) -> Vec<Option<NonHardenedChildIndex>> {
+        self.indices
+    }
+}
+
+/// Recognizes each of `addresses` as an internal-scope address of the given account, without
+/// writing to the wallet.
 ///
 /// An address is recognized if the wallet tracks it, or if the account derives it within the
 /// internal gap limit of `gap_limits` after the last internal address that the wallet tracks.
-/// In the second case the wallet starts to track it and the addresses before it, and checks
-/// them against the observed transaction involvement as [`generate_gap_addresses`] does. An
-/// address further away is not recognized. Returns, for each address in order, its address
-/// index if it was recognized.
+/// An address further away is not recognized. Returns, for each address in order, its address
+/// index if it was recognized, and the untracked addresses up to the last one recognized.
 ///
 /// # Errors
 ///
-/// * [`SqliteClientError::MultipleChangeAddresses`], before any write, if more than one of
-///   `addresses` is recognized.
-/// * [`SqliteClientError::ChainHeightUnknown`], if the chain tip height is not known.
+/// * [`SqliteClientError::MultipleChangeAddresses`], if more than one of `addresses` is
+///   recognized.
 /// * [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
-pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
-    conn: &rusqlite::Transaction,
+pub(crate) fn recognize_internal_addresses<P: consensus::Parameters>(
+    conn: &rusqlite::Connection,
     params: &P,
     gap_limits: &GapLimits,
     account_id: AccountRef,
     addresses: &[TransparentAddress],
-) -> Result<Vec<Option<NonHardenedChildIndex>>, SqliteClientError> {
+) -> Result<RecognizedInternalAddresses, SqliteClientError> {
     let key_scope = TransparentKeyScope::INTERNAL;
     let encoded_scope = KeyScope::try_from(key_scope)?.encode();
-    let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
 
     let encoded_addresses = addresses
         .iter()
@@ -780,7 +791,7 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
 
     // The untracked addresses are looked up among the internal addresses that the account
     // derives within the gap limit after the ones that the wallet tracks.
-    let mut untracked_to_store = vec![];
+    let mut untracked = vec![];
     if indices.contains(&None) {
         let account = get_account_internal(conn, params, account_id)?
             .ok_or(SqliteClientError::AccountUnknown)?;
@@ -801,7 +812,7 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
                     AddressGenerationError::DiversifierSpaceExhausted,
                 ))?,
             };
-            let untracked = generate_address_list(
+            let derived = generate_address_list(
                 &account.uivk(),
                 account.ufvk(),
                 key_scope,
@@ -813,7 +824,7 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
             let mut store_through = None;
             for (address, index) in addresses.iter().zip(indices.iter_mut()) {
                 if index.is_none()
-                    && let Some((position, (_, _, derived_index))) = untracked
+                    && let Some((position, (_, _, derived_index))) = derived
                         .iter()
                         .enumerate()
                         .find(|(_, (_, a, _))| a == address)
@@ -823,7 +834,7 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
                 }
             }
             if let Some(position) = store_through {
-                untracked_to_store = untracked.into_iter().take(position + 1).collect();
+                untracked = derived.into_iter().take(position + 1).collect();
             }
         }
     }
@@ -832,18 +843,44 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
         return Err(SqliteClientError::MultipleChangeAddresses);
     }
 
-    if !untracked_to_store.is_empty() {
-        store_address_range(
-            conn,
-            params,
-            account_id,
-            key_scope,
-            untracked_to_store.clone(),
-        )?;
+    Ok(RecognizedInternalAddresses { indices, untracked })
+}
+
+/// Recognizes each of `addresses` as an internal-scope address of the given account, and marks
+/// the recognized address as exposed at the current chain tip height.
+///
+/// An address is recognized if the wallet tracks it, or if the account derives it within the
+/// internal gap limit of `gap_limits` after the last internal address that the wallet tracks.
+/// In the second case the wallet starts to track it and the addresses before it, and checks
+/// them against the observed transaction involvement as [`generate_gap_addresses`] does. An
+/// address further away is not recognized. Returns, for each address in order, its address
+/// index if it was recognized.
+///
+/// # Errors
+///
+/// * [`SqliteClientError::MultipleChangeAddresses`], before any write, if more than one of
+///   `addresses` is recognized.
+/// * [`SqliteClientError::ChainHeightUnknown`], if the chain tip height is not known.
+/// * [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
+pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    gap_limits: &GapLimits,
+    account_id: AccountRef,
+    addresses: &[TransparentAddress],
+) -> Result<Vec<Option<NonHardenedChildIndex>>, SqliteClientError> {
+    let key_scope = TransparentKeyScope::INTERNAL;
+    let encoded_scope = KeyScope::try_from(key_scope)?.encode();
+    let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
+    let RecognizedInternalAddresses { indices, untracked } =
+        recognize_internal_addresses(conn, params, gap_limits, account_id, addresses)?;
+
+    if !untracked.is_empty() {
+        store_address_range(conn, params, account_id, key_scope, untracked.clone())?;
         // An address newly tracked here may have been used in a transaction that the wallet
         // observed before; if so, the gap of the account moves and is filled again.
         if let ReconcileOutcome::AddressesUsed(_) =
-            observations::reconcile_address_range(conn, params, gap_limits, &untracked_to_store)?
+            observations::reconcile_address_range(conn, params, gap_limits, &untracked)?
         {
             generate_gap_addresses(
                 conn,
