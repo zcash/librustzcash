@@ -5,10 +5,16 @@
 //! and crossings a migration supports are the ones this crate implements, and the operations its
 //! transaction builders need from them are internal to this crate.
 
+pub mod binding;
 pub mod crossing;
+#[cfg(all(test, feature = "orchard"))]
+pub(crate) mod late_bound;
 #[cfg(feature = "orchard")]
 pub mod orchard_family;
 pub mod shape;
+
+#[cfg(feature = "orchard")]
+use binding::BindingTime;
 
 /// Seals the pool and crossing traits, and holds the operations the migration builders need
 /// from them.
@@ -267,6 +273,11 @@ pub trait Spendable: Pool + sealed::SpendableOps {
 
     /// The key that authorizes spends of this pool's notes.
     type SpendingKey;
+
+    /// When the nullifier of a spend of a note a migration transaction mints is fixed, and with
+    /// it the signature over every transaction spending that note. A note already in the wallet
+    /// is mined, so a spend of it is fixed at [`BindingTime::Plan`] whatever this is.
+    const NULLIFIER_BINDING: BindingTime;
 }
 
 /// A pool a migration moves value into.

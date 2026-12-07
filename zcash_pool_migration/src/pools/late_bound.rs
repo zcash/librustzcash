@@ -1,0 +1,167 @@
+//! A test crossing whose source pool fixes its nullifiers only once the notes they spend are
+//! mined, as Sapling does, while building transactions exactly as Orchard -> Ironwood does. It
+//! exercises the engine's handling of late-bound nullifiers without a second pool's builders.
+
+use alloc::vec::Vec;
+
+use orchard::keys::{FullViewingKey, SpendingKey};
+use rand_core::{CryptoRng, Rng};
+use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_primitives::transaction::{
+    builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
+    fees::zip317::FeeError as Zip317FeeError,
+};
+use zcash_protocol::{
+    consensus::{BlockHeight, Parameters},
+    value::{BalanceError, ZatBalance, Zatoshis},
+};
+
+use super::{
+    Pool, Spendable,
+    binding::BindingTime,
+    crossing::{Crossing, OrchardToIronwood},
+    orchard_family::{Ironwood, Orchard},
+    sealed::{CrossingOps, Internal, PoolOps, Sealed, SpendableOps},
+    shape::BundleShape,
+};
+use crate::{build::BuildError, pczt_spends::RealSpendError};
+
+/// Orchard, except that its nullifiers are declared fixed only once the spent notes are mined.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LateBoundOrchard;
+
+/// The Orchard -> Ironwood crossing, with [`LateBoundOrchard`] as its source pool.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LateBoundCrossing;
+
+impl Sealed for LateBoundOrchard {}
+
+impl Sealed for LateBoundCrossing {}
+
+impl Pool for LateBoundOrchard {
+    type ViewingKey = FullViewingKey;
+}
+
+impl PoolOps for LateBoundOrchard {
+    fn viewing_key(token: Internal, ufvk: &UnifiedFullViewingKey) -> Option<&FullViewingKey> {
+        Orchard::viewing_key(token, ufvk)
+    }
+
+    fn bundle_shape(token: Internal, pczt: &pczt::Pczt) -> BundleShape {
+        Orchard::bundle_shape(token, pczt)
+    }
+
+    fn value_balance(token: Internal, pczt: &pczt::Pczt) -> Result<ZatBalance, BalanceError> {
+        Orchard::value_balance(token, pczt)
+    }
+}
+
+impl Spendable for LateBoundOrchard {
+    type Note = orchard::Note;
+
+    type SpendingKey = SpendingKey;
+
+    const NULLIFIER_BINDING: BindingTime = BindingTime::InputsMined;
+}
+
+impl SpendableOps for LateBoundOrchard {
+    fn derive_viewing_key(token: Internal, sk: &SpendingKey) -> FullViewingKey {
+        Orchard::derive_viewing_key(token, sk)
+    }
+
+    fn sign<R>(
+        token: Internal,
+        rng: R,
+        pczt: pczt::Pczt,
+        sk: &SpendingKey,
+    ) -> Result<pczt::Pczt, BuildError>
+    where
+        R: Rng + CryptoRng,
+    {
+        Orchard::sign(token, rng, pczt, sk)
+    }
+
+    fn note_value(token: Internal, note: &orchard::Note) -> Result<Zatoshis, BalanceError> {
+        Orchard::note_value(token, note)
+    }
+
+    fn add_spend<P>(
+        token: Internal,
+        builder: &mut DeferredPcztBuilder<P>,
+        key: &FullViewingKey,
+        note: orchard::Note,
+    ) -> Result<(), BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
+        Orchard::add_spend(token, builder, key, note)
+    }
+
+    fn add_change_output<P>(
+        token: Internal,
+        builder: &mut DeferredPcztBuilder<P>,
+        key: &FullViewingKey,
+        value: Zatoshis,
+    ) -> Result<(), BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
+        Orchard::add_change_output(token, builder, key, value)
+    }
+
+    fn occupied_shape(token: Internal, spends: usize, change_outputs: usize) -> BundleShape {
+        Orchard::occupied_shape(token, spends, change_outputs)
+    }
+
+    fn recover_change_outputs<P>(
+        token: Internal,
+        built: &PcztResult<P>,
+        values: &[Zatoshis],
+    ) -> Result<Vec<(u32, orchard::Note)>, BuildError>
+    where
+        P: Parameters,
+    {
+        Orchard::recover_change_outputs(token, built, values)
+    }
+
+    fn real_spend_nullifiers(
+        token: Internal,
+        pczt: &pczt::Pczt,
+    ) -> Result<Vec<[u8; 32]>, RealSpendError> {
+        Orchard::real_spend_nullifiers(token, pczt)
+    }
+}
+
+impl Crossing for LateBoundCrossing {
+    const TRANSFER_SHAPE: BundleShape = OrchardToIronwood::TRANSFER_SHAPE;
+
+    const PREPARATION_SHAPE: BundleShape = OrchardToIronwood::PREPARATION_SHAPE;
+
+    type Source = LateBoundOrchard;
+
+    type Destination = Ironwood;
+}
+
+impl CrossingOps for LateBoundCrossing {
+    fn transfer_builder<P>(
+        token: Internal,
+        params: P,
+        target_height: BlockHeight,
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
+        OrchardToIronwood::transfer_builder(token, params, target_height)
+    }
+
+    fn preparation_builder<P>(
+        token: Internal,
+        params: P,
+        target_height: BlockHeight,
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
+        OrchardToIronwood::preparation_builder(token, params, target_height)
+    }
+}

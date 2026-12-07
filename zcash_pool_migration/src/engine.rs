@@ -85,6 +85,8 @@ use crate::{
 #[cfg(feature = "orchard")]
 use crate::{
     pools::{
+        Spendable,
+        binding::BindingTime,
         crossing::{DestinationKey, SourceKey, SourceNote, SourceSpendingKey},
         sealed::{INTERNAL, PoolOps, SpendableOps},
         shape::to_usize,
@@ -2686,6 +2688,11 @@ pub enum CommitError<E> {
     /// Checking the key against the account's viewing key up front is what makes that
     /// unreachable.
     WrongSpendAuthority,
+    /// The transaction with this id spends a note an earlier migration transaction mints, in a
+    /// source pool whose nullifiers are fixed only once that note is mined
+    /// ([`Spendable::NULLIFIER_BINDING`]), so it
+    /// cannot be built and signed when the migration is committed.
+    UnboundSpend(MigrationTransferId),
     /// Building a migration transaction failed, INCLUDING signing it with the authority the caller
     /// passed. Carries the structured builder error.
     Build(crate::build::BuildError),
@@ -2737,6 +2744,12 @@ impl<E: fmt::Display> fmt::Display for CommitError<E> {
             CommitError::WrongSpendAuthority => {
                 f.write_str("the spending key is not the account's")
             }
+            CommitError::UnboundSpend(id) => write!(
+                f,
+                "migration transaction {} spends a note whose nullifier is fixed only once it is \
+                 mined, so it cannot be built at commit",
+                u32::from(*id)
+            ),
             CommitError::Build(e) => write!(f, "building the migration failed: {e}"),
             CommitError::RealSpends(e) => {
                 write!(f, "a built migration transaction has no real spends: {e}")
@@ -3895,6 +3908,39 @@ fn signer_actions(shape: crate::pools::shape::BundleShape) -> usize {
     usize::try_from(shape.orchard_family_actions()).unwrap_or(usize::MAX)
 }
 
+/// Where a note a migration transaction spends comes from.
+#[cfg(feature = "orchard")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpendOrigin {
+    /// A note already in the wallet, hence mined.
+    Wallet,
+    /// A note an earlier transaction of the same migration mints.
+    Minted,
+}
+
+/// When every nullifier of a transaction spending notes of `origins` in the source pool of the
+/// crossing `C` is fixed, and with them its signature: the join over its spends, where a wallet
+/// note is fixed at [`BindingTime::Plan`] and a minted note at the pool's
+/// [`NULLIFIER_BINDING`](crate::pools::Spendable::NULLIFIER_BINDING).
+#[cfg(feature = "orchard")]
+fn signing_time<C, I>(origins: I) -> BindingTime
+where
+    C: Crossing,
+    I: IntoIterator<Item = SpendOrigin>,
+{
+    origins
+        .into_iter()
+        .map(|origin| match origin {
+            SpendOrigin::Wallet => BindingTime::Plan,
+            SpendOrigin::Minted => C::Source::NULLIFIER_BINDING,
+        })
+        .fold(BindingTime::Plan, BindingTime::join)
+}
+
+/// A source-pool note a transaction spends, with where it comes from.
+#[cfg(feature = "orchard")]
+type ResolvedSpend<C> = (SourceNote<C>, SpendOrigin);
+
 /// A spendable note recovered from an already-built preparation transaction, or a direct-funding
 /// wallet note, tracked by the commit so a later transaction can spend it before it is mined. Its
 /// signable plaintext is fixed at build time (its `rho` is the paired spend's nullifier and its
@@ -3913,6 +3959,8 @@ fn signer_actions(shape: crate::pools::shape::BundleShape) -> usize {
 struct MintedNote<N> {
     value: Zatoshis,
     note: N,
+    /// Whether the note is a direct-funding wallet note or one a preparation transaction mints.
+    origin: SpendOrigin,
     consumed: bool,
 }
 
@@ -4235,7 +4283,7 @@ where
         &mut self,
         prep_tx: &crate::preparation::PrepTransaction,
         feeders: &[MintedOrdinal],
-    ) -> Result<Vec<SourceNote<C>>, CommitError<<B as MigrationBackend>::Error>> {
+    ) -> Result<Vec<ResolvedSpend<C>>, CommitError<<B as MigrationBackend>::Error>> {
         let mut spends = Vec::with_capacity(prep_tx.inputs().len());
         let mut feeders = feeders.iter();
         for input in prep_tx.inputs() {
@@ -4254,7 +4302,7 @@ where
                     if C::Source::note_value(INTERNAL, &note).ok() != Some(*value) {
                         return Err(CommitError::StalePlan);
                     }
-                    spends.push(note);
+                    spends.push((note, SpendOrigin::Wallet));
                 }
                 PrepInput::Prior { value, .. } => {
                     // A feeder minted by an earlier layer, recovered when that layer was
@@ -4290,7 +4338,7 @@ where
         &mut self,
         ordinal: MintedOrdinal,
         value: Zatoshis,
-    ) -> Result<SourceNote<C>, CommitError<<B as MigrationBackend>::Error>> {
+    ) -> Result<(SourceNote<C>, SpendOrigin), CommitError<<B as MigrationBackend>::Error>> {
         let so_far = self.minted.len();
         let minted = self.minted.get_mut(ordinal.0).ok_or_else(|| {
             CommitError::InconsistentPlan(format!(
@@ -4313,7 +4361,7 @@ where
             )));
         }
         minted.consumed = true;
-        Ok(minted.note.clone())
+        Ok((minted.note.clone(), minted.origin))
     }
 
     /// Build and pre-sign every preparation transaction `planned` names, in the order it names
@@ -4357,7 +4405,13 @@ where
                 ))
             })?;
 
-            let spends = self.resolve_prep_spends(prep_tx, feeders)?;
+            let (spends, origins): (Vec<_>, Vec<_>) = self
+                .resolve_prep_spends(prep_tx, feeders)?
+                .into_iter()
+                .unzip();
+            if signing_time::<C, _>(origins) != BindingTime::Plan {
+                return Err(CommitError::UnboundSpend(id));
+            }
 
             // The drawn preparation schedule temporally decouples the transactions of a layer
             // from one another (see `MigrationPlan::prep_schedule`). The expiry the
@@ -4400,6 +4454,7 @@ where
                         self.minted.push(MintedNote {
                             value,
                             note,
+                            origin: SpendOrigin::Minted,
                             consumed: false,
                         });
                     }
@@ -4466,6 +4521,7 @@ where
             self.minted.push(MintedNote {
                 value,
                 note,
+                origin: SpendOrigin::Wallet,
                 consumed: false,
             });
         }
@@ -4566,7 +4622,10 @@ where
             })?;
             // `claim_minted` returns an owned clone, so the `minted` borrow ends here — before the
             // disjoint-field build call below.
-            let note = self.claim_minted(ordinal, funding_value)?;
+            let (note, origin) = self.claim_minted(ordinal, funding_value)?;
+            if signing_time::<C, _>([origin]) != BindingTime::Plan {
+                return Err(CommitError::UnboundSpend(id));
+            }
             let funding_note = note.clone();
             let crossing_value = *plan
                 .denominations()
@@ -5605,6 +5664,8 @@ mod commit_tests {
 
     use orchard::keys::{FullViewingKey, SpendAuthorizingKey};
 
+    use crate::pools::late_bound::LateBoundCrossing;
+
     /// The canonical fees on the regtest network at the build height, computed exactly as
     /// `plan_migration` computes them.
     fn commit_test_fees() -> (Zatoshis, Zatoshis) {
@@ -5845,6 +5906,169 @@ mod commit_tests {
         let plan = plan_migration(&regtest_network(true), &backend, &mut rng)
             .expect("a fundable balance plans");
         (backend, plan)
+    }
+
+    /// [`CommitMock`] migrating along [`LateBoundCrossing`]: the same wallet and builders, but a
+    /// source pool whose nullifiers are fixed only once the notes they spend are mined.
+    struct LateBoundMock(CommitMock);
+
+    impl MigrationBackend for LateBoundMock {
+        type Error = core::convert::Infallible;
+
+        type Crossing = LateBoundCrossing;
+
+        fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+            self.0.spendable_source_note_values()
+        }
+
+        fn chain_tip_height(&self) -> Result<BlockHeight, Self::Error> {
+            self.0.chain_tip_height()
+        }
+
+        fn scheduling_params(&self) -> crate::scheduling::SchedulingParams {
+            self.0.scheduling_params()
+        }
+    }
+
+    impl PoolMigrationRead for LateBoundMock {
+        type Error = core::convert::Infallible;
+
+        type Crossing = LateBoundCrossing;
+
+        fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+            self.0.get_migration()
+        }
+
+        fn check_step_satisfiability(
+            &self,
+            tx: &MigrationTransaction,
+            settle: ReorgSettleDepth,
+        ) -> Result<StepSatisfiability, Self::Error> {
+            self.0.check_step_satisfiability(tx, settle)
+        }
+
+        fn mined_height(&self, txid: TxId) -> Result<Option<BlockHeight>, Self::Error> {
+            self.0.mined_height(txid)
+        }
+    }
+
+    impl PoolMigrationWrite for LateBoundMock {
+        fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+            self.0.replace_migration(state)
+        }
+
+        fn update_transaction(
+            &mut self,
+            id: MigrationTransferId,
+            state: MigrationTxState,
+        ) -> Result<(), Self::Error> {
+            self.0.update_transaction(id, state)
+        }
+
+        fn store_proved_transaction(
+            &mut self,
+            state: &mut MigrationState,
+            proven: ProvedTransaction,
+        ) -> Result<(), Self::Error> {
+            self.0.store_proved_transaction(state, proven)
+        }
+    }
+
+    impl MigrationCrypto for LateBoundMock {
+        fn ufvk(&self) -> &UnifiedFullViewingKey {
+            self.0.ufvk()
+        }
+
+        fn account_derivation(&self) -> Result<Option<AccountDerivation>, Self::Error> {
+            self.0.account_derivation()
+        }
+
+        fn resolve_wallet_note(&self, index: usize) -> Result<orchard::note::Note, Self::Error> {
+            self.0.resolve_wallet_note(index)
+        }
+    }
+
+    /// Commit `plan` in process through `backend`'s crossing.
+    fn commit_late_bound(
+        backend: &mut LateBoundMock,
+        plan: &MigrationPlan,
+        seed: u64,
+    ) -> Result<CommitOutput<orchard::note::Note>, CommitError<core::convert::Infallible>> {
+        let key = sk(seed);
+        commit_preparation_inner::<LateBoundCrossing, _, _, _>(
+            &regtest_network(true),
+            BlockHeight::from_u32(TARGET_HEIGHT),
+            backend,
+            plan,
+            &mut ChaCha8Rng::seed_from_u64(seed + 1),
+            Signing::InProcess(&key),
+            ReplanThreshold::DEFAULT,
+        )
+    }
+
+    /// A transaction's signing time is the join over its spends: a wallet note is fixed at plan,
+    /// a minted note when the source pool fixes it.
+    #[test]
+    fn signing_time_is_the_join_over_spends() {
+        use SpendOrigin::{Minted, Wallet};
+
+        assert_eq!(
+            signing_time::<OrchardToIronwood, _>([Wallet, Minted]),
+            BindingTime::Plan
+        );
+        assert_eq!(signing_time::<LateBoundCrossing, _>([]), BindingTime::Plan);
+        assert_eq!(
+            signing_time::<LateBoundCrossing, _>([Wallet, Wallet]),
+            BindingTime::Plan
+        );
+        assert_eq!(
+            signing_time::<LateBoundCrossing, _>([Wallet, Minted]),
+            BindingTime::InputsMined
+        );
+    }
+
+    /// With a source pool whose nullifiers are fixed only once the spent notes are mined, a
+    /// transfer spending a note the migration's own preparation mints cannot be built at commit:
+    /// the commit refuses at the first such transfer and persists nothing. The preparation layer,
+    /// spending wallet notes only, is not what stops it.
+    #[test]
+    fn a_late_bound_source_cannot_commit_a_spend_of_a_minted_note() {
+        let seed = 31u64;
+        let (backend, plan) = single_note_setup(seed, 78 * COIN);
+        assert_eq!(plan.preparation().layers().len(), 1);
+        let first_transfer = plan
+            .planned_transactions()
+            .iter()
+            .find(|row| matches!(row.kind(), MigrationTxKind::Transfer { .. }))
+            .map(|row| row.id())
+            .expect("the plan has a transfer");
+
+        let mut backend = LateBoundMock(backend);
+        let result = commit_late_bound(&mut backend, &plan, seed);
+        assert!(
+            matches!(result, Err(CommitError::UnboundSpend(id)) if id == first_transfer),
+            "the first transfer spends a minted note"
+        );
+        assert!(backend.0.stored.is_none(), "nothing is persisted");
+    }
+
+    /// A transfer funded directly by a wallet note spends a note that is already mined, so even a
+    /// late-bound source pool fixes its nullifier at plan, and the migration commits.
+    #[test]
+    fn a_late_bound_source_commits_spends_of_wallet_notes() {
+        let seed = 37u64;
+        let (_, transfer_fee) = commit_test_fees();
+        let (backend, plan) = single_note_setup(seed, COIN + u64::from(transfer_fee));
+        assert!(
+            plan.preparation().layers().is_empty(),
+            "the note funds its crossing directly"
+        );
+        assert_eq!(plan.preparation().direct_funding_notes().len(), 1);
+
+        let mut backend = LateBoundMock(backend);
+        let output = commit_late_bound(&mut backend, &plan, seed).expect("the migration commits");
+        assert_eq!(output.state.transactions.len(), 1);
+        assert!(backend.0.stored.is_some(), "the migration is persisted");
     }
 
     /// The WHOLE migration — every preparation transaction and every transfer — is built and

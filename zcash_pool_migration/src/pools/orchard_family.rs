@@ -21,6 +21,7 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 
 use super::{
     Pool, Receivable, Spendable,
+    binding::BindingTime,
     sealed::{Internal, PoolOps, ReceivableOps, Sealed, SpendableOps},
     shape::BundleShape,
 };
@@ -108,6 +109,10 @@ impl Spendable for Orchard {
     type Note = orchard::Note;
 
     type SpendingKey = SpendingKey;
+
+    /// An Orchard nullifier is derived from the note alone (its `rho` is the nullifier of the
+    /// spend in the same action), not from its position in the commitment tree.
+    const NULLIFIER_BINDING: BindingTime = BindingTime::Plan;
 }
 
 impl SpendableOps for Orchard {
