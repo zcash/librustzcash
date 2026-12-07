@@ -1,10 +1,10 @@
 # ZIP 248 digest fixtures
 
 These offline fixtures are generated from `zcash-test-vectors` revision
-`44b26aed0eb2bc06090a7d3b55c17a684d0144e3`, with its local branch identifier
+`9442c6032b8693671c531b20ecddf5bbbbf4c43b`, with its local branch identifier
 overridden by the assigned NU8 identifier `0x42E13092`:
 
-https://github.com/nullcopy/zcash-test-vectors/tree/44b26aed0eb2bc06090a7d3b55c17a684d0144e3
+https://github.com/nullcopy/zcash-test-vectors/tree/9442c6032b8693671c531b20ecddf5bbbbf4c43b
 
 With that revision checked out separately, regenerate from the librustzcash
 repository root using Python 3 and `rustfmt`:
@@ -71,8 +71,9 @@ CompactSize lockbox identifier and little-endian value, under `ZTxIdCoinbasHash`
 The fixed coinbase inputs deposit 31,250,000 zatoshis into identifier 0.
 The Zakura adaptation converts its scalar deposit to an empty map if zero or
 to a deposit into identifier 0 otherwise. Its original fixtures remain unchanged.
-The version group ID `0x6e755f38` is provisional, not an assignment made by
-that ZIP. The branch ID is the assigned NU8 identifier `0x42E13092`.
+The version group ID `0x8787A320` follows the assignment in
+[ZIP 248 revision `1432c91`](https://github.com/zcash/zips/blob/1432c91f22958d102e8c7f0ae03d7ebb21520962/zips/zip-0248.rst).
+The branch ID is the assigned NU8 identifier `0x42E13092`.
 
 Fixtures use the exact field values in
 `zcash_primitives/src/transaction/tests.rs` and
