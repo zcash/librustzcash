@@ -192,6 +192,7 @@ migration_modules!(
     witness_settled_height,
     witness_stabilized_notes,
     zip318_classification,
+    zip48_account_descriptors,
 );
 
 use std::{rc::Rc, sync::Mutex};
@@ -323,7 +324,8 @@ pub(super) fn all_migrations<
     //                                                                                                     `--- orchard_ironwood_migration_transfer_change
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above, and so it
-    // follows all of them. `repair_funding_attribution` depends on it in turn.
+    // follows all of them. `repair_funding_attribution` depends on it in turn, and
+    // `zip48_account_descriptors` depends on `repair_funding_attribution`.
     let rng = Rc::new(Mutex::new(rng));
     vec![
         Box::new(initial_setup::Migration {}),
@@ -446,6 +448,7 @@ pub(super) fn all_migrations<
         Box::new(v_migration_transactions::Migration),
         Box::new(standalone_address::Migration),
         Box::new(fix_v_transactions_multi_account_totals::Migration),
+        Box::new(zip48_account_descriptors::Migration),
         Box::new(restore_ua_transparent_receivers::Migration {
             params: params.clone(),
         }),

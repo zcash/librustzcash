@@ -162,6 +162,9 @@ use {
     std::{fs, io, path::PathBuf},
 };
 
+#[cfg(feature = "zip-48")]
+use zcash_keys::keys::transparent::zip48;
+
 pub mod chain;
 pub mod error;
 pub mod pool_migration;
@@ -1392,6 +1395,14 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         wallet::get_account_for_ufvk(self.conn.borrow(), &self.params, ufvk)
     }
 
+    #[cfg(feature = "zip-48")]
+    fn get_zip48_full_viewing_key(
+        &self,
+        account: Self::AccountId,
+    ) -> Result<Option<zip48::FullViewingKey>, Self::Error> {
+        wallet::zip48::get_full_viewing_key(self.conn.borrow(), &self.params, account)
+    }
+
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         wallet::list_addresses(self.conn.borrow(), &self.params, account)
     }
@@ -1951,6 +1962,19 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         })
     }
 
+    #[cfg(feature = "zip-48")]
+    fn import_account_zip48(
+        &mut self,
+        account_name: &str,
+        fvk: &zip48::FullViewingKey,
+        birthday: &AccountBirthday,
+        key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| {
+            wdb.import_account_zip48(account_name, fvk, birthday, key_source)
+        })
+    }
+
     fn delete_account(
         &mut self,
         account_uuid: <Self as WalletRead>::AccountId,
@@ -2351,6 +2375,25 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             wallet::ViewingKey::Full(Box::new(ufvk.to_owned())),
             birthday,
             #[cfg(feature = "transparent-inputs")]
+            &self.gap_limits,
+        )
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn import_account_zip48(
+        &mut self,
+        account_name: &str,
+        fvk: &zip48::FullViewingKey,
+        birthday: &AccountBirthday,
+        key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        wallet::zip48::import_account(
+            self.conn.0,
+            &self.params,
+            account_name,
+            fvk,
+            birthday,
+            key_source,
             &self.gap_limits,
         )
     }

@@ -137,6 +137,9 @@ use crate::{
     },
 };
 
+#[cfg(feature = "zip-48")]
+use zcash_keys::keys::transparent::zip48;
+
 pub mod pool;
 pub mod sapling;
 
@@ -3377,6 +3380,14 @@ impl WalletRead for MockWalletDb {
         Ok(None)
     }
 
+    #[cfg(feature = "zip-48")]
+    fn get_zip48_full_viewing_key(
+        &self,
+        _account: Self::AccountId,
+    ) -> Result<Option<zip48::FullViewingKey>, Self::Error> {
+        Ok(None)
+    }
+
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         Ok(self
             .addresses_by_account
@@ -3629,6 +3640,18 @@ impl WalletWrite for MockWalletDb {
         _key_source: Option<&str>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error> {
         todo!()
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn import_account_zip48(
+        &mut self,
+        _account_name: &str,
+        _fvk: &zip48::FullViewingKey,
+        _birthday: &AccountBirthday,
+        _key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        // The mock wallet stores no accounts.
+        Err(())
     }
 
     fn delete_account(

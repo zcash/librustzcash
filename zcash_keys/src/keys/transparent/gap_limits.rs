@@ -13,13 +13,14 @@ use crate::{
         AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey,
         UnifiedIncomingViewingKey,
         transparent::{
-            IncomingViewingKey, NonHardenedChildIndex, NonHardenedChildRange, TransparentKeyScope,
+            AccountPubKey, IncomingViewingKey, NonHardenedChildIndex, NonHardenedChildRange,
+            TransparentKeyScope, zip48::P2shFullViewingKey,
         },
     },
 };
 use transparent::address::TransparentAddress;
 use zcash_address::unified::Typecode;
-use zip32::DiversifierIndex;
+use zip32::{DiversifierIndex, Scope};
 
 /// Configuration for gap limits used in transparent address management.
 ///
@@ -206,13 +207,13 @@ fn generate_external_address(
     ua_request: UnifiedAddressRequest,
     index: NonHardenedChildIndex,
 ) -> Result<(Address, TransparentAddress), AddressGenerationError> {
-    let transparent_address = uivk
-        .p2pkh()
-        .ok_or(AddressGenerationError::KeyNotAvailable(Typecode::P2PKH))?
-        .derive_address(index)
-        .map_err(|_| {
+    let transparent_address = match (uivk.p2pkh(), uivk.p2sh()) {
+        (Some(p2pkh), _) => p2pkh.derive_address(index).map_err(|_| {
             AddressGenerationError::InvalidTransparentChildIndex(DiversifierIndex::from(index))
-        })?;
+        })?,
+        (None, Some(p2sh)) => p2sh.derive_address(index).0,
+        (None, None) => return Err(AddressGenerationError::KeyNotAvailable(Typecode::P2PKH)),
+    };
 
     // A key that has nothing but a transparent item now yields a transparent-only unified
     // address, so `NoSatisfiableReceiver` here means that the key has a data item that this
@@ -224,19 +225,30 @@ fn generate_external_address(
     Ok((Address::from(ua), transparent_address))
 }
 
+/// The transparent item of an account's viewing key from which its addresses are derived.
+#[derive(Clone, Copy)]
+enum TransparentKey<'a> {
+    P2pkh(&'a AccountPubKey),
+    P2sh(&'a P2shFullViewingKey),
+}
+
 /// Generates a list of addresses for the given range of transparent child indices.
 ///
 /// For external-scoped addresses, a unified address is generated using the provided
 /// [`UnifiedAddressRequest`]; for internal and ephemeral scopes, the raw transparent address is
 /// returned.
 ///
-/// External addresses are derived from the P2PKH component of `account_uivk`; internal and
-/// ephemeral addresses are derived from the P2PKH component of `account_ufvk`.
+/// External addresses are derived from the transparent item of `account_uivk`; internal and
+/// ephemeral addresses are derived from the transparent item of `account_ufvk`. A P2PKH item
+/// derives [BIP 44] addresses and a P2SH viewing key item derives [ZIP 48] addresses. A P2SH
+/// viewing key item has no ephemeral scope.
 ///
-/// Returns an empty list for the external scope if `account_uivk` has a P2SH component, and
-/// for any scope if the account lacks the transparent key required for that scope and
-/// `require_key` is `false`. Returns an error if the key is required but unavailable, or if
-/// the key scope is unsupported.
+/// Returns an empty list if the account lacks the transparent key required for `key_scope` and
+/// `require_key` is `false`. Returns an error if the key is required but unavailable, or if the
+/// key scope is unsupported.
+///
+/// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
+/// [ZIP 48]: https://zips.z.cash/zip-0048
 pub fn generate_address_list(
     account_uivk: &UnifiedIncomingViewingKey,
     account_ufvk: Option<&UnifiedFullViewingKey>,
@@ -245,16 +257,29 @@ pub fn generate_address_list(
     range_to_store: Range<NonHardenedChildIndex>,
     require_key: bool,
 ) -> Result<Vec<(Address, TransparentAddress, NonHardenedChildIndex)>, AddressGenerationError> {
-    let account_pubkey = account_ufvk.and_then(|ufvk| ufvk.p2pkh());
-    let has_scope_key = match key_scope {
-        TransparentKeyScope::EXTERNAL => match (account_uivk.p2pkh(), account_uivk.p2sh()) {
-            (Some(_), _) => true,
-            // External addresses are not generated from a P2SH component.
-            // TODO: generate them for derivable script templates (#3341).
-            (None, Some(_)) => return Ok(vec![]),
-            (None, None) => false,
-        },
-        _ => account_pubkey.is_some(),
+    let account_key = match (
+        account_ufvk.and_then(|ufvk| ufvk.p2pkh()),
+        account_ufvk.and_then(|ufvk| ufvk.p2sh()),
+    ) {
+        (Some(account_pubkey), _) => Some(TransparentKey::P2pkh(account_pubkey)),
+        (None, Some(p2sh)) => Some(TransparentKey::P2sh(p2sh)),
+        (None, None) => None,
+    };
+    let has_scope_key = match (key_scope, account_key) {
+        (TransparentKeyScope::EXTERNAL, _) => {
+            account_uivk.p2pkh().is_some() || account_uivk.p2sh().is_some()
+        }
+        // A P2SH viewing key item derives no ephemeral addresses.
+        (TransparentKeyScope::EPHEMERAL, Some(TransparentKey::P2sh(_))) => {
+            return if require_key {
+                Err(AddressGenerationError::UnsupportedTransparentKeyScope(
+                    key_scope,
+                ))
+            } else {
+                Ok(vec![])
+            };
+        }
+        (_, account_key) => account_key.is_some(),
     };
     if !has_scope_key {
         return if require_key {
@@ -265,22 +290,34 @@ pub fn generate_address_list(
         };
     }
 
-    let gen_addrs = |key_scope: TransparentKeyScope, index: NonHardenedChildIndex| match key_scope {
-        TransparentKeyScope::EXTERNAL => generate_external_address(account_uivk, request, index),
-        TransparentKeyScope::INTERNAL => {
+    let gen_addrs = |key_scope: TransparentKeyScope, index: NonHardenedChildIndex| match (
+        key_scope,
+        account_key,
+    ) {
+        (TransparentKeyScope::EXTERNAL, _) => {
+            generate_external_address(account_uivk, request, index)
+        }
+        (TransparentKeyScope::INTERNAL, Some(TransparentKey::P2pkh(account_pubkey))) => {
             let internal_address = account_pubkey
-                .ok_or(AddressGenerationError::KeyNotAvailable(Typecode::P2PKH))?
                 .derive_internal_ivk()?
                 .derive_address(index)?;
             Ok((Address::from(internal_address), internal_address))
         }
-        TransparentKeyScope::EPHEMERAL => {
+        (TransparentKeyScope::INTERNAL, Some(TransparentKey::P2sh(p2sh))) => {
+            let (internal_address, _) = p2sh.derive_address(Scope::Internal, index);
+            Ok((Address::from(internal_address), internal_address))
+        }
+        (TransparentKeyScope::EPHEMERAL, Some(TransparentKey::P2pkh(account_pubkey))) => {
             let ephemeral_address = account_pubkey
-                .ok_or(AddressGenerationError::KeyNotAvailable(Typecode::P2PKH))?
                 .derive_ephemeral_ivk()?
                 .derive_ephemeral_address(index)?;
             Ok((Address::from(ephemeral_address), ephemeral_address))
         }
+        (TransparentKeyScope::INTERNAL | TransparentKeyScope::EPHEMERAL, None) => {
+            Err(AddressGenerationError::KeyNotAvailable(Typecode::P2PKH))
+        }
+        // The ephemeral scope of a P2SH item returned early above, so this covers only scopes
+        // that neither kind of item defines.
         _ => Err(AddressGenerationError::UnsupportedTransparentKeyScope(
             key_scope,
         )),
@@ -376,4 +413,99 @@ where
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+    use core::num::NonZeroU8;
+
+    use assert_matches::assert_matches;
+    use transparent::address::TransparentAddress;
+    use zcash_protocol::consensus::MAIN_NETWORK;
+    use zip32::{AccountId, Scope};
+
+    use super::generate_address_list;
+    use crate::{
+        address::Address,
+        keys::{
+            AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey,
+            transparent::{
+                NonHardenedChildIndex, TransparentKeyScope,
+                zip48::{AccountPrivKey, FullViewingKey},
+            },
+        },
+    };
+
+    /// The seeds of the participants of the test multisig account.
+    const PARTICIPANT_SEEDS: [[u8; 32]; 3] = [[1; 32], [2; 32], [3; 32]];
+
+    /// The number of signatures the test multisig account requires.
+    const THRESHOLD: u8 = 2;
+
+    /// The end of the range of address indices generated for each scope.
+    const RANGE_END: NonHardenedChildIndex = NonHardenedChildIndex::const_from_index(3);
+
+    fn multisig_fvk() -> FullViewingKey {
+        let key_info = PARTICIPANT_SEEDS
+            .iter()
+            .map(|seed| {
+                AccountPrivKey::from_seed(&MAIN_NETWORK, seed, AccountId::ZERO)
+                    .unwrap()
+                    .to_account_pubkey()
+            })
+            .collect();
+        FullViewingKey::standard(NonZeroU8::new(THRESHOLD).unwrap(), key_info).unwrap()
+    }
+
+    fn generate(
+        ufvk: &UnifiedFullViewingKey,
+        key_scope: TransparentKeyScope,
+        require_key: bool,
+    ) -> Result<Vec<(Address, TransparentAddress, NonHardenedChildIndex)>, AddressGenerationError>
+    {
+        generate_address_list(
+            &ufvk.to_unified_incoming_viewing_key(),
+            Some(ufvk),
+            key_scope,
+            UnifiedAddressRequest::ALLOW_ALL,
+            NonHardenedChildIndex::ZERO..RANGE_END,
+            require_key,
+        )
+    }
+
+    #[test]
+    fn p2sh_item_generates_zip48_addresses() {
+        let fvk = multisig_fvk();
+        let ufvk = UnifiedFullViewingKey::from_p2sh(fvk.to_p2sh_full_viewing_key()).unwrap();
+
+        for (key_scope, scope) in [
+            (TransparentKeyScope::EXTERNAL, Scope::External),
+            (TransparentKeyScope::INTERNAL, Scope::Internal),
+        ] {
+            let addresses = generate(&ufvk, key_scope, true).unwrap();
+            assert_eq!(addresses.len(), usize::try_from(RANGE_END.index()).unwrap());
+            for (address, taddr, index) in addresses {
+                assert_eq!(taddr, fvk.derive_address(scope, index).0);
+                assert_eq!(address.to_transparent_address(), Some(taddr));
+            }
+        }
+    }
+
+    #[test]
+    fn p2sh_item_has_no_ephemeral_addresses() {
+        let ufvk =
+            UnifiedFullViewingKey::from_p2sh(multisig_fvk().to_p2sh_full_viewing_key()).unwrap();
+
+        assert_matches!(
+            generate(&ufvk, TransparentKeyScope::EPHEMERAL, true),
+            Err(AddressGenerationError::UnsupportedTransparentKeyScope(
+                TransparentKeyScope::EPHEMERAL
+            ))
+        );
+        assert_matches!(
+            generate(&ufvk, TransparentKeyScope::EPHEMERAL, false).as_deref(),
+            Ok([])
+        );
+    }
 }

@@ -1270,6 +1270,24 @@ impl TransparentAddressMetadata {
         }
     }
 
+    /// Returns a [`TransparentAddressMetadata`] with [`TransparentAddressSource::Zip48`] source
+    /// information and the specified exposure height.
+    pub fn zip48(
+        scope: Scope,
+        address_index: NonHardenedChildIndex,
+        exposure: Exposure,
+        next_check_time: Option<SystemTime>,
+    ) -> Self {
+        Self {
+            source: TransparentAddressSource::Zip48 {
+                scope,
+                address_index,
+            },
+            exposure,
+            next_check_time,
+        }
+    }
+
     /// Returns a [`TransparentAddressMetadata`] with [`TransparentAddressSource::StandalonePubkey`]
     /// source information for a P2PKH address and the specified exposure height.
     #[cfg(feature = "transparent-key-import")]
@@ -1354,14 +1372,14 @@ impl TransparentAddressMetadata {
         self.source.scope()
     }
 
-    /// Returns the BIP 44 [`NonHardenedChildIndex`] at which the address was derived, if known.
+    /// Returns the [`NonHardenedChildIndex`] at which the address was derived, if known.
     /// Returns `None` for standalone addresses in the wallet.
     pub fn address_index(&self) -> Option<NonHardenedChildIndex> {
         self.source.address_index()
     }
 
-    /// Returns the redeem script for the address, if this is a P2SH address.
-    /// Returns `None` for non-P2SH addresses.
+    /// Returns the redeem script stored with the address, if this is a standalone P2SH address.
+    /// Returns `None` for other addresses.
     #[cfg(feature = "transparent-key-import")]
     pub fn redeem_script(&self) -> Option<&script::Redeem> {
         self.source.redeem_script()
@@ -1376,6 +1394,19 @@ pub enum TransparentAddressSource {
     /// `change` and `index` elements of the path.
     Derived {
         scope: TransparentKeyScope,
+        address_index: NonHardenedChildIndex,
+    },
+
+    /// [ZIP 48] path derivation information for a P2SH multisig address below account level:
+    /// the `change` and `index` elements of the path of each participant's key.
+    ///
+    /// The address and its redeem script are those that the P2SH viewing key item of the
+    /// account's [`UnifiedFullViewingKey`] derives for this scope and index.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    /// [`UnifiedFullViewingKey`]: zcash_keys::keys::UnifiedFullViewingKey
+    Zip48 {
+        scope: Scope,
         address_index: NonHardenedChildIndex,
     },
 
@@ -1406,6 +1437,7 @@ impl TransparentAddressSource {
     pub fn scope(&self) -> Option<TransparentKeyScope> {
         match self {
             TransparentAddressSource::Derived { scope, .. } => Some(*scope),
+            TransparentAddressSource::Zip48 { scope, .. } => Some((*scope).into()),
             #[cfg(feature = "transparent-key-import")]
             TransparentAddressSource::StandalonePubkey(_) => None,
             #[cfg(feature = "transparent-key-import")]
@@ -1415,11 +1447,12 @@ impl TransparentAddressSource {
         }
     }
 
-    /// Returns the BIP 44 [`NonHardenedChildIndex`] at which the address was derived, if known.
+    /// Returns the [`NonHardenedChildIndex`] at which the address was derived, if known.
     /// Returns `None` for standalone addresses in the wallet.
     pub fn address_index(&self) -> Option<NonHardenedChildIndex> {
         match self {
-            TransparentAddressSource::Derived { address_index, .. } => Some(*address_index),
+            TransparentAddressSource::Derived { address_index, .. }
+            | TransparentAddressSource::Zip48 { address_index, .. } => Some(*address_index),
             #[cfg(feature = "transparent-key-import")]
             TransparentAddressSource::StandalonePubkey(_) => None,
             #[cfg(feature = "transparent-key-import")]
@@ -1429,12 +1462,14 @@ impl TransparentAddressSource {
         }
     }
 
-    /// Returns the redeem script for the address, if this is a P2SH address.
-    /// Returns `None` for non-P2SH addresses.
+    /// Returns the redeem script stored with the address, if this is a standalone P2SH address.
+    /// Returns `None` for other addresses.
     #[cfg(feature = "transparent-key-import")]
     pub fn redeem_script(&self) -> Option<&script::Redeem> {
         match self {
-            TransparentAddressSource::Derived { .. } => None,
+            TransparentAddressSource::Derived { .. } | TransparentAddressSource::Zip48 { .. } => {
+                None
+            }
             #[cfg(feature = "transparent-key-import")]
             TransparentAddressSource::StandalonePubkey(_) => None,
             #[cfg(feature = "transparent-key-import")]

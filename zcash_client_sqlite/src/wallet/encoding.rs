@@ -234,7 +234,15 @@ bitflags! {
 }
 
 impl ReceiverFlags {
-    pub(crate) fn required(request: ReceiverRequirements) -> Self {
+    /// The flags of the transparent receiver types, of which an address has at most one.
+    pub(crate) const TRANSPARENT: ReceiverFlags = ReceiverFlags::P2PKH.union(ReceiverFlags::P2SH);
+
+    /// Returns the flags that an address satisfying `request` must all have, and the flags of
+    /// which it must have at least one ([`ReceiverFlags::UNKNOWN`] if there is no such
+    /// requirement).
+    ///
+    /// A required transparent receiver may be either P2PKH or P2SH.
+    pub(crate) fn required(request: ReceiverRequirements) -> (Self, Self) {
         let mut flags = ReceiverFlags::UNKNOWN;
         if matches!(request.orchard(), ReceiverRequirement::Require) {
             flags |= ReceiverFlags::ORCHARD;
@@ -242,10 +250,11 @@ impl ReceiverFlags {
         if matches!(request.sapling(), ReceiverRequirement::Require) {
             flags |= ReceiverFlags::SAPLING;
         }
-        if matches!(request.p2pkh(), ReceiverRequirement::Require) {
-            flags |= ReceiverFlags::P2PKH;
-        }
-        flags
+        let any_of = match request.p2pkh() {
+            ReceiverRequirement::Require => ReceiverFlags::TRANSPARENT,
+            ReceiverRequirement::Allow | ReceiverRequirement::Omit => ReceiverFlags::UNKNOWN,
+        };
+        (flags, any_of)
     }
 
     pub(crate) fn omitted(request: ReceiverRequirements) -> Self {
@@ -257,7 +266,7 @@ impl ReceiverFlags {
             flags |= ReceiverFlags::SAPLING;
         }
         if matches!(request.p2pkh(), ReceiverRequirement::Omit) {
-            flags |= ReceiverFlags::P2PKH;
+            flags |= ReceiverFlags::TRANSPARENT;
         }
         flags
     }

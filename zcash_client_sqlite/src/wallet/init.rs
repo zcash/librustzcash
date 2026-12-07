@@ -17,7 +17,7 @@ use zcash_protocol::{consensus, value::BalanceError};
 use self::migrations::verify_network_compatibility;
 
 use super::commitment_tree;
-use crate::{WalletDb, error::SqliteClientError, util::Clock};
+use crate::{AccountUuid, WalletDb, error::SqliteClientError, util::Clock};
 
 pub mod migrations;
 
@@ -65,6 +65,14 @@ pub enum WalletMigrationError {
 
     /// Reverting the specified migration is not supported.
     CannotRevert(Uuid),
+
+    /// The stored unified viewing key of the account cannot be decoded.
+    UnparsableViewingKey(AccountUuid, zcash_address::unified::ParseError),
+
+    /// The stored unified viewing key of the account has a P2SH viewing key item that holds
+    /// the same public key more than once. This version of the crate cannot decode such a
+    /// key, so the account must be removed with an earlier version before the migration.
+    RepeatedP2shPublicKey(AccountUuid),
 
     /// Some other unexpected violation of database business rules occurred
     Other(Box<SqliteClientError>),
@@ -150,6 +158,20 @@ impl fmt::Display for WalletMigrationError {
             WalletMigrationError::CannotRevert(uuid) => {
                 write!(f, "Reverting migration {uuid} is not supported")
             }
+            WalletMigrationError::UnparsableViewingKey(account, e) => {
+                write!(
+                    f,
+                    "The viewing key of account {} cannot be decoded: {e}",
+                    account.expose_uuid(),
+                )
+            }
+            WalletMigrationError::RepeatedP2shPublicKey(account) => {
+                write!(
+                    f,
+                    "The P2SH viewing key item of account {} holds the same public key more than once",
+                    account.expose_uuid(),
+                )
+            }
             WalletMigrationError::Other(err) => {
                 write!(f, "Unexpected violation of database business rules: {err}")
             }
@@ -165,6 +187,7 @@ impl std::error::Error for WalletMigrationError {
             WalletMigrationError::CommitmentTree(e) => Some(e),
             WalletMigrationError::AddressGeneration(e) => Some(e),
             WalletMigrationError::Other(e) => Some(e),
+            WalletMigrationError::UnparsableViewingKey(_, e) => Some(e),
             _ => None,
         }
     }
@@ -199,6 +222,12 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
             WalletMigrationError::Other(Box::new(SqliteClientError::UnifiedEncoding(e)))
         }
         SqliteClientError::BadAccountData(e) => WalletMigrationError::CorruptedData(e),
+        #[cfg(feature = "transparent-inputs")]
+        e @ SqliteClientError::UnsupportedStoredAddressScope(_) => {
+            WalletMigrationError::Other(Box::new(e))
+        }
+        #[cfg(feature = "zip-48")]
+        e @ SqliteClientError::Zip48(_) => WalletMigrationError::Other(Box::new(e)),
         SqliteClientError::CommitmentTree(e) => WalletMigrationError::CommitmentTree(Box::new(e)),
         SqliteClientError::UnsupportedPoolType(pool) => WalletMigrationError::CorruptedData(
             format!("Wallet DB contains unsupported pool type {pool}"),
@@ -860,6 +889,7 @@ mod tests {
             db::TABLE_TRANSPARENT_TX_ADDRESS_OBSERVATIONS,
             db::TABLE_TX_LOCATOR_MAP,
             db::TABLE_TX_RETRIEVAL_QUEUE,
+            db::TABLE_ZIP48_ACCOUNT_DESCRIPTORS,
         ];
 
         let rows = describe_tables(&st.wallet().db().conn).unwrap();

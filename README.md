@@ -76,7 +76,8 @@ graph TB
     %% zcash_client_sqlite --> zcash_keys
     zcash_client_backend --> zcash_keys
     %% zcash_pool_migration --> zcash_keys
-    %% `pczt` depends on `zcash_keys` only under its test-only `internal-tests` feature.
+    %% `pczt` depends on `zcash_keys` only under its `zip-48` feature and its test-only
+    %% `internal-tests` feature.
     pczt -.-> zcash_keys
 
     zcash_client_backend --> zcash_proofs
@@ -144,6 +145,7 @@ graph TB
     %% zcash_pool_migration --> zip32
     %% zcash_client_backend --> zip32
     %% zcash_keys --> zip32
+    %% pczt --> zip32
     orchard --> zip32
     sapling-crypto --> zip32
 
