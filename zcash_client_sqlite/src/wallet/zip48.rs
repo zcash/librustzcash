@@ -1833,6 +1833,7 @@ pub(crate) mod tests {
                 let change = Zip48OutputRecipient::Account(Zip48AccountAddress::new(
                     zip32::Scope::Internal,
                     change_index,
+                    None,
                 ));
                 assert_eq!(recipients, [Zip48OutputRecipient::Foreign, change]);
 
@@ -1939,7 +1940,8 @@ pub(crate) mod tests {
                 Zip48OutputRecipient::Foreign,
                 Zip48OutputRecipient::Account(Zip48AccountAddress::new(
                     zip32::Scope::Internal,
-                    change_index
+                    change_index,
+                    None
                 ))
             ]
         );
@@ -2173,6 +2175,52 @@ pub(crate) mod tests {
             (vec![(THRESHOLD, THRESHOLD); input_paths.len()], true)
         );
         assert_eq!(finish_and_store(&mut st, pczt, signed), txid);
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_cosigner_derivations_report_reused_change() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let (mut cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
+
+        // Two wallets in the same state each create a PCZT, and allocate the same change.
+        let create = |st: &mut TestState<BlockCache, TestDb, LocalNetwork>, account| {
+            let request = transparent_and_shielded_request(st);
+            let proposal = propose(
+                st,
+                account,
+                request,
+                TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+            )
+            .unwrap();
+            create_pczt(st, account, &fvk, &proposal)
+        };
+        let (pczt, _, change_index) = create(&mut st, account);
+        let (_, _, cosigner_change_index) = create(&mut cosigner_st, cosigner_account);
+        assert_eq!(change_index, cosigner_change_index);
+
+        // The cosigner learns that the other PCZT reuses its change.
+        let (_, recipients) = add_zip48_cosigner_derivations(
+            cosigner_st.wallet(),
+            cosigner_account,
+            pczt,
+            &keys[1].to_account_pubkey(),
+            &SeedFingerprint::from_seed(&COSIGNER_SEEDS[1]).unwrap(),
+        )
+        .unwrap();
+        let chain_tip = cosigner_st.wallet().chain_height().unwrap();
+        assert_eq!(
+            recipients,
+            [
+                Zip48OutputRecipient::Foreign,
+                Zip48OutputRecipient::Account(Zip48AccountAddress::new(
+                    zip32::Scope::Internal,
+                    change_index,
+                    chain_tip,
+                ))
+            ]
+        );
     }
 
     #[test]

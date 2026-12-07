@@ -113,7 +113,8 @@ use zcash_script::script::Evaluable;
 
 #[cfg(all(feature = "pczt", feature = "zip-48"))]
 use {
-    secp256k1::PublicKey, zcash_keys::keys::transparent::zip48, zip32::fingerprint::SeedFingerprint,
+    crate::wallet::Exposure, secp256k1::PublicKey, zcash_keys::keys::transparent::zip48,
+    zip32::fingerprint::SeedFingerprint,
 };
 
 #[cfg(feature = "pczt")]
@@ -3468,15 +3469,22 @@ where
 pub struct Zip48AccountAddress {
     scope: zip32::Scope,
     address_index: NonHardenedChildIndex,
+    exposed_at: Option<BlockHeight>,
 }
 
 #[cfg(all(feature = "pczt", feature = "zip-48"))]
 impl Zip48AccountAddress {
-    /// Constructs the address of a ZIP 48 account at `scope` and `address_index`.
-    pub fn new(scope: zip32::Scope, address_index: NonHardenedChildIndex) -> Self {
+    /// Constructs the address of a ZIP 48 account at `scope` and `address_index`, which the
+    /// wallet exposed at `exposed_at`, if it did.
+    pub fn new(
+        scope: zip32::Scope,
+        address_index: NonHardenedChildIndex,
+        exposed_at: Option<BlockHeight>,
+    ) -> Self {
         Zip48AccountAddress {
             scope,
             address_index,
+            exposed_at,
         }
     }
 
@@ -3488,6 +3496,23 @@ impl Zip48AccountAddress {
     /// Returns the address index of the address within its scope.
     pub fn address_index(&self) -> NonHardenedChildIndex {
         self.address_index
+    }
+
+    /// Returns the height at which the wallet exposed the address, if it did. For change, an
+    /// exposed address is already allocated, such as to change of another transaction, and a
+    /// transaction that pays it is linkable to that one.
+    pub fn exposed_at(&self) -> Option<BlockHeight> {
+        self.exposed_at
+    }
+}
+
+/// Returns the height at which the wallet exposed the address that `metadata` describes, if
+/// it did.
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+fn exposed_at(metadata: &TransparentAddressMetadata) -> Option<BlockHeight> {
+    match metadata.exposure() {
+        Exposure::Exposed { at_height, .. } => Some(at_height),
+        Exposure::Unknown | Exposure::CannotKnow => None,
     }
 }
 
@@ -3511,11 +3536,16 @@ pub enum Zip48OutputRecipient {
 /// Each transparent input must spend from an address of the account that the wallet tracks.
 /// A transparent output is to an address of the account if the wallet tracks it, or if it is
 /// the one change output that [`WalletRead::recognize_internal_addresses`] recognizes. Other
-/// change is reported as [`Zip48OutputRecipient::Foreign`]. The function sets the redeem script of each input and output at
-/// an address of the account, and the derivation of the key of `cosigner` with the full ZIP 48
-/// path `m/48'/<coin_type>'/<account>'/133000'/<scope>/<address_index>`.
+/// change is reported as [`Zip48OutputRecipient::Foreign`]. The function sets the redeem
+/// script of each input and output at an address of the account, and the derivation of the key
+/// of `cosigner` with the full ZIP 48 path
+/// `m/48'/<coin_type>'/<account>'/133000'/<scope>/<address_index>`.
 ///
 /// Returns the updated PCZT, and the recipient of each of its transparent outputs in order.
+/// The recipient of change that the wallet had already exposed carries the height at which it
+/// did. Unless the wallet exposed it for this same transaction, such as by an earlier call to
+/// [`expose_pczt_change`], the transaction reuses the address of other change, and the caller
+/// should warn about it or refuse to sign.
 ///
 /// Returns:
 /// - [`Error::KeyNotAvailable`] if the account has no ZIP 48 full viewing key.
@@ -3593,15 +3623,19 @@ where
         )
         .map_err(Error::DataSource)?
         .into_iter()
-        .map(
-            |metadata| match metadata.as_ref().map(TransparentAddressMetadata::source) {
-                Some(TransparentAddressSource::Zip48 {
+        .map(|metadata| {
+            metadata.and_then(|metadata| match metadata.source() {
+                TransparentAddressSource::Zip48 {
                     scope,
                     address_index,
-                }) => Some(Zip48AccountAddress::new(*scope, *address_index)),
+                } => Some(Zip48AccountAddress::new(
+                    *scope,
+                    *address_index,
+                    exposed_at(&metadata),
+                )),
                 _ => None,
-            },
-        )
+            })
+        })
         .collect::<Vec<_>>();
     // A data source that returns fewer entries than addresses leaves the rest unrecognized.
     let (input_paths, output_paths) = paths
@@ -3639,9 +3673,13 @@ where
             (Some(path), _) if path.scope() == zip32::Scope::External => {
                 recipients.push(Zip48OutputRecipient::Account(path));
             }
-            (Some(_), _) | (None, TransparentAddress::ScriptHash(_)) => {
+            (Some(path), _) => {
                 recipients.push(Zip48OutputRecipient::Foreign);
-                change_candidates.push((index, *address));
+                change_candidates.push((index, *address, path.exposed_at()));
+            }
+            (None, TransparentAddress::ScriptHash(_)) => {
+                recipients.push(Zip48OutputRecipient::Foreign);
+                change_candidates.push((index, *address, None));
             }
             (None, TransparentAddress::PublicKeyHash(_)) => {
                 recipients.push(Zip48OutputRecipient::Foreign);
@@ -3653,15 +3691,19 @@ where
             account_id,
             &change_candidates
                 .iter()
-                .map(|(_, address)| *address)
+                .map(|(_, address, _)| *address)
                 .collect::<Vec<_>>(),
         )
         .map_err(Error::DataSource)?;
-    for ((index, _), change_index) in change_candidates.into_iter().zip(change_indices) {
+    for ((index, _, exposed_at), change_index) in change_candidates.into_iter().zip(change_indices)
+    {
         if let Some(address_index) = change_index {
+            // `index` enumerates `output_addresses`, and `recipients` has one entry for each of
+            // them, so the index is in bounds.
             recipients[index] = Zip48OutputRecipient::Account(Zip48AccountAddress::new(
                 zip32::Scope::Internal,
                 address_index,
+                exposed_at,
             ));
         }
     }
