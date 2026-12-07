@@ -204,6 +204,12 @@ pub(crate) mod tests {
         },
     };
 
+    #[cfg(feature = "transparent-key-import")]
+    use zcash_client_backend::data_api::{
+        CoinbaseFilter, InputSource as _, MaxSpendMode, TargetValue, locking::LockedInputPolicy,
+        wallet::input_selection::LockFilter,
+    };
+
     #[cfg(feature = "pczt-tests")]
     use {
         crate::testing::db::test_rng,
@@ -1157,6 +1163,59 @@ pub(crate) mod tests {
     /// Returns the serialized size of an output paying `address`.
     fn output_size(address: TransparentAddress) -> usize {
         TxOut::new(Zatoshis::ZERO, address.script().into()).serialized_size()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-key-import")]
+    fn spendable_outputs_reject_unparsable_standalone_redeem_script() {
+        /// An `OP_PUSHDATA1` that lacks its length byte, which no script parser accepts.
+        const UNPARSABLE_SCRIPT: [u8; 1] = [0x4c];
+        /// The outpoint of the output received at the standalone address.
+        const STANDALONE_OUTPOINT: OutPoint = OutPoint::new([7; 32], 0);
+
+        let (mut st, account) = funded_zip48_account(&testnet_2_of_3_fvk());
+        let (address, redeem_script) =
+            other_2_of_3_fvk().derive_address(zip32::Scope::External, NonHardenedChildIndex::ZERO);
+        st.wallet_mut()
+            .import_standalone_transparent_script(account, redeem_script)
+            .unwrap();
+        receive(&mut st, &address, STANDALONE_OUTPOINT);
+        st.wallet()
+            .db()
+            .conn
+            .execute(
+                "UPDATE addresses SET imported_transparent_receiver_script = ?1
+                 WHERE cached_transparent_receiver_address = ?2",
+                rusqlite::params![&UNPARSABLE_SCRIPT[..], address.encode(st.network())],
+            )
+            .unwrap();
+
+        let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
+        let lock_filter = LockFilter::Policy(&LockedInputPolicy::Exclude);
+        assert_matches!(
+            st.wallet().get_spendable_transparent_outputs_for_addresses(
+                &[address],
+                target_height,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                lock_filter,
+            ),
+            Err(SqliteClientError::UnparsableRedeemScript(_))
+        );
+        assert_matches!(
+            st.wallet().select_spendable_transparent_outputs(
+                account,
+                target_height,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+                TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                usize::MAX,
+                &StandardFeeRule::Zip317,
+                lock_filter,
+            ),
+            Err(SqliteClientError::UnparsableRedeemScript(_))
+        );
     }
 
     #[test]
