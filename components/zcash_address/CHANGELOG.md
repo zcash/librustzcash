@@ -10,6 +10,16 @@ workspace.
 
 ## [Unreleased]
 
+### Fixed
+- `zcash_address::unified::Encoding::encode` now encodes a Revision 2
+  `unified::Address` with the transparent-including (`tu`) prefix if
+  `Encoding::decode` decoded it from an encoding with that prefix. Previously,
+  an address that held no transparent receiver of a type this library
+  recognizes was re-encoded with the `zu` prefix.
+- As a consequence, such a decoded `unified::Address` is no longer equal to the
+  `unified::Address` that `Encoding::try_from_items` constructs from the same
+  items.
+
 ## [0.14.0] - 2026-10-21
 
 ### Added

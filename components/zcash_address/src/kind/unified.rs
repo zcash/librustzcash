@@ -606,6 +606,27 @@ pub(crate) mod private {
         /// general invariants that apply to all unified containers.
         fn from_inner(revision: Revision, items: Vec<Uitem<Self::Item>>) -> Self;
 
+        /// Returns whether this container was decoded from an encoding with a
+        /// transparent-including prefix, while it holds no transparent item of a type
+        /// that this library recognizes.
+        ///
+        /// Only a Revision 2 address can have this property; every other container
+        /// returns `false`.
+        fn has_unrecognized_transparent_prefix(&self) -> bool {
+            false
+        }
+
+        /// Returns this container, marked as decoded from an encoding with a
+        /// transparent-including prefix while it holds no transparent item of a type
+        /// that this library recognizes.
+        ///
+        /// Preconditions: the container is a Revision 2 address that holds no
+        /// transparent item of a recognized type. A container type without a
+        /// transparent-including prefix returns itself unchanged.
+        fn with_unrecognized_transparent_prefix(self) -> Self {
+            self
+        }
+
         fn network_hrp(
             network: &NetworkType,
             revision: Revision,
@@ -922,6 +943,13 @@ pub(crate) mod private {
                 if !is_ti_hrp && has_transparent {
                     return Err(ParseError::TransparentReceiverInR2Address);
                 }
+
+                // A `tu` address with no recognized transparent receiver holds a
+                // transparent receiver of a type that this library does not recognize.
+                // The container records the prefix so that `encode` writes it back.
+                if is_ti_hrp && !has_transparent {
+                    return Ok(result.with_unrecognized_transparent_prefix());
+                }
             }
 
             Ok(result)
@@ -1134,12 +1162,17 @@ pub trait Encoding: private::SealedContainer {
     /// using the correct constants for the specified network, preserving the
     /// ordering of the contained items such that it correctly obeys round-trip
     /// serialization invariants.
+    ///
+    /// A Revision 2 address that [`Encoding::decode`] decoded from an encoding with the
+    /// transparent-including prefix is encoded with that prefix, even if it holds no
+    /// transparent receiver of a type that this library recognizes.
     fn encode(&self, network: &NetworkType) -> String {
         let has_transparent = Self::IS_ADDRESS
-            && self
-                .items_as_parsed()
-                .iter()
-                .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
+            && (self.has_unrecognized_transparent_prefix()
+                || self
+                    .items_as_parsed()
+                    .iter()
+                    .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent())));
         let hrp = Self::network_hrp(network, self.revision(), has_transparent);
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
             .expect("F4Jumble ensures length is short enough by construction")
