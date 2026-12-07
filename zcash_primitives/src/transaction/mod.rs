@@ -79,8 +79,7 @@ use self::{
     txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid},
     util::sha256d::{HashReader, HashWriter},
     zip248::{
-        BundleDigestProvider, BundleId, BundleType, BundleVariant, V7DigestError,
-        ValuePoolDeltasBuilder,
+        BundleDigestProvider, BundleId, BundleType, BundleVariant, V7DigestError, ValuePoolDeltas,
     },
 };
 
@@ -854,35 +853,33 @@ impl<A: Authorization> TransactionData<A> {
 
     /// Derives the shielded value pool deltas from the bundles' value
     /// balances.
-    fn set_shielded_value_pool_deltas(
-        value_pool_deltas: &mut ValuePoolDeltasBuilder,
+    fn shielded_value_pool_deltas(
         #[cfg(feature = "sapling")] sapling_bundle: Option<
             &sapling::Bundle<A::SaplingAuth, ZatBalance>,
         >,
         #[cfg(feature = "orchard")] orchard_bundle: Option<
             &orchard::Bundle<A::OrchardAuth, ZatBalance>,
         >,
-    ) {
-        #[cfg(not(any(feature = "sapling", feature = "orchard")))]
-        let _ = value_pool_deltas;
-        #[cfg(feature = "sapling")]
-        if let Some(b) = sapling_bundle {
-            value_pool_deltas
-                .set(
+    ) -> impl Iterator<Item = (BundleId, ZatBalance)> {
+        [
+            None::<(BundleId, ZatBalance)>,
+            #[cfg(feature = "sapling")]
+            sapling_bundle.map(|b| {
+                (
                     BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT),
                     *b.value_balance(),
                 )
-                .expect("fresh value pool delta builder");
-        }
-        #[cfg(feature = "orchard")]
-        if let Some(b) = orchard_bundle {
-            value_pool_deltas
-                .set(
+            }),
+            #[cfg(feature = "orchard")]
+            orchard_bundle.map(|b| {
+                (
                     BundleId::new(BundleType::ORCHARD, BundleVariant::DEFAULT),
                     *b.value_balance(),
                 )
-                .expect("fresh value pool delta builder");
-        }
+            }),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// Constructs a `TransactionData` from its constituent parts.
@@ -974,24 +971,26 @@ impl<A: Authorization> TransactionData<A> {
             orchard::Bundle<A::OrchardAuth, ZatBalance>,
         >,
     ) -> Self {
-        let mut value_pool_deltas = ValuePoolDeltasBuilder::new();
-        value_pool_deltas
-            .set_zip233(zip233_amount)
-            .expect("fresh value pool delta builder");
-        Self::set_shielded_value_pool_deltas(
-            &mut value_pool_deltas,
-            #[cfg(feature = "sapling")]
-            sapling_bundle.as_ref(),
-            #[cfg(feature = "orchard")]
-            orchard_bundle.as_ref(),
-        );
+        let value_pool_deltas = ValuePoolDeltas::from_entries(
+            Self::shielded_value_pool_deltas(
+                #[cfg(feature = "sapling")]
+                sapling_bundle.as_ref(),
+                #[cfg(feature = "orchard")]
+                orchard_bundle.as_ref(),
+            )
+            .chain([(
+                BundleId::new(BundleType::ZIP233_NSM, BundleVariant::DEFAULT),
+                -zip233_amount,
+            )]),
+        )
+        .expect("derived entries have distinct bundle types");
 
         Self::from_parts_with_value_pool_deltas(
             version,
             consensus_branch_id,
             lock_time,
             expiry_height,
-            value_pool_deltas.build(),
+            value_pool_deltas,
             transparent_bundle,
             sprout_bundle,
             #[cfg(feature = "sapling")]
@@ -1224,17 +1223,20 @@ impl<A: Authorization> TransactionData<A> {
         .map(i64::from)
         .sum::<i64>();
 
-        let mut value_pool_deltas = ValuePoolDeltasBuilder::from(&data.value_pool_deltas);
-        value_pool_deltas
-            .set(
-                BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
-                transparent_value_balance,
-            )
-            .expect("builder seeded from a finished map");
-        value_pool_deltas
-            .set_fee(Zatoshis::from_nonnegative_i64(total)?)
-            .expect("builder seeded from a finished map");
-        data.value_pool_deltas = value_pool_deltas.build();
+        let fee = Zatoshis::from_nonnegative_i64(total)?;
+        data.value_pool_deltas = ValuePoolDeltas::from_entries(
+            data.value_pool_deltas
+                .iter()
+                .map(|(&ty, &(variant, value))| (BundleId::new(ty, variant), value))
+                .chain([
+                    (
+                        BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
+                        transparent_value_balance,
+                    ),
+                    (BundleId::new(BundleType::FEE, BundleVariant::DEFAULT), -fee),
+                ]),
+        )
+        .expect("derived entries have distinct bundle types");
 
         Ok(data)
     }
@@ -1290,33 +1292,31 @@ impl<A: Authorization> TransactionData<A> {
             orchard::Bundle<A::OrchardAuth, ZatBalance>,
         >,
     ) -> Self {
-        let mut value_pool_deltas = ValuePoolDeltasBuilder::new();
-        value_pool_deltas
-            .set_zip233(zip233_amount)
-            .expect("fresh value pool delta builder");
-        Self::set_shielded_value_pool_deltas(
-            &mut value_pool_deltas,
+        let entries = Self::shielded_value_pool_deltas(
             #[cfg(feature = "sapling")]
             sapling_bundle.as_ref(),
             #[cfg(feature = "orchard")]
             orchard_bundle.as_ref(),
         );
         #[cfg(feature = "orchard")]
-        if let Some(b) = &ironwood_bundle {
-            value_pool_deltas
-                .set(
-                    BundleId::new(BundleType::IRONWOOD, BundleVariant::DEFAULT),
-                    *b.value_balance(),
-                )
-                .expect("fresh value pool delta builder");
-        }
+        let entries = entries.chain(ironwood_bundle.as_ref().map(|b| {
+            (
+                BundleId::new(BundleType::IRONWOOD, BundleVariant::DEFAULT),
+                *b.value_balance(),
+            )
+        }));
+        let value_pool_deltas = ValuePoolDeltas::from_entries(entries.chain([(
+            BundleId::new(BundleType::ZIP233_NSM, BundleVariant::DEFAULT),
+            -zip233_amount,
+        )]))
+        .expect("derived entries have distinct bundle types");
 
         Self::from_parts_with_value_pool_deltas(
             version,
             consensus_branch_id,
             lock_time,
             expiry_height,
-            value_pool_deltas.build(),
+            value_pool_deltas,
             transparent_bundle,
             None,
             #[cfg(feature = "sapling")]
@@ -1332,7 +1332,7 @@ impl<A: Authorization> TransactionData<A> {
     }
 
     /// Constructs a `TransactionData` from per-protocol bundles and an
-    /// explicit [`ValuePoolDeltas`](zip248::ValuePoolDeltas) map.
+    /// explicit [`ValuePoolDeltas`] map.
     ///
     /// Callers must enable both `sapling` and `orchard`; see [`Self::from_parts`].
     ///
@@ -1888,20 +1888,24 @@ impl<A: Authorization> TransactionData<A> {
                 self.ironwood_bundle.as_ref().map(|b| *b.value_balance()),
             ),
         ];
-        let mut value_pool_deltas = ValuePoolDeltasBuilder::from(&self.value_pool_deltas);
-        for &(bundle_type, balance) in balances {
-            let variant = self
-                .value_pool_deltas
-                .bundle_variant(bundle_type)
-                .unwrap_or(BundleVariant::DEFAULT);
-            value_pool_deltas
-                .set(
-                    BundleId::new(bundle_type, variant),
-                    balance.unwrap_or(ZatBalance::zero()),
-                )
-                .expect("known bundle types and the existing variant are valid map keys");
-        }
-        self.value_pool_deltas = value_pool_deltas.build();
+        self.value_pool_deltas = ValuePoolDeltas::from_entries(
+            self.value_pool_deltas
+                .iter()
+                .filter(|(ty, _)| !balances.iter().any(|(updated, _)| updated == *ty))
+                .map(|(&ty, &(variant, value))| (BundleId::new(ty, variant), value))
+                .chain(balances.iter().map(|&(ty, balance)| {
+                    (
+                        BundleId::new(
+                            ty,
+                            self.value_pool_deltas
+                                .bundle_variant(ty)
+                                .unwrap_or(BundleVariant::DEFAULT),
+                        ),
+                        balance.unwrap_or(ZatBalance::zero()),
+                    )
+                })),
+        )
+        .expect("retained and derived entries have distinct bundle types");
     }
 
     /// Maps authorization while preserving anchor representations.

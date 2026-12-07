@@ -1849,78 +1849,46 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // entries are derived for every version, because a legacy format can
         // only carry the entries its bundles imply. The transparent entry and
         // the fee entry are v7-only: legacy formats encode the fee implicitly.
-        let mut vp_deltas = zip248::ValuePoolDeltasBuilder::new();
         let is_v7 = self.tx_version == TxVersion::V7;
-        if is_v7 {
-            vp_deltas
-                .set(
-                    zip248::BundleId::new(
-                        zip248::BundleType::TRANSPARENT,
-                        zip248::BundleVariant::DEFAULT,
-                    ),
-                    transparent_value_balance,
+        let coinbase = match &self.build_config {
+            BuildConfig::V7Coinbase(config) => Some(config),
+            _ => None,
+        };
+        let entries = [
+            is_v7.then_some((zip248::BundleType::TRANSPARENT, transparent_value_balance)),
+            sapling_bundle
+                .as_ref()
+                .map(|b| (zip248::BundleType::SAPLING, *b.value_balance())),
+            orchard_bundle
+                .as_ref()
+                .map(|b| (zip248::BundleType::ORCHARD, *b.value_balance())),
+            ironwood_bundle
+                .as_ref()
+                .map(|b| (zip248::BundleType::IRONWOOD, *b.value_balance())),
+            coinbase.map(|c| {
+                (
+                    zip248::BundleType::COINBASE,
+                    c.bundle.value_pool_delta(c.transaction_fees),
                 )
-                .expect("fresh value pool delta builder");
-        }
-        if let Some(ref sb) = sapling_bundle {
-            vp_deltas
-                .set(
-                    zip248::BundleId::new(
-                        zip248::BundleType::SAPLING,
-                        zip248::BundleVariant::DEFAULT,
-                    ),
-                    *sb.value_balance(),
+            }),
+            if let Some(config) = coinbase {
+                Some((zip248::BundleType::FEE, config.transaction_fees.into()))
+            } else {
+                fee.filter(|_| is_v7)
+                    .map(|value| (zip248::BundleType::FEE, -value))
+            },
+            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
+            Some((zip248::BundleType::ZIP233_NSM, -self.zip233_amount)),
+        ];
+        let vp_deltas = zip248::ValuePoolDeltas::from_entries(entries.into_iter().flatten().map(
+            |(ty, value)| {
+                (
+                    zip248::BundleId::new(ty, zip248::BundleVariant::DEFAULT),
+                    value,
                 )
-                .expect("fresh value pool delta builder");
-        }
-        if let Some(ref ob) = orchard_bundle {
-            vp_deltas
-                .set(
-                    zip248::BundleId::new(
-                        zip248::BundleType::ORCHARD,
-                        zip248::BundleVariant::DEFAULT,
-                    ),
-                    *ob.value_balance(),
-                )
-                .expect("fresh value pool delta builder");
-        }
-        if let Some(ref ib) = ironwood_bundle {
-            vp_deltas
-                .set(
-                    zip248::BundleId::new(
-                        zip248::BundleType::IRONWOOD,
-                        zip248::BundleVariant::DEFAULT,
-                    ),
-                    *ib.value_balance(),
-                )
-                .expect("fresh value pool delta builder");
-        }
-        if is_v7 && let Some(fee) = fee {
-            vp_deltas
-                .set_fee(fee)
-                .expect("fresh value pool delta builder");
-        }
-        if let BuildConfig::V7Coinbase(config) = &self.build_config {
-            vp_deltas
-                .set(
-                    zip248::BundleId::new(zip248::BundleType::FEE, zip248::BundleVariant::DEFAULT),
-                    config.transaction_fees.into(),
-                )
-                .expect("fresh value pool delta builder");
-            vp_deltas
-                .set(
-                    zip248::BundleId::new(
-                        zip248::BundleType::COINBASE,
-                        zip248::BundleVariant::DEFAULT,
-                    ),
-                    config.bundle.value_pool_delta(config.transaction_fees),
-                )
-                .expect("fresh value pool delta builder");
-        }
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-        vp_deltas
-            .set_zip233(self.zip233_amount)
-            .expect("fresh value pool delta builder");
+            },
+        ))
+        .expect("derived entries have distinct bundle types");
 
         // We don't support constructing Sprout bundles.
         //
@@ -1936,7 +1904,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             self.consensus_branch_id,
             0,
             self.expiry_height,
-            vp_deltas.build(),
+            vp_deltas,
             transparent_bundle,
             None,
             sapling_bundle,

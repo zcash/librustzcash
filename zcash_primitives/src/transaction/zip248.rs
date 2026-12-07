@@ -976,7 +976,7 @@ impl CoinbaseBundle {
 // ValuePoolDeltas
 // ---------------------------------------------------------------------------
 
-/// An error constructing or inserting a value pool delta entry.
+/// An error constructing a value pool delta map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ValuePoolDeltaError {
@@ -1019,7 +1019,7 @@ pub type VPDeltaValue = (BundleVariant, ZatBalance);
 /// understood, or safe to construct or sign, and consensus validation is a
 /// separate step.
 ///
-/// A map is immutable once built; construct one with [`ValuePoolDeltasBuilder`].
+/// A map is immutable; construct one with [`Self::from_entries`].
 /// Entries iterate in canonical order, sorted by bundle type.
 #[derive(Clone, Debug, Default)]
 pub struct ValuePoolDeltas {
@@ -1027,6 +1027,33 @@ pub struct ValuePoolDeltas {
 }
 
 impl ValuePoolDeltas {
+    /// Constructs a map from entries in any order, omitting zero deltas.
+    ///
+    /// # Errors
+    ///
+    /// Rejects duplicate bundle types, including zero-valued entries, with
+    /// [`ValuePoolDeltaError::DuplicateEntry`] for equal variants or
+    /// [`ValuePoolDeltaError::VariantMismatch`] for different variants.
+    pub fn from_entries(
+        entries: impl IntoIterator<Item = (BundleId, ZatBalance)>,
+    ) -> Result<Self, ValuePoolDeltaError> {
+        let mut values = BTreeMap::new();
+        for (id, value) in entries {
+            if let Some(&(variant, _)) = values.get(&id.bundle_type()) {
+                return Err(if variant == id.bundle_variant() {
+                    ValuePoolDeltaError::DuplicateEntry
+                } else {
+                    ValuePoolDeltaError::VariantMismatch {
+                        bundle_type: id.bundle_type().to_u64(),
+                    }
+                });
+            }
+            values.insert(id.bundle_type(), (id.bundle_variant(), value));
+        }
+        values.retain(|_, (_, value)| *value != ZatBalance::zero());
+        Ok(Self { entries: values })
+    }
+
     /// Returns an empty value pool delta map.
     pub fn empty() -> Self {
         Self::default()
@@ -1113,130 +1140,136 @@ impl ValuePoolDeltas {
     }
 }
 
-/// Builds a [`ValuePoolDeltas`] map.
-///
-/// Entries are keyed by bundle type, so [`Self::set`] replaces an entry of the
-/// same type and [`Self::insert`] requires the type to be absent. Both reject a
-/// variant conflict with an existing entry before changing the map. A failed
-/// call leaves the builder unchanged.
-#[derive(Clone, Debug, Default)]
-pub struct ValuePoolDeltasBuilder {
-    entries: BTreeMap<BundleType, VPDeltaValue>,
-}
+#[cfg(test)]
+pub(crate) use fixtures::ValuePoolDeltasBuilder;
 
-impl From<&ValuePoolDeltas> for ValuePoolDeltasBuilder {
-    /// Copies a map's entries into a new builder.
-    fn from(deltas: &ValuePoolDeltas) -> Self {
-        Self {
-            entries: deltas.entries.clone(),
-        }
-    }
-}
+/// Fixture assembly for tests that vary individual deltas independently.
+#[cfg(test)]
+mod fixtures {
+    use super::*;
 
-impl ValuePoolDeltasBuilder {
-    /// Constructs an empty builder.
-    pub fn new() -> Self {
-        Self::default()
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct ValuePoolDeltasBuilder {
+        entries: BTreeMap<BundleType, VPDeltaValue>,
     }
 
-    /// Sets a bundle's value pool delta, replacing any entry of the same type.
-    ///
-    /// A zero value removes the entry, so the built map elides it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ValuePoolDeltaError::VariantMismatch`] if
-    /// the builder already has an entry for the bundle type with a different
-    /// variant. The builder is unchanged on error.
-    pub fn set(
-        &mut self,
-        bundle_id: BundleId,
-        value: ZatBalance,
-    ) -> Result<(), ValuePoolDeltaError> {
-        let bundle_type = bundle_id.bundle_type();
-        let bundle_variant = bundle_id.bundle_variant();
-        self.check_variant(bundle_type, bundle_variant)?;
-        if value == ZatBalance::zero() {
-            self.entries.remove(&bundle_type);
-        } else {
-            self.entries.insert(bundle_type, (bundle_variant, value));
-        }
-        Ok(())
-    }
-
-    /// Sets the transaction fee as a negative delta.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ValuePoolDeltaError::VariantMismatch`] if the builder already
-    /// has a fee entry with a different variant. The builder is unchanged in
-    /// that case.
-    pub fn set_fee(&mut self, value: Zatoshis) -> Result<(), ValuePoolDeltaError> {
-        self.set(
-            BundleId::new(BundleType::FEE, BundleVariant::DEFAULT),
-            -value,
-        )
-    }
-
-    /// Sets the ZIP 233 NSM amount as a negative delta.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ValuePoolDeltaError::VariantMismatch`] if the builder already
-    /// has a ZIP 233 NSM entry with a different variant. The builder is
-    /// unchanged in that case.
-    pub fn set_zip233(&mut self, value: Zatoshis) -> Result<(), ValuePoolDeltaError> {
-        self.set(
-            BundleId::new(BundleType::ZIP233_NSM, BundleVariant::DEFAULT),
-            -value,
-        )
-    }
-
-    /// Inserts a value pool delta entry.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ValuePoolDeltaError::ZeroValue`] for a zero value or
-    /// [`ValuePoolDeltaError::DuplicateEntry`] if the bundle type is already
-    /// present, regardless of its variant. The builder is unchanged on error.
-    pub fn insert(
-        &mut self,
-        bundle_type: BundleType,
-        variant: BundleVariant,
-        value: ZatBalance,
-    ) -> Result<(), ValuePoolDeltaError> {
-        if value == ZatBalance::zero() {
-            return Err(ValuePoolDeltaError::ZeroValue);
-        }
-        if self.entries.contains_key(&bundle_type) {
-            return Err(ValuePoolDeltaError::DuplicateEntry);
-        }
-        self.check_variant(bundle_type, variant)?;
-        self.entries.insert(bundle_type, (variant, value));
-        Ok(())
-    }
-
-    /// Builds the map.
-    pub fn build(self) -> ValuePoolDeltas {
-        ValuePoolDeltas {
-            entries: self.entries,
+    impl From<&ValuePoolDeltas> for ValuePoolDeltasBuilder {
+        /// Copies a map's entries into a new builder.
+        fn from(deltas: &ValuePoolDeltas) -> Self {
+            Self {
+                entries: deltas.entries.clone(),
+            }
         }
     }
 
-    /// Checks that `bundle_type` has no entry with a different variant.
-    fn check_variant(
-        &self,
-        bundle_type: BundleType,
-        variant: BundleVariant,
-    ) -> Result<(), ValuePoolDeltaError> {
-        if let Some(&(existing, _)) = self.entries.get(&bundle_type)
-            && existing != variant
-        {
-            return Err(ValuePoolDeltaError::VariantMismatch {
-                bundle_type: bundle_type.to_u64(),
-            });
+    impl ValuePoolDeltasBuilder {
+        /// Constructs an empty builder.
+        pub fn new() -> Self {
+            Self::default()
         }
-        Ok(())
+
+        /// Sets a bundle's value pool delta, replacing any entry of the same type.
+        ///
+        /// A zero value removes the entry, so the built map elides it.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`ValuePoolDeltaError::VariantMismatch`] if
+        /// the builder already has an entry for the bundle type with a different
+        /// variant. The builder is unchanged on error.
+        pub fn set(
+            &mut self,
+            bundle_id: BundleId,
+            value: ZatBalance,
+        ) -> Result<(), ValuePoolDeltaError> {
+            let bundle_type = bundle_id.bundle_type();
+            let bundle_variant = bundle_id.bundle_variant();
+            self.check_variant(bundle_type, bundle_variant)?;
+            if value == ZatBalance::zero() {
+                self.entries.remove(&bundle_type);
+            } else {
+                self.entries.insert(bundle_type, (bundle_variant, value));
+            }
+            Ok(())
+        }
+
+        /// Sets the transaction fee as a negative delta.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`ValuePoolDeltaError::VariantMismatch`] if the builder already
+        /// has a fee entry with a different variant. The builder is unchanged in
+        /// that case.
+        pub fn set_fee(&mut self, value: Zatoshis) -> Result<(), ValuePoolDeltaError> {
+            self.set(
+                BundleId::new(BundleType::FEE, BundleVariant::DEFAULT),
+                -value,
+            )
+        }
+
+        /// Sets the ZIP 233 NSM amount as a negative delta.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`ValuePoolDeltaError::VariantMismatch`] if the builder already
+        /// has a ZIP 233 NSM entry with a different variant. The builder is
+        /// unchanged in that case.
+        pub fn set_zip233(&mut self, value: Zatoshis) -> Result<(), ValuePoolDeltaError> {
+            self.set(
+                BundleId::new(BundleType::ZIP233_NSM, BundleVariant::DEFAULT),
+                -value,
+            )
+        }
+
+        /// Inserts a value pool delta entry.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`ValuePoolDeltaError::ZeroValue`] for a zero value or
+        /// [`ValuePoolDeltaError::DuplicateEntry`] if the bundle type is already
+        /// present, regardless of its variant. The builder is unchanged on error.
+        pub fn insert(
+            &mut self,
+            bundle_type: BundleType,
+            variant: BundleVariant,
+            value: ZatBalance,
+        ) -> Result<(), ValuePoolDeltaError> {
+            if value == ZatBalance::zero() {
+                return Err(ValuePoolDeltaError::ZeroValue);
+            }
+            if self.entries.contains_key(&bundle_type) {
+                return Err(ValuePoolDeltaError::DuplicateEntry);
+            }
+            self.check_variant(bundle_type, variant)?;
+            self.entries.insert(bundle_type, (variant, value));
+            Ok(())
+        }
+
+        /// Builds the map.
+        pub fn build(self) -> ValuePoolDeltas {
+            ValuePoolDeltas::from_entries(
+                self.entries
+                    .into_iter()
+                    .map(|(ty, (variant, value))| (BundleId::new(ty, variant), value)),
+            )
+            .unwrap()
+        }
+
+        /// Checks that `bundle_type` has no entry with a different variant.
+        fn check_variant(
+            &self,
+            bundle_type: BundleType,
+            variant: BundleVariant,
+        ) -> Result<(), ValuePoolDeltaError> {
+            if let Some(&(existing, _)) = self.entries.get(&bundle_type)
+                && existing != variant
+            {
+                return Err(ValuePoolDeltaError::VariantMismatch {
+                    bundle_type: bundle_type.to_u64(),
+                });
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1294,6 +1327,45 @@ pub(crate) fn consume_v7_sighash_v0_info<R: Read>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_pool_deltas_from_entries() {
+        let unknown = BundleId::new(BundleType::new(99).unwrap(), BundleVariant::new(7).unwrap());
+        let sapling = BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT);
+        let fee = BundleId::new(BundleType::FEE, BundleVariant::DEFAULT);
+        let value = ZatBalance::from_i64(10).unwrap();
+        let deltas = ValuePoolDeltas::from_entries([
+            (unknown, value),
+            (fee, -value),
+            (sapling, ZatBalance::zero()),
+        ])
+        .unwrap();
+        let entries = deltas.to_wire_entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].bundle_type(), BundleType::FEE);
+        assert_eq!(entries[1].bundle_type(), unknown.bundle_type());
+        assert_eq!(entries[1].bundle_variant(), unknown.bundle_variant());
+        assert_eq!(deltas.fee(), Some(Zatoshis::const_from_u64(10)));
+        assert!(ValuePoolDeltas::from_entries([]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn value_pool_deltas_from_entries_rejects_duplicates_before_zero_elision() {
+        let id = BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT);
+        let other = BundleId::new(BundleType::SAPLING, BundleVariant::new(1).unwrap());
+        for first in [ZatBalance::zero(), ZatBalance::from_i64(1).unwrap()] {
+            for second in [ZatBalance::zero(), ZatBalance::from_i64(2).unwrap()] {
+                assert!(matches!(
+                    ValuePoolDeltas::from_entries([(id, first), (id, second)]),
+                    Err(ValuePoolDeltaError::DuplicateEntry),
+                ));
+                assert!(matches!(
+                    ValuePoolDeltas::from_entries([(id, first), (other, second)]),
+                    Err(ValuePoolDeltaError::VariantMismatch { .. }),
+                ));
+            }
+        }
+    }
 
     #[test]
     fn registered_bundle_availability_uses_network_height() {
