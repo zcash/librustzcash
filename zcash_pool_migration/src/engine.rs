@@ -47,7 +47,7 @@
 
 #[cfg(feature = "orchard")]
 use crate::build::{
-    AccountDerivation, TransferChange, build_prep_tx, build_transfer_pczt_with_change,
+    AccountDerivation, TransferChange, build_prep_tx_for, build_transfer_pczt_with_change,
 };
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -85,12 +85,12 @@ use crate::{
 #[cfg(feature = "orchard")]
 use crate::{
     pools::{
-        crossing::SourceNote,
+        crossing::{DestinationKey, SourceKey, SourceNote, SourceSpendingKey},
         sealed::{INTERNAL, PoolOps, SpendableOps},
         shape::to_usize,
     },
     satisfiability::{DuenessTargets, UnsatisfiableCause},
-    signing_rounds::{PREPARATION_ACTIONS, TRANSFER_ACTIONS},
+    signing_rounds::TRANSFER_ACTIONS,
 };
 #[cfg(feature = "orchard")]
 use zcash_keys::keys::UnifiedFullViewingKey;
@@ -3464,7 +3464,7 @@ fn rebuild_expired_transfer_inner<P, B, R>(
     state: &mut MigrationState,
     id: MigrationTransferId,
     rng: &mut R,
-    signing: Signing<'_>,
+    signing: Signing<'_, orchard::keys::SpendingKey>,
 ) -> Result<Option<UnsignedMigrationTx>, RebuildError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
@@ -3727,13 +3727,23 @@ where
 /// is what the account's viewing key can be checked against — see
 /// [`CommitError::WrongSpendAuthority`]. The authorizing key is derived where the signing happens.
 #[cfg(feature = "orchard")]
-#[derive(Clone, Copy)]
-enum Signing<'a> {
-    /// Sign each built PCZT here, with the spend authority of this Orchard spending key.
-    InProcess(&'a orchard::keys::SpendingKey),
+enum Signing<'a, K> {
+    /// Sign each built PCZT here, with the spend authority of this spending key.
+    InProcess(&'a K),
     /// Leave the PCZT unsigned for an external signer; the caller receives it to sign out of band.
     External,
 }
+
+// Derived `Clone`/`Copy` would require `K: Copy`; the variants hold only a reference.
+#[cfg(feature = "orchard")]
+impl<K> Clone for Signing<'_, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl<K> Copy for Signing<'_, K> {}
 
 /// An UNSIGNED migration transaction PCZT to route to an external (hardware or offline) signer, paired
 /// with the id that [`MigrationState::apply_signature`] uses to store the signed PCZT it returns as.
@@ -3852,11 +3862,15 @@ impl MigrationPlan {
 /// Takes no backend: signing an already-built PCZT needs nothing from the wallet but the key, and
 /// the key arrives with the request.
 #[cfg(feature = "orchard")]
-fn finish_built_pczt<E, R: Rng + rand_core::CryptoRng>(
+fn finish_built_pczt<C, E, R>(
     rng: &mut R,
     pczt: ::pczt::Pczt,
-    signing: Signing<'_>,
-) -> Result<(Vec<u8>, TxId, MigrationTxState), CommitError<E>> {
+    signing: Signing<'_, SourceSpendingKey<C>>,
+) -> Result<(Vec<u8>, TxId, MigrationTxState), CommitError<E>>
+where
+    C: Crossing,
+    R: Rng + rand_core::CryptoRng,
+{
     // Derived BEFORE signing, which is the only order that makes sense: signing needs the txid to
     // build its signature hash, so the id exists ahead of either arm below and neither can change
     // it. A migration built for an external signer is therefore as identifiable as one signed in
@@ -3864,9 +3878,7 @@ fn finish_built_pczt<E, R: Rng + rand_core::CryptoRng>(
     let txid = crate::pczt_txid::pczt_txid(&pczt).map_err(CommitError::TxId)?;
     match signing {
         Signing::InProcess(sk) => {
-            let signed =
-                crate::build::sign_pczt(rng, pczt, &orchard::keys::SpendAuthorizingKey::from(sk))
-                    .map_err(CommitError::Build)?;
+            let signed = C::Source::sign(INTERNAL, rng, pczt, sk).map_err(CommitError::Build)?;
             let bytes = signed.serialize().map_err(CommitError::Serialize)?;
             Ok((bytes, txid, MigrationTxState::Signed))
         }
@@ -3875,6 +3887,12 @@ fn finish_built_pczt<E, R: Rng + rand_core::CryptoRng>(
             Ok((bytes, txid, MigrationTxState::AwaitingSignature))
         }
     }
+}
+
+/// The Orchard-family actions a signer processes for a transaction of `shape`.
+#[cfg(feature = "orchard")]
+fn signer_actions(shape: crate::pools::shape::BundleShape) -> usize {
+    usize::try_from(shape.orchard_family_actions()).unwrap_or(usize::MAX)
 }
 
 /// A spendable note recovered from an already-built preparation transaction, or a direct-funding
@@ -3892,9 +3910,9 @@ fn finish_built_pczt<E, R: Rng + rand_core::CryptoRng>(
 /// against a second claim, but only to catch the two sequences having diverged, which is a defect
 /// in the plan rather than something to resolve.
 #[cfg(feature = "orchard")]
-struct MintedNote {
+struct MintedNote<N> {
     value: Zatoshis,
-    note: orchard::note::Note,
+    note: N,
     consumed: bool,
 }
 
@@ -3954,7 +3972,7 @@ where
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
-    commit_preparation_inner(
+    commit_preparation_inner::<OrchardToIronwood, _, _, _>(
         params,
         target_height,
         backend,
@@ -4000,7 +4018,7 @@ where
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
-    commit_preparation_inner(
+    commit_preparation_inner::<OrchardToIronwood, _, _, _>(
         params,
         target_height,
         backend,
@@ -4016,19 +4034,20 @@ where
 /// [`build_preparation_unsigned`] (with [`Signing::External`]). Layer-0 transactions are finished via
 /// [`finish_built_pczt`]; the returned `Vec<UnsignedMigrationTx>` is empty for the in-process path.
 #[cfg(feature = "orchard")]
-fn commit_preparation_inner<P, B, R>(
+fn commit_preparation_inner<C, P, B, R>(
     params: &P,
     target_height: BlockHeight,
     backend: &mut B,
     plan: &MigrationPlan,
     rng: &mut R,
-    signing: Signing<'_>,
+    signing: Signing<'_, SourceSpendingKey<C>>,
     replan_threshold: ReplanThreshold,
-) -> Result<CommitOutput, CommitError<<B as MigrationBackend>::Error>>
+) -> Result<CommitOutput<SourceNote<C>>, CommitError<<B as MigrationBackend>::Error>>
 where
+    C: Crossing,
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
+    B: MigrationCrypto<Crossing = C>
+        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = C>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
@@ -4042,12 +4061,14 @@ where
     // refused whole, before anything is built or signed: its funding notes would under- or
     // over-fund every transfer. Only the buffer is compared; the preparation fee follows the same
     // schedule.
-    let transfer_fee_buffer = canonical_transfer_fee(params, target_height)
+    let transfer_fee_buffer = C::TRANSFER_SHAPE
+        .zip317_fee(params, target_height)
         .map_err(|e| CommitError::Build(crate::build::BuildError::Build(format!("fee: {e}"))))?;
     if plan.denominations().note_fee_buffer() != transfer_fee_buffer {
         return Err(CommitError::StalePlan);
     }
-    let mut committer = Committer::start(params, target_height, backend, rng, signing)?;
+    let mut committer =
+        Committer::<C, _, _, _>::start(params, target_height, backend, rng, signing)?;
     committer.build_preparation_layers(plan, &planned)?;
     committer.add_direct_funding(plan)?;
     committer.build_transfers(plan, &planned)?;
@@ -4088,7 +4109,7 @@ where
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
-    commit_preparation_inner(
+    commit_preparation_inner::<OrchardToIronwood, _, _, _>(
         params,
         target_height,
         backend,
@@ -4114,35 +4135,39 @@ where
 /// rows are deliberately NOT fields: passing them as method parameters avoids borrowing `self`
 /// both immutably (to read them) and mutably (to call the note resolvers) at once.
 #[cfg(feature = "orchard")]
-struct Committer<'a, P, B, R> {
+struct Committer<'a, C, P, B, R>
+where
+    C: Crossing,
+{
     params: &'a P,
     target_height: BlockHeight,
     backend: &'a mut B,
     rng: &'a mut R,
-    signing: Signing<'a>,
-    fvk: orchard::keys::FullViewingKey,
+    signing: Signing<'a, SourceSpendingKey<C>>,
+    fvk: SourceKey<C>,
     /// The account's key in the destination pool, to whose internal address every transfer pays.
-    destination_fvk: orchard::keys::FullViewingKey,
+    destination_fvk: DestinationKey<C>,
     /// The ZIP 32 account every built transaction's spends are stamped with, so an external Signer
     /// can identify them. Resolved once in [`Committer::start`], alongside `fvk`.
     account_derivation: Option<AccountDerivation>,
     transactions: Vec<MigrationTransaction>,
     unsigned: Vec<UnsignedMigrationTx>,
-    minted: Vec<MintedNote>,
+    minted: Vec<MintedNote<SourceNote<C>>>,
     /// Each transfer paired with the funding note it spends, captured as the transfer is built.
     /// The commit path already recovers every funding note's plaintext to build the transfer; a
     /// prover needs it at proving time to locate the note in the wallet's commitment tree (in
     /// production the wallet finds it by nullifier in its own note store). Surfaced through
     /// [`commit_preparation_with_funding`]; the normal commit path drops it.
-    transfer_funding: TransferFunding,
+    transfer_funding: Vec<(MigrationTransferId, SourceNote<C>)>,
 }
 
 #[cfg(feature = "orchard")]
-impl<'a, P, B, R> Committer<'a, P, B, R>
+impl<'a, C, P, B, R> Committer<'a, C, P, B, R>
 where
+    C: Crossing,
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
+    B: MigrationCrypto<Crossing = C>
+        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = C>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
 {
@@ -4153,7 +4178,7 @@ where
         target_height: BlockHeight,
         backend: &'a mut B,
         rng: &'a mut R,
-        signing: Signing<'a>,
+        signing: Signing<'a, SourceSpendingKey<C>>,
     ) -> Result<Self, CommitError<<B as MigrationBackend>::Error>> {
         // A committed migration is resumed from the store (or cancelled), never rebuilt over (see
         // [`MigrationState::is_terminal`]): checked FIRST, before any signing work, so a crashed or
@@ -4166,17 +4191,16 @@ where
             return Err(CommitError::MigrationInProgress);
         }
 
-        let fvk = <OrchardToIronwood as Crossing>::Source::viewing_key(INTERNAL, backend.ufvk())
+        let fvk = C::Source::viewing_key(INTERNAL, backend.ufvk())
             .cloned()
             .ok_or(CommitError::NoSourceViewingKey)?;
-        let destination_fvk =
-            <OrchardToIronwood as Crossing>::Destination::viewing_key(INTERNAL, backend.ufvk())
-                .cloned()
-                .ok_or(CommitError::NoDestinationViewingKey)?;
+        let destination_fvk = C::Destination::viewing_key(INTERNAL, backend.ufvk())
+            .cloned()
+            .ok_or(CommitError::NoDestinationViewingKey)?;
         // Before ANYTHING is built or signed: the key that will sign must be the account's own.
         // See `CommitError::WrongSpendAuthority` for why this cannot be left to signing time.
         if let Signing::InProcess(sk) = signing
-            && orchard::keys::FullViewingKey::from(sk) != fvk
+            && C::Source::derive_viewing_key(INTERNAL, sk) != fvk
         {
             return Err(CommitError::WrongSpendAuthority);
         }
@@ -4211,7 +4235,7 @@ where
         &mut self,
         prep_tx: &crate::preparation::PrepTransaction,
         feeders: &[MintedOrdinal],
-    ) -> Result<Vec<orchard::note::Note>, CommitError<<B as MigrationBackend>::Error>> {
+    ) -> Result<Vec<SourceNote<C>>, CommitError<<B as MigrationBackend>::Error>> {
         let mut spends = Vec::with_capacity(prep_tx.inputs().len());
         let mut feeders = feeders.iter();
         for input in prep_tx.inputs() {
@@ -4227,7 +4251,7 @@ where
                     // the plan is stale — caught here as a typed error rather than as an
                     // opaque balance failure (or, for an equal-valued interloper, a
                     // silently signed spend of a note the plan reserved elsewhere).
-                    if note.value().inner() != u64::from(*value) {
+                    if C::Source::note_value(INTERNAL, &note).ok() != Some(*value) {
                         return Err(CommitError::StalePlan);
                     }
                     spends.push(note);
@@ -4266,7 +4290,7 @@ where
         &mut self,
         ordinal: MintedOrdinal,
         value: Zatoshis,
-    ) -> Result<orchard::note::Note, CommitError<<B as MigrationBackend>::Error>> {
+    ) -> Result<SourceNote<C>, CommitError<<B as MigrationBackend>::Error>> {
         let so_far = self.minted.len();
         let minted = self.minted.get_mut(ordinal.0).ok_or_else(|| {
             CommitError::InconsistentPlan(format!(
@@ -4289,7 +4313,7 @@ where
             )));
         }
         minted.consumed = true;
-        Ok(minted.note)
+        Ok(minted.note.clone())
     }
 
     /// Build and pre-sign every preparation transaction `planned` names, in the order it names
@@ -4353,10 +4377,10 @@ where
             // The field accesses `self.params`/`self.fvk`/`self.account_derivation`/`self.rng`
             // are DISJOINT, so the borrow checker accepts them together here — as long as no
             // whole-`self` method call (like `resolve_prep_spends` above) is interleaved.
-            let (pczt, placed) = build_prep_tx(
+            let (pczt, placed) = build_prep_tx_for::<C, _, _>(
                 self.params,
-                u32::from(self.target_height),
-                u32::from(expiry_height),
+                self.target_height,
+                expiry_height,
                 &self.fvk,
                 spends,
                 prep_tx.outputs(),
@@ -4386,15 +4410,15 @@ where
             // Cache the real-spend nullifiers off the built PCZT before it is consumed by
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
-            let spend_nullifiers =
-                <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(INTERNAL, &pczt)
-                    .map_err(CommitError::RealSpends)?;
-            let (bytes, txid, tx_state) = finish_built_pczt(&mut *self.rng, pczt, self.signing)?;
+            let spend_nullifiers = C::Source::real_spend_nullifiers(INTERNAL, &pczt)
+                .map_err(CommitError::RealSpends)?;
+            let (bytes, txid, tx_state) =
+                finish_built_pczt::<C, _, _>(&mut *self.rng, pczt, self.signing)?;
             if matches!(self.signing, Signing::External) {
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
                     pczt: bytes.clone(),
-                    actions: to_usize(PREPARATION_ACTIONS),
+                    actions: signer_actions(C::PREPARATION_SHAPE),
                 });
             }
             self.transactions.push(MigrationTransaction {
@@ -4433,7 +4457,7 @@ where
                 .backend
                 .resolve_wallet_note(wallet_index)
                 .map_err(CommitError::Backend)?;
-            if note.value().inner() != u64::from(value) {
+            if C::Source::note_value(INTERNAL, &note).ok() != Some(value) {
                 return Err(CommitError::StalePlan);
             }
             // Appended AFTER every minted note, as `MigrationPlan::planned_transactions` assumes
@@ -4540,9 +4564,10 @@ where
                     "the plan assigns no funding note to crossing {crossing}"
                 ))
             })?;
-            // `note` is `Copy`, so the `minted` borrow ends here — before the disjoint-field build
-            // call below.
+            // `claim_minted` returns an owned clone, so the `minted` borrow ends here — before the
+            // disjoint-field build call below.
             let note = self.claim_minted(ordinal, funding_value)?;
+            let funding_note = note.clone();
             let crossing_value = *plan
                 .denominations()
                 .crossing_values()
@@ -4557,20 +4582,19 @@ where
             // the commit target when the tip has already passed it (the schedule was drawn above
             // the planning tip, and nothing can be mined below the target). The funding note's
             // surplus over the crossing plus that fee returns to the Orchard pool as change.
-            let (pczt, orchard_change) =
-                build_transfer_pczt_with_change::<OrchardToIronwood, _, _>(
-                    &mut *self.rng,
-                    self.params,
-                    scheduled_height.max(self.target_height),
-                    expiry_height,
-                    &self.fvk,
-                    &self.destination_fvk,
-                    note,
-                    crossing_value,
-                    self.account_derivation.as_ref(),
-                    TransferChange::ReturnToSource,
-                )
-                .map_err(CommitError::Build)?;
+            let (pczt, orchard_change) = build_transfer_pczt_with_change::<C, _, _>(
+                &mut *self.rng,
+                self.params,
+                scheduled_height.max(self.target_height),
+                expiry_height,
+                &self.fvk,
+                &self.destination_fvk,
+                note,
+                crossing_value,
+                self.account_derivation.as_ref(),
+                TransferChange::ReturnToSource,
+            )
+            .map_err(CommitError::Build)?;
             let anchor_boundary = scheduling::draw_anchor_boundary(
                 anchor_grid,
                 nu63_activation,
@@ -4582,15 +4606,15 @@ where
             // Cache the real-spend nullifiers off the built PCZT before it is consumed by
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
-            let spend_nullifiers =
-                <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(INTERNAL, &pczt)
-                    .map_err(CommitError::RealSpends)?;
-            let (bytes, txid, tx_state) = finish_built_pczt(&mut *self.rng, pczt, self.signing)?;
+            let spend_nullifiers = C::Source::real_spend_nullifiers(INTERNAL, &pczt)
+                .map_err(CommitError::RealSpends)?;
+            let (bytes, txid, tx_state) =
+                finish_built_pczt::<C, _, _>(&mut *self.rng, pczt, self.signing)?;
             if matches!(self.signing, Signing::External) {
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
                     pczt: bytes.clone(),
-                    actions: to_usize(TRANSFER_ACTIONS),
+                    actions: signer_actions(C::TRANSFER_SHAPE),
                 });
             }
             self.transactions.push(MigrationTransaction {
@@ -4613,7 +4637,7 @@ where
                 broadcast_failure_at: None,
                 orchard_change,
             });
-            self.transfer_funding.push((id, note));
+            self.transfer_funding.push((id, funding_note));
         }
         Ok(())
     }
@@ -4621,7 +4645,11 @@ where
     /// Assemble the committed [`MigrationState`] from the accumulated transactions and return it
     /// with the unsigned PCZTs and each transfer's funding note. Consuming `self` releases the
     /// `&mut backend` reborrow, so the caller can persist the state through the backend afterward.
-    fn into_state(self, plan: &MigrationPlan, replan_threshold: ReplanThreshold) -> CommitOutput {
+    fn into_state(
+        self,
+        plan: &MigrationPlan,
+        replan_threshold: ReplanThreshold,
+    ) -> CommitOutput<SourceNote<C>> {
         let state = MigrationState {
             status: MigrationStatus::Committed,
             denominations: plan.denominations().clone(),
@@ -4645,17 +4673,18 @@ where
 /// Each transfer paired with the funding note it spends, recovered from the built preparation
 /// bundles during a commit pass. A prover needs it to locate each transfer's spend in the wallet's
 /// commitment tree at proving time.
-#[cfg(feature = "orchard")]
+#[cfg(all(feature = "orchard", any(test, feature = "test-dependencies")))]
 type TransferFunding = Vec<(MigrationTransferId, orchard::note::Note)>;
 
 /// What one commit pass produces. The public commit entry points drop the parts they do not
 /// surface.
 #[cfg(feature = "orchard")]
-struct CommitOutput {
+struct CommitOutput<N> {
     state: MigrationState,
     unsigned: Vec<UnsignedMigrationTx>,
+    /// Each transfer paired with the source-pool note funding it.
     #[cfg_attr(not(any(test, feature = "test-dependencies")), allow(dead_code))]
-    transfer_funding: TransferFunding,
+    transfer_funding: Vec<(MigrationTransferId, N)>,
 }
 
 #[cfg(test)]

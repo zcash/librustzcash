@@ -26,6 +26,7 @@ pub(crate) mod sealed {
         super::{Pool, Spendable, shape::BundleShape},
         crate::{build::BuildError, pczt_spends::RealSpendError},
         alloc::vec::Vec,
+        rand_core::{CryptoRng, Rng},
         zcash_keys::keys::UnifiedFullViewingKey,
         zcash_primitives::transaction::{
             builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
@@ -81,6 +82,29 @@ pub(crate) mod sealed {
     /// The operations of a [`Spendable`] pool.
     #[cfg(feature = "orchard")]
     pub trait SpendableOps {
+        /// The viewing key of the account `sk` spends for.
+        fn derive_viewing_key(
+            _: Internal,
+            sk: &<Self as Spendable>::SpendingKey,
+        ) -> <Self as Pool>::ViewingKey
+        where
+            Self: Spendable;
+
+        /// Signs every spend of this pool in `pczt` that `sk` authorizes.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`BuildError::Build`] if a spend cannot be signed.
+        fn sign<R>(
+            _: Internal,
+            rng: R,
+            pczt: pczt::Pczt,
+            sk: &<Self as Spendable>::SpendingKey,
+        ) -> Result<pczt::Pczt, BuildError>
+        where
+            Self: Spendable,
+            R: Rng + CryptoRng;
+
         /// The value of `note`.
         ///
         /// # Errors
@@ -221,7 +245,7 @@ pub(crate) mod sealed {
 pub trait Pool: sealed::Sealed + sealed::PoolOps {
     /// The account's key in this pool, from which its internal address and internal outgoing
     /// viewing key derive.
-    type ViewingKey;
+    type ViewingKey: Clone + PartialEq;
 }
 
 /// A pool a migration spends from.
@@ -239,7 +263,10 @@ pub trait Pool: sealed::Sealed + sealed::PoolOps {
 #[cfg(feature = "orchard")]
 pub trait Spendable: Pool + sealed::SpendableOps {
     /// A note of this pool.
-    type Note;
+    type Note: Clone;
+
+    /// The key that authorizes spends of this pool's notes.
+    type SpendingKey;
 }
 
 /// A pool a migration moves value into.

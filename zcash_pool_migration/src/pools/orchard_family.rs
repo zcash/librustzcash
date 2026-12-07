@@ -3,9 +3,10 @@
 use alloc::vec::Vec;
 
 use orchard::{
-    keys::{FullViewingKey, Scope},
+    keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
     value::Sign,
 };
+use rand_core::{CryptoRng, Rng};
 use zcash_primitives::transaction::{
     builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
     fees::zip317::FeeError as Zip317FeeError,
@@ -105,9 +106,27 @@ impl PoolOps for Orchard {
 
 impl Spendable for Orchard {
     type Note = orchard::Note;
+
+    type SpendingKey = SpendingKey;
 }
 
 impl SpendableOps for Orchard {
+    fn derive_viewing_key(_: Internal, sk: &SpendingKey) -> FullViewingKey {
+        FullViewingKey::from(sk)
+    }
+
+    fn sign<R>(
+        _: Internal,
+        rng: R,
+        pczt: pczt::Pczt,
+        sk: &SpendingKey,
+    ) -> Result<pczt::Pczt, BuildError>
+    where
+        R: Rng + CryptoRng,
+    {
+        crate::build::sign_pczt(rng, pczt, &SpendAuthorizingKey::from(sk))
+    }
+
     fn note_value(_: Internal, note: &orchard::Note) -> Result<Zatoshis, BalanceError> {
         Zatoshis::from_u64(note.value().inner())
     }
