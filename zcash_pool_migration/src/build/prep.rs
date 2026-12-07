@@ -248,6 +248,7 @@ mod tests {
 
     use crate::denomination::zat;
     use crate::preparation::PREP_TX_ACTIONS;
+    use crate::testing::assert_preparation_laws;
 
     /// The ZIP-317 fee of a padded [`PREP_TX_ACTIONS`]-action preparation transaction (each action
     /// costs one marginal fee), which the planner reserves per transaction.
@@ -315,6 +316,11 @@ mod tests {
 
             prop_assert_eq!(action_count(&pczt), PREP_TX_ACTIONS);
             prop_assert_eq!(placed.len(), outputs.len());
+            assert_preparation_laws::<OrchardToIronwood, _>(
+                &params,
+                BlockHeight::from_u32(TARGET_HEIGHT),
+                &pczt,
+            );
         }
 
         /// A single funding note fanned into up to `FUNDING_OUTPUTS_PER_TX` outputs builds into a

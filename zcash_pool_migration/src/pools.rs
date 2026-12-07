@@ -26,7 +26,7 @@ use {
     },
     zcash_protocol::{
         consensus::Parameters,
-        value::{BalanceError, Zatoshis},
+        value::{BalanceError, ZatBalance, Zatoshis},
     },
 };
 
@@ -36,6 +36,18 @@ pub trait Pool: sealed::Sealed {
     /// The account's key in this pool, from which its internal address and internal outgoing
     /// viewing key derive.
     type ViewingKey;
+
+    /// The shape of `pczt`'s bundle in this pool, padding included; [`BundleShape::EMPTY`] if it
+    /// has none.
+    fn bundle_shape(pczt: &pczt::Pczt) -> BundleShape;
+
+    /// The net value `pczt`'s bundle in this pool releases: the value of its spends minus the
+    /// value of its outputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value exceeds the valid range of [`ZatBalance`].
+    fn value_balance(pczt: &pczt::Pczt) -> Result<ZatBalance, BalanceError>;
 }
 
 /// A pool a migration spends from.
