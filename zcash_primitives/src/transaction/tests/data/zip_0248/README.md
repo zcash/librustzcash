@@ -1,70 +1,82 @@
 # ZIP 248 digest fixtures
 
-These offline fixtures are copied from `zcash-test-vectors` revision
+`zip_0248.rs` holds 151 named digest nodes. They are computed by the Python
+generator `zcash_test_vectors/zip_0248.py` of `zcash-test-vectors` revision
 `44b26aed0eb2bc06090a7d3b55c17a684d0144e3`:
 
 https://github.com/nullcopy/zcash-test-vectors/tree/44b26aed0eb2bc06090a7d3b55c17a684d0144e3
 
-In a checkout of that revision, regenerate with:
+with the two identifiers below replaced while it runs. `signature_effects.txt`
+is an unmodified copy of that revision's
+`zcash_test_vectors/zip_0248_data/signature_effects.txt`.
+
+Generation does not inspect a librustzcash checkout. Ordinary Rust tests require
+neither Python nor network access. Rust digest bytes are in raw order, not
+reversed txid display order.
+
+## Identifiers
+
+| Field | Value here | Value in the generator at that revision |
+| --- | --- | --- |
+| Version group ID | `0x8787a320` | `0x6e755f38` |
+| Consensus branch ID (`BranchId::Nu8`) | `0x42e13092` | `0xfffffffb` |
+
+The generator's own `test-vectors/rust/zip_0248.rs` therefore differs from the
+file here in 77 nodes: every `*.header`, `*.txid`, `*.txid-input` and `*.auth`
+node, and every signature digest. The other 74 nodes commit to neither
+identifier and are equal.
+
+## Regenerating
+
+In a checkout of that revision, save the script below as
+`regenerate_zip_0248.py` and run:
 
 ```sh
-./regenerate.sh all zip_0248
-./regenerate.sh all zip_0248_zakura
-python3 -m unittest discover -s tests
+PYTHONPATH=. python3 regenerate_zip_0248.py | rustfmt --edition 2021 > zip_0248.rs
 ```
 
-Copy `test-vectors/rust/{zip_0248,zip_0248_zakura}.rs` and
-`zcash_test_vectors/zip_0248_data/signature_effects.txt` here. Generation does not
-inspect a librustzcash checkout. Ordinary Rust tests require neither Python nor
-network access. Rust digest bytes are in raw order, not reversed txid display order.
+```python
+import contextlib
+import io
+import sys
 
-`zip_0248.rs` contains 151 named digest nodes. Its frozen expectations include
-the 42 constants and directional/multi-element preimages listed below.
-`zip_0248_zakura.rs` retains five adapted transactions, prevout amounts/scripts
-and all 24 signature contexts/digests. `zakura/vectors.rs` retains the unmodified
-original answers. The accompanying copyright and Apache-2.0 license cover that
-reference material.
+from zcash_test_vectors import zip_0248 as g
 
-## Branch ID status
+# The generator's own frozen answers hold before anything is replaced.
+g.checked_nodes(g.generate())
 
-These fixtures were generated with the placeholder consensus branch ID
-`0xfffffffb`. `BranchId::Nu8` has since been assigned `0x42e13092`, and the
-fixtures have not been regenerated for it. Until they are:
+g.VERSION_GROUP_ID = 0x8787A320
+g.BRANCH_ID = 0x42E13092
 
-- In `zip_0248.rs`, every `*.header`, `*.txid`, `*.txid-input` and `*.auth`
-  node, and every signature digest computed from one of those txids, is for the
-  placeholder. The leaf, `*.value-pool-deltas`, `*.effects-bundles`,
-  `*.auth-bundles`, `*.amounts` and `*.scriptpubkeys` nodes do not commit to the
-  branch ID and are still valid.
-- All five `zip_0248_zakura.rs` transactions carry the placeholder in their
-  header, and their txids, authorizing commitments and signature digests are
-  computed for it. `TransactionBytes::validate_v7` rejects them as an
-  unrecognized branch ID.
-- With `--cfg zcash_unstable="nu8"`, the tests that compare a transaction built
-  for `BranchId::Nu8` with those nodes fail. So do
-  `zakura_vectors_match_byte_and_typed_digests_and_all_signatures` and, in
-  `scripts/zip248_interop/`, `live_implementations_agree_on_bundle_digests`,
-  which fails the ZIP 248 interoperability workflow.
-- Three tests still pass the placeholder as a raw value, which keeps them
-  consistent with these fixtures:
-  `v7_indexer_round_trips_unknown_bundle_without_typed_conversion` (in its
-  `WIRE` constant), `sapling_effects_digest_needs_no_anchor` and
-  `orchard_effects_digest_does_not_depend_on_authorizing_data`.
+nodes = sorted(
+    (
+        {"name": f"{fixture}.{node}", "digest": digest}
+        for fixture, fixture_nodes in g.generate().items()
+        for node, digest in fixture_nodes.items()
+    ),
+    key=lambda node: node["name"],
+)
+sys.argv = [sys.argv[0], "-t", "rust"]
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    g.render_tv(
+        g.render_args(),
+        "zcash_test_vectors/zip_0248",
+        (("name", "&'static str"), ("digest", "[u8; 32]")),
+        nodes,
+    )
+sys.stdout.write(out.getvalue())
+```
 
-Regenerating for the assigned ID takes more than the commands above:
+The generator reads `VERSION_GROUP_ID` and `BRANCH_ID` each time it builds a
+header or a personalization, so replacing the two module values is enough. Its
+`EXPECTED`, `PREIMAGE_EXPECTED`, `SIGNATURE_EXPECTED` and
+`NULL_PREVOUT_EXPECTED` tables are for its own identifiers; the script checks
+them before the replacement, and nothing checks the 77 changed nodes against a
+frozen table afterwards.
 
-1. Set `BRANCH_ID = 0x42E13092` in the generator's
-   `zcash_test_vectors/zip_0248.py` and `zcash_test_vectors/zip_0248_zakura.py`.
-2. `zip_0248.py` refuses to emit output that differs from its frozen `EXPECTED`,
-   `PREIMAGE_EXPECTED`, `SIGNATURE_EXPECTED` and `NULL_PREVOUT_EXPECTED`
-   constants. Update the entries that commit to the branch ID from the Python
-   computation, not from Rust output.
-3. Run the commands above. Keep the `all` target: the generator's unit tests
-   compare its output with its own `test-vectors/json` files.
-4. Copy the three files here, change the three raw values named above to
-   `0x42e1_3092`, and remove this section and the other places that describe
-   the branch ID as a placeholder or as provisional, in this file and in
-   `scripts/zip248_interop/README.md`.
+Expected values come from this Python computation. Do not replace them with
+Rust digest output.
 
 ## Source and scope
 
@@ -75,12 +87,8 @@ transparent effecting data exactly when transparent inputs are present.
 Coinbase effects commit the CompactSize deposit count followed by each
 CompactSize lockbox identifier and little-endian value, under `ZTxIdCoinbasHash`.
 The fixed coinbase inputs deposit 31,250,000 zatoshis into identifier 0.
-The Zakura adaptation converts its scalar deposit to an empty map if zero or
-to a deposit into identifier 0 otherwise. Its original fixtures remain unchanged.
-The version group ID `0x6e755f38` is a provisional value used by the
-repository's Nu8 fixtures, not an assignment made by that ZIP. The branch ID
-`0xfffffffb` is the placeholder that the fixtures were generated with; see
-[Branch ID status](#branch-id-status).
+That revision of the ZIP requires a nonzero version group ID and assigns none.
+`0x8787a320` is the value proposed for it.
 
 Fixtures use the exact field values in
 `zcash_primitives/src/transaction/tests.rs` and
@@ -100,8 +108,8 @@ directly to obtain bundle digests.
 
 ## Coverage
 
-The Rust consumers use named generated expectations for the 42 frozen constants.
-The existing preimage tests also remain.
+The Rust consumers read by name the 42 nodes that the generator's frozen tables
+cover. The existing preimage tests also remain.
 
 | Python fixture | Rust test / constants |
 | --- | --- |
@@ -126,7 +134,7 @@ Their handwritten preimages and named Python-generated roots are both checked.
 `v7_signature_without_transparent_inputs_uses_empty_input_digests`.
 
 `signature-null-prevout` recomputes S.2 from the full explicit envelope:
-Nu8 provisional identifiers; zero lock/expiry heights; one transparent input
+the identifiers above; zero lock/expiry heights; one transparent input
 with null outpoint and maximal sequence; no outputs, deltas, or shielded
 bundles. Its S.3/S.4 inputs are one spent coin worth 7000 zatoshis with an
 empty script; S.7 is the empty Sapling binding context. Both this and
@@ -164,18 +172,21 @@ digest output.
 Pre-v7 constants, property-test-generated inputs, and builder/PCZT signing
 integration fixtures are outside this generator's scope.
 
-## Zakura draft adaptation
+## Zakura reference material
 
-The original reference is `zakura-core/common` revision
-`a50463f481bccb8eff0ac2429bb206293f22174d`. The external generator verifies
-SHA-256 `cacc9fea8b74e8e290ace9f78146e40795b18354d555d1bc4792671b3fc96145`
-for the original Rust vectors and
-`d4df29d61743bfbcf10fb8889e453560da2effc3e718ae86081597d59c770fb3`
-for its unmodified Python oracle.
+`zakura/vectors.rs` is an unmodified copy of
+`crates/zcash_primitives/src/transaction/v7/tests/vectors.rs` from
+`zakura-core/common` revision `a50463f481bccb8eff0ac2429bb206293f22174d`
+(SHA-256 `cacc9fea8b74e8e290ace9f78146e40795b18354d555d1bc4792671b3fc96145`).
+`zakura/COPYRIGHT` and `zakura/LICENSE-APACHE` cover it.
 
-The adaptation substitutes the provisional identifiers, moves lock time from the
-header into transparent effects iff inputs exist, and uses `ZTxIdHeadersH_v7`
-and `ZTxIdTranspaH_v7`. All other payloads, deltas, authorization bytes, previous
-outputs and signature positions are preserved. Frozen proofs/signatures are
-not valid; these fixtures do not establish proof validity or network compatibility.
-The separate live Rust and interpreter checks remain in `scripts/zip248_interop/`.
+That revision implements an earlier draft of the v7 format, with other
+identifiers and with the lock time in the common header, so its transactions do
+not parse here and no test in this workspace reads the file.
+
+The live harness in `scripts/zip248_interop/` is stale: it is pinned to the same
+revision. It reads this file, rewrites each transaction to this repository's
+format, and compares bundle digests and transaction rules with that revision's
+code. It no longer reads `zip_0248_zakura.rs`, an adaptation of the corpus to
+the placeholder identifiers, which is not in this directory any more. It
+compares no whole transaction ID until it is pinned to a current revision.

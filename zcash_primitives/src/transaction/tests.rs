@@ -717,6 +717,46 @@ fn v7_is_enabled_by_nu8_and_roundtrips() {
     assert_eq!(reencoded, encoded);
 }
 
+/// A written v7 transaction starts with the v7 header word and the version
+/// group ID `0x8787A320`, and a reader refuses the group ID used before it.
+#[test]
+#[cfg(zcash_unstable = "nu8")]
+fn v7_encoding_starts_with_version_group_id_8787a320() {
+    /// Version 7 with the overwintered bit, then group ID `0x8787A320`, both
+    /// little-endian.
+    const HEADER_AND_GROUP_ID: [u8; 8] = [0x07, 0x00, 0x00, 0x80, 0x20, 0xa3, 0x87, 0x87];
+    /// The same header word with the retired placeholder group ID `0x6E755F38`.
+    const RETIRED_HEADER_AND_GROUP_ID: [u8; 8] = [0x07, 0x00, 0x00, 0x80, 0x38, 0x5f, 0x75, 0x6e];
+
+    let tx = TransactionData::from_parts_v7(BranchId::Nu8, 0, 0u32.into(), None, None, None, None)
+        .freeze()
+        .unwrap();
+    let mut encoded = Vec::new();
+    tx.write(&mut encoded).unwrap();
+    assert_eq!(encoded[..8], HEADER_AND_GROUP_ID);
+
+    assert_eq!(
+        TxVersion::read(&HEADER_AND_GROUP_ID[..]).unwrap(),
+        TxVersion::V7
+    );
+    assert_eq!(
+        TxVersion::read(&RETIRED_HEADER_AND_GROUP_ID[..])
+            .unwrap_err()
+            .kind(),
+        corez::io::ErrorKind::InvalidData
+    );
+
+    // The rest of the transaction is valid, so only the group ID is refused.
+    let mut retired = encoded.clone();
+    retired[..8].copy_from_slice(&RETIRED_HEADER_AND_GROUP_ID);
+    assert_eq!(
+        Transaction::read(&retired[..], BranchId::Sprout)
+            .unwrap_err()
+            .kind(),
+        corez::io::ErrorKind::InvalidData
+    );
+}
+
 #[test]
 fn v4_transactions_remain_valid_in_nu6_3() {
     assert!(TxVersion::V4.valid_in_branch(BranchId::Nu6_3));
@@ -7723,7 +7763,7 @@ mod v7_byte_digests {
         vp.set_sapling(ZatBalance::from_i64(-1).unwrap()).unwrap();
         let tx = TransactionBytes::from_parts(
             TxVersion::V7,
-            Some(0xffff_fffb),
+            Some(u32::from(BranchId::Nu8)),
             0,
             BlockHeight::from(100u32),
             TransactionBodyBytes::V7(
@@ -7763,7 +7803,7 @@ mod v7_byte_digests {
         let build = |auth: Vec<V7AuthBundleBytes>| {
             TransactionBytes::from_parts(
                 TxVersion::V7,
-                Some(0xffff_fffb),
+                Some(u32::from(BranchId::Nu8)),
                 0,
                 BlockHeight::from(100u32),
                 TransactionBodyBytes::V7(

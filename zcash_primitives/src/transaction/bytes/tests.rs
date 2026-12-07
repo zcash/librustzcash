@@ -3410,7 +3410,7 @@ mod v7 {
     /// opaque bundle.
     #[test]
     fn v7_indexer_round_trips_unknown_bundle_without_typed_conversion() {
-        const WIRE: &str = "07000080385f756efbffffff64000000\
+        const WIRE: &str = "0700008020a387879230e14264000000\
                             016300f401000000000000\
                             01630003010203\
                             016300020405";

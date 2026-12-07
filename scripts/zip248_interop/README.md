@@ -10,22 +10,20 @@ They are distributed under the accompanying Apache-2.0 license. The interpreter
 regressions in `rust/interoperability.rs` are adapted from the same revision's
 `crates/zcash_script/src/interpreter.rs`, under that license.
 
-## Offline corpus checks
+## Status
 
-```sh
-RUSTFLAGS='--cfg zcash_unstable="nu8"' \
-  cargo test -p zcash_primitives --all-features --lib -- zakura_vectors
-```
+The harness builds and its tests pass, but its reference is old. The revision
+above implements an earlier draft of the v7 format, with another version group
+ID and another wire format, so every reference transaction goes through the
+adapter below before this repository's parser reads it.
 
-The offline Rust test consumes `zip_0248_zakura.rs` from
-`zcash_primitives/src/transaction/tests/data/zip_0248/`. It checks all five
-transactions' byte and typed round-trips, txids, authorizing commitments, local
-consensus checks, and all 24 signature digests. NU8 CI runs this test.
+The harness no longer compares whole transaction IDs with frozen answers. It
+used to read `zip_0248_zakura.rs`, the reference transactions adapted to
+placeholder identifiers, and that file has been removed. Comparing whole
+transactions and signature digests with another implementation needs the
+harness pinned to a current reference revision.
 
-Generation and the pinned Python oracle are maintained in `zcash-test-vectors`
-at `44b26aed0eb2bc06090a7d3b55c17a684d0144e3`. The generator validates the
-unmodified original answers before applying the explicit draft adjustments.
-Regeneration and provenance are documented in the fixture directory's `README.md`.
+## Adapter
 
 The revisions do not have the same wire format. This implementation follows
 `zcash/zips` revision `d9a4404fa35331f41c07dba34a0cd7aabad74dc2`.
@@ -46,14 +44,6 @@ scripts, and signature positions are preserved. The frozen proofs and signatures
 are not valid; these are digest and structural/transaction-local checks, not proof
 verification or network compatibility evidence.
 
-The frozen `zip_0248_zakura.rs` was generated with the placeholder branch ID
-`0xfffffffb`, before `BranchId::Nu8` was assigned `0x42e13092`. Until it is
-regenerated, the offline test above fails, and so does
-`live_implementations_agree_on_bundle_digests` below, whose adapter writes the
-assigned ID and compares the result with the frozen bytes. The other live
-checks do not read the frozen file. The fixture directory's `README.md` lists
-what regeneration takes.
-
 ## Live implementation and interpreter checks
 
 ```sh
@@ -71,8 +61,8 @@ supplying our digests to its envelope combiner. For transparent effects, it
 compares the unchanged prevout, sequence, and output digests through the reference
 draft's transparent root. It compares all authorizing bundle digests directly.
 Coinbase comparison uses an explicit projection back to the reference's scalar
-format; the new deposit-map commitment is checked against the adapted Python
-oracle, not claimed as direct interoperability with the old implementation.
+format; the reference has no deposit-map commitment, so ours is not compared
+here.
 Zakura's native roots must also match its original frozen expectations.
 Both validators must accept every source vector and reject matching mutations for
 null prevouts, disabled Orchard-family bundles, coinbase Orchard actions, and

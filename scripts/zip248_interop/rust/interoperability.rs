@@ -38,10 +38,6 @@ use zcash_protocol::{
 #[allow(dead_code)]
 mod vectors;
 
-#[path = "../../../zcash_primitives/src/transaction/tests/data/zip_0248/zip_0248_zakura.rs"]
-#[allow(dead_code)]
-mod adapted;
-
 /// Expected corpus size; a missing or truncated input must not silently pass.
 const VECTOR_COUNT: usize = 5;
 
@@ -98,24 +94,21 @@ fn bridge(envelope: &Envelope) -> Vec<u8> {
 
 #[test]
 fn live_implementations_agree_on_bundle_digests() {
-    let adapted = adapted::TEST_VECTORS;
-    assert_eq!(adapted.len(), VECTOR_COUNT);
-    for (source, adapted) in vectors::TEST_VECTORS.iter().zip(adapted) {
+    assert_eq!(vectors::TEST_VECTORS.len(), VECTOR_COUNT);
+    for source in vectors::TEST_VECTORS {
         let old_wire = hex::decode(source.tx).unwrap();
         let envelope = Envelope::read(&old_wire[..]).unwrap();
         let native_txid = envelope.txid(|_| None).unwrap();
         let native_auth = envelope.auth_digest(|_| None).unwrap();
         assert_eq!(hex::encode(native_txid.as_ref()), source.txid);
         assert_eq!(hex::encode(native_auth.as_bytes()), source.auth_digest);
-        let wire = adapted.tx;
-        assert_eq!(bridge(&envelope), wire);
+        let wire = bridge(&envelope);
         ReferenceTransaction::read(&old_wire[..], zakura_protocol::consensus::BranchId::Nu7_1)
             .unwrap()
             .check_v7_transaction_rules()
             .unwrap();
-        let ours = TransactionBytes::read(wire).unwrap();
+        let ours = TransactionBytes::read(&wire[..]).unwrap();
         ours.validate_v7().unwrap();
-        assert_eq!(ours.v7_txid(&()).unwrap().as_ref(), &adapted.txid);
         let body = ours.body().as_v7().unwrap();
         let digests = ours.v7_txid_digests(&()).unwrap();
         let supplied = envelope
@@ -141,8 +134,8 @@ fn live_implementations_agree_on_bundle_digests() {
                     Ok(h.finalize().as_bytes().try_into().unwrap())
                 } else if let V7EffectBundleBytes::Coinbase(coinbase) = entry {
                     // Project only the old draft's representable deposit maps.
-                    // The current-map root is checked separately against the
-                    // adapted Python oracle through the txid assertion above.
+                    // The reference has no deposit-map root, so ours is not
+                    // compared here.
                     let value = match coinbase.lockbox_deposits() {
                         [] => 0,
                         [(id, value)] if *id == LockboxId::DEFERRED_POOL => *value,

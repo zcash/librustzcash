@@ -47,16 +47,15 @@ pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
 /// not yet specify deployment.
 #[cfg(zcash_unstable = "nu8")]
 pub const V7_TX_VERSION: u32 = 7;
-/// The placeholder version group ID for Zcash v7 transactions.
+/// The version group ID for Zcash v7 transactions.
 ///
-/// [ZIP 248] requires a nonzero version group ID but has not yet assigned one,
-/// so this value is a placeholder and must not be treated as final. Its bytes
-/// are the ASCII string `nu_8` read as a big-endian word, which keeps the
-/// placeholder recognizable while it is in use.
+/// This is the value proposed for [ZIP 248], which requires a nonzero version
+/// group ID and does not yet assign one, so it is not final. Its bytes are the
+/// first four bytes of `SHA-256("zip248")`, read as a big-endian word.
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 #[cfg(zcash_unstable = "nu8")]
-pub const V7_VERSION_GROUP_ID: u32 = 0x6E755F38;
+pub const V7_VERSION_GROUP_ID: u32 = 0x8787A320;
 
 /// The maximum size in bytes of a Zcash block, and therefore the maximum size of any single
 /// transaction within one.
