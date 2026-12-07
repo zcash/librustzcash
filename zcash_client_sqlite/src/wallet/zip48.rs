@@ -1084,6 +1084,14 @@ pub(crate) mod tests {
     fn funded_zip48_account(
         fvk: &zip48::FullViewingKey,
     ) -> (TestState<BlockCache, TestDb, LocalNetwork>, AccountUuid) {
+        funded_zip48_account_on(fvk, TestBuilder::<(), ()>::DEFAULT_NETWORK)
+    }
+
+    /// Returns the wallet of [`funded_zip48_account`] on `network`.
+    fn funded_zip48_account_on(
+        fvk: &zip48::FullViewingKey,
+        network: LocalNetwork,
+    ) -> (TestState<BlockCache, TestDb, LocalNetwork>, AccountUuid) {
         let initial_chain_state = |network: &LocalNetwork| {
             let birthday_height = std::cmp::max(
                 network.activation_height(NetworkUpgrade::Nu5).unwrap(),
@@ -1092,6 +1100,7 @@ pub(crate) mod tests {
             ChainState::empty(birthday_height - 1, BlockHash([0; 32]))
         };
         let mut st = TestBuilder::new()
+            .with_network(network)
             .with_data_store_factory(TestDbFactory::default())
             .with_block_cache(BlockCache::new())
             .with_initial_chain_state(|_, network| InitialChainState {
@@ -2044,6 +2053,113 @@ pub(crate) mod tests {
         assert_eq!(signature_status(&combined), status(THRESHOLD));
         assert_matches!(SpendFinalizer::new(combined).finalize_spends(), Ok(_));
         finish_and_store(&mut st, pczt, signed);
+    }
+
+    /// Returns the copies of `pczt` to which each of the first [`THRESHOLD`] participants of
+    /// `fvk` added its derivations, using its own wallet, and then its signatures.
+    #[cfg(feature = "pczt-tests")]
+    fn cosigned_copies(
+        pczt: &pczt::Pczt,
+        keys: &[AccountPrivKey],
+        fvk: &zip48::FullViewingKey,
+        input_paths: &[(zip32::Scope, NonHardenedChildIndex)],
+    ) -> Vec<pczt::Pczt> {
+        keys.iter()
+            .zip(COSIGNER_SEEDS)
+            .take(usize::from(THRESHOLD))
+            .map(|(key, seed)| {
+                let (mut cosigner_st, cosigner_account) = funded_zip48_account(fvk);
+                let (updated, _) = add_zip48_cosigner_derivations(
+                    cosigner_st.wallet_mut(),
+                    cosigner_account,
+                    pczt.clone(),
+                    &key.to_account_pubkey(),
+                    &SeedFingerprint::from_seed(&seed).unwrap(),
+                )
+                .unwrap();
+                sign(&updated, key, input_paths)
+            })
+            .collect()
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_pczt_txid_is_stable_across_cosigners() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let request = transparent_and_shielded_request(&st);
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+        )
+        .unwrap();
+        let (pczt, input_paths, _) = create_pczt(&mut st, account, &fvk, &proposal);
+        let txid = pczt.txid().unwrap();
+
+        let signed = cosigned_copies(&pczt, &keys, &fvk, &input_paths);
+        for copy in &signed {
+            assert_eq!(copy.txid().unwrap(), txid);
+        }
+        let combined = Combiner::new(signed.clone()).combine().unwrap();
+        assert_eq!(combined.txid().unwrap(), txid);
+
+        // A PCZT for another payment from the same funds has another id.
+        let other_request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Transparent(PAYMENT_RECIPIENT).to_zcash_address(st.network()),
+            TRANSPARENT_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        let other_proposal = propose(
+            &mut st,
+            account,
+            other_request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+        let (other_pczt, _, _) = create_pczt(&mut st, account, &fvk, &other_proposal);
+        assert_ne!(other_pczt.txid().unwrap(), txid);
+
+        assert_eq!(finish_and_store(&mut st, pczt, signed), txid);
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_signature_status_and_txid_on_v6_transactions() {
+        // A network on which NU6.3, and so the v6 transaction format, is active from NU5.
+        let nu5 = TestBuilder::<(), ()>::DEFAULT_NETWORK.nu5;
+        let network = LocalNetwork {
+            nu6: nu5,
+            nu6_1: nu5,
+            nu6_2: nu5,
+            nu6_3: nu5,
+            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+        };
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account_on(&fvk, network);
+        let request = transparent_and_shielded_request(&st);
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+        )
+        .unwrap();
+        let (pczt, input_paths, _) = create_pczt(&mut st, account, &fvk, &proposal);
+        assert_eq!(
+            pczt.clone().into_effects().unwrap().version(),
+            TxVersion::V6
+        );
+        let txid = pczt.txid().unwrap();
+
+        let signed = cosigned_copies(&pczt, &keys, &fvk, &input_paths);
+        let combined = Combiner::new(signed.clone()).combine().unwrap();
+        assert_eq!(
+            signature_status(&combined),
+            (vec![(THRESHOLD, THRESHOLD); input_paths.len()], true)
+        );
+        assert_eq!(finish_and_store(&mut st, pczt, signed), txid);
     }
 
     #[test]

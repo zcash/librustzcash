@@ -49,7 +49,11 @@ use {
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 use {
     ::transparent::{pczt::SignatureStatus, sighash::SighashPolicy},
-    zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput},
+    zcash_primitives::transaction::{
+        sighash::{PrecomputedSighashData, SignableInput},
+        txid::{TxIdDigester, to_txid},
+    },
+    zcash_protocol::TxId,
 };
 
 pub mod roles;
@@ -672,6 +676,28 @@ impl Pczt {
     #[cfg(any(feature = "io-finalizer", feature = "signer"))]
     pub fn into_effects(self) -> Result<TransactionData<EffectsOnly>, ExtractError> {
         self.into_parsed_effects().map(|parsed| parsed.tx_data)
+    }
+
+    /// The [`TxId`] of the transaction this PCZT describes.
+    ///
+    /// The txid commits only to the transaction's effects, so it is the same for this PCZT
+    /// and for every PCZT derived from it by signing, updating, combining, proving or
+    /// finalizing, and it is the id of the extracted transaction. It changes if the effects
+    /// change.
+    ///
+    /// Returns an error if the transaction's effects cannot be extracted from this PCZT, and
+    /// [`ExtractError::UnsupportedTxVersion`] if its transaction version has no txid that
+    /// commits only to the effects.
+    #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+    pub fn txid(&self) -> Result<TxId, ExtractError> {
+        let tx_data = self.clone().into_effects()?;
+        let digests = tx_data.digest(TxIdDigester);
+        to_txid(tx_data.version(), tx_data.consensus_branch_id(), &digests).ok_or(
+            ExtractError::UnsupportedTxVersion {
+                version: self.global.tx_version,
+                version_group_id: self.global.version_group_id,
+            },
+        )
     }
 
     /// Parses this PCZT's bundles, and constructs the effects of its transaction.
