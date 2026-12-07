@@ -40,7 +40,9 @@ use {
         address::{Script, TransparentAddress},
         bundle::OutPoint,
     },
-    zcash_keys::keys::transparent::{TransparentKeyScope, gap_limits::GapLimits},
+    zcash_keys::keys::transparent::{
+        NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits,
+    },
 };
 
 use ::sapling::{
@@ -3805,6 +3807,15 @@ impl WalletWrite for MockWalletDb {
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Err(())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn expose_internal_addresses(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
+        Ok(vec![None; addresses.len()])
     }
 
     fn set_transaction_status(

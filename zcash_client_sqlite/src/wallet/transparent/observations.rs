@@ -939,7 +939,7 @@ pub(crate) mod tests {
 
     /// Inserts a transaction into the wallet as though its complete data had been stored, and
     /// records the address observations that data yields.
-    fn store_tx<P: consensus::Parameters>(
+    pub(crate) fn store_tx<P: consensus::Parameters>(
         conn: &rusqlite::Transaction<'_>,
         params: &P,
         tx: &Transaction,
@@ -970,7 +970,11 @@ pub(crate) mod tests {
     }
 
     /// A transaction paying `value` to `recipient`, spending a single P2PKH input.
-    fn paying_tx(recipient: TransparentAddress, value: u64, prevout: OutPoint) -> Transaction {
+    pub(crate) fn paying_tx(
+        recipient: TransparentAddress,
+        value: u64,
+        prevout: OutPoint,
+    ) -> Transaction {
         transaction(
             vec![TxIn::from_parts(
                 prevout,

@@ -2173,6 +2173,15 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n))
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn expose_internal_addresses(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| wdb.expose_internal_addresses(account_id, addresses))
+    }
+
     fn set_transaction_status(
         &mut self,
         txid: TxId,
@@ -2780,6 +2789,22 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         )?;
 
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn expose_internal_addresses(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
+        let account_id = wallet::get_account_ref(self.conn.0, account_id)?;
+        wallet::transparent::expose_internal_addresses(
+            self.conn.0,
+            &self.params,
+            &self.gap_limits,
+            account_id,
+            addresses,
+        )
     }
 
     fn set_transaction_status(

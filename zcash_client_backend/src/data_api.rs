@@ -115,15 +115,9 @@ use {
         address::TransparentAddress,
         bundle::{OutPoint, TxOut},
     },
-    zcash_keys::keys::transparent::TransparentKeyScope,
+    zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope},
     zcash_primitives::transaction::fees::transparent::OutputView as _,
 };
-
-#[cfg(all(
-    feature = "transparent-inputs",
-    any(test, feature = "test-dependencies")
-))]
-use zcash_keys::keys::transparent::NonHardenedChildIndex;
 
 #[cfg(feature = "zcashd-compat")]
 use zcash_keys::keys::zcashd;
@@ -4457,6 +4451,29 @@ pub trait WalletWrite:
              create transactions that produce transparent change"
         )
     }
+
+    /// Recognizes each of `addresses` as an internal-scope (change) transparent address of the
+    /// given account, and marks the recognized address as exposed at the current chain tip
+    /// height, so that it is not reserved for other change.
+    ///
+    /// An address is recognized if the wallet tracks it as an internal address of the account,
+    /// or if the account derives it within one gap limit of internal addresses after the last
+    /// one that the wallet tracks. In the second case, the wallet starts to track it and the
+    /// addresses before it. An address further away is not recognized, and nothing is recorded
+    /// for it.
+    ///
+    /// Returns, for each address in order, its address index if it was recognized, and `None`
+    /// otherwise. Returns an error if more than one address is recognized, as a transaction has
+    /// at most one change output.
+    ///
+    /// Implementations must apply the update atomically: if an error is returned, the wallet
+    /// is left unchanged.
+    #[cfg(feature = "transparent-inputs")]
+    fn expose_internal_addresses(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error>;
 
     /// Updates the wallet backend with respect to the status of a specific transaction, from the
     /// perspective of the main chain.

@@ -236,6 +236,14 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     ReachedGapLimit(TransparentKeyScope, u32),
 
+    /// More than one of the addresses given to
+    /// [`WalletWrite::expose_internal_addresses`] is an internal address of the account,
+    /// whereas a transaction has at most one change output.
+    ///
+    /// [`WalletWrite::expose_internal_addresses`]: zcash_client_backend::data_api::WalletWrite::expose_internal_addresses
+    #[cfg(feature = "transparent-inputs")]
+    MultipleChangeAddresses,
+
     /// The backend encountered an attempt to reuse a diversifier index to generate an address
     /// having different receivers from an address that had previously been exposed for that
     /// diversifier index. Returns the previously exposed address.
@@ -620,6 +628,11 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::NoteFilterInvalid(s) => {
                 write!(f, "Could not evaluate filter query: {s:?}")
             }
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::MultipleChangeAddresses => write!(
+                f,
+                "More than one of the given addresses is an internal address of the account."
+            ),
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::ReachedGapLimit(key_scope, bad_index) => write!(
                 f,

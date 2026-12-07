@@ -713,6 +713,174 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
     Ok((gap_start, addresses_to_reserve))
 }
 
+/// Recognizes each of `addresses` as an internal-scope address of the given account, and marks
+/// the recognized address as exposed at the current chain tip height.
+///
+/// An address is recognized if the wallet tracks it, or if the account derives it within the
+/// internal gap limit of `gap_limits` after the last internal address that the wallet tracks.
+/// In the second case the wallet starts to track it and the addresses before it, and checks
+/// them against the observed transaction involvement as [`generate_gap_addresses`] does. An
+/// address further away is not recognized. Returns, for each address in order, its address
+/// index if it was recognized.
+///
+/// # Errors
+///
+/// * [`SqliteClientError::MultipleChangeAddresses`], before any write, if more than one of
+///   `addresses` is recognized.
+/// * [`SqliteClientError::ChainHeightUnknown`], if the chain tip height is not known.
+/// * [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
+pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    gap_limits: &GapLimits,
+    account_id: AccountRef,
+    addresses: &[TransparentAddress],
+) -> Result<Vec<Option<NonHardenedChildIndex>>, SqliteClientError> {
+    let key_scope = TransparentKeyScope::INTERNAL;
+    let encoded_scope = KeyScope::try_from(key_scope)?.encode();
+    let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
+
+    let encoded_addresses = addresses
+        .iter()
+        .map(|address| address.encode(params))
+        .collect::<Vec<_>>();
+    let mut stmt_tracked = conn.prepare_cached(
+        "SELECT cached_transparent_receiver_address, transparent_child_index
+         FROM addresses
+         WHERE account_id = :account_id
+         AND key_scope = :key_scope
+         AND cached_transparent_receiver_address IN rarray(:addresses)",
+    )?;
+    let addresses_ptr = Rc::new(
+        encoded_addresses
+            .iter()
+            .cloned()
+            .map(Value::Text)
+            .collect::<Vec<_>>(),
+    );
+    let tracked = stmt_tracked
+        .query_and_then(
+            named_params![
+                ":account_id": account_id.0,
+                ":key_scope": encoded_scope,
+                ":addresses": &addresses_ptr,
+            ],
+            |row| {
+                Ok::<_, SqliteClientError>((
+                    row.get::<_, String>(0)?,
+                    decode_transparent_child_index(row.get(1)?)?,
+                ))
+            },
+        )?
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    let mut indices = encoded_addresses
+        .iter()
+        .map(|address| tracked.get(address).copied())
+        .collect::<Vec<_>>();
+
+    // The untracked addresses are looked up among the internal addresses that the account
+    // derives within the gap limit after the ones that the wallet tracks.
+    let mut untracked_to_store = vec![];
+    if indices.contains(&None) {
+        let account = get_account_internal(conn, params, account_id)?
+            .ok_or(SqliteClientError::AccountUnknown)?;
+        if derives_addresses(conn, account_id, &account.uivk())? {
+            let last_tracked = conn
+                .query_row(
+                    "SELECT MAX(transparent_child_index)
+                     FROM addresses
+                     WHERE account_id = :account_id AND key_scope = :key_scope",
+                    named_params![":account_id": account_id.0, ":key_scope": encoded_scope],
+                    |row| row.get::<_, Option<i64>>(0),
+                )?
+                .map(decode_transparent_child_index)
+                .transpose()?;
+            let next_index = match last_tracked {
+                None => NonHardenedChildIndex::ZERO,
+                Some(index) => index.next().ok_or(SqliteClientError::AddressGeneration(
+                    AddressGenerationError::DiversifierSpaceExhausted,
+                ))?,
+            };
+            let untracked = generate_address_list(
+                &account.uivk(),
+                account.ufvk(),
+                key_scope,
+                UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
+                next_index..next_index.saturating_add(gap_limits.internal()),
+                false,
+            )?;
+            // The untracked addresses up to the last one recognized are to be tracked.
+            let mut store_through = None;
+            for (address, index) in addresses.iter().zip(indices.iter_mut()) {
+                if index.is_none()
+                    && let Some((position, (_, _, derived_index))) = untracked
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (_, a, _))| a == address)
+                {
+                    *index = Some(*derived_index);
+                    store_through = store_through.max(Some(position));
+                }
+            }
+            if let Some(position) = store_through {
+                untracked_to_store = untracked.into_iter().take(position + 1).collect();
+            }
+        }
+    }
+
+    if indices.iter().flatten().count() > 1 {
+        return Err(SqliteClientError::MultipleChangeAddresses);
+    }
+
+    if !untracked_to_store.is_empty() {
+        store_address_range(
+            conn,
+            params,
+            account_id,
+            key_scope,
+            untracked_to_store.clone(),
+        )?;
+        // An address newly tracked here may have been used in a transaction that the wallet
+        // observed before; if so, the gap of the account moves and is filled again.
+        if let ReconcileOutcome::AddressesUsed(_) =
+            observations::reconcile_address_range(conn, params, gap_limits, &untracked_to_store)?
+        {
+            generate_gap_addresses(
+                conn,
+                params,
+                gap_limits,
+                account_id,
+                key_scope,
+                UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
+                false,
+            )?;
+        }
+    }
+
+    let exposed_ptr = Rc::new(
+        indices
+            .iter()
+            .flatten()
+            .map(|index| Value::Integer(i64::from(index.index())))
+            .collect::<Vec<_>>(),
+    );
+    conn.execute(
+        "UPDATE addresses
+         SET exposed_at_height = MIN(IFNULL(exposed_at_height, :height), :height)
+         WHERE account_id = :account_id
+         AND key_scope = :key_scope
+         AND transparent_child_index IN rarray(:indices)",
+        named_params![
+            ":height": u32::from(chain_tip),
+            ":account_id": account_id.0,
+            ":key_scope": encoded_scope,
+            ":indices": &exposed_ptr,
+        ],
+    )?;
+
+    Ok(indices)
+}
+
 /// Returns a vector with the next `n` previously unreserved transparent addresses for the given
 /// account, having marked each address as having been exposed at the current chain-tip height.
 /// These addresses must have been previously generated using [`generate_gap_addresses`].

@@ -198,7 +198,10 @@ pub(crate) mod tests {
             BlockCache,
             db::{TestDb, TestDbFactory},
         },
-        wallet::{ViewingKey, add_account},
+        wallet::{
+            ViewingKey, add_account,
+            transparent::observations::tests::{paying_tx, store_tx},
+        },
     };
 
     #[cfg(feature = "pczt-tests")]
@@ -825,6 +828,196 @@ pub(crate) mod tests {
                 TransparentAddressSource::Zip48 { scope: zip32::Scope::Internal, address_index }
                     if *address_index == child_index(internal_limit)
             )
+        );
+    }
+
+    #[test]
+    fn expose_internal_addresses_beyond_the_gap_window() {
+        let fvk = testnet_2_of_3_fvk();
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let internal_limit = KeysGapLimits::default().internal();
+        let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
+        let beyond_window = child_index(internal_limit + 2);
+        // One gap limit beyond the tracked addresses once `beyond_window` is.
+        let beyond_search = child_index(beyond_window.index() + internal_limit + 1);
+        assert_matches!(
+            st.wallet()
+                .get_transparent_address_metadata(account, &internal(beyond_window)),
+            Ok(None)
+        );
+
+        // Addresses that the account does not derive, or derives out of reach, are not
+        // recognized.
+        let foreign = [
+            fvk.derive_address(zip32::Scope::External, NonHardenedChildIndex::ZERO)
+                .0,
+            other_2_of_3_fvk()
+                .derive_address(zip32::Scope::Internal, NonHardenedChildIndex::ZERO)
+                .0,
+            internal(beyond_search),
+        ];
+        for (addresses, recognized) in [
+            (vec![internal(beyond_window)], beyond_window),
+            (
+                vec![internal(NonHardenedChildIndex::ZERO)],
+                NonHardenedChildIndex::ZERO,
+            ),
+        ] {
+            let addresses = [addresses, foreign.to_vec()].concat();
+            assert_eq!(
+                st.wallet_mut()
+                    .expose_internal_addresses(account, &addresses)
+                    .unwrap(),
+                [Some(recognized), None, None, None]
+            );
+        }
+
+        // Both recognized addresses are exposed, and so are not reserved for other change.
+        for index in [beyond_window, NonHardenedChildIndex::ZERO] {
+            assert_matches!(
+                st.wallet().get_transparent_address_metadata(account, &internal(index)),
+                Ok(Some(meta)) if matches!(meta.exposure(), Exposure::Exposed { .. })
+                    && meta.address_index() == Some(index)
+            );
+        }
+        assert_matches!(
+            st.wallet_mut()
+                .reserve_next_n_internal_addresses(account, SINGLE_ADDRESS)
+                .as_deref(),
+            Ok([(address, _)]) if *address == internal(child_index(1))
+        );
+        // The addresses between the window and the one recognized beyond it are tracked.
+        assert_matches!(
+            st.wallet()
+                .get_transparent_address_metadata(account, &internal(child_index(internal_limit))),
+            Ok(Some(meta)) if meta.exposure() == Exposure::Unknown
+        );
+        assert_matches!(
+            st.wallet()
+                .get_transparent_address_metadata(account, &internal(beyond_search)),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn expose_internal_addresses_fills_the_gap_after_a_used_address() {
+        let fvk = testnet_2_of_3_fvk();
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let internal_limit = KeysGapLimits::default().internal();
+        let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
+        let used = child_index(internal_limit + 2);
+        let gap_end = child_index(used.index() + internal_limit);
+
+        // The wallet stored a mined transaction that paid `used` before it tracked `used`, as a
+        // cosigner's wallet does when the coordinator allocated that change address.
+        let height = st.wallet().chain_height().unwrap().unwrap();
+        {
+            let network = *st.network();
+            let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
+            store_tx(
+                &conn,
+                &network,
+                &paying_tx(
+                    internal(used),
+                    RECEIVED_VALUE.into_u64(),
+                    INTERNAL_LAST_OUTPOINT,
+                ),
+                Some(u32::from(height)),
+            );
+            conn.commit().unwrap();
+        }
+
+        assert_eq!(
+            st.wallet_mut()
+                .expose_internal_addresses(account, &[internal(used)])
+                .unwrap(),
+            [Some(used)]
+        );
+
+        // `used` received an output, so the wallet tracks a full gap limit of addresses after
+        // it, and no address further away.
+        for index in [child_index(used.index() + 1), gap_end] {
+            assert_matches!(
+                st.wallet().get_transparent_address_metadata(account, &internal(index)),
+                Ok(Some(meta)) if meta.exposure() == Exposure::Unknown
+            );
+        }
+        assert_matches!(
+            st.wallet().get_transparent_address_metadata(
+                account,
+                &internal(child_index(gap_end.index() + 1))
+            ),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn expose_internal_addresses_rejects_several_change_addresses() {
+        let fvk = testnet_2_of_3_fvk();
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
+        let beyond_window = child_index(KeysGapLimits::default().internal());
+
+        for addresses in [
+            [
+                internal(NonHardenedChildIndex::ZERO),
+                internal(child_index(1)),
+            ],
+            [
+                internal(NonHardenedChildIndex::ZERO),
+                internal(beyond_window),
+            ],
+        ] {
+            assert_matches!(
+                st.wallet_mut()
+                    .expose_internal_addresses(account, &addresses),
+                Err(SqliteClientError::MultipleChangeAddresses)
+            );
+        }
+
+        // Nothing was exposed or tracked.
+        assert_matches!(
+            st.wallet()
+                .get_transparent_address_metadata(account, &internal(NonHardenedChildIndex::ZERO)),
+            Ok(Some(meta)) if meta.exposure() == Exposure::Unknown
+        );
+        assert_matches!(
+            st.wallet()
+                .get_transparent_address_metadata(account, &internal(beyond_window)),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn expose_internal_addresses_is_atomic() {
+        let fvk = testnet_2_of_3_fvk();
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let beyond_window = fvk
+            .derive_address(
+                zip32::Scope::Internal,
+                child_index(KeysGapLimits::default().internal()),
+            )
+            .0;
+        st.wallet()
+            .db()
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_exposure
+                 BEFORE UPDATE OF exposed_at_height ON addresses
+                 BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+            )
+            .unwrap();
+
+        assert_matches!(
+            st.wallet_mut()
+                .expose_internal_addresses(account, &[beyond_window]),
+            Err(SqliteClientError::DbError(_))
+        );
+        // The address that was generated before the failure is not tracked.
+        assert_matches!(
+            st.wallet()
+                .get_transparent_address_metadata(account, &beyond_window),
+            Ok(None)
         );
     }
 
