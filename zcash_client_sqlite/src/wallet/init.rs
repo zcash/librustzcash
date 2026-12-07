@@ -226,6 +226,8 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         e @ SqliteClientError::UnsupportedStoredAddressScope(_) => {
             WalletMigrationError::Other(Box::new(e))
         }
+        #[cfg(feature = "transparent-inputs")]
+        e @ SqliteClientError::UnparsableRedeemScript(_) => WalletMigrationError::Other(Box::new(e)),
         #[cfg(feature = "zip-48")]
         e @ SqliteClientError::Zip48(_) => WalletMigrationError::Other(Box::new(e)),
         SqliteClientError::CommitmentTree(e) => WalletMigrationError::CommitmentTree(Box::new(e)),

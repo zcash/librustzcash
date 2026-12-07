@@ -1675,20 +1675,37 @@ pub(crate) fn get_spendable_transparent_outputs_for_addresses<P: consensus::Para
 
     let mut utxos = Vec::<WalletTransparentOutput<_>>::new();
     while let Some(row) = rows.next()? {
-        let mut output = to_unspent_transparent_output(conn, row)?;
-        // If the address has a redeem script, compute the known input size for fee
-        // estimation so that the ZIP 317 fee calculator can handle P2SH inputs.
-        if let Ok(Some(rs_bytes)) =
-            row.get::<_, Option<Vec<u8>>>("imported_transparent_receiver_script")
-            && let Ok(from_chain) = script::FromChain::parse(&script::Code(rs_bytes))
-            && let Some(input_size) = p2sh_input_serialized_len(&from_chain)
-        {
-            output = output.with_known_input_size(input_size);
-        }
-        utxos.push(output);
+        let output = to_unspent_transparent_output(conn, row)?;
+        utxos.push(with_p2sh_input_size(row, output)?);
     }
 
     Ok(utxos)
+}
+
+/// Returns `output`, read from `row` of a [`spendable_transparent_outputs_query`], with the
+/// serialized size of an input that spends it, if the output was received at a standalone
+/// P2SH address whose redeem script the wallet stores.
+///
+/// The size stays unknown for a redeem script that has no known input size. Returns
+/// [`SqliteClientError::UnparsableRedeemScript`] if the stored redeem script cannot be parsed.
+fn with_p2sh_input_size(
+    row: &Row,
+    output: WalletTransparentOutput<AccountUuid>,
+) -> Result<WalletTransparentOutput<AccountUuid>, SqliteClientError> {
+    let redeem_script = row
+        .get::<_, Option<Vec<u8>>>("imported_transparent_receiver_script")?
+        .map(|rs_bytes| {
+            script::FromChain::parse(&script::Code(rs_bytes))
+                .map_err(SqliteClientError::UnparsableRedeemScript)
+        })
+        .transpose()?;
+
+    Ok(
+        match redeem_script.as_ref().and_then(p2sh_input_serialized_len) {
+            Some(input_size) => output.with_known_input_size(input_size),
+            None => output,
+        },
+    )
 }
 
 /// Returns the spendable transparent outputs received by the given `account` whose total
@@ -1815,7 +1832,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
             break;
         }
 
-        let output = to_unspent_transparent_output(conn, row)?;
+        let output = with_p2sh_input_size(row, to_unspent_transparent_output(conn, row)?)?;
 
         // If we have a target bound, stop once the post-fee accumulated value reaches it.
         if let Some(target) = target_zat {

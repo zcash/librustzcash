@@ -260,6 +260,10 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     UnsupportedStoredAddressScope(TransparentKeyScope),
 
+    /// The redeem script that the wallet stores for a standalone P2SH address cannot be parsed.
+    #[cfg(feature = "transparent-inputs")]
+    UnparsableRedeemScript(zcash_script::script::Error),
+
     /// A ZIP 48 multisig account cannot be imported or read.
     #[cfg(feature = "zip-48")]
     Zip48(Zip48Error),
@@ -478,6 +482,11 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::UnsupportedStoredAddressScope(scope) => write!(
                 f,
                 "The wallet stores an address in key scope {scope:?}, from which the account's viewing key derives no addresses."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::UnparsableRedeemScript(e) => write!(
+                f,
+                "The stored redeem script of a standalone P2SH address cannot be parsed: {e:?}"
             ),
             #[cfg(feature = "zip-48")]
             SqliteClientError::Zip48(e) => write!(f, "{e}"),
