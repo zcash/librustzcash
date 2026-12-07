@@ -22,7 +22,7 @@ pub use updater::{InputUpdater, OutputUpdater, Updater, UpdaterError};
 #[cfg(feature = "transparent-inputs")]
 mod signer;
 #[cfg(feature = "transparent-inputs")]
-pub use signer::SignerError;
+pub use signer::{SignatureStatus, SignatureStatusError, SignerError};
 
 mod spend_finalizer;
 pub use spend_finalizer::SpendFinalizerError;

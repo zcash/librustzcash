@@ -1,11 +1,17 @@
+use alloc::vec::Vec;
+
 use zcash_script::{pattern::push_script, pv, script, solver};
 
 use crate::{
     address::TransparentAddress,
     sighash::{SighashPolicy, SighashType},
+    util::hash160,
 };
 
-use super::Bundle;
+use super::{Bundle, Input};
+
+/// The number of signatures that a P2PKH script requires.
+pub(super) const SINGLE_SIGNATURE: u8 = 1;
 
 impl<V> Bundle<V> {
     /// Finalizes the spends for this bundle.
@@ -48,104 +54,40 @@ impl<V> Bundle<V> {
         // into the PCZT input. If `script_sig` is empty for an input, the field should
         // remain unset rather than assigned an empty array.
         for input in &mut self.inputs {
-            TransparentAddress::from_script_from_chain(&input.script_pubkey)
-                .ok_or(SpendFinalizerError::UnsupportedScriptPubkey)
-                .and_then(|address| match address {
-                    TransparentAddress::PublicKeyHash(hash) => {
-                        let mut iter = input.partial_signatures.iter();
-                        match (iter.next(), iter.next()) {
-                            (Some(entry), None) => Ok(entry),
-                            (None, _) => Err(SpendFinalizerError::MissingSignature),
-                            (Some(_), Some(_)) => Err(SpendFinalizerError::UnexpectedSignatures),
-                        }
-                        .and_then(|(pubkey, sig_bytes)| {
-                            // Check that the signature is for this input.
-                            if hash[..] != crate::util::hash160::hash(pubkey)[..] {
-                                Err(SpendFinalizerError::UnexpectedSignatures)
-                            } else {
-                                check_sighash_type(sig_bytes, input.sighash_type, sighash_policy)?;
-
-                                // P2PKH scriptSig
-                                input.script_sig = Some(script::Component(vec![
-                                    pv::push_value(sig_bytes)
-                                        .ok_or(SpendFinalizerError::InvalidSignature)?,
-                                    pv::push_value(pubkey)
-                                        .ok_or(SpendFinalizerError::InvalidSignature)?,
-                                ]));
-                                Ok(())
-                            }
-                        })
+            let selected = input.finalizer_signatures()?;
+            for (_, sig) in &selected.signatures {
+                check_sighash_type(sig, input.sighash_type, sighash_policy)?;
+            }
+            if selected.signatures.len() < usize::from(selected.required) {
+                return Err(SpendFinalizerError::MissingSignature);
+            }
+            // Valid signatures always fit into `PushData`s.
+            let push =
+                |value: &[u8]| pv::push_value(value).ok_or(SpendFinalizerError::InvalidSignature);
+            let script_sig = match selected.script {
+                FinalizedScript::P2pkh => {
+                    let [(pubkey, sig)] = selected.signatures[..] else {
+                        return Err(SpendFinalizerError::MissingSignature);
+                    };
+                    vec![push(sig)?, push(pubkey)?]
+                }
+                FinalizedScript::P2sh(redeem_script) => {
+                    // P2MS-in-P2SH `script_sig` format is:
+                    // - Dummy OP_0 to bypass OP_CHECKMULTISIG bug.
+                    // - PushData(signature) * required
+                    // - PushData(redeem_script)
+                    let mut script_sig = vec![pv::_0];
+                    for (_, sig) in &selected.signatures {
+                        script_sig.push(push(sig)?);
                     }
-                    TransparentAddress::ScriptHash(_) => {
-                        let redeem_script = input
-                            .redeem_script
-                            .as_ref()
-                            .ok_or(SpendFinalizerError::MissingRedeemScript)?
-                            .refine()
-                            .map_err(|_| SpendFinalizerError::UnsupportedRedeemScript)?;
-
-                        match solver::standard(&redeem_script) {
-                            Some(solver::ScriptKind::MultiSig { required, pubkeys }) => {
-                                // P2MS-in-P2SH `script_sig` format is:
-                                // - Dummy OP_0 to bypass OP_CHECKMULTISIG bug.
-                                let mut script_sig = vec![pv::_0];
-
-                                // - PushData(signature) * required
-                                //
-                                // The OP_CHECKMULTISIG logic matches pubkeys and
-                                // signatures together sequentially, so we look for
-                                // signatures in the order that the pubkeys exist in
-                                // `redeem_script`.
-                                let mut signatures_found = 0;
-                                for pubkey in pubkeys {
-                                    // Once we reach the threshold of required signatures,
-                                    // any additional signatures present in the PCZT are
-                                    // discarded.
-                                    if signatures_found == required {
-                                        break;
-                                    }
-
-                                    // PCZT requires compressed pubkeys.
-                                    let pubkey =
-                                        <[u8; 33]>::try_from(pubkey.as_slice()).map_err(|_| {
-                                            SpendFinalizerError::UncompressedPubkeyInScript
-                                        })?;
-
-                                    // If we have a signature from this pubkey, use it.
-                                    if let Some(sig) = input.partial_signatures.get(&pubkey) {
-                                        check_sighash_type(
-                                            sig,
-                                            input.sighash_type,
-                                            sighash_policy,
-                                        )?;
-
-                                        // Valid signatures always fit into `PushData`s.
-                                        script_sig.push(
-                                            pv::push_value(sig)
-                                                .ok_or(SpendFinalizerError::InvalidSignature)?,
-                                        );
-                                        signatures_found += 1;
-                                    }
-                                }
-                                if signatures_found < required {
-                                    return Err(SpendFinalizerError::MissingSignature);
-                                }
-
-                                // - PushData(redeem_script)
-                                script_sig.push(
-                                    push_script(&redeem_script)
-                                        .ok_or(SpendFinalizerError::RedeemScriptTooLong)?,
-                                );
-
-                                // P2SH scriptSig
-                                input.script_sig = Some(script::Component(script_sig));
-
-                                Ok(())
-                            }
-                            _ => Err(SpendFinalizerError::UnsupportedScriptPubkey),
-                        }
-                    }
-                })?
+                    script_sig.push(
+                        push_script(&redeem_script)
+                            .ok_or(SpendFinalizerError::RedeemScriptTooLong)?,
+                    );
+                    script_sig
+                }
+            };
+            input.script_sig = Some(script::Component(script_sig));
         }
 
         // All other data except the UTXO and proprietary fields in the input should be
@@ -164,6 +106,92 @@ impl<V> Bundle<V> {
         }
 
         Ok(())
+    }
+}
+
+/// The script that the Spend Finalizer assembles a `script_sig` for.
+pub(super) enum FinalizedScript {
+    /// A P2PKH `script_pubkey`.
+    P2pkh,
+    /// A P2SH `script_pubkey` with this P2MS redeem script.
+    P2sh(script::Redeem),
+}
+
+/// The partial signatures that the Spend Finalizer places into an input's `script_sig`, in
+/// order.
+pub(super) struct FinalizerSignatures<'a> {
+    pub(super) script: FinalizedScript,
+    /// The number of signatures that the script requires.
+    pub(super) required: u8,
+    /// At most `required` pubkeys with their partial signatures.
+    pub(super) signatures: Vec<(&'a [u8; 33], &'a [u8])>,
+}
+
+impl<V> Input<V> {
+    /// Selects the partial signatures that the Spend Finalizer uses for this input.
+    ///
+    /// The supported script formats are those of [`Bundle::finalize_spends`]. For P2PKH, the
+    /// only partial signature must be by the pubkey of the script. For P2MS, the pubkeys of
+    /// the redeem script are taken in order, each with its partial signature if present,
+    /// until `required` signatures are found; signatures by other pubkeys are ignored.
+    pub(super) fn finalizer_signatures(
+        &self,
+    ) -> Result<FinalizerSignatures<'_>, SpendFinalizerError> {
+        match TransparentAddress::from_script_from_chain(&self.script_pubkey)
+            .ok_or(SpendFinalizerError::UnsupportedScriptPubkey)?
+        {
+            TransparentAddress::PublicKeyHash(hash) => {
+                let mut iter = self.partial_signatures.iter();
+                let signatures = match (iter.next(), iter.next()) {
+                    (None, _) => vec![],
+                    (Some((pubkey, sig)), None) if hash == hash160::hash(pubkey) => {
+                        vec![(pubkey, &sig[..])]
+                    }
+                    (Some(_), _) => return Err(SpendFinalizerError::UnexpectedSignatures),
+                };
+                Ok(FinalizerSignatures {
+                    script: FinalizedScript::P2pkh,
+                    required: SINGLE_SIGNATURE,
+                    signatures,
+                })
+            }
+            TransparentAddress::ScriptHash(_) => {
+                let redeem_script = self
+                    .redeem_script
+                    .as_ref()
+                    .ok_or(SpendFinalizerError::MissingRedeemScript)?
+                    .refine()
+                    .map_err(|_| SpendFinalizerError::UnsupportedRedeemScript)?;
+                let (required, pubkeys) = match solver::standard(&redeem_script) {
+                    Some(solver::ScriptKind::MultiSig { required, pubkeys }) => {
+                        Ok((required, pubkeys))
+                    }
+                    _ => Err(SpendFinalizerError::UnsupportedScriptPubkey),
+                }?;
+
+                // The OP_CHECKMULTISIG logic matches pubkeys and signatures together
+                // sequentially, so we look for signatures in the order that the pubkeys
+                // exist in `redeem_script`. Once we reach the threshold of required
+                // signatures, any additional signatures present in the PCZT are discarded.
+                let mut signatures = vec![];
+                for pubkey in pubkeys {
+                    if signatures.len() == usize::from(required) {
+                        break;
+                    }
+                    // PCZT requires compressed pubkeys.
+                    let pubkey = <[u8; 33]>::try_from(pubkey.as_slice())
+                        .map_err(|_| SpendFinalizerError::UncompressedPubkeyInScript)?;
+                    if let Some((pubkey, sig)) = self.partial_signatures.get_key_value(&pubkey) {
+                        signatures.push((pubkey, &sig[..]));
+                    }
+                }
+                Ok(FinalizerSignatures {
+                    script: FinalizedScript::P2sh(redeem_script),
+                    required,
+                    signatures,
+                })
+            }
+        }
     }
 }
 
