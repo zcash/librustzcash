@@ -306,6 +306,9 @@ impl<V: Copy> Input<V> {
     /// by [`Input::with_signable_input_with_sighash_policy`]. The status is complete
     /// exactly when [`Bundle::finalize_spends_with_sighash_policy`] under `sighash_policy`
     /// would finalize this input with valid signatures.
+    /// A complete status does not imply that nodes relay the transaction: the Spend
+    /// Finalizer places each signature unchanged, and node relay policy may accept only the
+    /// low-S form.
     ///
     /// Returns an error if the input cannot be signed under `sighash_policy`, if the Spend
     /// Finalizer cannot finalize it, or if a signature it would use is not valid. A PCZT
