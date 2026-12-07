@@ -19,10 +19,7 @@ use zcash_primitives::transaction::fees::{FeeRule as _, transparent, zip317};
 use zcash_protocol::{
     consensus::{BlockHeight, Parameters},
     value::Zatoshis,
-    zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
 };
-
-use crate::preparation::PREP_TX_ACTIONS;
 
 /// The per-pool counts of a transaction's shielded bundles that [ZIP 317] charges for.
 ///
@@ -127,6 +124,11 @@ impl BundleShape {
         sapling as u64 + self.orchard_actions as u64 + self.ironwood_actions as u64
     }
 
+    /// The Orchard-family actions of this shape: `orchard_actions + ironwood_actions`, exactly.
+    pub const fn orchard_family_actions(&self) -> u64 {
+        self.orchard_actions as u64 + self.ironwood_actions as u64
+    }
+
     /// The standard [ZIP 317] fee of a transaction of this shape expected to be mined at
     /// `target_height`: the marginal fee in effect there times
     /// `max(GRACE_ACTIONS, logical_actions)`.
@@ -180,29 +182,23 @@ impl Sum for BundleShape {
     }
 }
 
-/// The shape of a canonical [ZIP 318] Orchard -> Ironwood crossing: [`CROSSING_SOURCE_ACTIONS`]
-/// Orchard actions and [`CROSSING_DESTINATION_ACTIONS`] Ironwood actions.
-///
-/// [ZIP 318]: https://zips.z.cash/zip-0318
-pub(crate) const ORCHARD_IRONWOOD_TRANSFER_SHAPE: BundleShape =
-    BundleShape::orchard(const_count(CROSSING_SOURCE_ACTIONS)).plus(BundleShape::ironwood(
-        const_count(CROSSING_DESTINATION_ACTIONS),
-    ));
-
-/// The shape of a canonical Orchard preparation transaction: [`PREP_TX_ACTIONS`] Orchard actions.
-pub(crate) const ORCHARD_PREPARATION_SHAPE: BundleShape =
-    BundleShape::orchard(const_count(PREP_TX_ACTIONS));
-
 /// Narrows a protocol action-count constant to a shape count. Evaluated in const context only,
 /// where an out-of-range value fails compilation rather than truncating.
-const fn const_count(n: usize) -> u32 {
+pub(crate) const fn const_count(n: usize) -> u32 {
     assert!(n <= u32::MAX as usize, "action count exceeds u32::MAX");
     n as u32
 }
 
-/// Widens a shape count for the ZIP 317 fee rule. Lossless: `usize` is at least 32 bits wide on
-/// every target this crate supports.
-fn to_usize(n: u32) -> usize {
+/// Narrows an exact action total to a `u32`. Evaluated in const context only, where an
+/// out-of-range value fails compilation rather than truncating.
+pub(crate) const fn const_total(n: u64) -> u32 {
+    assert!(n <= u32::MAX as u64, "action total exceeds u32::MAX");
+    n as u32
+}
+
+/// Widens a shape count. Lossless: `usize` is at least 32 bits wide on every target this crate
+/// supports.
+pub(crate) fn to_usize(n: u32) -> usize {
     n as usize
 }
 
@@ -340,6 +336,20 @@ mod tests {
         );
     }
 
+    proptest! {
+        #[test]
+        fn orchard_family_actions_ignore_sapling(
+            shape in arb_bundle_shape(),
+            spends in any::<u32>(),
+            outputs in any::<u32>(),
+        ) {
+            prop_assert_eq!(
+                (shape + BundleShape::sapling(spends, outputs)).orchard_family_actions(),
+                shape.orchard_family_actions()
+            );
+        }
+    }
+
     #[test]
     fn fee_is_not_additive() {
         let height = BlockHeight::from_u32(1);
@@ -354,30 +364,6 @@ mod tests {
                 .plus(BundleShape::sapling(0, 2))
                 .logical_actions(),
             2
-        );
-    }
-
-    #[test]
-    fn canonical_shapes_count_the_protocol_constants() {
-        assert_eq!(
-            ORCHARD_IRONWOOD_TRANSFER_SHAPE.logical_actions(),
-            (CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS) as u64
-        );
-        assert_eq!(
-            to_usize(ORCHARD_IRONWOOD_TRANSFER_SHAPE.orchard_actions()),
-            CROSSING_SOURCE_ACTIONS
-        );
-        assert_eq!(
-            to_usize(ORCHARD_IRONWOOD_TRANSFER_SHAPE.ironwood_actions()),
-            CROSSING_DESTINATION_ACTIONS
-        );
-        assert_eq!(
-            ORCHARD_PREPARATION_SHAPE,
-            BundleShape::orchard(const_count(PREP_TX_ACTIONS))
-        );
-        assert_eq!(
-            ORCHARD_PREPARATION_SHAPE.logical_actions(),
-            PREP_TX_ACTIONS as u64
         );
     }
 }

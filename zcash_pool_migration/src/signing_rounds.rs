@@ -40,15 +40,20 @@ use zcash_protocol::consensus::BlockHeight;
 use crate::{
     denomination::MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
     engine::{MigrationTransferId, MigrationTxKind},
+    pools::{
+        crossing::{Crossing, OrchardToIronwood},
+        shape::const_total,
+    },
 };
 
-/// The Orchard-family actions a padded preparation transaction carries.
-pub const PREPARATION_ACTIONS: u32 = crate::preparation::PREP_TX_ACTIONS as u32;
+/// The Orchard-family actions a padded Orchard preparation transaction carries.
+pub const PREPARATION_ACTIONS: u32 =
+    const_total(OrchardToIronwood::PREPARATION_SHAPE.orchard_family_actions());
 
-/// The Orchard-family actions a canonical migration transfer carries (2 source + 1 destination).
-pub const TRANSFER_ACTIONS: u32 = (zcash_protocol::zip318::CROSSING_SOURCE_ACTIONS
-    + zcash_protocol::zip318::CROSSING_DESTINATION_ACTIONS)
-    as u32;
+/// The Orchard-family actions a canonical Orchard -> Ironwood transfer carries (2 source + 1
+/// destination).
+pub const TRANSFER_ACTIONS: u32 =
+    const_total(OrchardToIronwood::TRANSFER_SHAPE.orchard_family_actions());
 
 /// The number of Orchard-family actions a signer processes for a migration transaction of `kind`.
 #[must_use]
