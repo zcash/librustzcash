@@ -1216,6 +1216,7 @@ fn broaden_after_discovery<St: PoolMigrationRead>(
 #[cfg(test)]
 mod advance_tests {
     use super::*;
+    use crate::pools::crossing::OrchardToIronwood;
     use alloc::collections::BTreeMap;
     use core::cell::Cell;
     use zcash_protocol::{TxId, value::Zatoshis};
@@ -1272,6 +1273,8 @@ mod advance_tests {
 
     impl PoolMigrationRead for TestStore {
         type Error = core::convert::Infallible;
+
+        type Crossing = OrchardToIronwood;
 
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(self.stored.clone())
@@ -1492,6 +1495,8 @@ mod advance_tests {
 
     impl PoolMigrationRead for FailingStore {
         type Error = StoreFailed;
+
+        type Crossing = OrchardToIronwood;
 
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(self.stored.clone())
