@@ -84,8 +84,7 @@ where
 /// either, so this is a refutation on its own.
 #[cfg(feature = "orchard")]
 fn other_bundles_present(tx: &Transaction) -> bool {
-    tx.transparent_bundle()
-        .is_some_and(|b| !b.vin.is_empty() || !b.vout.is_empty())
+    tx.transparent_bundle().is_some_and(|b| !b.is_empty())
         || tx
             .sapling_bundle()
             .is_some_and(|b| !b.shielded_spends().is_empty() || !b.shielded_outputs().is_empty())
@@ -132,4 +131,52 @@ fn sole_destination_value<AccountId>(
     let (note, _pool) = output.note();
 
     Zatoshis::from_u64(note.value().inner()).ok()
+}
+
+#[cfg(all(test, feature = "orchard"))]
+mod tests {
+    use transparent::{
+        address::Script,
+        bundle::{Authorized, OutPoint},
+    };
+    use zcash_primitives::transaction::TransactionData;
+    use zcash_primitives::transaction::components::transparent::{Bundle, pq};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::{ZatBalance, Zatoshis},
+    };
+
+    use super::other_bundles_present;
+
+    #[test]
+    fn pq_only_bundles_are_other_bundles() {
+        let input = pq::Input::new(OutPoint::fake(), Script::default(), u32::MAX).unwrap();
+        let output = pq::Output::new(
+            Zatoshis::ZERO,
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([0; pq::COMMITMENT_BYTES]),
+        );
+        for bundle in [
+            Bundle::from_parts(vec![], vec![], vec![input], vec![], Authorized),
+            Bundle::from_parts(vec![], vec![], vec![], vec![output], Authorized),
+        ] {
+            let tx = TransactionData::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(100),
+                ZatBalance::zero(),
+                |_| Some(Zatoshis::ZERO),
+                Zatoshis::ZERO,
+                Zatoshis::ZERO,
+                Some(bundle),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
+            assert!(other_bundles_present(&tx));
+        }
+    }
 }

@@ -463,6 +463,18 @@ impl BundleDigestProvider for SuppliedBundleDigests {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum V7DigestError {
+    /// A previous PQ coin is missing or extra.
+    MissingPqInputContext {
+        /// The number of PQ inputs.
+        expected: usize,
+        /// The number of supplied PQ coins.
+        actual: usize,
+    },
+    /// A previous PQ coin's identifier differs from the input at this position.
+    MismatchedPqInputContext {
+        /// The first mismatched PQ input.
+        index: usize,
+    },
     /// A previous-output identifier is missing, extra, or differs from its input.
     MismatchedTransparentInputContext {
         /// The first context position without a matching transaction input.
@@ -621,6 +633,13 @@ pub enum V7DigestError {
 impl fmt::Display for V7DigestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingPqInputContext { expected, actual } => write!(
+                f,
+                "signature hashing needs {expected} PQ coins, but has {actual}"
+            ),
+            Self::MismatchedPqInputContext { index } => {
+                write!(f, "previous PQ coin differs at input {index}")
+            }
             Self::MismatchedTransparentInputContext { index } => {
                 write!(f, "previous output differs at input {index}")
             }

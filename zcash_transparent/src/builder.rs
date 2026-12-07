@@ -34,6 +34,8 @@ pub enum Error {
     /// A bundle could not be built because a required signing key was missing, or
     /// insufficient keys were provided to meet a multisig threshold.
     MissingSigningKey,
+    /// The legacy signing builder cannot authorize a bundle with PQ inputs or outputs.
+    UnsupportedPq,
     /// The number of transaction inputs does not match the number of signing records.
     InputCountMismatch,
     /// A transaction input does not spend the outpoint in its signing record.
@@ -62,6 +64,7 @@ impl fmt::Display for Error {
             Error::InvalidAddress => write!(f, "Invalid address"),
             Error::InvalidAmount => write!(f, "Invalid amount"),
             Error::MissingSigningKey => write!(f, "Missing signing key"),
+            Error::UnsupportedPq => write!(f, "PQ data requires a PQ-capable signer"),
             Error::InputCountMismatch => write!(
                 f,
                 "The number of inputs does not match the number of signing records"
@@ -347,6 +350,8 @@ impl<V: fmt::Debug> TransparentBuilder<V> {
             Some(Bundle {
                 vin,
                 vout: self.vout,
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Unauthorized {
                     #[cfg(feature = "transparent-inputs")]
                     inputs: self.inputs,
@@ -455,6 +460,9 @@ impl<V: Copy + fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> 
 
 impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     fn check_signing_inputs(&self) -> Result<(), Error> {
+        if self.has_pq() {
+            return Err(Error::UnsupportedPq);
+        }
         #[cfg(feature = "transparent-inputs")]
         {
             if self.vin.len() != self.authorization.inputs.len() {
@@ -480,7 +488,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     /// signing flow.
     ///
     /// Returns an error without calling `calculate_sighash` if the inputs do not
-    /// match the builder's signing records.
+    /// match the builder's signing records or either PQ list is nonempty.
     #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
     pub fn apply_signatures<F>(
         self,
@@ -497,7 +505,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ///
     /// Returns any signing or callback error instead of a partially signed bundle.
     /// Checks that the inputs match the builder's signing records before calling
-    /// `calculate_sighash`.
+    /// `calculate_sighash`. Rejects nonempty PQ lists.
     #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
     pub fn try_apply_signatures<F, E>(
         self,
@@ -622,6 +630,8 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                 })
                 .collect::<Result<_, _>>()?,
             vout: self.vout,
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: Authorized,
         })
     }
@@ -632,7 +642,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     /// `calculate_sighash` closure.
     ///
     /// Returns an error without calling `calculate_sighash` if the inputs do not
-    /// match the builder's signing records.
+    /// match the builder's signing records or either PQ list is nonempty.
     #[cfg(feature = "transparent-inputs")]
     pub fn prepare_transparent_signatures<F>(
         self,
@@ -779,8 +789,59 @@ impl<V: fmt::Debug> TransparentSignatureContext<V> {
                 })
                 .collect(),
             vout: self.original_vout,
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: Authorized,
         })
+    }
+}
+
+#[cfg(test)]
+mod pq_tests {
+    use super::{Error, TransparentBuilder, TransparentSigningSet};
+    use crate::{
+        address::TransparentAddress,
+        bundle::{OutPoint, pq},
+    };
+
+    #[test]
+    fn legacy_signers_reject_either_pq_list_before_hashing() {
+        for pq_input in [true, false] {
+            let bundle = || {
+                let mut builder = TransparentBuilder::<u64>::empty();
+                builder
+                    .add_output(&TransparentAddress::PublicKeyHash([7; 20]), 1)
+                    .unwrap();
+                let mut bundle = builder.build().unwrap();
+                if pq_input {
+                    bundle
+                        .pq_vin
+                        .push(pq::Input::new(OutPoint::fake(), (), 1).unwrap());
+                } else {
+                    bundle.pq_vout.push(pq::Output::new(
+                        2,
+                        pq::Scheme::BONSAI,
+                        pq::Commitment::from_bytes([0; pq::COMMITMENT_BYTES]),
+                    ));
+                }
+                bundle
+            };
+            let signing_set = TransparentSigningSet::new();
+            assert!(matches!(
+                bundle().apply_signatures(|_| panic!("must not hash"), &signing_set),
+                Err(Error::UnsupportedPq)
+            ));
+            assert!(matches!(
+                bundle()
+                    .try_apply_signatures::<_, Error>(|_| panic!("must not hash"), &signing_set),
+                Err(Error::UnsupportedPq)
+            ));
+            #[cfg(feature = "transparent-inputs")]
+            assert!(matches!(
+                bundle().prepare_transparent_signatures(|_| panic!("must not hash")),
+                Err(Error::UnsupportedPq)
+            ));
+        }
     }
 }
 

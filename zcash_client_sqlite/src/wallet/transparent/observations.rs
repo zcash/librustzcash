@@ -476,7 +476,7 @@ fn reconcile_input<P: consensus::Parameters>(
                 .transparent_bundle()
                 .and_then(|bundle| {
                     bundle
-                        .vout
+                        .vout()
                         .get(usize::try_from(prevout.n()).expect("an output index fits in a usize"))
                 })
                 .cloned();
@@ -600,7 +600,7 @@ fn queue_prevout_retrieval(
         queue_tx_retrieval(
             conn,
             bundle
-                .vin
+                .vin()
                 .iter()
                 .map(|txin| TxId::from_bytes(*txin.prevout().hash())),
             Some(tx_ref),
@@ -674,7 +674,7 @@ fn recompute_dependent_fees<P: consensus::Parameters>(
 pub(crate) mod tests {
     use ::transparent::{
         address::{Script, TransparentAddress},
-        bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxIn, TxOut},
+        bundle::{Authorized as TransparentAuthorized, OutPoint, TxIn, TxOut},
     };
     use assert_matches::assert_matches;
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
@@ -699,6 +699,7 @@ pub(crate) mod tests {
         encoding::AddressCodec,
         keys::{UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedSpendingKey},
     };
+    use zcash_primitives::transaction::components::transparent::{Bundle, pq};
     use zcash_primitives::{
         block::BlockHash,
         transaction::{
@@ -712,7 +713,7 @@ pub(crate) mod tests {
         consensus::{self, BlockHeight, BranchId, NetworkUpgrade, Parameters as _},
         local_consensus::LocalNetwork,
         memo::MemoBytes,
-        value::{MAX_MONEY, Zatoshis},
+        value::{MAX_MONEY, ZatBalance, Zatoshis},
     };
     use zcash_script::script;
     use zip32::{AccountId, DiversifierIndex};
@@ -759,11 +760,11 @@ pub(crate) mod tests {
         vin: Vec<TxIn<TransparentAuthorized>>,
         vout: Vec<TxOut<Zatoshis>>,
     ) -> Transaction {
-        let bundle = Bundle::<TransparentAuthorized, Zatoshis> {
+        let bundle = Bundle::<TransparentAuthorized, Zatoshis>::from_legacy_parts(
             vin,
             vout,
-            authorization: TransparentAuthorized,
-        };
+            TransparentAuthorized,
+        );
 
         TransactionData::<Authorized>::from_parts(
             TxVersion::V5,
@@ -1878,6 +1879,94 @@ pub(crate) mod tests {
                 .any(|(involvement, _)| *involvement == Involvement::Input.encode()),
             "the address the input's scriptSig reveals is observed: {observed:?}",
         );
+    }
+
+    #[test]
+    fn storing_pq_spend_links_rolls_back_on_error() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let network = *st.network();
+        let account = st.test_account().unwrap();
+        let height = account.birthday().height() + 10;
+        let address = external_address(&account.usk().to_unified_full_viewing_key(), 0);
+        st.wallet_mut().db_mut().update_chain_tip(height).unwrap();
+
+        let legacy = OutPoint::new([0x88; 32], 2);
+        let pq = OutPoint::new([0x99; 32], 3);
+        let coin_value = Zatoshis::const_from_u64(1000);
+        // A payment to a recognized legacy address makes the mixed transaction
+        // relevant to the wallet; both funding outpoints are not yet known to it.
+        let bundle = Bundle::from_parts(
+            vec![TxIn::from_parts(legacy, Script::default(), u32::MAX)],
+            vec![TxOut::new(
+                (coin_value + coin_value).unwrap(),
+                Script::from(&address.script()),
+            )],
+            vec![pq::Input::new(pq.clone(), Script::default(), u32::MAX).unwrap()],
+            vec![],
+            TransparentAuthorized,
+        );
+        let tx = TransactionData::from_parts_v7(
+            BranchId::Nu8,
+            0,
+            height + 100,
+            ZatBalance::zero(),
+            |_| Some(coin_value),
+            Zatoshis::ZERO,
+            Zatoshis::ZERO,
+            Some(bundle),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+
+        let snapshot = |conn: &rusqlite::Connection| {
+            let transaction_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM transactions", [], |row| row.get(0))
+                .unwrap();
+            let spend_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM transparent_spend_map", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            (transaction_count, spend_count, all_observed_addresses(conn))
+        };
+        let before = snapshot(&st.wallet().db().conn);
+        st.wallet()
+            .db()
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_pq_spend BEFORE INSERT ON transparent_spend_map
+             WHEN NEW.prevout_output_index = 3
+             BEGIN SELECT RAISE(ABORT, 'test PQ spend rollback'); END",
+            )
+            .unwrap();
+        let result = zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
+            &network,
+            st.wallet_mut(),
+            &tx,
+            None,
+        );
+        assert_matches!(result, Err(SqliteClientError::DbError(err)) if err.to_string().contains("test PQ spend rollback"));
+        assert_eq!(snapshot(&st.wallet().db().conn), before);
+
+        let conn = &st.wallet().db().conn;
+        conn.execute_batch("DROP TRIGGER reject_pq_spend").unwrap();
+        zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
+            &network,
+            st.wallet_mut(),
+            &tx,
+            None,
+        )
+        .unwrap();
+        let after = snapshot(&st.wallet().db().conn);
+        assert_eq!(after.0, before.0 + 1);
+        assert_eq!(after.1, before.1 + 2);
     }
 
     /// A transaction the wallet itself created and stored for sending feeds the index too: the

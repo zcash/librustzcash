@@ -9164,12 +9164,12 @@ pub fn wallet_recovery_computes_fees<T: ShieldedPoolTester, DsF: DataStoreFactor
         // Make the destination account aware of the received UTXOs
         let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
         let t_bundle = tx.transparent_bundle().unwrap();
-        assert_eq!(t_bundle.vout.len(), 1);
+        assert_eq!(t_bundle.vout().len(), 1);
 
         let outpoint = OutPoint::new(*txid.as_ref(), 0);
         let utxo = WalletTransparentOutput::from_parts(
             outpoint,
-            t_bundle.vout[0].clone(),
+            t_bundle.vout()[0].clone(),
             Some(h),
             Some(dest_account_id),
             Some(TransparentKeyScope::EXTERNAL),

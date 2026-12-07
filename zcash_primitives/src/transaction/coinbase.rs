@@ -5,9 +5,7 @@ use core::fmt;
 
 use ::transparent::{
     address::Script,
-    bundle::{
-        Authorization as TransparentAuthorization, Authorized, Bundle, MapAuth, OutPoint, TxIn,
-    },
+    bundle::{Authorization as TransparentAuthorization, Authorized, MapAuth, OutPoint, TxIn},
     sighash::TransparentAuthorizingContext,
 };
 use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
@@ -18,7 +16,9 @@ use zcash_script::{
     script::{self, Evaluable as _},
 };
 
-use crate::transaction::{Authorization, TransactionData, TxVersion};
+use crate::transaction::{
+    Authorization, TransactionData, TxVersion, components::transparent::Bundle,
+};
 
 #[cfg(feature = "circuits")]
 use ::transparent::builder::TransparentBuilder;
@@ -232,7 +232,7 @@ pub(crate) fn transparent_bundle_is_coinbase<A: TransparentAuthorization>(
 ) -> bool {
     // From `CTransaction::IsCoinBase()` in zcashd:
     //   return (vin.size() == 1 && vin[0].prevout.IsNull());
-    matches!(&bundle.vin[..], [input] if input.prevout() == &OutPoint::NULL)
+    matches!(bundle.vin(), [input] if input.prevout() == &OutPoint::NULL)
 }
 
 /// Builds the transparent bundle of a coinbase transaction from the outputs added to
@@ -251,20 +251,21 @@ pub(crate) fn build_transparent_bundle(
         return Err(Error::UnexpectedInputs);
     }
 
-    Ok(Bundle {
-        vin: vec![coinbase_input(height, miner_data)?],
-        vout: builder.outputs().to_vec(),
-        authorization: Coinbase,
-    })
+    Ok(Bundle::from_legacy_parts(
+        vec![coinbase_input(height, miner_data)?],
+        builder.outputs().to_vec(),
+        Coinbase,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
 
+    use crate::transaction::components::transparent::Bundle;
     use ::transparent::{
         address::Script,
-        bundle::{Authorized, Bundle, OutPoint, TxIn},
+        bundle::{Authorized, OutPoint, TxIn},
     };
     use assert_matches::assert_matches;
     use zcash_protocol::{
@@ -396,11 +397,7 @@ mod tests {
     }
 
     fn bundle(vin: Vec<TxIn<Authorized>>) -> Bundle<Authorized, Zatoshis> {
-        Bundle {
-            vin,
-            vout: vec![],
-            authorization: Authorized,
-        }
+        Bundle::from_legacy_parts(vin, vec![], Authorized)
     }
 
     fn input(prevout: OutPoint) -> TxIn<Authorized> {

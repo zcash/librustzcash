@@ -96,7 +96,7 @@ fn v7_coinbase_builder_derives_deltas_and_round_trips() {
                 .unwrap_or(ZatBalance::zero()),
             ZatBalance::from(Zatoshis::from_u64(fees).unwrap())
         );
-        assert!(tx.transparent_bundle().unwrap().vin.is_empty());
+        assert!(tx.transparent_bundle().unwrap().vin().is_empty());
         tx.check_v7_consensus_rules().unwrap();
         let mut bytes = vec![];
         tx.write(&mut bytes).unwrap();
@@ -284,7 +284,7 @@ fn v7_coinbase_builder_splits_payout_between_transparent_and_sapling() {
     let prepared = PrecomputedSighashData::new_zip244_with_context(
         tx.clone().into_data(),
         &(),
-        &transparent::sighash::TransparentSigningContext::<Zatoshis>::new(vec![]),
+        &crate::transaction::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
     )
     .unwrap();
     let digest = prepared
@@ -337,7 +337,7 @@ fn v7_coinbase_builder_signs_and_proves_an_ironwood_payout() {
     let prepared = PrecomputedSighashData::new_zip244_with_context(
         tx.clone().into_data(),
         &(),
-        &transparent::sighash::TransparentSigningContext::<Zatoshis>::new(vec![]),
+        &crate::transaction::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
     )
     .unwrap();
     for (index, action) in bundle.actions().iter().enumerate() {

@@ -2235,7 +2235,7 @@ where
                 .transaction()
                 .transparent_bundle()
                 .ok_or(ProposalError::ReferenceError(*input_ref))?
-                .vout[outpoint.n() as usize];
+                .vout()[outpoint.n() as usize];
 
             add_transparent_input(
                 &mut builder,
@@ -2973,7 +2973,7 @@ where
         build_result
             .transaction()
             .transparent_bundle()
-            .map_or(0, |b| b.vout.len()),
+            .map_or(0, |b| b.vout().len()),
     );
 
     #[allow(unused_variables)]
@@ -4457,9 +4457,9 @@ where
     let transparent_outputs = transaction
         .transparent_bundle()
         .map(|bundle| {
-            assert_eq!(bundle.vout.len(), transparent_output_info.len());
+            assert_eq!(bundle.vout().len(), transparent_output_info.len());
             bundle
-                .vout
+                .vout()
                 .iter()
                 .zip(transparent_output_info)
                 .enumerate()

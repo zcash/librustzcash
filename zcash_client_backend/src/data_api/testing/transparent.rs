@@ -10,7 +10,7 @@ use sapling::zip32::ExtendedSpendingKey;
 use subtle::ConditionallySelectable;
 use transparent::{
     address::{Script, TransparentAddress},
-    bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
+    bundle::{Authorized, OutPoint, TxIn, TxOut},
 };
 use zcash_keys::{
     address::Address,
@@ -19,6 +19,7 @@ use zcash_keys::{
         transparent::{NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits},
     },
 };
+use zcash_primitives::transaction::components::transparent::Bundle;
 use zcash_primitives::{
     block::{Block, BlockHash, BlockHeaderData},
     transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
@@ -910,15 +911,15 @@ fn fake_transparent_coinbase_tx(
     value: Zatoshis,
     taddr: &TransparentAddress,
 ) -> Transaction {
-    let coinbase_bundle = Bundle {
-        vin: vec![TxIn::from_parts(
+    let coinbase_bundle = Bundle::from_legacy_parts(
+        vec![TxIn::from_parts(
             OutPoint::NULL,
             Script::default(),
             u32::MAX,
         )],
-        vout: vec![TxOut::new(value, taddr.script().into())],
-        authorization: Authorized,
-    };
+        vec![TxOut::new(value, taddr.script().into())],
+        Authorized,
+    );
 
     TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
         TxVersion::V5,
@@ -2580,17 +2581,17 @@ fn fake_transparent_payment_tx(
     value: Zatoshis,
     taddr: &TransparentAddress,
 ) -> Transaction {
-    let bundle = Bundle {
-        vin: if vin.is_empty() {
+    let bundle = Bundle::from_legacy_parts(
+        if vin.is_empty() {
             vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)]
         } else {
             vin.iter()
                 .map(|outpoint| TxIn::from_parts(outpoint.clone(), Script::default(), 0))
                 .collect()
         },
-        vout: vec![TxOut::new(value, taddr.script().into())],
-        authorization: Authorized,
-    };
+        vec![TxOut::new(value, taddr.script().into())],
+        Authorized,
+    );
 
     TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
         TxVersion::V5,
@@ -3992,13 +3993,13 @@ where
     let bundle = tx
         .transparent_bundle()
         .expect("the transaction has a transparent bundle");
-    assert_eq!(bundle.vin.len(), 1);
-    assert_eq!(bundle.vout.len(), 2);
+    assert_eq!(bundle.vin().len(), 1);
+    assert_eq!(bundle.vout().len(), 2);
 
     // Identify the change output as the output that does not pay the external recipient.
     let payment_recipient = TransparentAddress::PublicKeyHash([7u8; 20]);
     let change_outputs: Vec<_> = bundle
-        .vout
+        .vout()
         .iter()
         .filter(|out| out.recipient_address() != Some(payment_recipient))
         .collect();

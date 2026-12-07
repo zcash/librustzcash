@@ -256,14 +256,14 @@ fn transparent_to_orchard() {
 
     // Validate the transaction.
     let bundle = tx.transparent_bundle().unwrap();
-    assert_eq!(bundle.vin.len(), 1);
-    let txin = bundle.vin.first().unwrap();
+    assert_eq!(bundle.vin().len(), 1);
+    let txin = bundle.vin().first().unwrap();
     let sighasher = |script_code: &script::Code, hash_type: &zcash_script::signature::HashType| {
         Some(
             tx_effects
                 .signature_hash(&SignableInput::Transparent(
-                    ::transparent::sighash::SignableInput::from_parts(
-                        bundle,
+                    ::transparent::sighash::SignableInput::from_inputs(
+                        bundle.vin(),
                         match (hash_type.signed_outputs(), hash_type.anyone_can_pay()) {
                             (zcash_script::signature::SignedOutputs::All, false) => {
                                 SighashType::ALL
@@ -442,14 +442,14 @@ fn transparent_p2sh_multisig_to_orchard() {
 
     // Validate the transaction.
     let bundle = tx.transparent_bundle().unwrap();
-    assert_eq!(bundle.vin.len(), 1);
-    let txin = bundle.vin.first().unwrap();
+    assert_eq!(bundle.vin().len(), 1);
+    let txin = bundle.vin().first().unwrap();
     let sighasher = |script_code: &script::Code, hash_type: &zcash_script::signature::HashType| {
         Some(
             tx_effects
                 .signature_hash(&SignableInput::Transparent(
-                    ::transparent::sighash::SignableInput::from_parts(
-                        bundle,
+                    ::transparent::sighash::SignableInput::from_inputs(
+                        bundle.vin(),
                         match (hash_type.signed_outputs(), hash_type.anyone_can_pay()) {
                             (zcash_script::signature::SignedOutputs::All, false) => {
                                 SighashType::ALL
@@ -777,8 +777,8 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
 
     // Validate the transaction.
     let bundle = tx.transparent_bundle().unwrap();
-    assert_eq!(bundle.vin.len(), 1);
-    let txin = bundle.vin.first().unwrap();
+    assert_eq!(bundle.vin().len(), 1);
+    let txin = bundle.vin().first().unwrap();
     // The scriptSig is OP_0, the two signatures the Finalizer chose, then the
     // redeem script.
     let script_sig = txin.script_sig().0.to_bytes();
@@ -788,8 +788,8 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
     assert_ne!(script_sig.len(), redeem_bytes.len() + 1);
     let sighasher = |script_code: &script::Code, hash_type: &zcash_script::signature::HashType| {
         let script_code = Script(script_code.clone());
-        let signable = ::transparent::sighash::SignableInput::from_parts(
-            bundle,
+        let signable = ::transparent::sighash::SignableInput::from_inputs(
+            bundle.vin(),
             match (hash_type.signed_outputs(), hash_type.anyone_can_pay()) {
                 (zcash_script::signature::SignedOutputs::All, false) => SighashType::ALL,
                 (zcash_script::signature::SignedOutputs::All, true) => {
@@ -3720,11 +3720,14 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
     // The extracted effecting data agrees everywhere but the input script.
     let tx_bundle = tx.transparent_bundle().unwrap();
     let other_tx_bundle = other_tx.transparent_bundle().unwrap();
-    assert_eq!(tx_bundle.vout, other_tx_bundle.vout);
-    assert_eq!(tx_bundle.vin[0].prevout(), other_tx_bundle.vin[0].prevout());
+    assert_eq!(tx_bundle.vout(), other_tx_bundle.vout());
+    assert_eq!(
+        tx_bundle.vin()[0].prevout(),
+        other_tx_bundle.vin()[0].prevout()
+    );
     assert_ne!(
-        tx_bundle.vin[0].script_sig().0.to_bytes(),
-        other_tx_bundle.vin[0].script_sig().0.to_bytes()
+        tx_bundle.vin()[0].script_sig().0.to_bytes(),
+        other_tx_bundle.vin()[0].script_sig().0.to_bytes()
     );
 
     // Every per-input digest changed with the input `scriptPubKey`.
@@ -3732,7 +3735,7 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
     assert_ne!(sapling_sighash, other_sapling_sighash);
 
     let bundle = tx.transparent_bundle().unwrap();
-    let txin = &bundle.vin[0];
+    let txin = &bundle.vin()[0];
     let script_sig = txin.script_sig().0.to_bytes();
     let (sig_bytes, pubkey_bytes) = {
         // `push(sig) push(pubkey)`.

@@ -89,8 +89,9 @@ pub use self::{
     },
     sprout::{SproutBundleBytes, SproutJoinSplitBytes, SproutProofBytes},
     transparent::{
-        LegacyTransparentBundleBytes, LegacyTransparentInputBytes, TransparentOutPointBytes,
-        TransparentOutputBytes, TransparentOutputValueBytes, TransparentScriptBytes,
+        LegacyTransparentBundleBytes, LegacyTransparentInputBytes, PqOutputBytes,
+        TransparentOutPointBytes, TransparentOutputBytes, TransparentOutputValueBytes,
+        TransparentScriptBytes,
     },
 };
 pub use crate::transaction::zip248::{BundleType, BundleVariant};

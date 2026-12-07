@@ -543,7 +543,7 @@ where
             .filter(|_| !is_coinbase(&tx))
             .map(|bundle| {
                 find_transparent_spends(
-                    bundle.vin.iter().map(|txin| txin.prevout().clone()),
+                    bundle.vin().iter().map(|txin| txin.prevout().clone()),
                     spend_ids.transparent(),
                 )
             })
@@ -982,12 +982,14 @@ mod tests {
         std::convert::Infallible,
         transparent::{
             address::{Script, TransparentAddress},
-            bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxIn, TxOut},
+            bundle::{Authorized as TransparentAuthorized, OutPoint, TxIn, TxOut},
         },
         zcash_keys::keys::transparent::TransparentKeyScope,
         zcash_primitives::{
             block::{Block, BlockHash, BlockHeaderData},
-            transaction::{Authorized, TransactionData, TxVersion},
+            transaction::{
+                Authorized, TransactionData, TxVersion, components::transparent::Bundle,
+            },
         },
         zcash_protocol::{
             consensus::{BranchId, MAIN_NETWORK},
@@ -1017,18 +1019,20 @@ mod tests {
             BranchId::Nu5,
             0,
             BlockHeight::from(0),
-            Some(Bundle::<TransparentAuthorized, Zatoshis> {
-                vin: vec![TxIn::from_parts(
-                    prevout.clone(),
-                    Script(script::Code(script_sig)),
-                    0,
-                )],
-                vout: vec![TxOut::new(
-                    Zatoshis::const_from_u64(100_000),
-                    Script::from(&recipient.script()),
-                )],
-                authorization: TransparentAuthorized,
-            }),
+            Some(
+                Bundle::<TransparentAuthorized, Zatoshis>::from_legacy_parts(
+                    vec![TxIn::from_parts(
+                        prevout.clone(),
+                        Script(script::Code(script_sig)),
+                        0,
+                    )],
+                    vec![TxOut::new(
+                        Zatoshis::const_from_u64(100_000),
+                        Script::from(&recipient.script()),
+                    )],
+                    TransparentAuthorized,
+                ),
+            ),
             None,
             None,
             None,

@@ -6,7 +6,7 @@ use ::orchard::{
     bundle::{self as orchard, TxVersion as OrchardTxVersion},
 };
 use ::sapling::bundle::OutputDescription;
-use ::transparent::bundle::{self as transparent, TxIn, TxOut};
+use ::transparent::bundle::{TxIn, TxOut};
 use blake2b_simd::{Hash as Blake2bHash, Params};
 use corez::io::Write;
 use ff::PrimeField;
@@ -24,7 +24,7 @@ use super::{
         V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, ValuePoolDeltaBytes,
         transparent::TransparentEffectsBytes,
     },
-    components::transparent::{write_outpoint, write_script, write_txout},
+    components::transparent::{self, write_outpoint, write_script, write_txout},
     uninterpreted,
     zip248::{
         BUNDLE_DIGEST_LENGTH, BundleDigestProvider, BundleId, BundleType, BundleVariant,
@@ -46,6 +46,10 @@ const ZCASH_SAPLING_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSaplingHash";
 
 // TxId transparent level 2 node personalization
 const ZCASH_PREVOUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdPrevoutHash";
+/// ZIP 248 commitment to the serialized PQ effecting lists.
+const ZCASH_PQ_EFFECTS_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash";
+/// ZIP 248 commitment to the PQ authorizing records.
+const ZCASH_PQ_AUTH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthPqTrnHash";
 const ZCASH_SEQUENCE_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSequencHash";
 const ZCASH_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOutputsHash";
 
@@ -356,9 +360,9 @@ fn transparent_digests<A: transparent::Authorization>(
     bundle: &transparent::Bundle<A, Zatoshis>,
 ) -> TransparentDigests<Blake2bHash> {
     TransparentDigests::from_parts(
-        transparent_prevout_hash(&bundle.vin),
-        transparent_sequence_hash(&bundle.vin),
-        transparent_outputs_hash(&bundle.vout),
+        transparent_prevout_hash(bundle.vin()),
+        transparent_sequence_hash(bundle.vin()),
+        transparent_outputs_hash(bundle.vout()),
     )
 }
 
@@ -773,10 +777,17 @@ pub(crate) fn hash_v7_transparent_auth(
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
     if let Some(bundle) = transparent_bundle {
-        for txin in &bundle.vin {
-            h.write_all(super::zip248::V7_SIGHASH_V0_INFO_WIRE)
+        for txin in bundle.vin() {
+            super::bytes::TransparentInputAuthBytes::write_v0(&mut h, txin.script_sig())
                 .expect("infallible");
-            write_script(&mut h, txin.script_sig()).expect("infallible");
+        }
+        if bundle.has_inputs() {
+            let mut pq = hasher(ZCASH_PQ_AUTH_PERSONALIZATION);
+            for input in bundle.pq_inputs() {
+                super::bytes::TransparentInputAuthBytes::write_v0(&mut pq, input.script_sig())
+                    .expect("infallible");
+            }
+            h.write_all(pq.finalize().as_bytes()).expect("infallible");
         }
     }
     h.finalize()
@@ -985,30 +996,37 @@ pub(crate) fn transparent_digests_bytes(
             .expect("validated transparent output encodes to the hasher");
     }
 
-    TransparentDigests::from_parts(
+    let mut pq = hasher(ZCASH_PQ_EFFECTS_PERSONALIZATION);
+    bundle
+        .write_pq(&mut pq)
+        .expect("writing to a hasher is infallible");
+    TransparentDigests::from_v7_parts(
         prevouts.finalize(),
         sequences.finalize(),
         outputs.finalize(),
+        pq.finalize(),
+        bundle.has_inputs().then_some(bundle.lock_time()),
     )
-    .with_lock_time((!bundle.inputs().is_empty()).then_some(bundle.lock_time()))
 }
 
 /// [ZIP 248 §T.3.0](https://zips.z.cash/zip-0248#t-3-0-transparent_effects_digest)
 /// over a byte-layer transparent bundle.
 pub(crate) fn hash_v7_transparent_effects_bytes(bundle: &TransparentEffectsBytes) -> Blake2bHash {
     hash_v7_transparent_effects(&transparent_digests_bytes(bundle))
+        .expect("V7 byte-layer digests include the PQ effects commitment")
 }
 
 /// Hashes the v7 transparent sub-digests and its conditional lock time.
-fn hash_v7_transparent_effects(digests: &TransparentDigests<Blake2bHash>) -> Blake2bHash {
+fn hash_v7_transparent_effects(digests: &TransparentDigests<Blake2bHash>) -> Option<Blake2bHash> {
     let mut h = hasher(ZCASH_V7_TRANSPARENT_HASH_PERSONALIZATION);
     h.write_all(digests.prevouts_digest.as_bytes()).unwrap();
     h.write_all(digests.sequence_digest.as_bytes()).unwrap();
     h.write_all(digests.outputs_digest.as_bytes()).unwrap();
+    h.write_all(digests.pq_effects_digest?.as_bytes()).unwrap();
     if let Some(lock_time) = digests.lock_time {
         h.write_u32_le(lock_time).unwrap();
     }
-    h.finalize()
+    Some(h.finalize())
 }
 
 /// [ZIP 248 §T.3.1](https://zips.z.cash/zip-0248#t-3-1-coinbase-effects-digest)
@@ -1095,6 +1113,14 @@ pub(crate) fn hash_v7_transparent_auth_bytes(bundle: &TransparentAuthBytes) -> B
             .write(&mut h)
             .expect("validated transparent script encodes to the hasher");
     }
+    let mut pq = hasher(ZCASH_PQ_AUTH_PERSONALIZATION);
+    for input in bundle.pq_inputs() {
+        input
+            .write(&mut pq)
+            .expect("writing to a hasher is infallible");
+    }
+    h.write_all(pq.finalize().as_bytes())
+        .expect("writing to a hasher is infallible");
     h.finalize()
 }
 
@@ -1225,7 +1251,23 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         transparent_bundle.map(|bundle| {
             let digests = transparent_digests(bundle);
             if version == TxVersion::V7 {
-                return digests.with_lock_time((!bundle.vin.is_empty()).then_some(lock_time));
+                let mut pq = hasher(ZCASH_PQ_EFFECTS_PERSONALIZATION);
+                zcash_encoding::Vector::write(&mut pq, bundle.pq_inputs(), |mut w, input| {
+                    write_outpoint(&mut w, input.prevout())?;
+                    w.write_all(&input.sequence().to_le_bytes())
+                })
+                .expect("writing to a hasher is infallible");
+                zcash_encoding::Vector::write(&mut pq, bundle.pq_outputs(), |w, output| {
+                    super::bytes::PqOutputBytes::from(output).write(w)
+                })
+                .expect("writing to a hasher is infallible");
+                return TransparentDigests::from_v7_parts(
+                    digests.prevouts_digest,
+                    digests.sequence_digest,
+                    digests.outputs_digest,
+                    pq.finalize(),
+                    bundle.has_inputs().then_some(lock_time),
+                );
             }
             digests
         })
@@ -1397,6 +1439,7 @@ pub(crate) fn to_hash_v6(
 /// Combines transaction component digests into a transaction ID.
 ///
 /// Returns `None` if `txversion` is incompatible with `digests`.
+/// A present V7 transparent bundle must include its PQ effects commitment.
 ///
 /// V6 and later transactions include the Ironwood bundle digest as a separate
 /// Orchard-shaped digest using Ironwood personalization. If any shielded bundle digest is
@@ -1443,7 +1486,7 @@ pub fn to_txid(
 /// byte layer's digests.
 pub(crate) fn to_txid_v7(consensus_branch_id: u32, digests: &Zip244Digests<Blake2bHash>) -> TxId {
     let txid_digest = to_hash_v7(consensus_branch_id, digests)
-        .expect("byte-layer v7 digests always include the value pool deltas digest");
+        .expect("V7 digests include value pool deltas and any applicable PQ effects commitment");
     TxId::from_bytes(<[u8; 32]>::try_from(txid_digest.as_bytes()).unwrap())
 }
 
@@ -1479,10 +1522,10 @@ fn to_hash_v7(
     // The transparent digest is computed from its sub-digests (prevouts,
     // sequences, outputs) and only included in the tagged entries when the
     // transparent bundle is actually present.
-    let transparent_digest = digests
-        .transparent_digests
-        .as_ref()
-        .map(hash_v7_transparent_effects);
+    let transparent_digest = match &digests.transparent_digests {
+        Some(transparent) => Some(hash_v7_transparent_effects(transparent)?),
+        None => None,
+    };
 
     // Merge known and unknown bundle digests in strictly increasing
     // (bundleType, bundleVariant) order, then hash them as tagged entries.
@@ -1587,7 +1630,7 @@ fn transparent_witness_digest(
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
     if let Some(bundle) = transparent_bundle {
-        for txin in &bundle.vin {
+        for txin in bundle.vin() {
             write_script(&mut h, txin.script_sig()).unwrap();
         }
     }
@@ -1701,7 +1744,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
             (
                 digest,
                 transparent_bundle
-                    .filter(|b| !b.vin.is_empty())
+                    .filter(|b| b.has_inputs())
                     .map(|_| digest),
             )
         } else {
@@ -1879,9 +1922,10 @@ mod tests {
 mod digest_path_tests {
     use alloc::{collections::BTreeMap, vec, vec::Vec};
 
+    use crate::transaction::components::transparent::Bundle;
     use ::transparent::{
         address::Script,
-        bundle::{Bundle, OutPoint, TxIn, TxOut},
+        bundle::{OutPoint, TxIn, TxOut},
     };
     use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
@@ -1907,15 +1951,15 @@ mod digest_path_tests {
 
     #[test]
     fn transparent_auth_digest_selects_only_the_transaction_version() {
-        let bundle = Bundle {
-            vin: vec![TxIn::from_parts(
+        let bundle = Bundle::from_legacy_parts(
+            vec![TxIn::from_parts(
                 OutPoint::new([1; 32], 0),
                 Script::default(),
                 u32::MAX,
             )],
-            vout: vec![],
-            authorization: ::transparent::bundle::Authorized,
-        };
+            vec![],
+            ::transparent::bundle::Authorized,
+        );
         for version in [TxVersion::V5, TxVersion::V6] {
             let (legacy, v7) =
                 BlockTxCommitmentDigester.digest_transparent(version, Some(&bundle), 0);
@@ -1931,10 +1975,11 @@ mod digest_path_tests {
     }
     #[test]
     fn v7_transparent_effects_use_the_same_structural_digest() {
-        let effects = TransparentEffectsBytes::from_parts(Vec::new(), Vec::new());
+        let effects =
+            TransparentEffectsBytes::from_parts(Vec::new(), Vec::new(), vec![], vec![], 0);
         assert_eq!(
             hash_v7_transparent_effects_bytes(&effects),
-            super::hash_v7_transparent_effects(&transparent_digests_bytes(&effects)),
+            super::hash_v7_transparent_effects(&transparent_digests_bytes(&effects)).unwrap(),
         );
     }
 
@@ -1948,6 +1993,9 @@ mod digest_path_tests {
                 TransparentOutputValueBytes::from_i64(OUTPUT_VALUE),
                 TransparentScriptBytes::default(),
             )],
+            vec![],
+            vec![],
+            0,
         );
         let provider = SuppliedBundleDigests::new();
         let expected = hash_v7_transparent_effects_bytes(&effects);
@@ -1959,9 +2007,10 @@ mod digest_path_tests {
         .unwrap();
         let expected_bundles = body.effects_bundles_digest(&provider).unwrap();
         let bytes = TransactionBytes::from_v7_parts(BranchId::Nu8.into(), 0.into(), body).unwrap();
-        let digests = bytes.v7_txid_digests(&provider).unwrap();
+        let mut digests = bytes.v7_txid_digests(&provider).unwrap();
         let transparent =
-            super::hash_v7_transparent_effects(digests.transparent_digests.as_ref().unwrap());
+            super::hash_v7_transparent_effects(digests.transparent_digests.as_ref().unwrap())
+                .unwrap();
         assert_eq!(transparent, expected);
         let bundles = super::hash_v7_effects_bundles(super::v7_bundle_digest_entries(
             Some(&transparent),
@@ -1976,6 +2025,14 @@ mod digest_path_tests {
             bytes.v7_txid(&provider).unwrap(),
             super::to_txid_v7(BranchId::Nu8.into(), &digests),
         );
+
+        let transparent = digests.transparent_digests.take().unwrap();
+        digests.transparent_digests = Some(super::TransparentDigests::from_parts(
+            transparent.prevouts_digest,
+            transparent.sequence_digest,
+            transparent.outputs_digest,
+        ));
+        assert_eq!(super::to_txid(TxVersion::V7, BranchId::Nu8, &digests), None);
     }
 
     #[test]
@@ -2054,6 +2111,9 @@ mod digest_path_tests {
                 TransparentOutputValueBytes::from_i64(0),
                 TransparentScriptBytes::default(),
             )],
+            vec![],
+            vec![],
+            0,
         );
         let bytes = TransactionBytes::from_v7_parts(
             BranchId::Nu8.into(),
@@ -2074,11 +2134,11 @@ mod digest_path_tests {
             0,
             0.into(),
             ValuePoolDeltas::empty(),
-            Some(Bundle {
-                vin: vec![],
-                vout: vec![TxOut::new(Zatoshis::ZERO, Script::default())],
-                authorization: ::transparent::bundle::Authorized,
-            }),
+            Some(Bundle::from_legacy_parts(
+                vec![],
+                vec![TxOut::new(Zatoshis::ZERO, Script::default())],
+                ::transparent::bundle::Authorized,
+            )),
             None,
             None,
             None,

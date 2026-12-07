@@ -1274,7 +1274,10 @@ mod extraction_tests {
             PrecomputedSighashData::new_zip244_with_context(
                 data,
                 &(),
-                &::transparent::sighash::TransparentSigningContext::new(alloc::vec![])
+                &zcash_primitives::transaction::sighash::TransparentSigningContext::new(
+                    alloc::vec![],
+                    alloc::vec![]
+                )
             )
             .unwrap()
             .signature_hash(&SignableInput::Shielded)

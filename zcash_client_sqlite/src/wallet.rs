@@ -5606,7 +5606,7 @@ pub(crate) fn queue_transparent_input_retrieval<AccountId>(
         // queue the transparent inputs for enhancement
         queue_tx_retrieval(
             conn,
-            b.vin
+            b.vin()
                 .iter()
                 .map(|txin| TxId::from_bytes(*txin.prevout().hash())),
             Some(tx_ref),

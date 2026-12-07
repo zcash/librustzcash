@@ -143,7 +143,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                     for (txout, output_index) in tx
                         .transparent_bundle()
                         .iter()
-                        .flat_map(|b| b.vout.iter())
+                        .flat_map(|b| b.vout().iter())
                         .zip(0u32..)
                     {
                         if let Some(address) = txout.recipient_address() {
@@ -264,7 +264,7 @@ fn queue_transparent_input_retrieval<AccountId>(
         // queue the transparent inputs for enhancement
         queue_tx_retrieval(
             conn,
-            b.vin.iter().map(|txin| TxId::from_bytes(*txin.prevout().hash())),
+            b.vin().iter().map(|txin| TxId::from_bytes(*txin.prevout().hash())),
             Some(tx_ref),
         )?;
     }
@@ -398,14 +398,14 @@ mod tests {
             BranchId::Nu5,
             0,
             12345678.into(),
-            Some(transparent::bundle::Bundle {
-                vin: vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                vout: vec![TxOut::new(
+            Some(zcash_primitives::transaction::components::transparent::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                vec![TxOut::new(
                     Zatoshis::const_from_u64(10_000),
                     TransparentAddress::PublicKeyHash([7; 20]).script().into(),
                 )],
-                authorization: transparent::bundle::Authorized,
-            }),
+                transparent::bundle::Authorized,
+            )),
             None,
             None,
             None,

@@ -3,10 +3,7 @@
 
 use corez::io::{self, Read, Write};
 
-use ::transparent::{
-    address::Script,
-    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut},
-};
+use ::transparent::address::Script;
 use zcash_encoding::Vector;
 use zcash_protocol::value::{BalanceError, ZatBalance, Zatoshis};
 use zcash_script::script;
@@ -14,6 +11,10 @@ use zcash_script::script;
 use crate::transaction::bytes::{
     LegacyTransparentInputBytes, TransparentOutPointBytes, TransparentOutputBytes,
     TransparentOutputValueBytes,
+};
+
+pub use ::transparent::bundle::{
+    Authorization, Authorized, Bundle, EffectsOnly, MapAuth, OutPoint, TxIn, TxOut, pq,
 };
 
 /// The length of a transaction ID in the transaction encoding.
@@ -140,8 +141,8 @@ where
     F: FnMut(&OutPoint) -> Result<Option<Zatoshis>, E>,
 {
     let mut input_sum = Zatoshis::ZERO;
-    for txin in &bundle.vin {
-        if let Some(v) = get_prevout_value(txin.prevout())? {
+    for prevout in bundle.prevouts() {
+        if let Some(v) = get_prevout_value(prevout)? {
             input_sum = (input_sum + v).ok_or(BalanceError::Overflow)?;
         } else {
             return Ok(None);
@@ -149,9 +150,8 @@ where
     }
 
     let output_sum = bundle
-        .vout
-        .iter()
-        .map(|p| ZatBalance::from(p.value()))
+        .output_values()
+        .map(ZatBalance::from)
         .sum::<Option<ZatBalance>>()
         .ok_or(BalanceError::Overflow)?;
 
@@ -164,10 +164,11 @@ mod tests {
     use corez::io;
     use proptest::prelude::*;
 
+    use crate::transaction::components::transparent::Bundle;
     use ::transparent::{
         address::Script,
         bundle::{
-            Authorized, Bundle, OutPoint, TxIn, TxOut,
+            Authorized, OutPoint, TxIn, TxOut,
             testing::{arb_outpoint, arb_script_pubkey, arb_txin, arb_txout},
         },
     };
@@ -220,11 +221,11 @@ mod tests {
 
     /// Returns a bundle with one input and one output of the given value.
     fn spend_one_create(created: Zatoshis) -> Bundle<Authorized, Zatoshis> {
-        Bundle {
-            vin: vec![fake_input()],
-            vout: vec![TxOut::new(created, Script::default())],
-            authorization: Authorized,
-        }
+        Bundle::from_legacy_parts(
+            vec![fake_input()],
+            vec![TxOut::new(created, Script::default())],
+            Authorized,
+        )
     }
 
     #[test]
@@ -249,11 +250,8 @@ mod tests {
 
     #[test]
     fn value_balance_reports_overflow_of_the_input_sum() {
-        let two_inputs = Bundle {
-            vin: vec![fake_input(), fake_input()],
-            vout: vec![],
-            authorization: Authorized,
-        };
+        let two_inputs =
+            Bundle::from_legacy_parts(vec![fake_input(), fake_input()], vec![], Authorized);
         let balance = value_balance::<_, BalanceError, _>(&two_inputs, |_| {
             Ok(Some(Zatoshis::const_from_u64(MAX_MONEY)))
         });
