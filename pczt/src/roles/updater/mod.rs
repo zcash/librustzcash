@@ -8,6 +8,8 @@ use alloc::{string::String, vec::Vec};
 use crate::{Pczt, common::Global};
 
 #[cfg(any(feature = "sapling", feature = "orchard"))]
+use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
+#[cfg(any(feature = "sapling", feature = "orchard"))]
 use zcash_protocol::{
     consensus::BranchId,
     constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID},
@@ -230,8 +232,10 @@ fn ensure_no_orchard_proof_for_witness(
 
 #[cfg(any(feature = "sapling", feature = "orchard"))]
 fn ensure_anchor_update_supported(global: &Global) -> Result<(), AnchorUpdateError> {
-    let supported_format =
-        (global.tx_version, global.version_group_id) == (V6_TX_VERSION, V6_VERSION_GROUP_ID);
+    let supported_format = matches!(
+        (global.tx_version, global.version_group_id),
+        (V6_TX_VERSION, V6_VERSION_GROUP_ID) | (V7_TX_VERSION, V7_VERSION_GROUP_ID)
+    );
     if !supported_format {
         return Err(AnchorUpdateError::UnsupportedTransactionFormat);
     }
