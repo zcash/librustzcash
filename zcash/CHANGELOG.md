@@ -10,6 +10,8 @@ and this library adheres to Rust's notion of
 ### Changed
 - MSRV is now 1.89
 - Migrated to `zcash_primitives 0.31.0-pre.1`.
+- The `primitives` re-export retains the Sapling and Orchard typed APIs with
+  default features disabled.
 
 ### Fixed
 - Updated to crate versions that fix an Orchard soundness vulnerability

@@ -31,11 +31,6 @@ use getset::Getters;
 use zcash_protocol::PoolType;
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use zcash_protocol::constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID};
-#[cfg(all(
-    any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"),
-    zcash_unstable = "nutachyon"
-))]
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use {
     common::{Global, determine_lock_time},
@@ -47,7 +42,7 @@ use {
 };
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
-use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
+use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput, Zip244Error};
 
 pub mod roles;
 
@@ -150,7 +145,6 @@ pub mod v1 {
             // The v1 encoding cannot represent V6 or V7 transactions.
             if match pczt.global.tx_version {
                 zcash_protocol::constants::V6_TX_VERSION => true,
-                #[cfg(zcash_unstable = "nutachyon")]
                 zcash_protocol::constants::V7_TX_VERSION => true,
                 _ => false,
             } {
@@ -478,7 +472,6 @@ impl Pczt {
         // v1 encoding, avoiding the speculative clone below.
         let requires_v2 = match self.global.tx_version {
             zcash_protocol::constants::V6_TX_VERSION => true,
-            #[cfg(zcash_unstable = "nutachyon")]
             zcash_protocol::constants::V7_TX_VERSION => true,
             _ => false,
         };
@@ -564,8 +557,6 @@ impl Pczt {
         let version = match (global.tx_version, global.version_group_id) {
             (V5_TX_VERSION, V5_VERSION_GROUP_ID) => Ok(TxVersion::V5),
             (V6_TX_VERSION, V6_VERSION_GROUP_ID) => Ok(TxVersion::V6),
-            #[cfg(zcash_unstable = "nutachyon")]
-            (V7_TX_VERSION, V7_VERSION_GROUP_ID) => Ok(TxVersion::V7),
             (version, version_group_id) => Err(ExtractError::UnsupportedTxVersion {
                 version,
                 version_group_id,
@@ -586,12 +577,7 @@ impl Pczt {
                     return Err(ExtractError::UnsupportedConsensusBranchId.into());
                 }
             }
-            #[cfg(zcash_unstable = "nutachyon")]
-            TxVersion::V7 => {
-                if orchard_protocol_revision < OrchardProtocolRevision::V3 {
-                    return Err(ExtractError::UnsupportedConsensusBranchId.into());
-                }
-            }
+            TxVersion::V7 => unreachable!("the PCZT transaction version is checked above"),
         }
 
         let transparent = transparent
@@ -630,16 +616,6 @@ impl Pczt {
                 orchard_bundle,
                 ironwood_bundle,
             ),
-            #[cfg(zcash_unstable = "nutachyon")]
-            TxVersion::V7 => TransactionData::from_parts_v7(
-                consensus_branch_id,
-                lock_time,
-                global.expiry_height.into(),
-                transparent_bundle,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
-            ),
             _ => TransactionData::from_parts(
                 version,
                 consensus_branch_id,
@@ -662,7 +638,7 @@ impl Pczt {
         })
     }
 
-    /// Gets the effects of this transaction.
+    /// Gets the effects of this transaction, which must use the V5 or V6 format.
     #[cfg(any(feature = "io-finalizer", feature = "signer"))]
     pub fn into_effects(self) -> Result<TransactionData<EffectsOnly>, ExtractError> {
         let anchor_requirement =
@@ -674,11 +650,35 @@ impl Pczt {
                 t.extract_effects()
                     .map_err(ExtractError::TransparentExtract)
             },
-            |s| s.extract_effects().map_err(ExtractError::SaplingExtract),
-            |o| o.extract_effects().map_err(ExtractError::OrchardExtract),
-            |i| i.extract_effects().map_err(ExtractError::IronwoodExtract),
+            |s| {
+                extract_sapling_effects(s, anchor_requirement).map_err(ExtractError::SaplingExtract)
+            },
+            |o| {
+                extract_orchard_effects(o, anchor_requirement).map_err(ExtractError::OrchardExtract)
+            },
+            |i| {
+                extract_orchard_effects(i, anchor_requirement)
+                    .map_err(ExtractError::IronwoodExtract)
+            },
         )
         .map(|parsed| parsed.tx_data)
+    }
+
+    /// Returns the previous outputs in transparent input order for signature hashing.
+    ///
+    /// Returns [`ExtractError::TransparentParse`] if the transparent bundle is invalid.
+    #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+    pub fn transparent_signing_context(
+        &self,
+    ) -> Result<
+        ::transparent::sighash::TransparentSigningContext<zcash_protocol::value::Zatoshis>,
+        ExtractError,
+    > {
+        self.transparent
+            .clone()
+            .into_parsed()
+            .map(|bundle| bundle.signing_context())
+            .map_err(ExtractError::TransparentParse)
     }
 }
 
@@ -698,26 +698,78 @@ pub(crate) struct ParsedPczt<A: Authorization> {
 }
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
-pub struct EffectsOnly;
-
-#[cfg(any(feature = "io-finalizer", feature = "signer"))]
-impl Authorization for EffectsOnly {
-    type TransparentAuth = ::transparent::bundle::EffectsOnly<zcash_protocol::value::Zatoshis>;
-    type SaplingAuth = ::sapling::bundle::EffectsOnly;
-    type OrchardAuth = ::orchard::bundle::EffectsOnly;
-}
+pub use zcash_primitives::transaction::EffectsOnly;
 
 /// Computes the digests that the signature hashes of `tx_data` commit to.
 ///
-/// `global` must be the global data of the PCZT that `tx_data` was extracted from.
+/// `global` and `transparent` must be from the PCZT that `tx_data` was extracted from.
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub(crate) fn precompute_sighash_data(
     global: &Global,
     tx_data: TransactionData<EffectsOnly>,
+    transparent: &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
 ) -> Result<PrecomputedSighashData<EffectsOnly>, ExtractError> {
-    PrecomputedSighashData::new_zip244(tx_data).map_err(|_| ExtractError::UnsupportedTxVersion {
-        version: global.tx_version,
-        version_group_id: global.version_group_id,
+    PrecomputedSighashData::new_zip244_with_context(tx_data, &(), &transparent.signing_context())
+        .map_err(|error| match error {
+            Zip244Error::Digest(error) => ExtractError::Digest(error),
+            _ => ExtractError::UnsupportedTxVersion {
+                version: global.tx_version,
+                version_group_id: global.version_group_id,
+            },
+        })
+}
+
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
+pub(crate) fn extract_sapling_effects(
+    bundle: &::sapling::pczt::Bundle,
+    requirement: common::AnchorRequirement,
+) -> Result<
+    Option<::sapling::Bundle<::sapling::bundle::EffectsOnly, zcash_protocol::value::ZatBalance>>,
+    ::sapling::pczt::TxExtractorError,
+> {
+    bundle.extract_effects().map(|bundle| {
+        bundle.map(|bundle| {
+            bundle.map_authorization_with_anchor(
+                (),
+                |_, anchor| {
+                    if matches!(requirement, common::AnchorRequirement::Required) {
+                        anchor
+                    } else {
+                        None
+                    }
+                },
+                |_, proof| proof,
+                |_, proof| proof,
+                |_, sig| sig,
+                |_, auth| auth,
+            )
+        })
+    })
+}
+
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
+pub(crate) fn extract_orchard_effects(
+    bundle: &::orchard::pczt::Bundle,
+    requirement: common::AnchorRequirement,
+) -> Result<
+    Option<::orchard::Bundle<::orchard::bundle::EffectsOnly, zcash_protocol::value::ZatBalance>>,
+    ::orchard::pczt::TxExtractorError,
+> {
+    bundle.extract_effects().map(|bundle| {
+        bundle.map(|bundle| {
+            bundle.map_authorization_with_anchor(
+                &mut (),
+                |_, anchor| {
+                    if matches!(requirement, common::AnchorRequirement::Required) {
+                        anchor
+                    } else {
+                        None
+                    }
+                },
+                |_, _, sig| sig,
+                |_, auth| auth,
+            )
+        })
     })
 }
 
@@ -735,6 +787,9 @@ pub(crate) fn sighash(
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ExtractError {
+    /// Signature digest precomputation failed.
+    #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+    Digest(zcash_primitives::transaction::zip248::V7DigestError),
     /// The PCZT's transparent inputs have incompatible lock time requirements.
     IncompatibleLockTimes,
     /// An error occurred extracting the Ironwood protocol bundle from the Ironwood PCZT bundle.
@@ -771,6 +826,8 @@ pub enum ExtractError {
 impl core::fmt::Display for ExtractError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+            ExtractError::Digest(e) => write!(f, "could not precompute signature digests: {e}"),
             ExtractError::IncompatibleLockTimes => {
                 write!(f, "the transparent inputs have incompatible lock times")
             }
@@ -855,9 +912,12 @@ mod extraction_tests {
     use zcash_primitives::transaction::{
         TxVersion,
         sighash::{PrecomputedSighashData, SignableInput},
-        txid::{TxIdDigester, to_txid},
+        txid::to_txid,
     };
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::{
+        consensus::BranchId,
+        constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
+    };
 
     use crate::{ExtractError, roles::creator::Creator};
 
@@ -874,9 +934,10 @@ mod extraction_tests {
             .unwrap()
             .build()
             .unwrap();
+        let context = pczt.transparent_signing_context().unwrap();
         let data = pczt.into_effects().unwrap();
         assert_eq!(data.version(), TxVersion::V6);
-        let digests = data.digest(TxIdDigester);
+        let digests = data.txid_digests(&()).unwrap();
         let expected = hex::decode(EXPECTED_DIGEST).unwrap();
         assert_eq!(
             to_txid(data.version(), data.consensus_branch_id(), &digests)
@@ -886,7 +947,7 @@ mod extraction_tests {
             expected
         );
         assert_eq!(
-            PrecomputedSighashData::new_zip244(data)
+            PrecomputedSighashData::new_zip244_with_context(data, &(), &context)
                 .unwrap()
                 .signature_hash(&SignableInput::Shielded)
                 .as_ref()
@@ -934,10 +995,9 @@ mod extraction_tests {
     }
 
     #[test]
-    #[cfg(zcash_unstable = "nutachyon")]
-    fn nu_tachyon_pczt_extracts_as_v7() {
-        let pczt = Creator::new(
-            BranchId::NuTachyon.into(),
+    fn v7_pczt_does_not_extract_effects() {
+        let mut pczt = Creator::new(
+            BranchId::Nu8.into(),
             10_000_000,
             133,
             Some([0; 32]),
@@ -947,9 +1007,20 @@ mod extraction_tests {
         .build()
         .unwrap();
 
-        let tx_data = pczt.into_effects().unwrap();
-        assert_eq!(tx_data.version(), TxVersion::V7);
-        assert_eq!(tx_data.consensus_branch_id(), BranchId::NuTachyon);
+        pczt.global.tx_version = V7_TX_VERSION;
+        pczt.global.version_group_id = V7_VERSION_GROUP_ID;
+        assert!(matches!(
+            pczt.clone().into_effects(),
+            Err(ExtractError::UnsupportedTxVersion {
+                version: V7_TX_VERSION,
+                version_group_id: V7_VERSION_GROUP_ID,
+            })
+        ));
+        #[cfg(feature = "spend-finalizer")]
+        assert!(matches!(
+            crate::roles::spend_finalizer::SpendFinalizer::new(pczt).finalize_spends(),
+            Err(crate::roles::spend_finalizer::Error::UnsupportedTxVersion)
+        ));
     }
 }
 

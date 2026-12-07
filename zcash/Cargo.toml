@@ -19,7 +19,7 @@ release = false
 [dependencies]
 # Dependencies exposed in a public API:
 # (Breaking upgrades to these require a breaking upgrade to this crate.)
-zcash_primitives.workspace = true
+zcash_primitives = { workspace = true, features = ["sapling", "orchard"] }
 
 # Dependencies used internally:
 # (Breaking upgrades to these are usually backwards-compatible, but check MSRVs.)
