@@ -30,12 +30,6 @@ use getset::Getters;
 
 use zcash_protocol::PoolType;
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID};
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::value::ZatBalance;
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use {
     common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
@@ -44,8 +38,11 @@ use {
     },
     zcash_protocol::{
         consensus::{BranchId, OrchardProtocolRevision},
-        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID},
-        value::BalanceError,
+        constants::{
+            V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
+            V7_VERSION_GROUP_ID,
+        },
+        value::{BalanceError, ZatBalance},
     },
 };
 
@@ -1495,7 +1492,7 @@ mod extraction_tests {
         sighash::{PrecomputedSighashData, SignableInput},
         txid::{TxIdDigester, to_txid},
     };
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
     use crate::{ExtractError, roles::creator::Creator};
 
@@ -1617,7 +1614,7 @@ mod extraction_tests {
 
     #[test]
     fn nu8_pczt_extracts_as_v7() {
-        let pczt = Creator::new_v7(10_000_000, 133, Some([0; 32]), Some([0; 32]))
+        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(10_000_000), 133)
             .unwrap()
             .build()
             .unwrap();
@@ -1630,25 +1627,26 @@ mod extraction_tests {
     mod v7 {
         use alloc::collections::BTreeMap;
 
-        #[cfg(feature = "tx-extractor")]
-        use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
         use zcash_primitives::transaction::{TxVersion, zip248::BundleType};
         use zcash_protocol::{
             PoolType,
-            consensus::{BlockHeight, BranchId},
+            consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT},
             value::{BalanceError, MAX_MONEY, ZatBalance, Zatoshis},
         };
 
         use crate::{
             ExtractError, Pczt,
-            common::{MAX_V7_EXPIRY_HEIGHT, MAX_V7_SIGNATURE_COUNT},
+            common::MAX_V7_SIGNATURE_COUNT,
             roles::creator::{Creator, Error as CreatorError},
             transparent::{Input, Output},
             validation::{V7HeaderError, check_v7_signature_counts},
         };
 
+        #[cfg(feature = "tx-extractor")]
+        use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
+
         /// A non-expiring transaction with no keys or addresses.
-        const EXPIRY_DISABLED: u32 = 0;
+        const EXPIRY_DISABLED: BlockHeight = BlockHeight::from_u32(0);
         /// Mainnet's registered coin type.
         const COIN_TYPE: u32 = 133;
         /// A deterministic seed; rejection happens before randomness is consumed.
@@ -1656,7 +1654,7 @@ mod extraction_tests {
         const RNG_SEED: [u8; 32] = [0; 32];
 
         fn empty() -> Pczt {
-            Creator::new_v7(EXPIRY_DISABLED, COIN_TYPE, None, None)
+            Creator::new_v7(BranchId::Nu8, EXPIRY_DISABLED, COIN_TYPE)
                 .unwrap()
                 .build()
                 .unwrap()
@@ -1667,7 +1665,10 @@ mod extraction_tests {
             {
                 let (version, bytes) = pczt.serialize_with_version().unwrap();
                 assert_eq!(version, crate::EncodingVersion::V3);
-                Pczt::parse(&bytes).unwrap()
+                assert_eq!(&bytes[..8], b"PCZT\x03\x00\x00\x00");
+                let imported = Pczt::parse(&bytes).unwrap();
+                assert_eq!(imported.clone().serialize().unwrap(), bytes);
+                imported
             }
             #[cfg(not(feature = "unstable-pczt-v3"))]
             {
@@ -1738,23 +1739,20 @@ mod extraction_tests {
 
         #[test]
         fn v7_expiry_height_is_checked_at_creation_and_import() {
-            for expiry in [EXPIRY_DISABLED, MAX_V7_EXPIRY_HEIGHT] {
-                let pczt = Creator::new_v7(expiry, COIN_TYPE, None, None)
+            for expiry in [EXPIRY_DISABLED, MAX_TX_EXPIRY_HEIGHT] {
+                let pczt = Creator::new_v7(BranchId::Nu8, expiry, COIN_TYPE)
                     .unwrap()
                     .build()
                     .unwrap();
-                assert_eq!(
-                    pczt.into_effects().unwrap().expiry_height(),
-                    BlockHeight::from_u32(expiry)
-                );
+                assert_eq!(pczt.into_effects().unwrap().expiry_height(), expiry);
             }
-            let invalid = MAX_V7_EXPIRY_HEIGHT + 1;
+            let invalid = MAX_TX_EXPIRY_HEIGHT + 1;
             assert!(matches!(
-                Creator::new_v7(invalid, COIN_TYPE, None, None),
+                Creator::new_v7(BranchId::Nu8, invalid, COIN_TYPE),
                 Err(CreatorError::InvalidExpiryHeight)
             ));
             let mut pczt = empty();
-            pczt.global.expiry_height = invalid;
+            pczt.global.expiry_height = invalid.into();
             let imported = imported(pczt);
             assert!(matches!(
                 imported.clone().into_effects(),
@@ -1768,13 +1766,15 @@ mod extraction_tests {
                 ))
             ));
             #[cfg(feature = "tx-extractor")]
-            assert!(matches!(
-                crate::roles::tx_extractor::TransactionExtractor::new(imported)
-                    .extract(ChaCha20Rng::from_seed(RNG_SEED)),
-                Err(crate::roles::tx_extractor::Error::Extract(
-                    ExtractError::InvalidExpiryHeight
-                ))
-            ));
+            {
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Extract(ExtractError::InvalidExpiryHeight)
+                ));
+            }
         }
 
         #[test]
@@ -2002,7 +2002,10 @@ mod extraction_tests {
 
 #[cfg(test)]
 mod serialize_tests {
-    use zcash_protocol::{consensus::BranchId, constants::mainnet};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
 
     use crate::{
         EncodingVersion, VERSIONED_HEADER_LEN,
@@ -2043,10 +2046,10 @@ mod serialize_tests {
 
         #[cfg(feature = "unstable-pczt-v3")]
         {
-            let sapling_anchor = None;
-            let orchard_anchor = None;
+            let consensus_branch_id = BranchId::Nu8;
+            let expiry_height = BlockHeight::from_u32(expiry_height);
             assert_negative_zero_decodes_as_zero(
-                Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+                Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
                     .unwrap()
                     .build()
                     .unwrap(),
@@ -2071,11 +2074,10 @@ mod serialize_tests {
 
     #[test]
     fn legacy_encodings_reject_v7_and_unknown_transaction_versions() {
-        let expiry_height = EXPIRY_DISABLED;
+        let consensus_branch_id = BranchId::Nu8;
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
         let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        let pczt = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+        let pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
             .unwrap()
             .build()
             .unwrap();

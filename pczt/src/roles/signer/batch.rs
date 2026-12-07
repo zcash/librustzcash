@@ -340,7 +340,10 @@ mod v1 {
 mod tests {
     use super::*;
     use serde_with::serde_as;
-    use zcash_protocol::{consensus::BranchId, constants::mainnet};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
 
     use crate::{common::EXPIRY_DISABLED, roles::creator::Creator};
 
@@ -454,11 +457,10 @@ mod tests {
                 ))
             ));
         }
-        let expiry_height = EXPIRY_DISABLED;
+        let consensus_branch_id = BranchId::Nu8;
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
         let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        let v7 = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+        let v7 = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
             .unwrap()
             .build()
             .unwrap();

@@ -103,6 +103,7 @@ mod v7_policy_tests {
     use ::transparent::sighash::{SighashPolicy, SighashType};
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
     use super::{Error, SpendFinalizer};
     use crate::{Pczt, roles::creator::Creator, transparent};
@@ -121,7 +122,7 @@ mod v7_policy_tests {
         let mut signature = vec![0xab; 64];
         signature.push(sighash_type.encode());
 
-        let mut pczt = Creator::new_v7(100, 133, None, None)
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
             .unwrap()
             .build()
             .unwrap();
@@ -229,7 +230,10 @@ mod lock_time_tests {
     use ::transparent::sighash::SighashType;
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
-    use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::Zatoshis,
+    };
 
     use super::SpendFinalizer;
     use crate::{Pczt, roles::creator::Creator, transparent};
@@ -301,7 +305,7 @@ mod lock_time_tests {
             .unwrap()
             .build()
             .unwrap();
-        let v7 = Creator::new_v7(0, 133, None, None)
+        let v7 = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
             .unwrap()
             .build()
             .unwrap();
