@@ -39,19 +39,25 @@ impl Spendable for Orchard {
         Zatoshis::from_u64(note.value().inner())
     }
 
-    fn add_spend<P: Parameters>(
+    fn add_spend<P>(
         builder: &mut DeferredPcztBuilder<P>,
         key: &FullViewingKey,
         note: Self::Note,
-    ) -> Result<(), BuilderError<Zip317FeeError>> {
+    ) -> Result<(), BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
         builder.add_orchard_spend(key.clone(), note)
     }
 
-    fn add_change_output<P: Parameters>(
+    fn add_change_output<P>(
         builder: &mut DeferredPcztBuilder<P>,
         key: &FullViewingKey,
         value: Zatoshis,
-    ) -> Result<(), BuilderError<Zip317FeeError>> {
+    ) -> Result<(), BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
         builder.add_orchard_change_output(
             key.clone(),
             Some(key.to_ovk(Scope::Internal)),
@@ -67,11 +73,14 @@ impl Pool for Ironwood {
 }
 
 impl Receivable for Ironwood {
-    fn add_internal_output<P: Parameters>(
+    fn add_internal_output<P>(
         builder: &mut DeferredPcztBuilder<P>,
         key: &FullViewingKey,
         value: Zatoshis,
-    ) -> Result<(), BuilderError<Zip317FeeError>> {
+    ) -> Result<(), BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
         builder.add_ironwood_output(
             Some(key.to_ovk(Scope::Internal)),
             internal_address(key),

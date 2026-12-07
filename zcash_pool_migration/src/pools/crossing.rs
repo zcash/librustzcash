@@ -46,10 +46,12 @@ pub(crate) trait Crossing {
     /// Returns the builder's error if the transaction format in effect at `target_height` cannot
     /// defer anchors to proving time.
     #[cfg(feature = "orchard")]
-    fn transfer_builder<P: Parameters>(
+    fn transfer_builder<P>(
         params: P,
         target_height: BlockHeight,
-    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>;
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+    where
+        P: Parameters;
 }
 
 /// The Orchard -> Ironwood crossing of [ZIP 318].
@@ -72,10 +74,13 @@ impl Crossing for OrchardToIronwood {
     type Destination = Ironwood;
 
     #[cfg(feature = "orchard")]
-    fn transfer_builder<P: Parameters>(
+    fn transfer_builder<P>(
         params: P,
         target_height: BlockHeight,
-    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>> {
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
         DeferredPcztBuilder::new(
             params,
             target_height,
