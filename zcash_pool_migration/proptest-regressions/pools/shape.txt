@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8df7af4e0cfba3f23a47d87206ad85c244226133cb169974e1c23df203221096 # shrinks to shape = BundleShape { sapling_spends: 0, sapling_outputs: 1770652936, orchard_actions: 2, ironwood_actions: 2524314358 }, height = BlockHeight(0)

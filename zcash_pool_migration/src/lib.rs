@@ -30,6 +30,7 @@ pub mod engine;
 pub mod pczt_spends;
 #[cfg(feature = "orchard")]
 pub mod pczt_txid;
+pub(crate) mod pools;
 pub mod preparation;
 pub mod satisfiability;
 pub mod scheduling;
