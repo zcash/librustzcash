@@ -1603,7 +1603,7 @@ impl<A: Authorization> TransactionData<A> {
         if self.version == TxVersion::V7 {
             // ZIP 2002: the fee is committed to explicitly, so it needs no
             // previous-output values. A coinbase transaction pays no fee.
-            return if self.coinbase_bundle.is_some() {
+            return if coinbase::is_coinbase(self) {
                 Ok(None)
             } else {
                 let fee_delta = self

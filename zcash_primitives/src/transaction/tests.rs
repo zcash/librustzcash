@@ -8147,6 +8147,54 @@ mod v7_byte_digests {
         unknown_body_with_auth(bundle, None)
     }
 
+    #[test]
+    fn retained_coinbase_fee_paid_is_unknown() {
+        let key = BundleId::new(
+            BundleType::COINBASE,
+            BundleVariant::new(RETAINED_UNKNOWN_VARIANT).unwrap(),
+        );
+        for collected_fee in [0, 10] {
+            let deltas = if collected_fee == 0 {
+                vec![]
+            } else {
+                vec![
+                    ValuePoolDeltaBytes::from_parts(
+                        BundleType::FEE,
+                        BundleVariant::DEFAULT,
+                        collected_fee,
+                    )
+                    .unwrap(),
+                ]
+            };
+            let body = V7TransactionBodyBytes::from_parts(
+                deltas,
+                vec![V7EffectBundleBytes::Opaque(
+                    OpaqueEffectBundleBytes::from_parts(key, vec![]).unwrap(),
+                )],
+                vec![],
+            )
+            .unwrap();
+            let bytes = TransactionBytes::from_v7_parts(
+                u32::from(BranchId::Nu8),
+                BlockHeight::from_u32(100),
+                body,
+            )
+            .unwrap();
+            let data =
+                TransactionData::<EffectsOnly>::from_effects_bytes(bytes, BranchId::Nu8).unwrap();
+            assert!(data.coinbase_bundle().is_none());
+            assert!(crate::transaction::coinbase::is_coinbase(&data));
+            assert_eq!(
+                data.fee_paid(
+                    |_| -> Result<Option<Zatoshis>, zcash_protocol::value::BalanceError> {
+                        panic!("coinbase fee classification must not consult prevouts")
+                    }
+                ),
+                Ok(None),
+            );
+        }
+    }
+
     fn unknown_body_with_auth(
         bundle: V7EffectBundleBytes,
         auth: Option<V7AuthBundleBytes>,
