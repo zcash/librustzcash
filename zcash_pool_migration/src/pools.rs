@@ -19,6 +19,7 @@ mod sealed {
 use {
     crate::{build::BuildError, pczt_spends::RealSpendError},
     alloc::vec::Vec,
+    rand_core::{CryptoRng, Rng},
     shape::BundleShape,
     zcash_primitives::transaction::{
         builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
@@ -35,7 +36,7 @@ use {
 pub trait Pool: sealed::Sealed {
     /// The account's key in this pool, from which its internal address and internal outgoing
     /// viewing key derive.
-    type ViewingKey;
+    type ViewingKey: Clone + PartialEq;
 
     /// The shape of `pczt`'s bundle in this pool, padding included; [`BundleShape::EMPTY`] if it
     /// has none.
@@ -54,7 +55,22 @@ pub trait Pool: sealed::Sealed {
 #[cfg(feature = "orchard")]
 pub trait Spendable: Pool {
     /// A note of this pool.
-    type Note;
+    type Note: Clone;
+
+    /// The key that authorizes spends of this pool's notes.
+    type SpendingKey;
+
+    /// The viewing key of the account `sk` spends for.
+    fn viewing_key(sk: &Self::SpendingKey) -> Self::ViewingKey;
+
+    /// Signs every spend of this pool in `pczt` that `sk` authorizes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Build`] if a spend cannot be signed.
+    fn sign<R>(rng: R, pczt: pczt::Pczt, sk: &Self::SpendingKey) -> Result<pczt::Pczt, BuildError>
+    where
+        R: Rng + CryptoRng;
 
     /// The value of `note`.
     ///
