@@ -44,11 +44,13 @@ pub(crate) trait Spendable: Pool {
     /// # Errors
     ///
     /// Returns the builder's error if it rejects the spend.
-    fn add_spend<P: Parameters>(
+    fn add_spend<P>(
         builder: &mut DeferredPcztBuilder<P>,
         key: &Self::ViewingKey,
         note: Self::Note,
-    ) -> Result<(), BuilderError<Zip317FeeError>>;
+    ) -> Result<(), BuilderError<Zip317FeeError>>
+    where
+        P: Parameters;
 
     /// Adds to `builder` an output of `value` to the account's internal address in this pool,
     /// recoverable with its internal outgoing viewing key, as change in a bundle that spends
@@ -57,11 +59,13 @@ pub(crate) trait Spendable: Pool {
     /// # Errors
     ///
     /// Returns the builder's error if it rejects the output.
-    fn add_change_output<P: Parameters>(
+    fn add_change_output<P>(
         builder: &mut DeferredPcztBuilder<P>,
         key: &Self::ViewingKey,
         value: Zatoshis,
-    ) -> Result<(), BuilderError<Zip317FeeError>>;
+    ) -> Result<(), BuilderError<Zip317FeeError>>
+    where
+        P: Parameters;
 }
 
 /// A pool a migration moves value into.
@@ -73,9 +77,11 @@ pub(crate) trait Receivable: Pool {
     /// # Errors
     ///
     /// Returns the builder's error if it rejects the output.
-    fn add_internal_output<P: Parameters>(
+    fn add_internal_output<P>(
         builder: &mut DeferredPcztBuilder<P>,
         key: &Self::ViewingKey,
         value: Zatoshis,
-    ) -> Result<(), BuilderError<Zip317FeeError>>;
+    ) -> Result<(), BuilderError<Zip317FeeError>>
+    where
+        P: Parameters;
 }
