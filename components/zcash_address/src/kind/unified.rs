@@ -606,56 +606,35 @@ pub(crate) mod private {
         /// general invariants that apply to all unified containers.
         fn from_inner(revision: Revision, items: Vec<Uitem<Self::Item>>) -> Self;
 
-        /// Returns whether this container is a Revision 2 address that is encoded with
-        /// the transparent-including (`tu`) prefix.
+        /// Returns the HRP that [`Encoding::encode`](super::Encoding::encode) uses for
+        /// this container on a network.
         ///
-        /// Every other container returns `false`.
-        fn encode_as_tu(&self) -> bool {
-            false
-        }
-
-        /// Returns this container with the prefix that its encoding uses: the
-        /// transparent-including (`tu`) prefix if `encode_as_tu` is `true`, and the
-        /// shielded-only (`zu`) prefix otherwise.
+        /// Preconditions: None.
         ///
-        /// Preconditions: the container is a Revision 2 address. A container type
-        /// without a transparent-including prefix returns itself unchanged.
-        fn with_encode_as_tu(self, _encode_as_tu: bool) -> Self {
-            self
-        }
+        /// Inputs:
+        /// - `network`: the network of the encoding.
+        ///
+        /// Outputs: the HRP string.
+        ///
+        /// Side effects: None.
+        fn encoding_hrp(&self, network: &NetworkType) -> &'static str;
 
-        fn network_hrp(
-            network: &NetworkType,
-            revision: Revision,
-            has_transparent: bool,
-        ) -> &'static str {
-            match (network, revision) {
-                (NetworkType::Main, Revision::R0) => Self::MAINNET,
-                (NetworkType::Test, Revision::R0) => Self::TESTNET,
-                (NetworkType::Regtest, Revision::R0) => Self::REGTEST,
-                (NetworkType::Main, Revision::R2) => {
-                    if Self::IS_ADDRESS && has_transparent {
-                        Self::MAINNET_R2_TI
-                    } else {
-                        Self::MAINNET_R2
-                    }
-                }
-                (NetworkType::Test, Revision::R2) => {
-                    if Self::IS_ADDRESS && has_transparent {
-                        Self::TESTNET_R2_TI
-                    } else {
-                        Self::TESTNET_R2
-                    }
-                }
-                (NetworkType::Regtest, Revision::R2) => {
-                    if Self::IS_ADDRESS && has_transparent {
-                        Self::REGTEST_R2_TI
-                    } else {
-                        Self::REGTEST_R2
-                    }
-                }
-            }
-        }
+        /// Checks a decoded container against the HRP of the encoding that it was decoded
+        /// from, and records that HRP in the container.
+        ///
+        /// Preconditions: `hrp` is an HRP that this container type uses for the revision
+        /// of this container.
+        ///
+        /// Inputs:
+        /// - `hrp`: the HRP of the encoding that this container was decoded from.
+        ///
+        /// Outputs: the container. On the network of `hrp`,
+        /// [`Encoding::encode`](super::Encoding::encode) encodes the container with
+        /// `hrp`. An error if the items of the container are not permitted in an encoding
+        /// with `hrp`.
+        ///
+        /// Side effects: None.
+        fn with_decoded_hrp(self, hrp: &str) -> Result<Self, ParseError>;
 
         fn hrp_network(hrp: &str) -> Option<(NetworkType, Revision)> {
             if hrp == Self::MAINNET {
@@ -889,10 +868,10 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A Revision 0 container must also contain at least one shielded item. This
-            // requirement is dropped for Revision 2, where the `zu`/`tu` HRP-content
-            // rules apply instead; those are enforced in `parse_internal` for decoding,
-            // and in `encode` for encoding.
+            // A Revision 0 container must also contain at least one shielded item.
+            // Revision 2 does not have this requirement. For an address, the `zu`/`tu`
+            // HRP rules apply instead: `with_decoded_hrp` checks them when decoding, and
+            // `from_inner` chooses an HRP that satisfies them.
             if revision == Revision::R0 && only_transparent {
                 return Err(ParseError::OnlyTransparent);
             }
@@ -918,37 +897,9 @@ pub(crate) mod private {
             buf: T,
             revision: Revision,
         ) -> Result<Self, ParseError> {
-            let result = Self::parse_items(hrp, buf, revision)
-                .and_then(|items| Self::try_from_items_internal(revision, items))?;
-
-            // Enforce HRP-content consistency for R2 addresses.
-            if revision == Revision::R2 && Self::IS_ADDRESS {
-                let is_ti_hrp = hrp == Self::MAINNET_R2_TI
-                    || hrp == Self::TESTNET_R2_TI
-                    || hrp == Self::REGTEST_R2_TI;
-
-                let has_transparent = result
-                    .items_as_parsed()
-                    .iter()
-                    .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
-
-                // A `zu` address must not contain any transparent receiver. ZIP 316
-                // imposes no further constraint on its contents: a `zu` address whose
-                // only data item is of an unrecognised type is well-formed. A `tu`
-                // address has no additional constraints beyond those enforced by
-                // `try_from_items_internal`.
-                if !is_ti_hrp && has_transparent {
-                    return Err(ParseError::TransparentReceiverInR2Address);
-                }
-
-                // The decoded address keeps its prefix, so that `encode` reproduces it.
-                // A `tu` address may hold a transparent receiver of a type that this
-                // library does not recognize, and a `zu` address may hold a shielded
-                // receiver of such a type.
-                return Ok(result.with_encode_as_tu(is_ti_hrp));
-            }
-
-            Ok(result)
+            Self::parse_items(hrp, buf, revision)
+                .and_then(|items| Self::try_from_items_internal(revision, items))
+                .and_then(|container| container.with_decoded_hrp(hrp))
         }
     }
 
@@ -1167,7 +1118,7 @@ pub trait Encoding: private::SealedContainer {
     /// A Revision 2 address that [`Encoding::decode`] decoded is encoded with the
     /// prefix of the encoding it was decoded from.
     fn encode(&self, network: &NetworkType) -> String {
-        let hrp = Self::network_hrp(network, self.revision(), self.encode_as_tu());
+        let hrp = self.encoding_hrp(network);
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
             .expect("F4Jumble ensures length is short enough by construction")
     }

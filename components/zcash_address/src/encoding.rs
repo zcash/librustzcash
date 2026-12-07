@@ -252,8 +252,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Main,
                 kind: AddressKind::Unified(unified::Address {
-                    encode_as_tu: false,
-                    revision: unified::Revision::R0,
+                    hrp: unified::address::AddressHrp::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
                     ))],
@@ -265,8 +264,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Test,
                 kind: AddressKind::Unified(unified::Address {
-                    encode_as_tu: false,
-                    revision: unified::Revision::R0,
+                    hrp: unified::address::AddressHrp::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
                     ))],
@@ -278,8 +276,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Regtest,
                 kind: AddressKind::Unified(unified::Address {
-                    encode_as_tu: false,
-                    revision: unified::Revision::R0,
+                    hrp: unified::address::AddressHrp::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
                     ))],

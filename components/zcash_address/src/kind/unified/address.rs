@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::convert::TryInto;
 
-use zcash_protocol::PoolType;
+use zcash_protocol::{PoolType, consensus::NetworkType};
 
 use super::{DataTypecode, ParseError, Uitem, private::SealedItem};
 use crate::{constants, unified::Revision};
@@ -115,34 +115,95 @@ impl SealedItem for Receiver {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
-    pub(crate) revision: Revision,
+    /// The kind of HRP in the encoding of this address. The kind also determines the
+    /// revision of this address.
+    pub(crate) hrp: AddressHrp,
     pub(crate) items: Vec<Uitem<Receiver>>,
-    /// Whether this Revision 2 address is encoded with the transparent-including (`tu`)
-    /// prefix. Always `false` for a Revision 0 address, which has a single prefix.
-    pub(crate) encode_as_tu: bool,
 }
 
-/// Returns whether a Revision 2 address that holds the given items must be encoded with
-/// the transparent-including (`tu`) prefix when nothing else determines its prefix.
+/// A kind of human-readable part (HRP) for the encoding of a Unified Address.
+///
+/// [ZIP 316] defines one HRP per network for Revision 0. For Revision 2, it defines two
+/// HRPs per network: a shielded-only HRP and a transparent-including HRP.
+///
+/// [ZIP 316]: https://zips.z.cash/zip-0316
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum AddressHrp {
+    /// The Revision 0 HRP, `u` on Mainnet.
+    R0,
+    /// The shielded-only Revision 2 HRP, `zu` on Mainnet.
+    R2ShieldedOnly,
+    /// The transparent-including Revision 2 HRP, `tu` on Mainnet.
+    R2TransparentIncluding,
+}
+
+impl AddressHrp {
+    /// Returns the revision of an address with this kind of HRP.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: [`Revision::R0`] for [`AddressHrp::R0`], and [`Revision::R2`] for the
+    /// two Revision 2 kinds.
+    ///
+    /// Side effects: None.
+    fn revision(self) -> Revision {
+        match self {
+            AddressHrp::R0 => Revision::R0,
+            AddressHrp::R2ShieldedOnly | AddressHrp::R2TransparentIncluding => Revision::R2,
+        }
+    }
+
+    /// Returns the HRP of this kind on a network.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `network`: the network of the encoding.
+    ///
+    /// Outputs: the HRP string, for example `tu` for
+    /// [`AddressHrp::R2TransparentIncluding`] on Mainnet.
+    ///
+    /// Side effects: None.
+    fn on_network(self, network: NetworkType) -> &'static str {
+        match self {
+            AddressHrp::R0 => constants::hrp_unified_address(network),
+            AddressHrp::R2ShieldedOnly => constants::hrp_unified_address_r2(network),
+            AddressHrp::R2TransparentIncluding => constants::hrp_unified_address_r2_ti(network),
+        }
+    }
+}
+
+/// Returns the kind of HRP for a Revision 2 address that holds the given items, for an
+/// address that was not decoded from an encoding.
+///
+/// Preconditions: None.
 ///
 /// Inputs:
-/// - `revision`: the revision of the address.
-/// - `items`: the items of the address.
+/// - `items`: the items of a Revision 2 address.
 ///
-/// Outputs: `true` for a Revision 2 address that holds a transparent receiver, or a
-/// receiver of a type that this library does not recognize. ZIP 316 forbids a `zu`
-/// address to hold any item that could make transactions to it distinguishable on
-/// chain, and the effect of an unrecognized receiver is unknown. `false` otherwise.
-fn requires_tu_prefix(revision: Revision, items: &[Uitem<Receiver>]) -> bool {
-    revision == Revision::R2
-        && items.iter().any(|item| {
-            matches!(
-                item,
-                Uitem::Data(d)
-                    if d.typecode().is_transparent()
-                        || matches!(d.typecode(), DataTypecode::Unknown(_))
-            )
-        })
+/// Outputs: [`AddressHrp::R2TransparentIncluding`] if `items` holds a transparent
+/// receiver, or a receiver of a type that this library does not recognize.
+/// [`AddressHrp::R2ShieldedOnly`] otherwise. Under ZIP 316, a `zu` address must not hold
+/// an item that could make transactions to it distinguishable on chain, and the effect of
+/// an unrecognized receiver is unknown.
+///
+/// Side effects: None.
+fn r2_hrp_for_items(items: &[Uitem<Receiver>]) -> AddressHrp {
+    let requires_transparent_including = items.iter().any(|item| {
+        matches!(
+            item,
+            Uitem::Data(d)
+                if d.typecode().is_transparent()
+                    || matches!(d.typecode(), DataTypecode::Unknown(_))
+        )
+    });
+    if requires_transparent_including {
+        AddressHrp::R2TransparentIncluding
+    } else {
+        AddressHrp::R2ShieldedOnly
+    }
 }
 
 impl Address {
@@ -194,22 +255,48 @@ impl super::private::SealedContainer for Address {
     const IS_ADDRESS: bool = true;
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Receiver>>) -> Self {
-        Self {
-            encode_as_tu: requires_tu_prefix(revision, &items),
-            revision,
-            items,
+        let hrp = match revision {
+            Revision::R0 => AddressHrp::R0,
+            Revision::R2 => r2_hrp_for_items(&items),
+        };
+        Self { hrp, items }
+    }
+
+    fn encoding_hrp(&self, network: &NetworkType) -> &'static str {
+        self.hrp.on_network(*network)
+    }
+
+    fn with_decoded_hrp(self, hrp: &str) -> Result<Self, ParseError> {
+        let decoded_hrp = match self.hrp {
+            // Revision 0 has one HRP per network.
+            AddressHrp::R0 => AddressHrp::R0,
+            AddressHrp::R2ShieldedOnly | AddressHrp::R2TransparentIncluding => {
+                if hrp == Self::MAINNET_R2_TI
+                    || hrp == Self::TESTNET_R2_TI
+                    || hrp == Self::REGTEST_R2_TI
+                {
+                    AddressHrp::R2TransparentIncluding
+                } else {
+                    AddressHrp::R2ShieldedOnly
+                }
+            }
+        };
+
+        // A `zu` address must not hold a transparent receiver. A `zu` address may hold a
+        // receiver of a type that this library does not recognize, such as a shielded
+        // receiver type that a later revision of ZIP 316 defines.
+        let has_transparent = self
+            .items
+            .iter()
+            .any(|item| matches!(item, Uitem::Data(r) if r.typecode().is_transparent()));
+        if decoded_hrp == AddressHrp::R2ShieldedOnly && has_transparent {
+            return Err(ParseError::TransparentReceiverInR2Address);
         }
-    }
 
-    fn encode_as_tu(&self) -> bool {
-        self.encode_as_tu
-    }
-
-    fn with_encode_as_tu(self, encode_as_tu: bool) -> Self {
-        Self {
-            encode_as_tu,
+        Ok(Self {
+            hrp: decoded_hrp,
             ..self
-        }
+        })
     }
 }
 
@@ -218,7 +305,7 @@ impl super::Container for Address {
     type Item = Receiver;
 
     fn revision(&self) -> Revision {
-        self.revision
+        self.hrp.revision()
     }
 
     fn items_as_parsed(&self) -> &[Uitem<Receiver>] {
@@ -231,7 +318,6 @@ pub mod testing {
     use alloc::collections::BTreeSet;
     use alloc::vec::Vec;
 
-    use crate::unified::Revision;
     use proptest::{
         array::{uniform11, uniform20, uniform32},
         collection::vec,
@@ -240,7 +326,7 @@ pub mod testing {
         strategy::Strategy,
     };
 
-    use super::{Address, Receiver};
+    use super::{Address, AddressHrp, Receiver};
     use crate::unified::{DataTypecode, MetadataItem, Uitem};
 
     prop_compose! {
@@ -304,8 +390,7 @@ pub mod testing {
         arb_typecodes()
             .prop_flat_map(arb_unified_address_for_typecodes)
             .prop_map(|items| Address {
-                encode_as_tu: false,
-                revision: Revision::R0,
+                hrp: AddressHrp::R0,
                 items,
             })
     }
@@ -341,8 +426,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(shielded_tcs).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        encode_as_tu: false,
-                        revision: Revision::R2,
+                        hrp: AddressHrp::R2ShieldedOnly,
                         items,
                     }
                 })
@@ -365,8 +449,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(typecodes).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        encode_as_tu: true,
-                        revision: Revision::R2,
+                        hrp: AddressHrp::R2TransparentIncluding,
                         items,
                     }
                 })
@@ -397,7 +480,7 @@ mod tests {
 
     use proptest::{prelude::*, sample::select};
 
-    use super::{Address, ParseError, Receiver};
+    use super::{Address, AddressHrp, ParseError, Receiver};
     use crate::unified::{Bech32mZip316, Typecode};
 
     proptest! {
@@ -443,10 +526,9 @@ mod tests {
 
     #[test]
     fn padding() {
-        // The test cases below use `Address { revision: R0, items: vec![Uitem::Data(Receiver::Orchard([1; 43]))] }` as base.
+        // The test cases below use `Address { hrp: AddressHrp::R0, items: vec![Uitem::Data(Receiver::Orchard([1; 43]))] }` as base.
         let _ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![Uitem::Data(Receiver::Orchard([1; 43]))],
         };
 
@@ -520,8 +602,7 @@ mod tests {
     #[test]
     fn duplicate_typecode() {
         let ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![
                 Uitem::Data(Receiver::Sapling([1; 43])),
                 Uitem::Data(Receiver::Sapling([2; 43])),
@@ -539,8 +620,7 @@ mod tests {
     #[test]
     fn p2pkh_and_p2sh() {
         let ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
                 Uitem::Data(Receiver::P2sh([0; 20])),
@@ -556,8 +636,7 @@ mod tests {
     #[test]
     fn addresses_out_of_order() {
         let ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![
                 Uitem::Data(Receiver::Sapling([0; 43])),
                 Uitem::Data(Receiver::P2pkh([0; 20])),
@@ -588,8 +667,7 @@ mod tests {
     #[test]
     fn receivers_are_sorted() {
         let ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
                 Uitem::Data(Receiver::Orchard([0; 43])),
@@ -621,8 +699,7 @@ mod tests {
 
         // A UA with all receiver types
         let ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([0; 43])),
                 Uitem::Data(Receiver::Sapling([1; 43])),
@@ -644,8 +721,7 @@ mod tests {
 
         // Transparent-only address cannot receive memos
         let transparent_only = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![Uitem::Data(Receiver::P2pkh([0; 20]))],
         };
         assert!(!transparent_only.can_receive_memo());
@@ -655,8 +731,7 @@ mod tests {
 
         // Unknown receiver does not count for any pool type
         let with_unknown = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([0; 43])),
                 Uitem::Data(Receiver::Unknown {
@@ -721,8 +796,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R2,
+            hrp: AddressHrp::R2TransparentIncluding,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
                 Uitem::Data(Receiver::Orchard([0; 43])),
@@ -930,8 +1004,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R0,
+            hrp: AddressHrp::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([1; 43])),
                 Uitem::Metadata(MetadataItem::ExpiryHeight(100)),
@@ -951,8 +1024,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            encode_as_tu: false,
-            revision: Revision::R2,
+            hrp: AddressHrp::R2ShieldedOnly,
             items: vec![
                 Uitem::Data(Receiver::Orchard([1; 43])),
                 Uitem::Metadata(MetadataItem::Unknown {
