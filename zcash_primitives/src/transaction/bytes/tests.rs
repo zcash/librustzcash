@@ -1553,6 +1553,61 @@ mod v7 {
         );
     }
 
+    #[test]
+    fn retained_v7_many_bundles_join_sparse_auth_and_preserve_typed_entries() {
+        let (transparent_effects, transparent_auth) = split_transparent(v7_transparent());
+        let mut effects = vec![
+            transparent_effects,
+            V7EffectBundleBytes::Coinbase(v7_coinbase()),
+        ];
+        let mut auth: Vec<_> = transparent_auth.into_iter().collect();
+        let mut expected = BTreeMap::new();
+        let mut digests = zip248::SuppliedBundleDigests::new();
+        let digest = blake2b_simd::Params::new()
+            .hash_length(32)
+            .hash(b"retained");
+        for index in 0..1024 {
+            let id = BundleId::new(
+                BundleType::new(253 + index).unwrap(),
+                BundleVariant::new(index % 3).unwrap(),
+            );
+            let effect = V7EffectBundleBytes::Opaque(
+                OpaqueEffectBundleBytes::from_parts(id, index.to_le_bytes().to_vec()).unwrap(),
+            );
+            let authorization = (index % 3 == 1).then(|| {
+                V7AuthBundleBytes::Opaque(
+                    OpaqueAuthBundleBytes::from_parts(id, vec![0xAA]).unwrap(),
+                )
+            });
+            effects.push(effect.clone());
+            auth.extend(authorization.clone());
+            expected.insert(
+                id.bundle_type(),
+                crate::transaction::uninterpreted::Bundle::from_parts(effect, authorization)
+                    .unwrap(),
+            );
+            digests.insert_effects(id, digest).unwrap();
+        }
+        let bytes = v7_tx(v7_body_with_auth(vec![], effects, auth));
+        assert_eq!(
+            crate::transaction::v7_retained_for_conversion(alloc::borrow::Cow::Borrowed(
+                bytes.body().as_v7().unwrap(),
+            ))
+            .unwrap(),
+            expected,
+        );
+        let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
+        assert!(data.transparent_bundle().is_some());
+        assert!(data.coinbase_bundle().is_some());
+        assert_eq!(data.uninterpreted_bundles(), &expected);
+        let mut wire = Vec::new();
+        bytes.write(&mut wire).unwrap();
+        let parsed =
+            Transaction::read_with_bundle_digests(&wire[..], BranchId::Nu8, &digests).unwrap();
+        assert_eq!(parsed.uninterpreted_bundles(), &expected);
+        assert_eq!(parsed.txid(), bytes.v7_txid(&digests).unwrap());
+    }
+
     #[cfg(any(not(feature = "sapling"), not(feature = "orchard")))]
     #[test]
     fn retained_v7_disabled_protocol_entries_preserve_exact_bytes() {

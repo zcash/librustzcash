@@ -534,6 +534,11 @@ impl V7TransactionBodyBytes {
         self.effect_bundles
     }
 
+    /// Moves both bundle maps out, discarding the value pool deltas.
+    pub(crate) fn into_bundles(self) -> (Vec<V7EffectBundleBytes>, Vec<V7AuthBundleBytes>) {
+        (self.effect_bundles, self.auth_bundles)
+    }
+
     /// Returns the authorizing-data entries in canonical order.
     pub fn auth_bundles(&self) -> &[V7AuthBundleBytes] {
         &self.auth_bundles

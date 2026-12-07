@@ -2480,6 +2480,50 @@ fn v7_auth_for_conversion<'a>(
     }
 }
 
+/// Retains uninterpreted effect/auth pairs without shifting the remaining entries.
+fn v7_retained_for_conversion(
+    body: Cow<'_, V7TransactionBodyBytes>,
+) -> io::Result<BTreeMap<BundleType, uninterpreted::Bundle>> {
+    let is_retained = |effects: &V7EffectBundleBytes| match effects {
+        V7EffectBundleBytes::Opaque(_) => true,
+        V7EffectBundleBytes::Sapling(_) => !cfg!(feature = "sapling"),
+        V7EffectBundleBytes::Orchard(_) | V7EffectBundleBytes::Ironwood(_) => {
+            !cfg!(feature = "orchard")
+        }
+        _ => false,
+    };
+    let mut bundles = BTreeMap::new();
+    match body {
+        Cow::Borrowed(body) => {
+            for effects in body.effect_bundles().iter().filter(|b| is_retained(b)) {
+                let bundle_type = effects.bundle_type();
+                bundles.insert(
+                    bundle_type,
+                    uninterpreted::Bundle::from_parts(
+                        effects.clone(),
+                        body.auth_bundle(bundle_type).cloned(),
+                    )?,
+                );
+            }
+        }
+        Cow::Owned(body) => {
+            let (effects, auth) = body.into_bundles();
+            let mut auth = auth.into_iter().peekable();
+            for effects in effects {
+                let bundle_type = effects.bundle_type();
+                let auth = auth.next_if(|auth| auth.bundle_type() == bundle_type);
+                if is_retained(&effects) {
+                    bundles.insert(
+                        bundle_type,
+                        uninterpreted::Bundle::from_parts(effects, auth)?,
+                    );
+                }
+            }
+        }
+    }
+    Ok(bundles)
+}
+
 impl Transaction {
     /// Discards authorization while preserving the cached identifier.
     ///
@@ -2853,31 +2897,10 @@ impl TransactionData<Authorized> {
             ));
         }
 
-        let retained_types: Vec<_> = body
-            .effect_bundles()
-            .iter()
-            .filter(|bundle| match bundle {
-                V7EffectBundleBytes::Opaque(_) => true,
-                V7EffectBundleBytes::Sapling(_) => !cfg!(feature = "sapling"),
-                V7EffectBundleBytes::Orchard(_) | V7EffectBundleBytes::Ironwood(_) => {
-                    !cfg!(feature = "orchard")
-                }
-                _ => false,
-            })
-            .map(V7EffectBundleBytes::bundle_type)
-            .collect();
-        let mut uninterpreted_bundles = BTreeMap::new();
-        for bundle_type in retained_types {
-            let auth = v7_auth_for_conversion(&mut body, bundle_type).map(Cow::into_owned);
-            let effects = v7_effect_for_conversion(&mut body, bundle_type)
-                .expect("retained types are collected from the unique effecting entries");
-            uninterpreted_bundles.insert(
-                bundle_type,
-                uninterpreted::Bundle::from_parts(effects.into_owned(), auth)?,
-            );
-        }
         let value_pool_deltas = body.to_value_pool_deltas()?;
-        let transparent_bundle = (!uninterpreted_bundles.contains_key(&BundleType::TRANSPARENT))
+        let transparent_bundle = body
+            .transparent()
+            .is_some()
             .then(|| v7_effect_for_conversion(&mut body, BundleType::TRANSPARENT))
             .flatten()
             .map(|effects| {
@@ -2905,7 +2928,9 @@ impl TransactionData<Authorized> {
             .map(CoinbaseBundleBytes::to_coinbase_bundle)
             .transpose()?;
         #[cfg(feature = "sapling")]
-        let sapling_bundle = (!uninterpreted_bundles.contains_key(&BundleType::SAPLING))
+        let sapling_bundle = body
+            .sapling()
+            .is_some()
             .then(|| v7_effect_for_conversion(&mut body, BundleType::SAPLING))
             .flatten()
             .map(|effects| {
@@ -2931,7 +2956,9 @@ impl TransactionData<Authorized> {
             })
             .transpose()?;
         #[cfg(feature = "orchard")]
-        let orchard_bundle = (!uninterpreted_bundles.contains_key(&BundleType::ORCHARD))
+        let orchard_bundle = body
+            .orchard()
+            .is_some()
             .then(|| v7_effect_for_conversion(&mut body, BundleType::ORCHARD))
             .flatten()
             .map(|effects| {
@@ -2964,7 +2991,9 @@ impl TransactionData<Authorized> {
             })
             .transpose()?;
         #[cfg(feature = "orchard")]
-        let ironwood_bundle = (!uninterpreted_bundles.contains_key(&BundleType::IRONWOOD))
+        let ironwood_bundle = body
+            .ironwood()
+            .is_some()
             .then(|| v7_effect_for_conversion(&mut body, BundleType::IRONWOOD))
             .flatten()
             .map(|effects| {
@@ -3012,7 +3041,7 @@ impl TransactionData<Authorized> {
             #[cfg(feature = "orchard")]
             ironwood_bundle,
             coinbase_bundle,
-            uninterpreted_bundles,
+            v7_retained_for_conversion(body)?,
         )
     }
 }
