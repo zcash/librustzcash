@@ -888,6 +888,25 @@ mod tests {
     }
 
     #[test]
+    fn testnet_tu_address_with_typecode_4_roundtrips() {
+        // A Testnet `tu` address that holds an Orchard receiver and a receiver of
+        // typecode 0x04, and no P2PKH or P2SH receiver. Under the draft ZIP
+        // "Post-Quantum Transparent Protocol", 0x04 is a transparent receiver type, so
+        // a decoder that recognizes it rejects the `zu` form of this address. The
+        // vector comes from a review of that draft.
+        const VECTOR: &str = "tutest1zrphze6tmkl60jytvaj5cp088kzlz6t698ey8m5ym9an9d03spemy6pjssejp8485mspu0d8wws84namazud8edmhe55z25hcauuhc4uy5hqew5t5kjq24a2xc5x7w9k93p85ddp0m5d3qxvuagm4td39yn4vgzh";
+
+        let (net, rev, ua) = Address::decode(VECTOR).unwrap();
+        assert_eq!(net, NetworkType::Test);
+        assert_eq!(rev, Revision::R2);
+        assert_eq!(ua.encode(&net), VECTOR);
+
+        let rebuilt = Address::try_from_items(rev, ua.items_as_parsed().to_vec()).unwrap();
+        assert_eq!(rebuilt, ua);
+        assert_eq!(rebuilt.encode(&net), VECTOR);
+    }
+
+    #[test]
     fn rejects_typecode_above_compact_size_bound() {
         // A typecode is encoded as a CompactSize, so a container holding a typecode
         // above the CompactSize bound has no valid encoding.
