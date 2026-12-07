@@ -47,16 +47,18 @@ fn compress_array(array: &[u8], bit_len: usize, byte_pad: usize) -> Vec<u8> {
     out
 }
 
-pub(super) fn expand_array(vin: &[u8], bit_len: usize, byte_pad: usize) -> Vec<u8> {
-    let mut vout = vec![0; expanded_len(vin.len(), bit_len, byte_pad)];
+pub(super) fn expand_array(vin: &[u8], bit_len: usize, byte_pad: usize) -> Option<Vec<u8>> {
+    let mut vout = vec![0; expanded_len(vin.len(), bit_len, byte_pad)?];
     expand_array_into(vin, bit_len, byte_pad, &mut vout);
-    vout
+    Some(vout)
 }
 
 /// The length of `expand_array(vin, bit_len, byte_pad)` for `vin_len` input
-/// bytes.
-pub(super) fn expanded_len(vin_len: usize, bit_len: usize, byte_pad: usize) -> usize {
-    8 * (bit_len.div_ceil(8) + byte_pad) * vin_len / bit_len
+/// bytes, or `None` if it does not fit in a `usize`.
+pub(super) fn expanded_len(vin_len: usize, bit_len: usize, byte_pad: usize) -> Option<usize> {
+    (8 * (bit_len.div_ceil(8) + byte_pad))
+        .checked_mul(vin_len)
+        .map(|expanded| expanded / bit_len)
 }
 
 /// Writes `expand_array(vin, bit_len, byte_pad)` to `vout`, which must have
@@ -66,7 +68,10 @@ pub(super) fn expand_array_into(vin: &[u8], bit_len: usize, byte_pad: usize, vou
     assert!(u32::BITS as usize >= 7 + bit_len);
 
     let out_width = bit_len.div_ceil(8) + byte_pad;
-    assert_eq!(vout.len(), expanded_len(vin.len(), bit_len, byte_pad));
+    assert_eq!(
+        vout.len(),
+        expanded_len(vin.len(), bit_len, byte_pad).expect("expanded length overflows usize")
+    );
 
     // Shortcut for parameters where expansion is a no-op
     if vout.len() == vin.len() {
@@ -145,10 +150,14 @@ pub(super) fn indices_from_minimal(p: Params, minimal: &[u8]) -> Option<Vec<u32>
     }
 
     assert!((c_bit_len + 1).div_ceil(8) <= size_of::<u32>());
-    let len_indices = u32::BITS as usize * minimal.len() / (c_bit_len + 1);
     let byte_pad = size_of::<u32>() - (c_bit_len + 1).div_ceil(8);
+    // Expansion writes each index to one `u32`, so a solution whose expanded
+    // form does not fit in a `usize` is invalid rather than worth a truncated
+    // allocation and an out-of-bounds write. This is reachable on 32-bit
+    // targets; `(224, 27)` accepts a ~151 MB solution.
+    let len_indices = expanded_len(minimal.len(), c_bit_len + 1, byte_pad)? / (c_bit_len + 1);
 
-    let mut csr = Cursor::new(expand_array(minimal, c_bit_len + 1, byte_pad));
+    let mut csr = Cursor::new(expand_array(minimal, c_bit_len + 1, byte_pad)?);
     let mut ret = Vec::with_capacity(len_indices);
 
     // Big-endian so that lexicographic array comparison is equivalent to integer
@@ -162,9 +171,11 @@ pub(super) fn indices_from_minimal(p: Params, minimal: &[u8]) -> Option<Vec<u32>
 
 #[cfg(test)]
 mod tests {
+    use core::mem::size_of;
+
     use crate::minimal::minimal_from_indices;
 
-    use super::{Params, compress_array, expand_array, indices_from_minimal};
+    use super::{Params, compress_array, expand_array, expanded_len, indices_from_minimal};
 
     #[test]
     fn solution_length_overflow_is_rejected() {
@@ -175,10 +186,39 @@ mod tests {
     }
 
     #[test]
+    fn expanded_length_overflow_is_rejected() {
+        // `(224, 27)`, which `Params::new` accepts, has a ~151 MB solution whose
+        // expansion needs a `usize` wider than 32 bits.
+        let p = Params::new(224, 27).unwrap();
+        let bit_len = p.collision_bit_length() + 1;
+        let byte_pad = size_of::<u32>() - bit_len.div_ceil(8);
+        let solution_len = p.solution_bytes().unwrap();
+        assert_eq!(bit_len, 9);
+
+        if cfg!(target_pointer_width = "32") {
+            assert_eq!(expanded_len(solution_len, bit_len, byte_pad), None);
+        } else {
+            assert_eq!(
+                expanded_len(solution_len, bit_len, byte_pad),
+                Some(32 * solution_len / bit_len)
+            );
+        }
+
+        // The largest input length whose expansion fits in a `usize` is accepted,
+        // and one byte more overflows instead of wrapping.
+        let max_len = usize::MAX / (8 * (bit_len.div_ceil(8) + byte_pad));
+        assert_eq!(
+            expanded_len(max_len, bit_len, byte_pad),
+            Some(max_len * 8 * (bit_len.div_ceil(8) + byte_pad) / bit_len)
+        );
+        assert_eq!(expanded_len(max_len + 1, bit_len, byte_pad), None);
+    }
+
+    #[test]
     fn array_compression_and_expansion() {
         let check_array = |(bit_len, byte_pad), compact, expanded| {
             assert_eq!(compress_array(expanded, bit_len, byte_pad), compact);
-            assert_eq!(expand_array(compact, bit_len, byte_pad), expanded);
+            assert_eq!(expand_array(compact, bit_len, byte_pad).unwrap(), expanded);
         };
 
         // 8 11-bit chunks, all-ones

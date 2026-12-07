@@ -34,7 +34,8 @@ impl Node {
         let start = ((i % p.indices_per_hash_output()) * p.n / 8) as usize;
         let end = start + (p.n as usize) / 8;
         Node {
-            hash: expand_array(&hash.as_bytes()[start..end], p.collision_bit_length(), 0),
+            hash: expand_array(&hash.as_bytes()[start..end], p.collision_bit_length(), 0)
+                .expect("expanded length fits in a usize"),
             indices: vec![i],
         }
     }

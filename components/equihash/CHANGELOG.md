@@ -17,6 +17,10 @@ and this library adheres to Rust's notion of
   by Zcash and other Equihash chains (including `n = 144, k = 5`, the widest
   index width, and `n = 64, k = 7`, the narrowest collision bit width) remain
   supported.
+- `equihash::is_valid_solution` now returns an error instead of panicking when
+  the expanded form of a solution overflows the platform's `usize`. This is
+  reachable on 32-bit targets: for example, `Params::new` accepts `n = 224, k =
+  27`, whose ~151 MB solution expands past `u32::MAX` bytes.
 
 ### Changed
 - MSRV is now 1.89
