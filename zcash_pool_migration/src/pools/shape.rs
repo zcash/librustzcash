@@ -34,13 +34,6 @@ pub struct BundleShape {
     pub(crate) ironwood_actions: u32,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the Sapling constructor and the accessors are consumed by the pool traits"
-    )
-)]
 impl BundleShape {
     /// The shape of a transaction with no shielded bundle; the identity of [`Self::plus`].
     pub const EMPTY: Self = Self {

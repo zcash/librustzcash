@@ -84,7 +84,11 @@ use crate::{
 };
 #[cfg(feature = "orchard")]
 use crate::{
-    pools::{Spendable, shape::to_usize},
+    pools::{
+        Spendable,
+        crossing::{DestinationKey, SourceKey, SourceNote},
+        shape::to_usize,
+    },
     satisfiability::{DuenessTargets, UnsatisfiableCause},
     signing_rounds::{PREPARATION_ACTIONS, TRANSFER_ACTIONS},
 };
@@ -114,10 +118,14 @@ pub trait MigrationBackend {
     /// The backend's own error type (a store or chain-access failure).
     type Error;
 
-    /// The values of the account's spendable source-pool (Orchard) notes. The migration decomposes
-    /// their total into denominations; the same notes are later spent by the preparation
+    /// The crossing this backend's migrations perform: the pool funds move out of, and the pool
+    /// they move into.
+    type Crossing: Crossing;
+
+    /// The values of the account's spendable notes in the crossing's source pool. The migration
+    /// decomposes their total into denominations; the same notes are later spent by the preparation
     /// transactions, so the values must line up with what the build step will resolve to witnesses.
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error>;
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error>;
 
     /// The current chain-tip height, from which the transfer schedule's delays accumulate.
     fn chain_tip_height(&self) -> Result<BlockHeight, Self::Error>;
@@ -1572,7 +1580,7 @@ pub fn plan_migration<P, B, R>(
 ) -> Result<MigrationPlan, MigrationError<B::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_with(
@@ -1608,7 +1616,7 @@ pub fn plan_migration_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_sized_with(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
@@ -1636,7 +1644,7 @@ pub fn plan_migration_for_signer<P, B, R>(
 ) -> Result<MigrationPlan, MigrationError<B::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_for_signer_with(
@@ -1665,7 +1673,7 @@ pub fn plan_migration_for_signer_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_sized_with(portfolio, RunSizing::Signer(capacity), params, backend, rng)
@@ -1818,11 +1826,11 @@ pub fn plan_migration_sized_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     let notes = backend
-        .spendable_orchard_note_values()
+        .spendable_source_note_values()
         .map_err(MigrationError::Backend)?;
     // Validate the balance once; every value the planners derive from it is bounded by it, so the
     // internal (planner-domain) u64 arithmetic below cannot re-exceed the money-supply cap.
@@ -2157,7 +2165,7 @@ pub fn estimate_migration_runs<P, B, R>(
 ) -> Result<MigrationRunEstimate, MigrationError<B::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_with(
@@ -2189,7 +2197,7 @@ pub fn estimate_migration_runs_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_sized_with(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
@@ -2210,7 +2218,7 @@ pub fn estimate_migration_runs_for_signer<P, B, R>(
 ) -> Result<MigrationRunEstimate, MigrationError<B::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_for_signer_with(
@@ -2238,7 +2246,7 @@ pub fn estimate_migration_runs_for_signer_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_sized_with(portfolio, RunSizing::Signer(capacity), params, backend, rng)
@@ -2257,7 +2265,7 @@ pub fn estimate_migration_runs_sized_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend,
+    B: MigrationBackend<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     let height = backend
@@ -2269,7 +2277,7 @@ where
     // The note structure the migration works on, evolving run by run: initially the wallet's own
     // spendable notes, then each run's unspent notes plus its preparation residuals.
     let mut notes = backend
-        .spendable_orchard_note_values()
+        .spendable_source_note_values()
         .map_err(MigrationError::Backend)?;
 
     let mut runs: Vec<RunEstimate> = Vec::new();
@@ -2382,18 +2390,21 @@ fn source_pool_notes_after_run(
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374
 #[cfg(feature = "orchard")]
-pub trait MigrationCrypto {
-    /// The backend's error type (shared with its [`MigrationBackend`] impl).
-    type Error;
-
-    /// The account's Orchard full viewing key, or `None` if the account has none.
+pub trait MigrationCrypto: MigrationBackend {
+    /// The account's key in the crossing's source pool, or `None` if the account has none.
     ///
     /// Infallible, because a backend is HANDED this key (or the unified key holding it) rather than
     /// going to look for one: producing it does no work that can fail. `None` is the account whose
-    /// unified key carries no Orchard component — nothing this crate does can serve such an
+    /// unified key carries no component in that pool: nothing this crate does can serve such an
     /// account, and each entry point that needs the key reports that in its own error WHERE IT
     /// NEEDS IT, rather than making every holder of a key prove up front that it has one.
-    fn orchard_fvk(&self) -> Option<&orchard::keys::FullViewingKey>;
+    fn source_key(&self) -> Option<&SourceKey<Self::Crossing>>;
+
+    /// The account's key in the crossing's destination pool, or `None` if the account has none.
+    ///
+    /// Infallible for the reason [`Self::source_key`] is. The crossing's outputs are sent to the
+    /// account's internal address derived from this key.
+    fn destination_key(&self) -> Option<&DestinationKey<Self::Crossing>>;
 
     /// The ZIP 32 account the migration's notes belong to, or `None` if the account has no known
     /// derivation (an imported viewing key, say).
@@ -2405,9 +2416,9 @@ pub trait MigrationCrypto {
     /// the wallet knows it, even if it currently signs in process.
     fn account_derivation(&self) -> Result<Option<AccountDerivation>, Self::Error>;
 
-    /// The plaintext of the spendable wallet note at `index` (into
-    /// `spendable_orchard_note_values`).
-    fn resolve_wallet_note(&self, index: usize) -> Result<orchard::note::Note, Self::Error>;
+    /// The plaintext of the spendable source-pool note at `index` (into
+    /// [`MigrationBackend::spendable_source_note_values`]).
+    fn resolve_wallet_note(&self, index: usize) -> Result<SourceNote<Self::Crossing>, Self::Error>;
 }
 
 /// A prover's typed failure: the one condition the engine handles — an input not among the
@@ -2646,12 +2657,15 @@ pub enum CommitError<E> {
     /// NOT signing: the spend authority is the caller's argument, not the backend's, so a failed
     /// signature is a [`Build`](Self::Build).
     Backend(E),
-    /// The backend reports no Orchard full viewing key for the account
-    /// ([`MigrationCrypto::orchard_fvk`]), so there is nothing to build a migration against: every
-    /// transaction of a run spends and creates Orchard notes.
-    NoOrchardViewingKey,
+    /// The backend reports no key for the account in the crossing's source pool
+    /// ([`MigrationCrypto::source_key`]), so there is nothing to build a migration against: every
+    /// transaction of a run spends notes of that pool.
+    NoSourceViewingKey,
+    /// The backend reports no key for the account in the crossing's destination pool
+    /// ([`MigrationCrypto::destination_key`]), so no transfer can be built.
+    NoDestinationViewingKey,
     /// The spending key passed to this call is not the account's: the full viewing key it derives
-    /// to is not the one the backend reports ([`MigrationCrypto::orchard_fvk`]).
+    /// to is not the one the backend reports ([`MigrationCrypto::source_key`]).
     ///
     /// Refused BEFORE anything is built, because signing cannot catch it. A migration PCZT
     /// contains spends this account's key is not meant to authorize — the padding dummies the
@@ -2706,8 +2720,11 @@ impl<E: fmt::Display> fmt::Display for CommitError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CommitError::Backend(e) => write!(f, "wallet backend error: {e}"),
-            CommitError::NoOrchardViewingKey => {
-                f.write_str("the account has no Orchard full viewing key")
+            CommitError::NoSourceViewingKey => {
+                f.write_str("the account has no key in the migration's source pool")
+            }
+            CommitError::NoDestinationViewingKey => {
+                f.write_str("the account has no key in the migration's destination pool")
             }
             CommitError::WrongSpendAuthority => {
                 f.write_str("the spending key is not the account's")
@@ -3247,9 +3264,12 @@ pub enum RebuildError<E> {
     /// the spend authority is the caller's argument, not the backend's, so a failed signature is a
     /// [`Build`](Self::Build).
     Backend(E),
-    /// The backend reports no Orchard full viewing key for the account
-    /// ([`MigrationCrypto::orchard_fvk`]), so the replacement transfer cannot be built.
-    NoOrchardViewingKey,
+    /// The backend reports no key for the account in the crossing's source pool
+    /// ([`MigrationCrypto::source_key`]), so the replacement transfer cannot be built.
+    NoSourceViewingKey,
+    /// The backend reports no key for the account in the crossing's destination pool
+    /// ([`MigrationCrypto::destination_key`]), so the replacement transfer cannot be built.
+    NoDestinationViewingKey,
     /// The spending key passed to this call is not the account's, so the rebuilt transfer would be
     /// stored as signed while carrying no signature — see [`CommitError::WrongSpendAuthority`] for
     /// why signing cannot catch this. Refused before the replacement is built.
@@ -3314,8 +3334,11 @@ impl<E: fmt::Display> fmt::Display for RebuildError<E> {
                 write!(f, "serializing the rebuilt transfer failed: {e:?}")
             }
             RebuildError::Backend(e) => write!(f, "wallet backend error: {e}"),
-            RebuildError::NoOrchardViewingKey => {
-                f.write_str("the account has no Orchard full viewing key")
+            RebuildError::NoSourceViewingKey => {
+                f.write_str("the account has no key in the migration's source pool")
+            }
+            RebuildError::NoDestinationViewingKey => {
+                f.write_str("the account has no key in the migration's destination pool")
             }
             RebuildError::WrongSpendAuthority => {
                 f.write_str("the spending key is not the account's")
@@ -3384,7 +3407,7 @@ pub fn rebuild_expired_transfer<P, B, R>(
 ) -> Result<(), RebuildError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend + MigrationCrypto<Error = <B as MigrationBackend>::Error>,
+    B: MigrationCrypto<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     rebuild_expired_transfer_inner(params, backend, state, id, rng, Signing::InProcess(sk))
@@ -3416,7 +3439,7 @@ pub fn rebuild_expired_transfer_unsigned<P, B, R>(
 ) -> Result<UnsignedMigrationTx, RebuildError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend + MigrationCrypto<Error = <B as MigrationBackend>::Error>,
+    B: MigrationCrypto<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     rebuild_expired_transfer_inner(params, backend, state, id, rng, Signing::External)
@@ -3437,7 +3460,7 @@ fn rebuild_expired_transfer_inner<P, B, R>(
 ) -> Result<Option<UnsignedMigrationTx>, RebuildError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend + MigrationCrypto<Error = <B as MigrationBackend>::Error>,
+    B: MigrationCrypto<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
     // A rebuilt transfer draws a fresh anchor. If the backend's grid has moved since the commit,
@@ -3547,9 +3570,13 @@ where
     // outside the migration), the remaining balance must be re-planned rather than this part
     // rebuilt, so a different note of coincidentally equal value is deliberately NOT substituted.
     let fvk = backend
-        .orchard_fvk()
+        .source_key()
         .cloned()
-        .ok_or(RebuildError::NoOrchardViewingKey)?;
+        .ok_or(RebuildError::NoSourceViewingKey)?;
+    let destination_fvk = backend
+        .destination_key()
+        .cloned()
+        .ok_or(RebuildError::NoDestinationViewingKey)?;
     // Before the replacement is built or signed: the key that will sign must be the account's own
     // (see `RebuildError::WrongSpendAuthority`).
     if let Signing::InProcess(sk) = signing
@@ -3561,7 +3588,7 @@ where
         .account_derivation()
         .map_err(RebuildError::Backend)?;
     let spendable_values = backend
-        .spendable_orchard_note_values()
+        .spendable_source_note_values()
         .map_err(RebuildError::Backend)?;
     let mut note = None;
     for (index, value) in spendable_values.iter().enumerate() {
@@ -3625,7 +3652,7 @@ where
         scheduled_height,
         expiry_height,
         &fvk,
-        &fvk,
+        &destination_fvk,
         note,
         crossing_value,
         account_derivation.as_ref(),
@@ -3915,8 +3942,7 @@ pub fn commit_preparation<P, B, R>(
 ) -> Result<MigrationState, CommitError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationBackend
-        + MigrationCrypto<Error = <B as MigrationBackend>::Error>
+    B: MigrationCrypto<Crossing = OrchardToIronwood>
         + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
@@ -3962,8 +3988,7 @@ pub fn build_preparation_unsigned<P, B, R>(
 ) -> Result<(MigrationState, Vec<UnsignedMigrationTx>), CommitError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationBackend
-        + MigrationCrypto<Error = <B as MigrationBackend>::Error>
+    B: MigrationCrypto<Crossing = OrchardToIronwood>
         + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
@@ -3995,8 +4020,7 @@ fn commit_preparation_inner<P, B, R>(
 ) -> Result<CommitOutput, CommitError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationBackend
-        + MigrationCrypto<Error = <B as MigrationBackend>::Error>
+    B: MigrationCrypto<Crossing = OrchardToIronwood>
         + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
@@ -4052,8 +4076,7 @@ pub fn commit_preparation_with_funding<P, B, R>(
 ) -> Result<(MigrationState, TransferFunding), CommitError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationBackend
-        + MigrationCrypto<Error = <B as MigrationBackend>::Error>
+    B: MigrationCrypto<Crossing = OrchardToIronwood>
         + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
@@ -4091,6 +4114,8 @@ struct Committer<'a, P, B, R> {
     rng: &'a mut R,
     signing: Signing<'a>,
     fvk: orchard::keys::FullViewingKey,
+    /// The account's key in the destination pool, to whose internal address every transfer pays.
+    destination_fvk: orchard::keys::FullViewingKey,
     /// The ZIP 32 account every built transaction's spends are stamped with, so an external Signer
     /// can identify them. Resolved once in [`Committer::start`], alongside `fvk`.
     account_derivation: Option<AccountDerivation>,
@@ -4109,8 +4134,7 @@ struct Committer<'a, P, B, R> {
 impl<'a, P, B, R> Committer<'a, P, B, R>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationBackend
-        + MigrationCrypto<Error = <B as MigrationBackend>::Error>
+    B: MigrationCrypto<Crossing = OrchardToIronwood>
         + PoolMigrationRead<Error = <B as MigrationBackend>::Error>
         + PoolMigrationWrite,
     R: Rng + rand_core::CryptoRng,
@@ -4136,9 +4160,13 @@ where
         }
 
         let fvk = backend
-            .orchard_fvk()
+            .source_key()
             .cloned()
-            .ok_or(CommitError::NoOrchardViewingKey)?;
+            .ok_or(CommitError::NoSourceViewingKey)?;
+        let destination_fvk = backend
+            .destination_key()
+            .cloned()
+            .ok_or(CommitError::NoDestinationViewingKey)?;
         // Before ANYTHING is built or signed: the key that will sign must be the account's own.
         // See `CommitError::WrongSpendAuthority` for why this cannot be left to signing time.
         if let Signing::InProcess(sk) = signing
@@ -4155,6 +4183,7 @@ where
             rng,
             signing,
             fvk,
+            destination_fvk,
             account_derivation,
             transactions: Vec::new(),
             unsigned: Vec::new(),
@@ -4529,7 +4558,7 @@ where
                     scheduled_height.max(self.target_height),
                     expiry_height,
                     &self.fvk,
-                    &self.fvk,
+                    &self.destination_fvk,
                     note,
                     crossing_value,
                     self.account_derivation.as_ref(),
@@ -5014,7 +5043,9 @@ pub(crate) mod tests {
     impl MigrationBackend for MockBackend {
         type Error = core::convert::Infallible;
 
-        fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+        type Crossing = OrchardToIronwood;
+
+        fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
             Ok(self.notes.clone())
         }
 
@@ -5591,7 +5622,9 @@ mod commit_tests {
     impl MigrationBackend for CommitMock {
         type Error = core::convert::Infallible;
 
-        fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+        type Crossing = OrchardToIronwood;
+
+        fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
             Ok(self
                 .wallet_notes
                 .iter()
@@ -5666,9 +5699,11 @@ mod commit_tests {
     }
 
     impl MigrationCrypto for CommitMock {
-        type Error = core::convert::Infallible;
+        fn source_key(&self) -> Option<&FullViewingKey> {
+            Some(&self.fvk)
+        }
 
-        fn orchard_fvk(&self) -> Option<&FullViewingKey> {
+        fn destination_key(&self) -> Option<&FullViewingKey> {
             Some(&self.fvk)
         }
 

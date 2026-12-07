@@ -1,10 +1,19 @@
-//! Pool-level descriptions of migration transactions, shared by every source and destination
-//! pool a migration can involve.
+//! The value pools a migration moves funds between, and the operations its transaction builders
+//! need from each.
+//!
+//! A [`Crossing`](crossing::Crossing) names a source and a destination pool, and the canonical
+//! shapes of the transactions that move value between them. Every trait here is sealed: the pools
+//! and crossings a migration supports are the ones this crate implements.
 
-pub(crate) mod crossing;
+pub mod crossing;
 #[cfg(feature = "orchard")]
-pub(crate) mod orchard_family;
-pub(crate) mod shape;
+pub mod orchard_family;
+pub mod shape;
+
+/// Seals the pool and crossing traits, so that only this crate implements them.
+mod sealed {
+    pub trait Sealed {}
+}
 
 #[cfg(feature = "orchard")]
 use {
@@ -23,7 +32,7 @@ use {
 
 /// A shielded value pool, as the migration builders address it.
 #[cfg(feature = "orchard")]
-pub(crate) trait Pool {
+pub trait Pool: sealed::Sealed {
     /// The account's key in this pool, from which its internal address and internal outgoing
     /// viewing key derive.
     type ViewingKey;
@@ -31,7 +40,7 @@ pub(crate) trait Pool {
 
 /// A pool a migration spends from.
 #[cfg(feature = "orchard")]
-pub(crate) trait Spendable: Pool {
+pub trait Spendable: Pool {
     /// A note of this pool.
     type Note;
 
@@ -100,7 +109,7 @@ pub(crate) trait Spendable: Pool {
 
 /// A pool a migration moves value into.
 #[cfg(feature = "orchard")]
-pub(crate) trait Receivable: Pool {
+pub trait Receivable: Pool {
     /// Adds to `builder` an output of `value` to the account's internal address in this pool,
     /// recoverable with its internal outgoing viewing key.
     ///

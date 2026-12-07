@@ -3,13 +3,16 @@
 
 use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
-use super::shape::{BundleShape, const_count};
+use super::{
+    sealed::Sealed,
+    shape::{BundleShape, const_count},
+};
 use crate::preparation::PREP_TX_ACTIONS;
 
 #[cfg(feature = "orchard")]
 use {
     super::{
-        Receivable, Spendable,
+        Pool, Receivable, Spendable,
         orchard_family::{Ironwood, Orchard},
     },
     zcash_primitives::transaction::{
@@ -21,7 +24,7 @@ use {
 
 /// A pair of pools a migration moves value between, from its source pool to its destination
 /// pool.
-pub(crate) trait Crossing {
+pub trait Crossing: Sealed {
     /// The shape of a canonical transfer: one funding note spent in the source pool, one
     /// denomination output in the destination pool, padding included.
     const TRANSFER_SHAPE: BundleShape;
@@ -69,10 +72,25 @@ pub(crate) trait Crossing {
         P: Parameters;
 }
 
+/// A note of the source pool of the crossing `C`.
+#[cfg(feature = "orchard")]
+pub type SourceNote<C> = <<C as Crossing>::Source as Spendable>::Note;
+
+/// The account's key in the source pool of the crossing `C`.
+#[cfg(feature = "orchard")]
+pub type SourceKey<C> = <<C as Crossing>::Source as Pool>::ViewingKey;
+
+/// The account's key in the destination pool of the crossing `C`.
+#[cfg(feature = "orchard")]
+pub type DestinationKey<C> = <<C as Crossing>::Destination as Pool>::ViewingKey;
+
 /// The Orchard -> Ironwood crossing of [ZIP 318].
 ///
 /// [ZIP 318]: https://zips.z.cash/zip-0318
-pub(crate) struct OrchardToIronwood;
+#[derive(Clone, Copy, Debug)]
+pub struct OrchardToIronwood;
+
+impl Sealed for OrchardToIronwood {}
 
 impl Crossing for OrchardToIronwood {
     const TRANSFER_SHAPE: BundleShape = BundleShape::orchard(const_count(CROSSING_SOURCE_ACTIONS))

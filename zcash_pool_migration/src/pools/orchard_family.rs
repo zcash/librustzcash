@@ -13,7 +13,7 @@ use zcash_protocol::{
     value::{BalanceError, Zatoshis},
 };
 
-use super::{Pool, Receivable, Spendable, shape::BundleShape};
+use super::{Pool, Receivable, Spendable, sealed::Sealed, shape::BundleShape};
 use crate::{
     build::{BuildError, output_action_index},
     pczt_spends::RealSpendError,
@@ -29,10 +29,16 @@ pub(crate) fn internal_address(key: &FullViewingKey) -> orchard::Address {
 }
 
 /// The Orchard pool.
-pub(crate) struct Orchard;
+#[derive(Clone, Copy, Debug)]
+pub struct Orchard;
 
 /// The Ironwood pool.
-pub(crate) struct Ironwood;
+#[derive(Clone, Copy, Debug)]
+pub struct Ironwood;
+
+impl Sealed for Orchard {}
+
+impl Sealed for Ironwood {}
 
 impl Pool for Orchard {
     type ViewingKey = FullViewingKey;
