@@ -1888,7 +1888,8 @@ pub(crate) mod tests {
                     &key.to_account_pubkey(),
                     &seed_fp,
                 )
-                .unwrap();
+                .unwrap()
+                .into_parts();
                 let change = Zip48OutputRecipient::Account(Zip48AccountAddress::new(
                     zip32::Scope::Internal,
                     change_index,
@@ -1992,7 +1993,8 @@ pub(crate) mod tests {
             &key,
             &seed_fp,
         )
-        .unwrap();
+        .unwrap()
+        .into_parts();
         assert_eq!(
             recipients,
             [
@@ -2216,7 +2218,8 @@ pub(crate) mod tests {
                     &key.to_account_pubkey(),
                     &SeedFingerprint::from_seed(&seed).unwrap(),
                 )
-                .unwrap();
+                .unwrap()
+                .into_parts();
                 sign(&updated, key, input_paths)
             })
             .collect()
@@ -2333,7 +2336,8 @@ pub(crate) mod tests {
             &keys[1].to_account_pubkey(),
             &SeedFingerprint::from_seed(&COSIGNER_SEEDS[1]).unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .into_parts();
         let chain_tip = cosigner_st.wallet().chain_height().unwrap();
         assert_eq!(
             recipients,

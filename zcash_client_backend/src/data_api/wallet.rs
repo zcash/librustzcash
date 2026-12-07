@@ -357,6 +357,12 @@ pub type ExtractErrT<DbT, N> = Error<
     N,
 >;
 
+/// Errors that may be generated when the wallet reads or updates the state that a PCZT refers
+/// to, without building or extracting a transaction.
+#[cfg(feature = "pczt")]
+pub type PcztWalletErrT<DbT> =
+    Error<<DbT as WalletRead>::Error, Infallible, Infallible, Infallible, Infallible, Infallible>;
+
 /// A wrapper type around [`BlockHeight`] that represents the _next_ chain tip.
 ///
 /// Addition and subtraction are provided by proxying to [`BlockHeight`].
@@ -3528,6 +3534,33 @@ pub enum Zip48OutputRecipient {
     Foreign,
 }
 
+/// A PCZT to which [`add_zip48_cosigner_derivations`] added the derivations of a participant,
+/// with the recipient of each of its transparent outputs.
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+#[derive(Debug)]
+pub struct Zip48CosignedPczt {
+    pczt: pczt::Pczt,
+    recipients: Vec<Zip48OutputRecipient>,
+}
+
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+impl Zip48CosignedPczt {
+    /// Returns the updated PCZT.
+    pub fn pczt(&self) -> &pczt::Pczt {
+        &self.pczt
+    }
+
+    /// Returns the recipient of each transparent output of the PCZT, in output order.
+    pub fn recipients(&self) -> &[Zip48OutputRecipient] {
+        &self.recipients
+    }
+
+    /// Returns the updated PCZT and the recipients of its transparent outputs.
+    pub fn into_parts(self) -> (pczt::Pczt, Vec<Zip48OutputRecipient>) {
+        (self.pczt, self.recipients)
+    }
+}
+
 /// Adds to `pczt` the BIP 32 derivations of the keys that the participant `cosigner` of the
 /// [ZIP 48] multisig of `account_id` derives for the transparent inputs and outputs of `pczt`
 /// at addresses of the account. `seed_fingerprint` is the ZIP 32 fingerprint of the seed from
@@ -3541,7 +3574,7 @@ pub enum Zip48OutputRecipient {
 /// of `cosigner` with the full ZIP 48 path
 /// `m/48'/<coin_type>'/<account>'/133000'/<scope>/<address_index>`.
 ///
-/// Returns the updated PCZT, and the recipient of each of its transparent outputs in order.
+/// Returns the updated PCZT, with the recipient of each of its transparent outputs in order.
 /// The recipient of change that the wallet had already exposed carries the height at which it
 /// did. Unless the wallet exposed it for this same transaction, such as by an earlier call to
 /// [`expose_pczt_change`], the transaction reuses the address of other change, and the caller
@@ -3569,17 +3602,13 @@ pub enum Zip48OutputRecipient {
 ///
 /// [ZIP 48]: https://zips.z.cash/zip-0048
 #[cfg(all(feature = "pczt", feature = "zip-48"))]
-#[allow(clippy::type_complexity)]
 pub fn add_zip48_cosigner_derivations<DbT>(
     wallet_db: &DbT,
     account_id: <DbT as WalletRead>::AccountId,
     pczt: pczt::Pczt,
     cosigner: &zip48::AccountPubKey,
     seed_fingerprint: &SeedFingerprint,
-) -> Result<
-    (pczt::Pczt, Vec<Zip48OutputRecipient>),
-    Error<<DbT as WalletRead>::Error, Infallible, Infallible, Infallible, Infallible, Infallible>,
->
+) -> Result<Zip48CosignedPczt, PcztWalletErrT<DbT>>
 where
     DbT: WalletRead,
 {
@@ -3759,7 +3788,7 @@ where
         })?
         .finish();
 
-    Ok((pczt, recipients))
+    Ok(Zip48CosignedPczt { pczt, recipients })
 }
 
 /// Marks the change output of `pczt`, if it pays an internal-scope transparent address of
@@ -3774,15 +3803,11 @@ where
 /// of the account, from [`WalletWrite::expose_internal_addresses`]. The wallet is then left
 /// unchanged.
 #[cfg(feature = "pczt")]
-#[allow(clippy::type_complexity)]
 pub fn expose_pczt_change<DbT>(
     wallet_db: &mut DbT,
     account_id: <DbT as WalletRead>::AccountId,
     pczt: &pczt::Pczt,
-) -> Result<
-    Option<NonHardenedChildIndex>,
-    Error<<DbT as WalletRead>::Error, Infallible, Infallible, Infallible, Infallible, Infallible>,
->
+) -> Result<Option<NonHardenedChildIndex>, PcztWalletErrT<DbT>>
 where
     DbT: WalletWrite,
 {
