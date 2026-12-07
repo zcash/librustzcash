@@ -2,7 +2,10 @@
 
 use alloc::vec::Vec;
 
-use orchard::keys::{FullViewingKey, Scope};
+use orchard::{
+    keys::{FullViewingKey, Scope},
+    value::Sign,
+};
 use zcash_primitives::transaction::{
     builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
     fees::zip317::FeeError as Zip317FeeError,
@@ -10,7 +13,7 @@ use zcash_primitives::transaction::{
 use zcash_protocol::{
     consensus::Parameters,
     memo::MemoBytes,
-    value::{BalanceError, Zatoshis},
+    value::{BalanceError, ZatBalance, Zatoshis},
 };
 
 use zcash_keys::keys::UnifiedFullViewingKey;
@@ -34,6 +37,42 @@ pub(crate) fn internal_address(key: &FullViewingKey) -> orchard::Address {
     key.address_at(INTERNAL_ADDRESS_INDEX, Scope::Internal)
 }
 
+/// The shape-count of an Orchard-family bundle of `actions` actions, saturating at `u32::MAX`.
+fn action_count(actions: usize) -> u32 {
+    u32::try_from(actions).unwrap_or(u32::MAX)
+}
+
+/// The value sum an Orchard-family PCZT bundle records: the magnitude of the value of its spends
+/// minus the value of its outputs, and the sign of that difference.
+struct PcztValueSum {
+    magnitude: u64,
+    sign: Sign,
+}
+
+impl From<&(u64, bool)> for PcztValueSum {
+    /// The PCZT encoding of a value sum: its magnitude, and whether it is negative.
+    fn from(&(magnitude, negative): &(u64, bool)) -> Self {
+        let sign = if negative {
+            Sign::Negative
+        } else {
+            Sign::Positive
+        };
+        PcztValueSum { magnitude, sign }
+    }
+}
+
+impl TryFrom<PcztValueSum> for ZatBalance {
+    type Error = BalanceError;
+
+    fn try_from(sum: PcztValueSum) -> Result<Self, Self::Error> {
+        let magnitude = i64::try_from(sum.magnitude).map_err(|_| BalanceError::Overflow)?;
+        ZatBalance::from_i64(match sum.sign {
+            Sign::Positive => magnitude,
+            Sign::Negative => -magnitude,
+        })
+    }
+}
+
 /// The Orchard pool.
 #[derive(Clone, Copy, Debug)]
 pub struct Orchard;
@@ -53,6 +92,14 @@ impl Pool for Orchard {
 impl PoolOps for Orchard {
     fn viewing_key(_: Internal, ufvk: &UnifiedFullViewingKey) -> Option<&FullViewingKey> {
         ufvk.orchard()
+    }
+
+    fn bundle_shape(_: Internal, pczt: &pczt::Pczt) -> BundleShape {
+        BundleShape::orchard(action_count(pczt.orchard().actions().len()))
+    }
+
+    fn value_balance(_: Internal, pczt: &pczt::Pczt) -> Result<ZatBalance, BalanceError> {
+        ZatBalance::try_from(PcztValueSum::from(pczt.orchard().value_sum()))
     }
 }
 
@@ -175,6 +222,14 @@ impl PoolOps for Ironwood {
     fn viewing_key(_: Internal, ufvk: &UnifiedFullViewingKey) -> Option<&FullViewingKey> {
         ufvk.orchard()
     }
+
+    fn bundle_shape(_: Internal, pczt: &pczt::Pczt) -> BundleShape {
+        BundleShape::ironwood(action_count(pczt.ironwood().actions().len()))
+    }
+
+    fn value_balance(_: Internal, pczt: &pczt::Pczt) -> Result<ZatBalance, BalanceError> {
+        ZatBalance::try_from(PcztValueSum::from(pczt.ironwood().value_sum()))
+    }
 }
 
 impl Receivable for Ironwood {}
@@ -200,10 +255,10 @@ impl ReceivableOps for Ironwood {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ironwood, Orchard};
+    use super::*;
     use crate::{
         build::test_util::{account, orchard_ufvk},
-        pools::sealed::{INTERNAL, PoolOps},
+        pools::sealed::INTERNAL,
     };
 
     /// Both pools of the Orchard -> Ironwood crossing take their key from the one unified key, so
@@ -214,5 +269,14 @@ mod tests {
         let ufvk = orchard_ufvk(&fvk);
         assert_eq!(Orchard::viewing_key(INTERNAL, &ufvk), Some(&fvk));
         assert_eq!(Ironwood::viewing_key(INTERNAL, &ufvk), Some(&fvk));
+    }
+
+    #[test]
+    fn pczt_value_sums_convert_with_their_sign() {
+        let balance = |encoded: (u64, bool)| ZatBalance::try_from(PcztValueSum::from(&encoded));
+        assert_eq!(balance((0, false)), Ok(ZatBalance::zero()));
+        assert_eq!(balance((15_000, false)), ZatBalance::from_i64(15_000));
+        assert_eq!(balance((15_000, true)), ZatBalance::from_i64(-15_000));
+        assert_eq!(balance((u64::MAX, false)), Err(BalanceError::Overflow));
     }
 }
