@@ -3619,16 +3619,17 @@ where
     // signed anew below (in-process) or by the external signer. It is priced at the height it is
     // expected to be mined — its new scheduled height, which lies at or above the target — and
     // the funding note's surplus over the crossing plus that fee returns to the Orchard pool.
-    let (pczt, orchard_change) = build_transfer_pczt_with_change(
+    let (pczt, orchard_change) = build_transfer_pczt_with_change::<OrchardToIronwood, _, _>(
         &mut *rng,
         params,
         scheduled_height,
         expiry_height,
         &fvk,
+        &fvk,
         note,
         crossing_value,
         account_derivation.as_ref(),
-        TransferChange::ReturnToOrchard,
+        TransferChange::ReturnToSource,
     )
     .map_err(RebuildError::Build)?;
     // Refresh the nullifier cache from the rebuilt PCZT, for uniformity with the commit path; the
@@ -4525,18 +4526,20 @@ where
             // the commit target when the tip has already passed it (the schedule was drawn above
             // the planning tip, and nothing can be mined below the target). The funding note's
             // surplus over the crossing plus that fee returns to the Orchard pool as change.
-            let (pczt, orchard_change) = build_transfer_pczt_with_change(
-                &mut *self.rng,
-                self.params,
-                scheduled_height.max(self.target_height),
-                expiry_height,
-                &self.fvk,
-                note,
-                crossing_value,
-                self.account_derivation.as_ref(),
-                TransferChange::ReturnToOrchard,
-            )
-            .map_err(CommitError::Build)?;
+            let (pczt, orchard_change) =
+                build_transfer_pczt_with_change::<OrchardToIronwood, _, _>(
+                    &mut *self.rng,
+                    self.params,
+                    scheduled_height.max(self.target_height),
+                    expiry_height,
+                    &self.fvk,
+                    &self.fvk,
+                    note,
+                    crossing_value,
+                    self.account_derivation.as_ref(),
+                    TransferChange::ReturnToSource,
+                )
+                .map_err(CommitError::Build)?;
             let anchor_boundary = scheduling::draw_anchor_boundary(
                 anchor_grid,
                 nu63_activation,

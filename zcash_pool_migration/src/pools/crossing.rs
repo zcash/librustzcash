@@ -6,6 +6,19 @@ use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIO
 use super::shape::{BundleShape, const_count};
 use crate::preparation::PREP_TX_ACTIONS;
 
+#[cfg(feature = "orchard")]
+use {
+    super::{
+        Receivable, Spendable,
+        orchard_family::{Ironwood, Orchard},
+    },
+    zcash_primitives::transaction::{
+        builder::{BundlePadding, DeferredPcztBuilder, Error as BuilderError},
+        fees::zip317::FeeError as Zip317FeeError,
+    },
+    zcash_protocol::consensus::{BlockHeight, Parameters},
+};
+
 /// A pair of pools a migration moves value between, from its source pool to its destination
 /// pool.
 pub(crate) trait Crossing {
@@ -16,6 +29,27 @@ pub(crate) trait Crossing {
     /// The shape of a canonical preparation transaction, which restructures source-pool notes
     /// into funding notes without leaving the source pool, padding included.
     const PREPARATION_SHAPE: BundleShape;
+
+    /// The pool value moves out of.
+    #[cfg(feature = "orchard")]
+    type Source: Spendable;
+
+    /// The pool value moves into.
+    #[cfg(feature = "orchard")]
+    type Destination: Receivable;
+
+    /// An empty builder for a transfer expected to be mined at `target_height`, with each pool's
+    /// bundle padded to its part of [`Self::TRANSFER_SHAPE`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the builder's error if the transaction format in effect at `target_height` cannot
+    /// defer anchors to proving time.
+    #[cfg(feature = "orchard")]
+    fn transfer_builder<P: Parameters>(
+        params: P,
+        target_height: BlockHeight,
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>;
 }
 
 /// The Orchard -> Ironwood crossing of [ZIP 318].
@@ -30,7 +64,36 @@ impl Crossing for OrchardToIronwood {
         )));
 
     const PREPARATION_SHAPE: BundleShape = BundleShape::orchard(const_count(PREP_TX_ACTIONS));
+
+    #[cfg(feature = "orchard")]
+    type Source = Orchard;
+
+    #[cfg(feature = "orchard")]
+    type Destination = Ironwood;
+
+    #[cfg(feature = "orchard")]
+    fn transfer_builder<P: Parameters>(
+        params: P,
+        target_height: BlockHeight,
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>> {
+        DeferredPcztBuilder::new(
+            params,
+            target_height,
+            BundlePadding::DEFAULT,
+            IRONWOOD_TRANSFER_PADDING,
+        )
+    }
 }
+
+/// The Orchard -> Ironwood transfer's Ironwood bundle padding: a SINGLE unpadded action. Every
+/// migration transfer carries exactly one Ironwood output, so the one-action bundle reveals
+/// nothing extra, while saving proving bandwidth on hardware signers. The Orchard side uses the
+/// default padding, to the two-action minimum.
+#[cfg(feature = "orchard")]
+const IRONWOOD_TRANSFER_PADDING: BundlePadding = BundlePadding {
+    bundle_required: false,
+    pad_to_minimum: Some(1),
+};
 
 #[cfg(test)]
 mod tests {

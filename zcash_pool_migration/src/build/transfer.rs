@@ -25,25 +25,15 @@
 
 use rand_core::{CryptoRng, Rng};
 
-use orchard::keys::{FullViewingKey, Scope};
-use zcash_primitives::transaction::builder::{BundlePadding, DeferredPcztBuilder};
-use zcash_primitives::transaction::fees::zip317::{
-    FeeError as Zip317FeeError, FeeRule as Zip317FeeRule,
-};
+use orchard::keys::FullViewingKey;
+use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
 use zcash_protocol::consensus::{BlockHeight, Parameters};
-use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
 
 use super::{AccountDerivation, BuildError, finalize_pczt};
-use crate::engine::canonical_transfer_fee;
-
-/// The transfer's destination-pool bundle padding: a SINGLE unpadded Ironwood action. The canonical
-/// transfer carries exactly one Ironwood output, and since every migration transfer shares this
-/// canonical shape the one-action bundle reveals nothing extra, while saving proving bandwidth on
-/// hardware signers.
-const IRONWOOD_TRANSFER_PADDING: BundlePadding = BundlePadding {
-    bundle_required: false,
-    pad_to_minimum: Some(1),
+use crate::pools::{
+    Pool, Receivable, Spendable,
+    crossing::{Crossing, OrchardToIronwood},
 };
 
 /// What a transfer does with the value its funding note holds beyond the crossing value and
@@ -53,8 +43,9 @@ pub(crate) enum TransferChange {
     /// The transfer has no change output: the build fails with [`BuildError::Build`] unless
     /// the note is worth exactly the crossing value plus the fee.
     Forbid,
-    /// The excess is returned to the account's internal Orchard address as one change output.
-    ReturnToOrchard,
+    /// The excess is returned to the account's internal address in the source pool as one
+    /// change output.
+    ReturnToSource,
 }
 
 /// Build a migration transfer as an unproven PCZT: spend the supplied self-funding `note` and output
@@ -104,11 +95,12 @@ where
     P: Parameters + Clone,
     R: Rng + CryptoRng,
 {
-    build_transfer_pczt_with_change(
+    build_transfer_pczt_with_change::<OrchardToIronwood, _, _>(
         rng,
         params,
         BlockHeight::from_u32(target_height),
         BlockHeight::from_u32(expiry_height),
+        orchard_fvk,
         orchard_fvk,
         note,
         crossing_value,
@@ -128,60 +120,49 @@ where
 ///
 /// - Under [`TransferChange::Forbid`], [`BuildError::Build`] unless `note` is worth exactly
 ///   `crossing_value` plus the ZIP 317 fee in effect at `target_height`.
-/// - Under [`TransferChange::ReturnToOrchard`], [`BuildError::Balance`] if `note` is worth
+/// - Under [`TransferChange::ReturnToSource`], [`BuildError::Balance`] if `note` is worth
 ///   less than that sum, or its value is not a valid amount.
 /// - Under either, [`BuildError::Build`] if the builder or the PCZT pipeline fails.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_transfer_pczt_with_change<P, R>(
+pub(crate) fn build_transfer_pczt_with_change<C, P, R>(
     mut rng: R,
     params: &P,
     target_height: BlockHeight,
     expiry_height: BlockHeight,
-    orchard_fvk: &FullViewingKey,
-    note: orchard::note::Note,
+    source_key: &<C::Source as Pool>::ViewingKey,
+    destination_key: &<C::Destination as Pool>::ViewingKey,
+    note: <C::Source as Spendable>::Note,
     crossing_value: Zatoshis,
     account_derivation: Option<&AccountDerivation>,
     change: TransferChange,
 ) -> Result<(pczt::Pczt, Option<Zatoshis>), BuildError>
 where
+    C: Crossing,
     P: Parameters + Clone,
     R: Rng + CryptoRng,
 {
-    let mut builder = DeferredPcztBuilder::new::<Zip317FeeError>(
-        params.clone(),
-        target_height,
-        BundlePadding::DEFAULT,
-        IRONWOOD_TRANSFER_PADDING,
-    )
-    .map_err(|e| BuildError::Build(format!("transfer: builder: {e}")))?
-    .with_expiry_height(expiry_height);
+    let mut builder = C::transfer_builder(params.clone(), target_height)
+        .map_err(|e| BuildError::Build(format!("transfer: builder: {e}")))?
+        .with_expiry_height(expiry_height);
 
-    builder
-        .add_orchard_spend::<Zip317FeeError>(orchard_fvk.clone(), note)
+    let note_value = C::Source::note_value(&note).map_err(|_| {
+        BuildError::Balance("transfer: the note's value is not a valid amount".into())
+    })?;
+    C::Source::add_spend(&mut builder, source_key, note)
         .map_err(|e| BuildError::Build(format!("transfer: add spend: {e}")))?;
 
-    // ZIP 318: the destination MUST be the account's own internal (change) Ironwood address, sent with
-    // the internal outgoing viewing key so the wallet can recover the note. Derived here so a caller
-    // cannot misdirect the crossing.
-    let internal_ovk = orchard_fvk.to_ovk(Scope::Internal);
-    let recipient = orchard_fvk.address_at(0u32, Scope::Internal);
-    builder
-        .add_ironwood_output::<Zip317FeeError>(
-            Some(internal_ovk.clone()),
-            recipient,
-            crossing_value,
-            MemoBytes::empty(),
-        )
-        .map_err(|e| BuildError::Build(format!("transfer: add ironwood output: {e}")))?;
+    // ZIP 318: the destination MUST be the account's own internal (change) address, sent with the
+    // internal outgoing viewing key so the wallet can recover the note. The pool derives it from
+    // the key, so a caller cannot misdirect the crossing.
+    C::Destination::add_internal_output(&mut builder, destination_key, crossing_value)
+        .map_err(|e| BuildError::Build(format!("transfer: add destination output: {e}")))?;
 
-    let orchard_change = match change {
+    let source_change = match change {
         TransferChange::Forbid => None,
-        TransferChange::ReturnToOrchard => {
-            let fee = canonical_transfer_fee(params, target_height)
+        TransferChange::ReturnToSource => {
+            let fee = C::TRANSFER_SHAPE
+                .zip317_fee(params, target_height)
                 .map_err(|e| BuildError::Build(format!("transfer: fee: {e}")))?;
-            let note_value = Zatoshis::from_u64(note.value().inner()).map_err(|_| {
-                BuildError::Balance("transfer: the note's value is not a valid amount".into())
-            })?;
             let surplus = (note_value - crossing_value)
                 .and_then(|v| v - fee)
                 .ok_or_else(|| {
@@ -196,16 +177,9 @@ where
             if surplus == Zatoshis::ZERO {
                 None
             } else {
-                // A change output pairs with a wallet-controlled zero-valued spend in one action,
-                // keeping the Orchard side at the canonical two actions.
-                builder
-                    .add_orchard_change_output::<Zip317FeeError>(
-                        orchard_fvk.clone(),
-                        Some(internal_ovk),
-                        recipient,
-                        surplus,
-                        MemoBytes::empty(),
-                    )
+                // The change output keeps the source bundle at its canonical shape (in Orchard it
+                // pairs with a wallet-controlled zero-valued spend in one action).
+                C::Source::add_change_output(&mut builder, source_key, surplus)
                     .map_err(|e| BuildError::Build(format!("transfer: add change output: {e}")))?;
                 Some(surplus)
             }
@@ -217,7 +191,7 @@ where
         .map_err(|e| BuildError::Build(format!("transfer: build: {e}")))?;
 
     let pczt = finalize_pczt(rng, params, build_result.pczt_parts, account_derivation)?;
-    Ok((pczt, orchard_change))
+    Ok((pczt, source_change))
 }
 
 #[cfg(test)]
@@ -237,6 +211,16 @@ mod tests {
         regtest_network, single_note_witness,
     };
     use crate::denomination::{MAX_RESIDUAL_VALUE, zat};
+    use crate::engine::canonical_transfer_fee;
+    use crate::pools::shape::BundleShape;
+
+    /// The shape of the bundles a PCZT carries.
+    fn shape_of(pczt: &pczt::Pczt) -> BundleShape {
+        let count = |n: usize| u32::try_from(n).expect("a built bundle's action count fits a u32");
+        BundleShape::orchard(count(pczt.orchard().actions().len())).plus(BundleShape::ironwood(
+            count(pczt.ironwood().actions().len()),
+        ))
+    }
 
     /// The regtest height from which ZIP 317 Revision 2 applies (the NU7 activation height).
     const FEE_REDUCTION_HEIGHT: BlockHeight = BlockHeight::from_u32(1_000);
@@ -264,11 +248,12 @@ mod tests {
     ) -> Result<(pczt::Pczt, Option<Zatoshis>), BuildError> {
         // Only the note itself is needed; its witness and anchor are deferred.
         let (note, _path, _anchor) = single_note_witness(fvk, note_value, note_seed);
-        build_transfer_pczt_with_change(
+        build_transfer_pczt_with_change::<OrchardToIronwood, _, _>(
             ChaCha8Rng::seed_from_u64(note_seed),
             params,
             target_height,
             target_height + EXPIRY_WINDOW,
+            fvk,
             fvk,
             note,
             zat(crossing_value),
@@ -307,9 +292,10 @@ mod tests {
                 let note_value = crossing_value + u64::from(fee);
                 let (pczt, change) = build(
                     &params, target_height, &fvk, note_value, note_seed, crossing_value,
-                    TransferChange::ReturnToOrchard,
+                    TransferChange::ReturnToSource,
                 ).expect("a self-funding note should build a balanced transfer");
                 prop_assert_eq!(change, None);
+                prop_assert_eq!(shape_of(&pczt), OrchardToIronwood::TRANSFER_SHAPE);
                 let orchard_bundle = pczt.orchard();
                 let actions = orchard_bundle.actions();
                 prop_assert!(!actions.is_empty());
@@ -330,9 +316,10 @@ mod tests {
             let over_buffered = crossing_value + u64::from(fee_before);
             let (pczt, change) = build(
                 &params, FEE_REDUCTION_HEIGHT, &fvk, over_buffered, note_seed, crossing_value,
-                TransferChange::ReturnToOrchard,
+                TransferChange::ReturnToSource,
             ).expect("the surplus is returned as change");
             prop_assert_eq!(change, fee_before - fee_after);
+            prop_assert_eq!(shape_of(&pczt), OrchardToIronwood::TRANSFER_SHAPE);
             prop_assert_eq!(pczt.orchard().actions().len(), CROSSING_SOURCE_ACTIONS);
             prop_assert_eq!(pczt.ironwood().actions().len(), CROSSING_DESTINATION_ACTIONS);
             prop_assert_eq!(assert_every_spend_is_identifiable(&pczt), 2);
@@ -348,7 +335,7 @@ mod tests {
             prop_assert!(matches!(
                 build(
                     &params, before, &fvk, crossing_value + u64::from(fee_after), note_seed,
-                    crossing_value, TransferChange::ReturnToOrchard,
+                    crossing_value, TransferChange::ReturnToSource,
                 ),
                 Err(BuildError::Balance(_))
             ));
