@@ -1,5 +1,6 @@
 //! Structs and methods for handling Zcash transactions.
 pub mod builder;
+pub mod coinbase;
 pub mod components;
 pub mod fees;
 pub mod sighash;
@@ -8,18 +9,20 @@ mod sighash_v5;
 mod sighash_v6;
 
 pub mod txid;
+pub mod util;
 
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod tests;
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
+use alloc::boxed::Box;
 use blake2b_simd::Hash as Blake2bHash;
 use core::convert::TryFrom;
 use core::fmt::Debug;
 use core::ops::Deref;
 use corez::io::{self, Read, Write};
 
-use ::transparent::bundle::{self as transparent, OutPoint, TxIn, TxOut};
+use ::transparent::bundle::{self as transparent, OutPoint};
 use zcash_encoding::{CompactSize, Vector};
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
@@ -32,10 +35,11 @@ use self::{
     components::{
         orchard as orchard_serialization, sapling as sapling_serialization,
         sprout::{self, JsDescription},
+        transparent::{read_txin, read_txout, write_txin, write_txout},
     },
     txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid},
+    util::sha256d::{HashReader, HashWriter},
 };
-use ::transparent::util::sha256d::{HashReader, HashWriter};
 
 #[cfg(feature = "circuits")]
 use ::sapling::builder as sapling_builder;
@@ -225,6 +229,7 @@ impl TxVersion {
             BranchId::Nu6_2 => TxVersion::V5,
             BranchId::Nu6_3 => TxVersion::V6,
             BranchId::Nu7 => TxVersion::V6,
+            BranchId::Nu8 => TxVersion::V6,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => TxVersion::V7,
         }
@@ -243,6 +248,7 @@ impl TxVersion {
                 Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
                 Nu7 => false, // ZIP 2003
+                Nu8 => false,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => false,
             },
@@ -251,6 +257,7 @@ impl TxVersion {
                 Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
                 Nu7 => true,
+                Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
             },
@@ -259,6 +266,7 @@ impl TxVersion {
                 | Nu6_1 | Nu6_2 => false,
                 Nu6_3 => true, // Ironwood / NU6.3
                 Nu7 => true,   // NU7 retains the existing v6 transaction format.
+                Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
             },
@@ -293,7 +301,7 @@ pub struct Unauthorized;
 
 #[cfg(feature = "circuits")]
 impl Authorization for Unauthorized {
-    type TransparentAuth = ::transparent::builder::Unauthorized;
+    type TransparentAuth = ::transparent::builder::Unauthorized<Zatoshis>;
     type SaplingAuth =
         sapling_builder::InProgress<sapling_builder::Proven, sapling_builder::Unsigned>;
     type OrchardAuth =
@@ -306,7 +314,7 @@ struct Coinbase;
 
 #[cfg(feature = "circuits")]
 impl Authorization for Coinbase {
-    type TransparentAuth = ::transparent::builder::Coinbase;
+    type TransparentAuth = coinbase::Coinbase;
     type SaplingAuth =
         sapling_builder::InProgress<sapling_builder::Proven, sapling_builder::Unsigned>;
     type OrchardAuth =
@@ -343,11 +351,11 @@ pub struct TransactionData<A: Authorization> {
     expiry_height: BlockHeight,
     #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     zip233_amount: Zatoshis,
-    transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
-    sprout_bundle: Option<sprout::Bundle>,
-    sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
-    orchard_bundle: Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
-    ironwood_bundle: Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
+    transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
+    sprout_bundle: Option<Box<sprout::Bundle>>,
+    sapling_bundle: Option<Box<sapling::Bundle<A::SaplingAuth, ZatBalance>>>,
+    orchard_bundle: Option<Box<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>>,
+    ironwood_bundle: Option<Box<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>>,
 }
 
 impl Clone for TransactionData<Authorized> {
@@ -388,7 +396,7 @@ impl<A: Authorization> TransactionData<A> {
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sprout_bundle: Option<sprout::Bundle>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -401,9 +409,9 @@ impl<A: Authorization> TransactionData<A> {
             #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: Zatoshis::ZERO,
             transparent_bundle,
-            sprout_bundle,
-            sapling_bundle,
-            orchard_bundle,
+            sprout_bundle: sprout_bundle.map(Box::new),
+            sapling_bundle: sapling_bundle.map(Box::new),
+            orchard_bundle: orchard_bundle.map(Box::new),
             ironwood_bundle: None,
         }
     }
@@ -420,7 +428,7 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sprout_bundle: Option<sprout::Bundle>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -432,9 +440,9 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             zip233_amount,
             transparent_bundle,
-            sprout_bundle,
-            sapling_bundle,
-            orchard_bundle,
+            sprout_bundle: sprout_bundle.map(Box::new),
+            sapling_bundle: sapling_bundle.map(Box::new),
+            orchard_bundle: orchard_bundle.map(Box::new),
             ironwood_bundle: None,
         }
     }
@@ -456,7 +464,7 @@ impl<A: Authorization> TransactionData<A> {
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -484,7 +492,7 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -509,7 +517,7 @@ impl<A: Authorization> TransactionData<A> {
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -541,7 +549,7 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -565,7 +573,7 @@ impl<A: Authorization> TransactionData<A> {
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -585,9 +593,9 @@ impl<A: Authorization> TransactionData<A> {
             zip233_amount: Zatoshis::ZERO,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+            sapling_bundle: sapling_bundle.map(Box::new),
+            orchard_bundle: orchard_bundle.map(Box::new),
+            ironwood_bundle: ironwood_bundle.map(Box::new),
         }
     }
 
@@ -599,7 +607,7 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -618,9 +626,9 @@ impl<A: Authorization> TransactionData<A> {
             zip233_amount,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+            sapling_bundle: sapling_bundle.map(Box::new),
+            orchard_bundle: orchard_bundle.map(Box::new),
+            ironwood_bundle: ironwood_bundle.map(Box::new),
         }
     }
 
@@ -642,24 +650,24 @@ impl<A: Authorization> TransactionData<A> {
         self.expiry_height
     }
 
-    pub fn transparent_bundle(&self) -> Option<&transparent::Bundle<A::TransparentAuth>> {
+    pub fn transparent_bundle(&self) -> Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>> {
         self.transparent_bundle.as_ref()
     }
 
     pub fn sprout_bundle(&self) -> Option<&sprout::Bundle> {
-        self.sprout_bundle.as_ref()
+        self.sprout_bundle.as_deref()
     }
 
     pub fn sapling_bundle(&self) -> Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>> {
-        self.sapling_bundle.as_ref()
+        self.sapling_bundle.as_deref()
     }
 
     pub fn orchard_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
-        self.orchard_bundle.as_ref()
+        self.orchard_bundle.as_deref()
     }
 
     pub fn ironwood_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
-        self.ironwood_bundle.as_ref()
+        self.ironwood_bundle.as_deref()
     }
 
     /// Returns the configured experimental ZIP 233 amount, in zatoshis.
@@ -681,7 +689,7 @@ impl<A: Authorization> TransactionData<A> {
     {
         let transparent_balance = self.transparent_bundle.as_ref().map_or_else(
             || Ok(Some(ZatBalance::zero())),
-            |b| b.value_balance(get_prevout),
+            |b| components::transparent::value_balance(b, get_prevout),
         )?;
 
         transparent_balance
@@ -732,9 +740,9 @@ impl<A: Authorization> TransactionData<A> {
         digester.combine(
             header_digest,
             digester.digest_transparent(self.transparent_bundle.as_ref()),
-            digester.digest_sapling(self.version, self.sapling_bundle.as_ref()),
-            digester.digest_orchard(self.version, self.orchard_bundle.as_ref()),
-            digester.digest_ironwood(self.ironwood_bundle.as_ref()),
+            digester.digest_sapling(self.version, self.sapling_bundle.as_deref()),
+            digester.digest_orchard(self.version, self.orchard_bundle.as_deref()),
+            digester.digest_ironwood(self.ironwood_bundle.as_deref()),
         )
     }
 
@@ -764,8 +772,8 @@ impl<A: Authorization> TransactionData<A> {
     pub fn map_bundles<B: Authorization>(
         self,
         f_transparent: impl FnOnce(
-            Option<transparent::Bundle<A::TransparentAuth>>,
-        ) -> Option<transparent::Bundle<B::TransparentAuth>>,
+            Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
+        ) -> Option<transparent::Bundle<B::TransparentAuth, Zatoshis>>,
         f_sapling: impl FnOnce(
             Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         ) -> Option<sapling::Bundle<B::SaplingAuth, ZatBalance>>,
@@ -783,9 +791,9 @@ impl<A: Authorization> TransactionData<A> {
             zip233_amount: self.zip233_amount,
             transparent_bundle: f_transparent(self.transparent_bundle),
             sprout_bundle: self.sprout_bundle,
-            sapling_bundle: f_sapling(self.sapling_bundle),
-            orchard_bundle: f_orchard(self.orchard_bundle),
-            ironwood_bundle: f_orchard(self.ironwood_bundle),
+            sapling_bundle: f_sapling(self.sapling_bundle.map(|b| *b)).map(Box::new),
+            orchard_bundle: f_orchard(self.orchard_bundle.map(|b| *b)).map(Box::new),
+            ironwood_bundle: f_orchard(self.ironwood_bundle.map(|b| *b)).map(Box::new),
         }
     }
 
@@ -799,9 +807,11 @@ impl<A: Authorization> TransactionData<A> {
     pub fn try_map_bundles<B: Authorization, E>(
         self,
         f_transparent: impl FnOnce(
-            Option<transparent::Bundle<A::TransparentAuth>>,
-        )
-            -> Result<Option<transparent::Bundle<B::TransparentAuth>>, E>,
+            Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
+        ) -> Result<
+            Option<transparent::Bundle<B::TransparentAuth, Zatoshis>>,
+            E,
+        >,
         f_sapling: impl FnOnce(
             Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         )
@@ -822,9 +832,9 @@ impl<A: Authorization> TransactionData<A> {
             zip233_amount: self.zip233_amount,
             transparent_bundle: f_transparent(self.transparent_bundle)?,
             sprout_bundle: self.sprout_bundle,
-            sapling_bundle: f_sapling(self.sapling_bundle)?,
-            orchard_bundle: f_orchard(self.orchard_bundle)?,
-            ironwood_bundle: f_orchard(self.ironwood_bundle)?,
+            sapling_bundle: f_sapling(self.sapling_bundle.map(|b| *b))?.map(Box::new),
+            orchard_bundle: f_orchard(self.orchard_bundle.map(|b| *b))?.map(Box::new),
+            ironwood_bundle: f_orchard(self.ironwood_bundle.map(|b| *b))?.map(Box::new),
         })
     }
 
@@ -846,27 +856,27 @@ impl<A: Authorization> TransactionData<A> {
                 .map(|b| b.map_authorization(f_transparent)),
             sprout_bundle: self.sprout_bundle,
             sapling_bundle: self.sapling_bundle.map(|b| {
-                b.map_authorization(
+                Box::new(b.map_authorization(
                     &mut f_sapling,
                     |f, p| f.map_spend_proof(p),
                     |f, p| f.map_output_proof(p),
                     |f, s| f.map_auth_sig(s),
                     |f, a| f.map_authorization(a),
-                )
+                ))
             }),
             orchard_bundle: self.orchard_bundle.map(|b| {
-                b.map_authorization(
+                Box::new(b.map_authorization(
                     &mut f_orchard,
                     |f, _, s| f.map_spend_auth(s),
                     |f, a| f.map_authorization(a),
-                )
+                ))
             }),
             ironwood_bundle: self.ironwood_bundle.map(|b| {
-                b.map_authorization(
+                Box::new(b.map_authorization(
                     &mut f_orchard,
                     |f, _, s| f.map_spend_auth(s),
                     |f, a| f.map_authorization(a),
-                )
+                ))
             }),
         }
     }
@@ -1048,15 +1058,17 @@ impl Transaction {
                 #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
                 zip233_amount: Zatoshis::ZERO,
                 transparent_bundle,
-                sprout_bundle,
-                sapling_bundle: binding_sig.and_then(|binding_sig| {
-                    sapling::Bundle::from_parts(
-                        shielded_spends,
-                        shielded_outputs,
-                        value_balance,
-                        sapling::bundle::Authorized { binding_sig },
-                    )
-                }),
+                sprout_bundle: sprout_bundle.map(Box::new),
+                sapling_bundle: binding_sig
+                    .and_then(|binding_sig| {
+                        sapling::Bundle::from_parts(
+                            shielded_spends,
+                            shielded_outputs,
+                            value_balance,
+                            sapling::bundle::Authorized { binding_sig },
+                        )
+                    })
+                    .map(Box::new),
                 orchard_bundle: None,
                 ironwood_bundle: None,
             },
@@ -1065,9 +1077,9 @@ impl Transaction {
 
     fn read_transparent<R: Read>(
         mut reader: R,
-    ) -> io::Result<Option<transparent::Bundle<transparent::Authorized>>> {
-        let vin = Vector::read(&mut reader, TxIn::read)?;
-        let vout = Vector::read(&mut reader, TxOut::read)?;
+    ) -> io::Result<Option<transparent::Bundle<transparent::Authorized, Zatoshis>>> {
+        let vin = Vector::read(&mut reader, |r| read_txin(r))?;
+        let vout = Vector::read(&mut reader, |r| read_txout(r))?;
         Ok(if vin.is_empty() && vout.is_empty() {
             None
         } else {
@@ -1107,8 +1119,8 @@ impl Transaction {
             zip233_amount,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(Box::new),
+            orchard_bundle: orchard_bundle.map(Box::new),
             ironwood_bundle: None,
         };
 
@@ -1140,9 +1152,9 @@ impl Transaction {
             zip233_amount: header_fragment.zip233_amount,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+            sapling_bundle: sapling_bundle.map(Box::new),
+            orchard_bundle: orchard_bundle.map(Box::new),
+            ironwood_bundle: ironwood_bundle.map(Box::new),
         };
 
         Ok(Self::from_data_v6(data))
@@ -1217,7 +1229,7 @@ impl Transaction {
 
         sapling_serialization::write_v4_components(
             &mut writer,
-            self.sapling_bundle.as_ref(),
+            self.sapling_bundle.as_deref(),
             self.version.has_sapling(),
         )?;
 
@@ -1242,8 +1254,8 @@ impl Transaction {
 
     pub fn write_transparent<W: Write>(&self, mut writer: W) -> io::Result<()> {
         if let Some(bundle) = &self.transparent_bundle {
-            Vector::write(&mut writer, &bundle.vin, |w, e| e.write(w))?;
-            Vector::write(&mut writer, &bundle.vout, |w, e| e.write(w))?;
+            Vector::write(&mut writer, &bundle.vin, |w, e| write_txin(w, e))?;
+            Vector::write(&mut writer, &bundle.vout, |w, e| write_txout(w, e))?;
         } else {
             CompactSize::write(&mut writer, 0)?;
             CompactSize::write(&mut writer, 0)?;
@@ -1262,7 +1274,7 @@ impl Transaction {
         self.write_v5_header(&mut writer)?;
         self.write_transparent(&mut writer)?;
         self.write_v5_sapling(&mut writer)?;
-        orchard_serialization::write_v5_bundle(self.orchard_bundle.as_ref(), &mut writer)?;
+        orchard_serialization::write_v5_bundle(self.orchard_bundle.as_deref(), &mut writer)?;
 
         Ok(())
     }
@@ -1278,8 +1290,8 @@ impl Transaction {
 
         self.write_transparent(&mut writer)?;
         self.write_v5_sapling(&mut writer)?;
-        orchard_serialization::write_v6_bundle(self.orchard_bundle.as_ref(), &mut writer)?;
-        orchard_serialization::write_v6_bundle(self.ironwood_bundle.as_ref(), &mut writer)?;
+        orchard_serialization::write_v6_bundle(self.orchard_bundle.as_deref(), &mut writer)?;
+        orchard_serialization::write_v6_bundle(self.ironwood_bundle.as_deref(), &mut writer)?;
 
         Ok(())
     }
@@ -1310,7 +1322,7 @@ impl Transaction {
     }
 
     pub fn write_v5_sapling<W: Write>(&self, writer: W) -> io::Result<()> {
-        sapling_serialization::write_v5_bundle(writer, self.sapling_bundle.as_ref())
+        sapling_serialization::write_v5_bundle(writer, self.sapling_bundle.as_deref())
     }
 
     // TODO: should this be moved to `from_data` and stored?
@@ -1437,7 +1449,7 @@ pub trait TransactionDigest<A: Authorization> {
 
     fn digest_transparent(
         &self,
-        transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
+        transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>>,
     ) -> Self::TransparentDigest;
 
     fn digest_sapling(
@@ -1481,10 +1493,12 @@ pub enum DigestError {
 
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
+    use alloc::boxed::Box;
+
     use proptest::prelude::*;
 
     use ::transparent::bundle::testing::{self as transparent};
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::{consensus::BranchId, value::testing::arb_zatoshis};
 
     use super::{
         Authorized, Transaction, TransactionData, TxId, TxVersion,
@@ -1514,6 +1528,7 @@ pub mod testing {
             BranchId::Nu6_2 => Just(TxVersion::V5).boxed(),
             BranchId::Nu6_3 => Just(TxVersion::V6).boxed(),
             BranchId::Nu7 => Just(TxVersion::V6).boxed(),
+            BranchId::Nu8 => Just(TxVersion::V6).boxed(),
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => Just(TxVersion::V7).boxed(),
         }
@@ -1526,7 +1541,7 @@ pub mod testing {
         )(
             lock_time in any::<u32>(),
             expiry_height in any::<u32>(),
-            transparent_bundle in transparent::arb_bundle(),
+            transparent_bundle in transparent::arb_bundle(arb_zatoshis()),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
@@ -1539,9 +1554,9 @@ pub mod testing {
                 expiry_height: expiry_height.into(),
                 transparent_bundle,
                 sprout_bundle: None,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
+                sapling_bundle: sapling_bundle.map(Box::new),
+                orchard_bundle: orchard_bundle.map(Box::new),
+                ironwood_bundle: ironwood_bundle.map(Box::new),
             }
         }
     }
@@ -1554,7 +1569,7 @@ pub mod testing {
             lock_time in any::<u32>(),
             expiry_height in any::<u32>(),
             zip233_amount in 0..=MAX_MONEY,
-            transparent_bundle in transparent::arb_bundle(),
+            transparent_bundle in transparent::arb_bundle(arb_zatoshis()),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
@@ -1572,9 +1587,9 @@ pub mod testing {
                 },
                 transparent_bundle,
                 sprout_bundle: None,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
+                sapling_bundle: sapling_bundle.map(Box::new),
+                orchard_bundle: orchard_bundle.map(Box::new),
+                ironwood_bundle: ironwood_bundle.map(Box::new),
             }
         }
     }

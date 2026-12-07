@@ -180,7 +180,8 @@ since Mermaid layout is hard to reason about in plain text.
   the reverse.
 - `zcash_protocol` is the lowest layer with Zcash-domain semantics — most crates depend
   on it. The standalone utility crates (`zcash_encoding`, `equihash`, `f4jumble`) sit
-  below it, and `eip681` stands alone with no in-repo dependencies.
+  below it, and `eip681` and `zcash_transparent` each stand alone with no in-repo
+  dependencies.
 - `zcash_client_sqlite` sits at the top, depending on `zcash_client_backend`.
 
 ## Code Conventions
@@ -189,8 +190,10 @@ since Mermaid layout is hard to reason about in plain text.
   whose meaning is not obvious from context. Give it a `const` with a
   doc-commented rationale, and reuse the protocol's own named constants
   (`COIN`, `MAX_MONEY`, the ZIP-317 `MARGINAL_FEE`, `PREP_TX_ACTIONS`,
-  `DENOM_CAP`, ...) rather than re-deriving their values. This applies to
-  production code, tests, and fixtures alike.
+  `DENOM_CAP`, ...) rather than re-deriving their values. In test code, a
+  fixture value used in only one place may be written inline or as a `const`
+  local to that test; a value reused across tests or places needs a shared
+  named `const`.
 
 - **Public APIs use semantic types, never bare primitives.** A `pub` function,
   trait method, struct field accessor, or constructor must not represent a
@@ -433,7 +436,8 @@ Type safety is paramount. This is a security-critical codebase.
   inline fields, to ensure safe construction. This can be relaxed for error enum types.
 - No magic numbers: give every literal a named `const` with a documented meaning. Prefer an
   existing protocol constant (e.g. `zcash_protocol::value::COIN` / `MAX_MONEY`,
-  `zip317::MARGINAL_FEE`) over redefining one.
+  `zip317::MARGINAL_FEE`) over redefining one. Single-use values in test code are exempt (see
+  Code Conventions).
 - Make a library `no_std` (with `extern crate alloc`) whenever its dependencies allow it, keeping
   `std` to `#[cfg(test)]` and dev-dependencies.
 
@@ -631,8 +635,23 @@ artifacts of a development session, not repository history. Never commit them.
 - After writing a plan or spec, report its full absolute path, untruncated, so
   it can be copy-pasted.
 
+## Agent Skills
+
+Skills for this repository live in `.agents/skills/`, in the
+[Agent Skills](https://agentskills.io) format. Claude Code loads them through
+the `.claude/skills` link. Tools that support skills but don't load them from
+either path can read a skill's `SKILL.md` directly.
+
+- `librustzcash-release`: releasing crates, and tagging published releases,
+  including tags missing from earlier releases.
+
 ## Changelog & Commit Discipline
 
+- For a crate listed in `.changes/projects.toml`, `CHANGELOG.md` is generated:
+  add a change fragment with `scripts/changelog.py new` instead of editing it,
+  and never edit, move, or delete a fragment that has already merged. The
+  rules below apply to the fragment's text and to the release section that
+  consolidates the fragments. See `.changes/README.md`.
 - Update the crate's `CHANGELOG.md` for any public API change, bug fix, or
   semantic change. This includes updating the version of a dependency whose
   types appear in the public API: types from two semver-incompatible versions

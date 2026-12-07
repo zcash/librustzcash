@@ -51,12 +51,12 @@ use crate::data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationPa
 use {
     crate::data_api::Account,
     std::collections::HashSet,
-    transparent::keys::TransparentKeyScope,
     zcash_keys::keys::{
         ReceiverRequirement::*,
         UnifiedAddressRequest,
-        transparent::gap_limits::{
-            AddressStore, GapAddressesError, GapLimits, generate_gap_addresses,
+        transparent::{
+            TransparentKeyScope,
+            gap_limits::{AddressStore, GapAddressesError, GapLimits, generate_gap_addresses},
         },
     },
 };
@@ -64,7 +64,11 @@ use {
 /// The maximum number of blocks the wallet is allowed to rewind. This is
 /// consistent with the bound in zcashd, and allows block data deeper than
 /// this delta from the chain tip to be pruned.
-pub(crate) const PRUNING_DEPTH: u32 = 100;
+///
+/// It is also the checkpoint budget of each note commitment tree and the depth of the
+/// window in which [`put_blocks`] creates checkpoints ([`checkpoint_floor`]); a store that
+/// maintains a tree by other means must build it with the same budget.
+pub const PRUNING_DEPTH: u32 = 100;
 
 pub(crate) fn determine_fee<DbT, T: TxMeta>(
     _wallet_db: &DbT,
@@ -354,8 +358,9 @@ pub struct PutBlocksRows {
 ///
 /// This governs the shielded nullifier maps and the transparent spend map alike; the
 /// argument above is indifferent to which kind of output identifier is being tracked.
-pub fn put_blocks_rows<DbT, SE, TE>(
+pub fn put_blocks_rows<DbT, P, SE, TE>(
     wallet_db: &mut DbT,
+    params: &P,
     #[cfg(feature = "transparent-inputs")] gap_limits: GapLimits,
     from_state: &ChainState,
     blocks: Vec<ScannedBlock<<DbT as LowLevelWalletRead>::AccountId>>,
@@ -363,6 +368,7 @@ pub fn put_blocks_rows<DbT, SE, TE>(
 where
     DbT: PutBlocksRowsDbT<SE, <DbT as LowLevelWalletRead>::AccountRef>,
     DbT::TxRef: Eq + Hash,
+    P: consensus::Parameters,
 {
     if blocks.is_empty() {
         return Ok(PutBlocksRows::default());
@@ -461,6 +467,15 @@ where
                 .queue_tx_retrieval(std::iter::once(tx.txid()), None)
                 .map_err(PutBlocksError::Storage)?;
 
+            // The scan has determined that this transaction involves the wallet, so record the
+            // transparent addresses its data names. Which involvement directions the scan could
+            // observe depends on whether the block was compact or full; the record is an
+            // idempotent upsert, so a later observation at higher fidelity completes it.
+            #[cfg(feature = "transparent-inputs")]
+            wallet_db
+                .put_transparent_address_observations(tx_ref, tx.transparent_address_observations())
+                .map_err(PutBlocksError::Storage)?;
+
             // Mark notes and transparent outputs as spent, and remove them from the scanning
             // cache. Only spends of outputs the wallet already knew of appear here; those it
             // could not yet recognize are handled by the spend map below.
@@ -476,9 +491,6 @@ where
                 tx.ironwood_spends().iter().map(|spend| spend.nf()),
             )
             .map_err(PutBlocksError::Storage)?;
-
-            // TODO: Pass in the actual network parameters even though we don't need them.
-            let params: Option<&consensus::Network> = None;
 
             put_shielded_outputs(
                 wallet_db,
@@ -716,8 +728,9 @@ where
 ///   confirmations-policy depth. A block-end checkpoint below the window is not created, since
 ///   it would be pruned as soon as the window advanced; its commitment keeps only the marking
 ///   that protects a wallet note. Retained anchor heights are checkpointed regardless.
-pub fn put_blocks<DbT, SE, TE>(
+pub fn put_blocks<DbT, P, SE, TE>(
     wallet_db: &mut DbT,
+    params: &P,
     #[cfg(feature = "transparent-inputs")] gap_limits: GapLimits,
     from_state: &ChainState,
     blocks: Vec<ScannedBlock<<DbT as LowLevelWalletRead>::AccountId>>,
@@ -727,9 +740,11 @@ pub fn put_blocks<DbT, SE, TE>(
 where
     DbT: PutBlocksDbT<SE, TE, <DbT as LowLevelWalletRead>::AccountRef>,
     DbT::TxRef: Eq + Hash,
+    P: consensus::Parameters,
 {
     let rows = put_blocks_rows(
         wallet_db,
+        params,
         #[cfg(feature = "transparent-inputs")]
         gap_limits,
         from_state,
@@ -747,120 +762,41 @@ where
     // We will have a start position and a last scanned height in all cases where
     // `blocks` is non-empty.
     if let Some(last_scanned_height) = last_scanned_height {
-        // `Checkpoint` retention is used only within `PRUNING_DEPTH` of the chain tip. A
-        // block-end checkpoint below that window would be pruned as soon as the window advanced,
-        // so such a commitment keeps only the marking that protects a wallet note.
-        let reference_tip =
-            chain_tip.map_or(last_scanned_height, |tip| tip.max(last_scanned_height));
-        let checkpoint_floor = reference_tip.saturating_sub(PRUNING_DEPTH);
-
-        // The tree position at the end of every block that carries a commitment, recorded
-        // before demotion so that a checkpoint ensured below the window (a retained anchor)
-        // still lands on the right tree state.
-        let sapling_block_ends = block_end_positions(
-            Position::from(from_state.final_sapling_tree().tree_size()),
+        let mut checkpoints = batch_checkpoints(
+            from_state,
+            last_scanned_height,
+            chain_tip,
+            anchor_retention,
             &sapling_commitments,
-        );
-        #[cfg(feature = "orchard")]
-        let orchard_block_ends = block_end_positions(
-            Position::from(from_state.final_orchard_tree().tree_size()),
+            #[cfg(feature = "orchard")]
             &orchard_commitments,
-        );
-        #[cfg(feature = "orchard")]
-        let ironwood_block_ends = block_end_positions(
-            Position::from(from_state.final_ironwood_tree().tree_size()),
+            #[cfg(feature = "orchard")]
             &ironwood_commitments,
         );
-
-        // Every block end that keeps its own checkpoint: those inside the checkpoint window, and
-        // those at a height the anchor-retention policy retains.
-        let keeps_checkpoint = |height: &BlockHeight| {
-            *height > checkpoint_floor || should_retain_anchor(anchor_retention, *height)
-        };
-        let created_heights = |block_ends: &BTreeMap<BlockHeight, Position>| {
-            block_ends
-                .keys()
-                .copied()
-                .filter(keeps_checkpoint)
-                .collect::<BTreeSet<BlockHeight>>()
-        };
-        let sapling_created = created_heights(&sapling_block_ends);
-        #[cfg(feature = "orchard")]
-        let orchard_created = created_heights(&orchard_block_ends);
-        #[cfg(feature = "orchard")]
-        let ironwood_created = created_heights(&ironwood_block_ends);
-        #[cfg(not(feature = "orchard"))]
-        let (orchard_created, ironwood_created) = (BTreeSet::new(), BTreeSet::new());
-
-        // Ensure that we have the same set of checkpoints across all trees. Each tree must gain a
-        // checkpoint at every height that is checkpointed in any of the other trees, so the set of
-        // heights to ensure for a given tree is the union of the checkpoint heights of the others.
-        //
-        // Every scanned height inside the checkpoint window is added to every pool's ensure set,
-        // so that a checkpoint exists at each of them whether or not a block there carries a
-        // commitment. The heights the anchor-retention policy retains within this batch are added
-        // likewise: a grid boundary landing on a block with no shielded outputs in ANY pool would
-        // otherwise never be checkpointed at all, and a retention policy can only keep alive a
-        // checkpoint that exists. An ensured checkpoint carries the tree state as of the last
-        // commitment at or before its height, which is exactly the state an anchor at that
-        // height commits to.
-        let window_heights = (u32::from(from_state.block_height()) + 1
-            ..=u32::from(last_scanned_height))
-            .map(BlockHeight::from)
-            .filter(|height| *height > checkpoint_floor)
-            .collect::<BTreeSet<BlockHeight>>();
-
-        let [ensure_sapling, ensure_orchard, ensure_ironwood] = batch_ensure_heights(
-            &sapling_created,
-            &orchard_created,
-            &ironwood_created,
-            anchor_retention,
-            from_state.block_height() + 1..=last_scanned_height,
-            &window_heights,
-        );
-        #[cfg(not(feature = "orchard"))]
-        let _ = (ensure_orchard, ensure_ironwood);
-
-        let mut missing_sapling_checkpoints = ensure_checkpoints(
-            ensure_sapling.iter(),
-            &sapling_created,
-            &sapling_block_ends,
-            from_state.final_sapling_tree(),
-        );
-        #[cfg(feature = "orchard")]
-        let mut missing_orchard_checkpoints = ensure_checkpoints(
-            ensure_orchard.iter(),
-            &orchard_created,
-            &orchard_block_ends,
-            from_state.final_orchard_tree(),
-        );
-        #[cfg(feature = "orchard")]
-        let mut missing_ironwood_checkpoints = ensure_checkpoints(
-            ensure_ironwood.iter(),
-            &ironwood_created,
-            &ironwood_block_ends,
-            from_state.final_ironwood_tree(),
-        );
+        let checkpoint_floor = checkpoints.checkpoint_floor;
 
         assign_block_end_retention(
             &mut sapling_commitments,
             Position::from(from_state.final_sapling_tree().tree_size()),
-            keeps_checkpoint,
-            &mut missing_sapling_checkpoints,
+            checkpoint_floor,
+            anchor_retention,
+            &mut checkpoints.sapling,
         );
         #[cfg(feature = "orchard")]
         assign_block_end_retention(
             &mut orchard_commitments,
             Position::from(from_state.final_orchard_tree().tree_size()),
-            keeps_checkpoint,
-            &mut missing_orchard_checkpoints,
+            checkpoint_floor,
+            anchor_retention,
+            &mut checkpoints.orchard,
         );
         #[cfg(feature = "orchard")]
         assign_block_end_retention(
             &mut ironwood_commitments,
             Position::from(from_state.final_ironwood_tree().tree_size()),
-            keeps_checkpoint,
-            &mut missing_ironwood_checkpoints,
+            checkpoint_floor,
+            anchor_retention,
+            &mut checkpoints.ironwood,
         );
 
         // Create subtrees from the note commitments in parallel.
@@ -890,7 +826,7 @@ where
         // Update the Sapling note commitment tree with all newly read note commitments
         {
             let mut sapling_subtrees = sapling_subtrees.into_iter();
-            let mut missing_checkpoints = missing_sapling_checkpoints.into_iter();
+            let mut missing_checkpoints = checkpoints.sapling.into_iter();
             wallet_db.with_sapling_tree_mut(|sapling_tree| {
                 update_tree(
                     "Sapling",
@@ -917,7 +853,7 @@ where
         #[cfg(feature = "orchard")]
         {
             let mut orchard_subtrees = orchard_subtrees.into_iter();
-            let mut missing_checkpoints = missing_orchard_checkpoints.into_iter();
+            let mut missing_checkpoints = checkpoints.orchard.into_iter();
             wallet_db.with_orchard_tree_mut(|orchard_tree| {
                 update_tree(
                     "Orchard",
@@ -944,7 +880,7 @@ where
         #[cfg(feature = "orchard")]
         {
             let mut ironwood_subtrees = ironwood_subtrees.into_iter();
-            let mut missing_checkpoints = missing_ironwood_checkpoints.into_iter();
+            let mut missing_checkpoints = checkpoints.ironwood.into_iter();
             wallet_db.with_ironwood_tree_mut(|ironwood_tree| {
                 update_tree(
                     "Ironwood",
@@ -1105,6 +1041,14 @@ where
         wallet_db.set_transaction_status(d_tx.tx().txid(), TransactionStatus::Mined(height))?;
     }
 
+    // Complete transaction data is in hand, so both involvement directions can be recorded: the
+    // addresses paid by the outputs, and the addresses revealed by the inputs' `scriptSig`s.
+    #[cfg(feature = "transparent-inputs")]
+    wallet_db.put_transparent_address_observations(
+        tx_ref,
+        &crate::wallet::transparent_address_observations(d_tx.tx()),
+    )?;
+
     // Record how the transaction classifies against ZIP 318, so that a wallet can label a
     // migration transaction in its history without a migration plan, which does not survive a
     // seed restore. This is the one moment at which the parsed transaction and the decrypted
@@ -1190,7 +1134,7 @@ where
 
     put_shielded_outputs(
         wallet_db,
-        Some(params),
+        params,
         tx_ref,
         funding_account,
         d_tx.sapling_outputs(),
@@ -1207,7 +1151,7 @@ where
     #[cfg(feature = "orchard")]
     put_shielded_outputs(
         wallet_db,
-        Some(params),
+        params,
         tx_ref,
         funding_account,
         d_tx.orchard_outputs(),
@@ -1226,7 +1170,7 @@ where
     #[cfg(feature = "orchard")]
     put_shielded_outputs(
         wallet_db,
-        Some(params),
+        params,
         tx_ref,
         funding_account,
         d_tx.ironwood_outputs(),
@@ -1297,7 +1241,17 @@ where
     Ok(())
 }
 
-pub(crate) fn detect_wallet_transparent_outputs<P, AccountId, E>(
+/// Returns the transparent outputs of `tx` for which the wallet should store records: those
+/// paying an address of a wallet account, and, when `funding_account` is given, those paying
+/// anyone else.
+///
+/// Each returned output carries the account that received it (`None` for a recipient outside the
+/// wallet), the key scope at which the receiving address was derived, and `funding_account`. An
+/// output whose script names no address the wallet understands is omitted.
+///
+/// `find_account_for_address` resolves a transparent address to the wallet account controlling
+/// it, and the key scope at which it was derived.
+pub fn detect_wallet_transparent_outputs<P, AccountId, E>(
     params: &P,
     tx: &Transaction,
     mined_height: Option<BlockHeight>,
@@ -1446,10 +1400,23 @@ where
     Ok(has_wallet_shielded_spend)
 }
 
+/// Stores the wallet's records of the decrypted shielded outputs of one transaction.
+///
+/// Two kinds of record are stored for each output in `outputs`, which must all belong to the
+/// transaction `tx_ref`:
+///
+/// - A received note, if a wallet account received the output. `put_received_note` stores it,
+///   together with the transaction that `detect_note_spent_in` reports as already spending it.
+///   `on_external_account` is then called with the receiving account if the output was received
+///   at an external address. An output recovered with an outgoing viewing key was not received
+///   by the wallet, so it has no received note.
+/// - A sent-output record, if [`shielded_sent_output_recipient`] reports the output as a send
+///   given `funding_account`, the wallet account known to have funded the transaction. This is
+///   the only record stored for an output recovered with an outgoing viewing key.
 #[allow(clippy::too_many_arguments)]
 fn put_shielded_outputs<DbT, P, Output>(
     wallet_db: &mut DbT,
-    params: Option<&P>,
+    params: &P,
     tx_ref: <DbT as LowLevelWalletRead>::TxRef,
     funding_account: Option<DbT::AccountId>,
     outputs: &[Output],
@@ -1474,71 +1441,30 @@ where
     Output: ReceivedShieldedOutput<AccountId = <DbT as LowLevelWalletRead>::AccountId>,
 {
     for output in outputs {
-        let sent_output = match output.transfer_type() {
-            TransferType::Outgoing => {
-                let note = output.to_wallet_note();
-
-                let recipient = Recipient::External {
-                    recipient_address: external_address(
-                        wallet_db,
-                        params.expect("present when outgoing is possible (store_decrypted_tx)"),
-                        output.account_id(),
-                        note.receiver(),
-                    )?,
-                    output_pool: PoolType::Shielded(note.pool()),
-                };
-
-                Some((output.account_id(), recipient, note.value()))
-            }
+        // Store the received note of an output that a wallet account received. An outgoing output
+        // is one the wallet recovered with an outgoing viewing key, so the wallet did not receive
+        // it; the only record stored for it is the sent-output record below.
+        match output.transfer_type() {
             TransferType::AccountInternal => {
                 let spent_in = detect_note_spent_in(wallet_db, output)?;
                 put_received_note(wallet_db, output, tx_ref, spent_in)?;
-
-                let note = output.to_wallet_note();
-                let value = note.value();
-
-                let recipient = Recipient::InternalShielded {
-                    receiving_account: output.account_id(),
-                    external_address: None,
-                    note: Box::new(note),
-                };
-
-                Some((output.account_id(), recipient, value))
             }
             TransferType::Incoming => {
                 let spent_in = detect_note_spent_in(wallet_db, output)?;
                 put_received_note(wallet_db, output, tx_ref, spent_in)?;
                 on_external_account(output.account_id());
-
-                if let Some(account_id) = funding_account {
-                    let note = output.to_wallet_note();
-                    let value = note.value();
-
-                    // Even if the recipient address is external, record the send as internal.
-                    let recipient = Recipient::InternalShielded {
-                        receiving_account: output.account_id(),
-                        external_address: Some(external_address(
-                            wallet_db,
-                            params.expect(
-                                "present when funding_account is known (store_decrypted_tx)",
-                            ),
-                            output.account_id(),
-                            note.receiver(),
-                        )?),
-                        note: Box::new(note),
-                    };
-
-                    Some((account_id, recipient, value))
-                } else {
-                    None
-                }
             }
+            TransferType::Outgoing => {}
             TransferType::WalletInternal => unreachable!(
                 "TransferType::WalletInternal is only produced for transparent outputs"
             ),
-        };
+        }
 
-        if let Some((from_account_uuid, recipient, value)) = sent_output {
+        if let Some((from_account_uuid, recipient, value)) =
+            shielded_sent_output_recipient(params, output, funding_account, |account, receiver| {
+                wallet_db.select_receiving_address(account, receiver)
+            })?
+        {
             wallet_db.put_sent_output(
                 from_account_uuid,
                 tx_ref,
@@ -1551,6 +1477,93 @@ where
     }
 
     Ok(())
+}
+
+/// The record a wallet makes for an output one of its accounts sent: the account that funded the
+/// output, the recipient it paid, and its value.
+pub type SentOutput<AccountId> = (AccountId, Recipient<AccountId>, Zatoshis);
+
+/// Returns the account to record as having sent a decrypted shielded output, the recipient to
+/// record against it, and its value; or `None` where the wallet has no send to record.
+///
+/// An output recovered with an outgoing viewing key is a send from the account holding that key
+/// to an external recipient. One decrypted with an account's internal key is a transfer within
+/// that account. One decrypted with an account's external key is a send only when a wallet
+/// account is known to have funded the transaction, and is then recorded as a transfer to the
+/// receiving account, carrying the address it paid even though that address is external.
+///
+/// A recipient outside the wallet is reported at the wallet address containing the paid receiver
+/// where `select_receiving_address` finds one, and at the receiver's own encoding otherwise.
+/// `select_receiving_address` is consulted only for an output that names a recipient address: an
+/// outgoing output, and an incoming output of a transaction with a known funding account.
+///
+/// # Panics
+///
+/// Panics if `output` reports [`TransferType::WalletInternal`], which is produced only for
+/// transparent outputs.
+pub fn shielded_sent_output_recipient<P, Output, E>(
+    params: &P,
+    output: &Output,
+    funding_account: Option<Output::AccountId>,
+    select_receiving_address: impl FnOnce(
+        Output::AccountId,
+        &Receiver,
+    ) -> Result<Option<zcash_address::ZcashAddress>, E>,
+) -> Result<Option<SentOutput<Output::AccountId>>, E>
+where
+    P: consensus::Parameters,
+    Output: ReceivedShieldedOutput,
+    Output::AccountId: Copy,
+{
+    Ok(match output.transfer_type() {
+        TransferType::Outgoing => {
+            let note = output.to_wallet_note();
+
+            let receiver = note.receiver();
+            let recipient = Recipient::External {
+                recipient_address: select_receiving_address(output.account_id(), &receiver)?
+                    .unwrap_or_else(|| receiver.to_zcash_address(params.network_type())),
+                output_pool: PoolType::Shielded(note.pool()),
+            };
+
+            Some((output.account_id(), recipient, note.value()))
+        }
+        TransferType::AccountInternal => {
+            let note = output.to_wallet_note();
+            let value = note.value();
+
+            let recipient = Recipient::InternalShielded {
+                receiving_account: output.account_id(),
+                external_address: None,
+                note: Box::new(note),
+            };
+
+            Some((output.account_id(), recipient, value))
+        }
+        TransferType::Incoming => match funding_account {
+            Some(account_id) => {
+                let note = output.to_wallet_note();
+                let value = note.value();
+
+                // Even if the recipient address is external, record the send as internal.
+                let receiver = note.receiver();
+                let recipient = Recipient::InternalShielded {
+                    receiving_account: output.account_id(),
+                    external_address: Some(
+                        select_receiving_address(output.account_id(), &receiver)?
+                            .unwrap_or_else(|| receiver.to_zcash_address(params.network_type())),
+                    ),
+                    note: Box::new(note),
+                };
+
+                Some((account_id, recipient, value))
+            }
+            None => None,
+        },
+        TransferType::WalletInternal => {
+            unreachable!("TransferType::WalletInternal is only produced for transparent outputs")
+        }
+    })
 }
 
 /// Records the wallet's receipt of `output` if its recipient address belongs to a wallet
@@ -1647,36 +1660,11 @@ where
         // Send side: record the output as sent for the wallet account that
         // funded the transaction, if any. If the recipient is also a wallet
         // account, the send is recorded as an internal transfer.
-        if let Some(&from_account) = output.funding_account() {
-            let recipient = match output.recipient_account() {
-                #[cfg(feature = "transparent-inputs")]
-                Some(&receiving_account) => Recipient::InternalTransparent {
-                    receiving_account,
-                    recipient_address: *output.recipient_address(),
-                },
-                #[cfg(not(feature = "transparent-inputs"))]
-                Some(_) => Recipient::External {
-                    recipient_address: Receiver::Transparent(*output.recipient_address())
-                        .to_zcash_address(params.network_type()),
-                    output_pool: PoolType::TRANSPARENT,
-                },
-                None => {
-                    let receiver = Receiver::Transparent(*output.recipient_address());
-
-                    #[cfg(feature = "transparent-inputs")]
-                    let recipient_address =
-                        external_address(wallet_db, params, from_account, receiver)?;
-
-                    #[cfg(not(feature = "transparent-inputs"))]
-                    let recipient_address = receiver.to_zcash_address(params.network_type());
-
-                    Recipient::External {
-                        recipient_address,
-                        output_pool: PoolType::TRANSPARENT,
-                    }
-                }
-            };
-
+        if let Some((from_account, recipient)) =
+            transparent_sent_output_recipient(params, output, |account, receiver| {
+                wallet_db.select_receiving_address(account, receiver)
+            })?
+        {
             wallet_db.put_sent_output(
                 from_account,
                 tx_ref,
@@ -1691,22 +1679,60 @@ where
     Ok(())
 }
 
-/// Returns the most likely account address that corresponds to the given [`Receiver`].
-fn external_address<DbT, P>(
-    wallet_db: &DbT,
+/// Returns the account that funded a transparent output and the recipient to record against it,
+/// or `None` if no wallet account is known to have funded it.
+///
+/// An output paying an address of a wallet account is an internal transfer; one paying any other
+/// address is a send to an external recipient, reported at the wallet address containing the
+/// paid receiver where `select_receiving_address` finds one and at the bare transparent address
+/// otherwise.
+///
+/// `select_receiving_address` returns the most likely wallet address containing the given
+/// receiver, or `None` if the receiver belongs to no address of that account. It is consulted in
+/// every feature configuration. The `transparent-inputs` feature governs only whether an output
+/// can be recognized as paying a wallet account: without it none is, so every output is recorded
+/// as a send to an external recipient, still reported at the address containing the receiver.
+pub fn transparent_sent_output_recipient<AccountId, P, E>(
     params: &P,
-    account_id: DbT::AccountId,
-    receiver: Receiver,
-) -> Result<zcash_address::ZcashAddress, <DbT as LowLevelWalletRead>::Error>
+    output: &WalletTransparentOutput<AccountId>,
+    select_receiving_address: impl FnOnce(
+        AccountId,
+        &Receiver,
+    ) -> Result<Option<zcash_address::ZcashAddress>, E>,
+) -> Result<Option<(AccountId, Recipient<AccountId>)>, E>
 where
-    DbT: LowLevelWalletRead,
+    AccountId: Copy,
     P: consensus::Parameters,
 {
-    let recipient_address = wallet_db
-        .select_receiving_address(account_id, &receiver)?
-        .unwrap_or_else(|| receiver.to_zcash_address(params.network_type()));
+    let Some(&from_account) = output.funding_account() else {
+        return Ok(None);
+    };
 
-    Ok(recipient_address)
+    let recipient = match output.recipient_account() {
+        #[cfg(feature = "transparent-inputs")]
+        Some(&receiving_account) => Recipient::InternalTransparent {
+            receiving_account,
+            recipient_address: *output.recipient_address(),
+        },
+        #[cfg(not(feature = "transparent-inputs"))]
+        Some(_) => Recipient::External {
+            recipient_address: Receiver::Transparent(*output.recipient_address())
+                .to_zcash_address(params.network_type()),
+            output_pool: PoolType::TRANSPARENT,
+        },
+        None => {
+            let receiver = Receiver::Transparent(*output.recipient_address());
+            let recipient_address = select_receiving_address(from_account, &receiver)?
+                .unwrap_or_else(|| receiver.to_zcash_address(params.network_type()));
+
+            Recipient::External {
+                recipient_address,
+                output_pool: PoolType::TRANSPARENT,
+            }
+        }
+    };
+
+    Ok(Some((from_account, recipient)))
 }
 
 /// Creates subtrees from note commitments in parallel.
@@ -2027,6 +2053,158 @@ where
     Ok(())
 }
 
+/// The checkpoint floor of a batch of scanned blocks ending at `last_scanned_height`: the
+/// height at and below which no block end of the batch keeps its own checkpoint.
+///
+/// `Checkpoint` retention is used only within [`PRUNING_DEPTH`] blocks of the later of
+/// `chain_tip` (the wallet's view of the chain tip, if known) and `last_scanned_height`. A
+/// block-end checkpoint below that window would be pruned as soon as the window advanced, so
+/// such a commitment keeps only the marking that protects a wallet note. Retained anchor
+/// heights are checkpointed regardless ([`keeps_checkpoint`]).
+pub fn checkpoint_floor(
+    chain_tip: Option<BlockHeight>,
+    last_scanned_height: BlockHeight,
+) -> BlockHeight {
+    let reference_tip = chain_tip.map_or(last_scanned_height, |tip| tip.max(last_scanned_height));
+    reference_tip.saturating_sub(PRUNING_DEPTH)
+}
+
+/// Whether a block end at `height` keeps its own checkpoint: it does inside the checkpoint
+/// window (above `checkpoint_floor`, see [`checkpoint_floor`]), and at a height the
+/// anchor-retention policy retains.
+pub fn keeps_checkpoint(
+    checkpoint_floor: BlockHeight,
+    anchor_retention: Option<&AnchorRetention>,
+    height: BlockHeight,
+) -> bool {
+    height > checkpoint_floor || should_retain_anchor(anchor_retention, height)
+}
+
+/// The checkpoints that a batch of scanned blocks adds to the wallet's note commitment trees
+/// beyond those its own commitments create, as [`put_blocks`] computes them before it builds
+/// the batch's subtrees ([`batch_checkpoints`]).
+#[derive(Debug)]
+pub struct BatchCheckpoints {
+    /// The batch's checkpoint floor ([`checkpoint_floor`]).
+    pub checkpoint_floor: BlockHeight,
+    /// The checkpoints to add to the Sapling tree, each at the tree position it refers to.
+    pub sapling: Vec<(BlockHeight, Checkpoint)>,
+    /// The checkpoints to add to the Orchard tree.
+    #[cfg(feature = "orchard")]
+    pub orchard: Vec<(BlockHeight, Checkpoint)>,
+    /// The checkpoints to add to the Ironwood tree.
+    #[cfg(feature = "orchard")]
+    pub ironwood: Vec<(BlockHeight, Checkpoint)>,
+}
+
+/// Computes the checkpoints that the batch of scanned blocks above `from_state` through
+/// `last_scanned_height` must add to each note commitment tree beyond those its own
+/// commitments create. Each `*_commitments` slice is a pool's commitment stream for the batch
+/// as [`put_blocks_rows`] returns it, with the scanner's `Checkpoint` retention still on every
+/// block end: the stream is read before any demotion, so that a checkpoint ensured below the
+/// window (a retained anchor) still lands on the right tree state.
+///
+/// Every tree gains a checkpoint at every height that is checkpointed in any of the other
+/// trees, so that anchors align across trees. Every scanned height inside the checkpoint window
+/// ([`checkpoint_floor`]) is checkpointed in every tree, whether or not a block there carries a
+/// commitment, so that an anchor exists at the confirmations-policy depth. The heights the
+/// anchor-retention policy retains within the batch are checkpointed likewise: a grid boundary
+/// landing on a block with no shielded outputs in ANY pool would otherwise never be
+/// checkpointed at all, and a retention policy can only keep alive a checkpoint that exists.
+/// An ensured checkpoint carries the tree state as of the last commitment at or before its
+/// height, which is exactly the state an anchor at that height commits to. A height whose
+/// block end keeps its own checkpoint ([`keeps_checkpoint`]) is left to that block end.
+///
+/// This is the checkpoint planning of [`put_blocks`], exposed so that a store that maintains
+/// its note commitment trees by other means (accumulating updates in memory and flushing them
+/// in bulk, or building shards out of band) applies the same rule rather than rediscovering
+/// it. Such a caller assigns the block-end retentions of the commitments it builds with
+/// [`assign_block_end_retention`], then hands the entries that remain to [`update_tree`].
+pub fn batch_checkpoints<SH, #[cfg(feature = "orchard")] OH>(
+    from_state: &ChainState,
+    last_scanned_height: BlockHeight,
+    chain_tip: Option<BlockHeight>,
+    anchor_retention: Option<&AnchorRetention>,
+    sapling_commitments: &[Option<(SH, Retention<BlockHeight>)>],
+    #[cfg(feature = "orchard")] orchard_commitments: &[Option<(OH, Retention<BlockHeight>)>],
+    #[cfg(feature = "orchard")] ironwood_commitments: &[Option<(OH, Retention<BlockHeight>)>],
+) -> BatchCheckpoints {
+    let checkpoint_floor = checkpoint_floor(chain_tip, last_scanned_height);
+
+    // The tree position at the end of every block that carries a commitment.
+    let sapling_block_ends = block_end_positions(
+        Position::from(from_state.final_sapling_tree().tree_size()),
+        sapling_commitments,
+    );
+    #[cfg(feature = "orchard")]
+    let orchard_block_ends = block_end_positions(
+        Position::from(from_state.final_orchard_tree().tree_size()),
+        orchard_commitments,
+    );
+    #[cfg(feature = "orchard")]
+    let ironwood_block_ends = block_end_positions(
+        Position::from(from_state.final_ironwood_tree().tree_size()),
+        ironwood_commitments,
+    );
+
+    // Every block end that keeps its own checkpoint.
+    let created_heights = |block_ends: &BTreeMap<BlockHeight, Position>| {
+        block_ends
+            .keys()
+            .copied()
+            .filter(|height| keeps_checkpoint(checkpoint_floor, anchor_retention, *height))
+            .collect::<BTreeSet<BlockHeight>>()
+    };
+    let sapling_created = created_heights(&sapling_block_ends);
+    #[cfg(feature = "orchard")]
+    let orchard_created = created_heights(&orchard_block_ends);
+    #[cfg(feature = "orchard")]
+    let ironwood_created = created_heights(&ironwood_block_ends);
+    #[cfg(not(feature = "orchard"))]
+    let (orchard_created, ironwood_created) = (BTreeSet::new(), BTreeSet::new());
+
+    let window_heights = (u32::from(from_state.block_height()) + 1
+        ..=u32::from(last_scanned_height))
+        .map(BlockHeight::from)
+        .filter(|height| *height > checkpoint_floor)
+        .collect::<BTreeSet<BlockHeight>>();
+
+    let [ensure_sapling, ensure_orchard, ensure_ironwood] = batch_ensure_heights(
+        &sapling_created,
+        &orchard_created,
+        &ironwood_created,
+        anchor_retention,
+        from_state.block_height() + 1..=last_scanned_height,
+        &window_heights,
+    );
+    #[cfg(not(feature = "orchard"))]
+    let _ = (ensure_orchard, ensure_ironwood);
+
+    BatchCheckpoints {
+        checkpoint_floor,
+        sapling: ensure_checkpoints(
+            ensure_sapling.iter(),
+            &sapling_created,
+            &sapling_block_ends,
+            from_state.final_sapling_tree(),
+        ),
+        #[cfg(feature = "orchard")]
+        orchard: ensure_checkpoints(
+            ensure_orchard.iter(),
+            &orchard_created,
+            &orchard_block_ends,
+            from_state.final_orchard_tree(),
+        ),
+        #[cfg(feature = "orchard")]
+        ironwood: ensure_checkpoints(
+            ensure_ironwood.iter(),
+            &ironwood_created,
+            &ironwood_block_ends,
+            from_state.final_ironwood_tree(),
+        ),
+    }
+}
+
 /// Returns the tree position at the end of each block in `commitments` that carries a
 /// commitment, keyed by block height. The scanner marks a block's last commitment with
 /// `Checkpoint` retention, which is what identifies the block end here.
@@ -2047,18 +2225,24 @@ fn block_end_positions<H>(
 /// Sets the retention of each block-end commitment in `commitments`, the first of which is at
 /// `start_position`.
 ///
-/// A block end whose height satisfies `keeps_checkpoint` keeps its own checkpoint. Any other
-/// block end gives up its checkpoint, except where an entry of `missing_checkpoints` lies at its
-/// position: the commitment then carries the checkpoint for the lowest such height, and that
-/// entry is removed from `missing_checkpoints`. The commitment and its checkpoint are then
-/// inserted together, so the tree keeps the leaf that the remaining entries at that position
-/// refer to. A commitment that gives up its checkpoint keeps only its marking: a wallet note's
-/// commitment stays `Marked`, a referenced commitment stays `Reference`, and any other commitment
-/// becomes `Ephemeral`.
-fn assign_block_end_retention<H>(
+/// A block end that [keeps its checkpoint](keeps_checkpoint) under `checkpoint_floor` and
+/// `anchor_retention` is left as it is. Any other block end gives up its checkpoint, except
+/// where an entry of `missing_checkpoints` lies at its position: the commitment then carries
+/// the checkpoint for the lowest such height, and that entry is removed from
+/// `missing_checkpoints`. The commitment and its checkpoint are then inserted together, so the
+/// tree keeps the leaf that the remaining entries at that position refer to. A commitment that
+/// gives up its checkpoint keeps only its marking: a wallet note's commitment stays `Marked`, a
+/// referenced commitment stays `Reference`, and any other commitment becomes `Ephemeral`.
+///
+/// `missing_checkpoints` is a batch's [`BatchCheckpoints`] for the pool. A store that builds
+/// only part of a batch's commitments now (and the rest out of band) assigns each part it
+/// builds, from that part's first position; an entry at a position it does not build stays in
+/// `missing_checkpoints`, and [`update_tree`] adds it as a checkpoint of the store.
+pub fn assign_block_end_retention<H>(
     commitments: &mut [Option<(H, Retention<BlockHeight>)>],
     start_position: Position,
-    keeps_checkpoint: impl Fn(&BlockHeight) -> bool,
+    checkpoint_floor: BlockHeight,
+    anchor_retention: Option<&AnchorRetention>,
     missing_checkpoints: &mut Vec<(BlockHeight, Checkpoint)>,
 ) {
     for (index, (_, retention)) in commitments
@@ -2067,7 +2251,7 @@ fn assign_block_end_retention<H>(
         .filter_map(|(index, entry)| entry.as_mut().map(|entry| (index, entry)))
     {
         if let Retention::Checkpoint { id, marking } = retention
-            && !keeps_checkpoint(id)
+            && !keeps_checkpoint(checkpoint_floor, anchor_retention, *id)
         {
             let position = start_position + index as u64;
             let carried = missing_checkpoints

@@ -3,9 +3,7 @@ use std::{convert::Infallible, num::NonZeroU8, sync::OnceLock};
 use ::transparent::{
     address::{Script, TransparentAddress},
     bundle as transparent,
-    keys::{AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex},
     sighash::SighashType,
-    zip48,
 };
 use orchard::{
     primitives::redpallas::{self, SpendAuth},
@@ -31,6 +29,9 @@ use pczt::{
 use rand::{SeedableRng, rand_core::UnwrapErr, rngs::SysRng};
 use rand_chacha::ChaCha20Rng;
 use shardtree::{ShardTree, store::memory::MemoryShardStore};
+use zcash_keys::keys::transparent::{
+    AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex, zip48,
+};
 use zcash_note_encryption::try_note_decryption;
 use zcash_primitives::transaction::{
     builder::{BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, PcztResult},
@@ -1560,6 +1561,7 @@ fn pre_nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
         nu6_2: Some(BlockHeight::from_u32(9)),
         nu6_3: None,
         nu7: None,
+        nu8: None,
         #[cfg(zcash_unstable = "nutachyon")]
         nu_tachyon: None,
     }
@@ -1579,6 +1581,7 @@ fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
         nu6_2: Some(BlockHeight::from_u32(9)),
         nu6_3: Some(BlockHeight::from_u32(10)),
         nu7: None,
+        nu8: None,
         #[cfg(zcash_unstable = "nutachyon")]
         nu_tachyon: None,
     }

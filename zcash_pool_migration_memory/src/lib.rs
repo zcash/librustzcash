@@ -102,6 +102,7 @@ pub fn regtest_network(nu6_3_active: bool) -> LocalNetwork {
         nu6_2: Some(BlockHeight::from_u32(9)),
         nu6_3,
         nu7: None,
+        nu8: None,
         #[cfg(zcash_unstable = "nutachyon")]
         nu_tachyon: None,
     }
@@ -259,6 +260,7 @@ fn set_transaction_state(
                     t.unsatisfiable(),
                     t.spend_nullifiers().clone(),
                     t.broadcast_failure_at(),
+                    t.orchard_change(),
                 )
             } else {
                 t.clone()

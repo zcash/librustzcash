@@ -144,12 +144,14 @@ migration_modules!(
     orchard_ironwood_migration_history,
     orchard_ironwood_migration_txid_blob,
     orchard_ironwood_migration_tables,
+    orchard_ironwood_migration_transfer_change,
     orchard_ironwood_migration_unsatisfiability,
     orchard_note_version,
     orchard_received_notes,
     orchard_shardtree,
     received_notes_nullable_nf,
     receiving_key_scopes,
+    repair_funding_attribution,
     restore_ua_transparent_receivers,
     sapling_memo_consistency,
     sent_notes_to_internal,
@@ -161,6 +163,7 @@ migration_modules!(
     support_zcashd_wallet_import,
     transparent_gap_limit_handling,
     transparent_spend_locator_map,
+    transparent_tx_address_observations,
     tree_retained_checkpoints,
     tx_observation_height,
     tx_retrieval_queue,
@@ -312,11 +315,15 @@ pub(super) fn all_migrations<
     //                                                                            /                    \                   orchard_ironwood_broadcast_binding
     //                                                                           /                      \                                     |
     //                                                                          /                        \                orchard_ironwood_migration_txid_blob
-    //                                                                         /                          \                  /
-    //                                                                        /                          v_migration_transactions
-    //                                                                       /                            /
-    //                                                                   fix_v_transactions_multi_account_totals
+    //                                                                         /                          \                  /                 \
+    //                                                                        /                          v_migration_transactions               \
+    //                                                                       /                            /                                     |
+    //                                                                   fix_v_transactions_multi_account_totals                                |
+    //                                                                                                    \                                     |
+    //                                                                                                     `--- orchard_ironwood_migration_transfer_change
     //
+    // `transparent_tx_address_observations` depends on every leaf of the graph above, and so it
+    // follows all of them. `repair_funding_attribution` depends on it in turn.
     let rng = Rc::new(Mutex::new(rng));
     vec![
         Box::new(initial_setup::Migration {}),
@@ -445,7 +452,25 @@ pub(super) fn all_migrations<
         Box::new(witness_settled_height::Migration {
             _params: params.clone(),
         }),
+        Box::new(orchard_ironwood_migration_transfer_change::Migration),
+        Box::new(transparent_tx_address_observations::Migration {
+            _params: params.clone(),
+        }),
+        Box::new(repair_funding_attribution::Migration {
+            params: params.clone(),
+        }),
     ]
+}
+
+/// Constructs the attribution repair migration, for tests that drive it directly.
+#[cfg(test)]
+pub(crate) fn repair_funding_attribution_migration<P>(
+    params: P,
+) -> impl RusqliteMigration<Error = WalletMigrationError>
+where
+    P: consensus::Parameters,
+{
+    repair_funding_attribution::Migration { params }
 }
 
 /// All states of the migration DAG that have been exposed in a public crate release, in
@@ -800,7 +825,7 @@ pub(super) fn verify_network_compatibility<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     // Used only by the orchard-gated note-generation strategies below.
     #[cfg(feature = "orchard")]
@@ -813,7 +838,7 @@ pub(crate) mod tests {
     use zcash_protocol::consensus::{BlockHeight, Network, NetworkUpgrade, Parameters};
 
     #[cfg(feature = "transparent-inputs")]
-    use {::transparent::keys::NonHardenedChildIndex, zcash_keys::encoding::AddressCodec as _};
+    use zcash_keys::{encoding::AddressCodec as _, keys::transparent::NonHardenedChildIndex};
 
     use crate::{
         WalletDb,
@@ -855,6 +880,60 @@ pub(crate) mod tests {
         let runtime_ids: HashSet<Uuid> = migrations.iter().map(|m| m.id()).collect();
         let listed_ids: HashSet<Uuid> = super::ALL_MIGRATION_IDS.iter().copied().collect();
         assert_eq!(runtime_ids, listed_ids);
+    }
+
+    /// A migration that runs the wallet's own code over stored data reads the schema as the whole
+    /// migration graph leaves it, so its place in the order of application must be fixed against
+    /// every other migration. Each other migration must therefore be one that it depends on,
+    /// directly or through other migrations, or one that depends on it in the same way.
+    ///
+    /// A migration that is neither may be applied on either side of it, and the wallet code then
+    /// runs against a schema that lacks that migration whenever it is applied afterwards. This
+    /// is the state in which a newly added leaf migration leaves the graph, until the leaf is
+    /// added to the dependencies of the migrations checked here.
+    #[test]
+    fn migrations_running_wallet_code_are_ordered_against_every_migration() {
+        let migrations =
+            super::all_migrations(&Network::TestNetwork, test_clock(), test_rng(), None);
+        let dependencies: HashMap<Uuid, HashSet<Uuid>> = migrations
+            .iter()
+            .map(|m| (m.id(), m.dependencies()))
+            .collect();
+
+        // The migrations that `id` depends on, directly or through other migrations. Each step
+        // moves from a set of migrations to the union of their dependencies, and the dependency
+        // graph is acyclic, so the steps end at an empty set.
+        let transitive_dependencies = |id: Uuid| -> HashSet<Uuid> {
+            std::iter::successors(Some(dependencies[&id].clone()), |reached| {
+                let next: HashSet<Uuid> = reached
+                    .iter()
+                    .flat_map(|dependency| dependencies[dependency].iter().copied())
+                    .collect();
+                (!next.is_empty()).then_some(next)
+            })
+            .flatten()
+            .collect()
+        };
+
+        for id in [
+            super::transparent_tx_address_observations::MIGRATION_ID,
+            super::repair_funding_attribution::MIGRATION_ID,
+        ] {
+            let applied_before = transitive_dependencies(id);
+            let unordered: Vec<Uuid> = dependencies
+                .keys()
+                .copied()
+                .filter(|other| {
+                    *other != id
+                        && !applied_before.contains(other)
+                        && !transitive_dependencies(*other).contains(&id)
+                })
+                .collect();
+            assert!(
+                unordered.is_empty(),
+                "migration {id} neither depends on nor is depended on by {unordered:?}",
+            );
+        }
     }
 
     /// A synthetic set of Orchard note payload values, for exercising migrations that touch the

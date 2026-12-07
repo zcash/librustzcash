@@ -39,9 +39,8 @@ use {
     ::transparent::{
         address::{Script, TransparentAddress},
         bundle::OutPoint,
-        keys::TransparentKeyScope,
     },
-    zcash_keys::keys::transparent::gap_limits::GapLimits,
+    zcash_keys::keys::transparent::{TransparentKeyScope, gap_limits::GapLimits},
 };
 
 use ::sapling::{
@@ -1894,6 +1893,7 @@ impl TestBuilder<(), ()> {
         nu6_2: None,
         nu6_3: None,
         nu7: None,
+        nu8: None,
         #[cfg(zcash_unstable = "nutachyon")]
         nu_tachyon: None,
     };
