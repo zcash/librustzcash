@@ -606,21 +606,21 @@ pub(crate) mod private {
         /// general invariants that apply to all unified containers.
         fn from_inner(revision: Revision, items: Vec<Uitem<Self::Item>>) -> Self;
 
-        /// Returns whether this container is a Revision 2 address that
-        /// [`Encoding::decode`] decoded from an encoding with the transparent-including
-        /// (`tu`) prefix.
+        /// Returns whether this container is a Revision 2 address that is encoded with
+        /// the transparent-including (`tu`) prefix.
         ///
         /// Every other container returns `false`.
-        fn decoded_from_tu(&self) -> bool {
+        fn encode_as_tu(&self) -> bool {
             false
         }
 
-        /// Returns this container, marked as decoded from an encoding with the
-        /// transparent-including (`tu`) prefix.
+        /// Returns this container with the prefix that its encoding uses: the
+        /// transparent-including (`tu`) prefix if `encode_as_tu` is `true`, and the
+        /// shielded-only (`zu`) prefix otherwise.
         ///
         /// Preconditions: the container is a Revision 2 address. A container type
         /// without a transparent-including prefix returns itself unchanged.
-        fn with_decoded_from_tu(self) -> Self {
+        fn with_encode_as_tu(self, _encode_as_tu: bool) -> Self {
             self
         }
 
@@ -941,12 +941,11 @@ pub(crate) mod private {
                     return Err(ParseError::TransparentReceiverInR2Address);
                 }
 
+                // The decoded address keeps its prefix, so that `encode` reproduces it.
                 // A `tu` address may hold a transparent receiver of a type that this
-                // library does not recognize. The container records its prefix, so that
-                // `encode` uses the `tu` prefix again.
-                if is_ti_hrp {
-                    return Ok(result.with_decoded_from_tu());
-                }
+                // library does not recognize, and a `zu` address may hold a shielded
+                // receiver of such a type.
+                return Ok(result.with_encode_as_tu(is_ti_hrp));
             }
 
             Ok(result)
@@ -1127,6 +1126,11 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
+    /// A Revision 2 address that this function constructs is encoded with the
+    /// transparent-including (`tu`) prefix if it holds a transparent receiver, or a
+    /// receiver of a type that this library does not recognize. Otherwise it is
+    /// encoded with the shielded-only (`zu`) prefix.
+    ///
     /// This function will return an error if ZIP 316 invariants are violated.
     fn try_from_items(
         revision: Revision,
@@ -1160,17 +1164,10 @@ pub trait Encoding: private::SealedContainer {
     /// ordering of the contained items such that it correctly obeys round-trip
     /// serialization invariants.
     ///
-    /// A Revision 2 address that [`Encoding::decode`] decoded from an encoding with the
-    /// transparent-including (`tu`) prefix is encoded with that prefix, even if it holds
-    /// no transparent receiver of a type that this library recognizes.
+    /// A Revision 2 address that [`Encoding::decode`] decoded is encoded with the
+    /// prefix of the encoding it was decoded from.
     fn encode(&self, network: &NetworkType) -> String {
-        let has_transparent = Self::IS_ADDRESS
-            && (self.decoded_from_tu()
-                || self
-                    .items_as_parsed()
-                    .iter()
-                    .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent())));
-        let hrp = Self::network_hrp(network, self.revision(), has_transparent);
+        let hrp = Self::network_hrp(network, self.revision(), self.encode_as_tu());
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
             .expect("F4Jumble ensures length is short enough by construction")
     }

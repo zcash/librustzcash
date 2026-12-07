@@ -117,9 +117,32 @@ impl SealedItem for Receiver {
 pub struct Address {
     pub(crate) revision: Revision,
     pub(crate) items: Vec<Uitem<Receiver>>,
-    /// Whether this Revision 2 address was decoded from an encoding with the
-    /// transparent-including (`tu`) prefix. Such an address is encoded with that prefix.
-    pub(crate) decoded_from_tu: bool,
+    /// Whether this Revision 2 address is encoded with the transparent-including (`tu`)
+    /// prefix. Always `false` for a Revision 0 address, which has a single prefix.
+    pub(crate) encode_as_tu: bool,
+}
+
+/// Returns whether a Revision 2 address that holds the given items must be encoded with
+/// the transparent-including (`tu`) prefix when nothing else determines its prefix.
+///
+/// Inputs:
+/// - `revision`: the revision of the address.
+/// - `items`: the items of the address.
+///
+/// Outputs: `true` for a Revision 2 address that holds a transparent receiver, or a
+/// receiver of a type that this library does not recognize. ZIP 316 forbids a `zu`
+/// address to hold any item that could make transactions to it distinguishable on
+/// chain, and the effect of an unrecognized receiver is unknown. `false` otherwise.
+fn requires_tu_prefix(revision: Revision, items: &[Uitem<Receiver>]) -> bool {
+    revision == Revision::R2
+        && items.iter().any(|item| {
+            matches!(
+                item,
+                Uitem::Data(d)
+                    if d.typecode().is_transparent()
+                        || matches!(d.typecode(), DataTypecode::Unknown(_))
+            )
+        })
 }
 
 impl Address {
@@ -172,19 +195,19 @@ impl super::private::SealedContainer for Address {
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Receiver>>) -> Self {
         Self {
+            encode_as_tu: requires_tu_prefix(revision, &items),
             revision,
             items,
-            decoded_from_tu: false,
         }
     }
 
-    fn decoded_from_tu(&self) -> bool {
-        self.decoded_from_tu
+    fn encode_as_tu(&self) -> bool {
+        self.encode_as_tu
     }
 
-    fn with_decoded_from_tu(self) -> Self {
+    fn with_encode_as_tu(self, encode_as_tu: bool) -> Self {
         Self {
-            decoded_from_tu: true,
+            encode_as_tu,
             ..self
         }
     }
@@ -281,7 +304,7 @@ pub mod testing {
         arb_typecodes()
             .prop_flat_map(arb_unified_address_for_typecodes)
             .prop_map(|items| Address {
-                decoded_from_tu: false,
+                encode_as_tu: false,
                 revision: Revision::R0,
                 items,
             })
@@ -318,7 +341,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(shielded_tcs).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        decoded_from_tu: false,
+                        encode_as_tu: false,
                         revision: Revision::R2,
                         items,
                     }
@@ -342,7 +365,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(typecodes).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        decoded_from_tu: false,
+                        encode_as_tu: true,
                         revision: Revision::R2,
                         items,
                     }
@@ -357,6 +380,7 @@ pub mod test_vectors;
 #[cfg(test)]
 mod tests {
     use alloc::borrow::ToOwned;
+    use alloc::string::String;
     use alloc::vec::Vec;
 
     use crate::unified::Revision;
@@ -411,7 +435,7 @@ mod tests {
             let encoded = ua.encode(&network);
             let decoded = Address::decode(&encoded);
             let decoded = decoded.map(|(net, _rev, addr)| (net, addr));
-            prop_assert_eq!(&decoded, &Ok((network, ua.with_decoded_from_tu())));
+            prop_assert_eq!(&decoded, &Ok((network, ua)));
             let reencoded = decoded.unwrap().1.encode(&network);
             prop_assert_eq!(reencoded, encoded);
         }
@@ -421,7 +445,7 @@ mod tests {
     fn padding() {
         // The test cases below use `Address { revision: R0, items: vec![Uitem::Data(Receiver::Orchard([1; 43]))] }` as base.
         let _ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![Uitem::Data(Receiver::Orchard([1; 43]))],
         };
@@ -496,7 +520,7 @@ mod tests {
     #[test]
     fn duplicate_typecode() {
         let ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Sapling([1; 43])),
@@ -515,7 +539,7 @@ mod tests {
     #[test]
     fn p2pkh_and_p2sh() {
         let ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
@@ -532,7 +556,7 @@ mod tests {
     #[test]
     fn addresses_out_of_order() {
         let ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Sapling([0; 43])),
@@ -564,7 +588,7 @@ mod tests {
     #[test]
     fn receivers_are_sorted() {
         let ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
@@ -597,7 +621,7 @@ mod tests {
 
         // A UA with all receiver types
         let ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([0; 43])),
@@ -620,7 +644,7 @@ mod tests {
 
         // Transparent-only address cannot receive memos
         let transparent_only = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![Uitem::Data(Receiver::P2pkh([0; 20]))],
         };
@@ -631,7 +655,7 @@ mod tests {
 
         // Unknown receiver does not count for any pool type
         let with_unknown = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([0; 43])),
@@ -687,7 +711,7 @@ mod tests {
         let (net, rev, decoded) = Address::decode(&encoded).unwrap();
         assert_eq!(net, NetworkType::Main);
         assert_eq!(rev, Revision::R2);
-        assert_eq!(decoded, ua.with_decoded_from_tu());
+        assert_eq!(decoded, ua);
     }
 
     #[test]
@@ -697,7 +721,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R2,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
@@ -728,7 +752,7 @@ mod tests {
         let (net, rev, decoded) = Address::decode(&encoded).unwrap();
         assert_eq!(net, NetworkType::Main);
         assert_eq!(rev, Revision::R2);
-        assert_eq!(decoded, ua.with_decoded_from_tu());
+        assert_eq!(decoded, ua);
     }
 
     #[test]
@@ -760,38 +784,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn zu_address_allows_unrecognised_only_receiver() {
-        // ZIP 316 requires only that a `zu` address contain no transparent receiver;
-        // one whose sole data item is of an unrecognised type is well-formed, and must
-        // round-trip through the `zu` encoding the encoder selects for it.
-        // A data typecode from the range ZIP 316 reserves for experiments
-        // (`0xFFFA..=0xFFFF`), which no revision assigns a meaning to.
-        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
-
-        let items = vec![Uitem::Data(Receiver::Unknown {
-            typecode: EXPERIMENTAL_TYPECODE,
-            data: vec![0; 32],
-        })];
-        let ua = Address::try_from_items(Revision::R2, items).unwrap();
-
-        let encoded = ua.encode(&NetworkType::Main);
-        assert!(
-            encoded.starts_with("zu1"),
-            "expected a zu address: {encoded}"
-        );
-
-        let (net, rev, decoded) = Address::decode(&encoded).unwrap();
-        assert_eq!(net, NetworkType::Main);
-        assert_eq!(rev, Revision::R2);
-        assert_eq!(decoded, ua);
+    /// Encodes the items of `ua` with the given prefix, without consulting the prefix
+    /// that `ua` records.
+    fn encode_with_prefix(ua: &Address, hrp: &str) -> String {
+        bech32::encode::<Bech32mZip316>(
+            bech32::Hrp::parse_unchecked(hrp),
+            &ua.to_jumbled_bytes(hrp),
+        )
+        .unwrap()
     }
 
-    #[test]
-    fn tu_address_with_unrecognised_receivers_keeps_prefix() {
-        // A later revision of ZIP 316 can define a transparent receiver type that this
-        // library does not recognize. A `tu` address that holds such a receiver, and no
-        // transparent receiver of a recognized type, must re-encode with the `tu` prefix.
+    /// Item lists that hold a data item of a type that this library does not recognize.
+    fn items_with_unrecognised_receiver() -> [Vec<Uitem<Receiver>>; 2] {
         // A data typecode from the range ZIP 316 reserves for experiments
         // (`0xFFFA..=0xFFFF`), which no revision assigns a meaning to.
         const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
@@ -800,51 +804,86 @@ mod tests {
             typecode: EXPERIMENTAL_TYPECODE,
             data: vec![0; 32],
         });
-        let cases = [
+        [
             vec![unrecognised.clone()],
             vec![Uitem::Data(Receiver::Orchard([1; 43])), unrecognised],
-        ];
+        ]
+    }
 
-        for items in cases {
+    #[test]
+    fn constructed_address_with_unrecognised_receiver_uses_tu() {
+        // ZIP 316 forbids a `zu` address to hold an item that could make transactions
+        // to it distinguishable on chain. The effect of an unrecognised receiver is
+        // unknown, so a constructed address that holds one is encoded as `tu`.
+        for items in items_with_unrecognised_receiver() {
             let ua = Address::try_from_items(Revision::R2, items).unwrap();
 
-            // `try_from_items` cannot tell that the unrecognised receiver is
-            // transparent, so `encode` uses the `zu` prefix.
-            assert!(ua.encode(&NetworkType::Main).starts_with("zu1"));
+            let encoded = ua.encode(&NetworkType::Main);
+            assert!(
+                encoded.starts_with("tu1"),
+                "expected a tu address: {encoded}"
+            );
 
-            // Build the `tu` encoding of the same items directly.
-            let hrp = Address::MAINNET_R2_TI;
-            let tu_encoded = bech32::encode::<Bech32mZip316>(
-                bech32::Hrp::parse_unchecked(hrp),
-                &ua.to_jumbled_bytes(hrp),
-            )
-            .unwrap();
-
-            let (net, rev, decoded) = Address::decode(&tu_encoded).unwrap();
+            let (net, rev, decoded) = Address::decode(&encoded).unwrap();
             assert_eq!(net, NetworkType::Main);
             assert_eq!(rev, Revision::R2);
-            assert_eq!(decoded, ua.with_decoded_from_tu());
+            assert_eq!(decoded, ua);
+            assert_eq!(decoded.encode(&NetworkType::Main), encoded);
+        }
+    }
+
+    #[test]
+    fn tu_address_with_unrecognised_receiver_keeps_prefix() {
+        // A later revision of ZIP 316 can define a transparent receiver type that this
+        // library does not recognize. A decoded `tu` address that holds such a
+        // receiver, and no transparent receiver of a recognized type, must re-encode
+        // with the `tu` prefix.
+        for items in items_with_unrecognised_receiver() {
+            let ua = Address::try_from_items(Revision::R2, items).unwrap();
+            let tu_encoded = encode_with_prefix(&ua, Address::MAINNET_R2_TI);
+
+            let (_, _, decoded) = Address::decode(&tu_encoded).unwrap();
+            assert_eq!(decoded, ua);
             assert_eq!(decoded.encode(&NetworkType::Main), tu_encoded);
         }
     }
 
     #[test]
-    fn tu_address_with_recognised_transparent_receiver_roundtrips() {
-        // A decoded `tu` address with a recognized transparent receiver is marked as
-        // decoded from `tu`, and re-encodes to the same string as the constructed one.
+    fn zu_address_with_unrecognised_receiver_keeps_prefix() {
+        // ZIP 316 requires only that a `zu` address contain no transparent receiver.
+        // A decoded `zu` address that holds a receiver of an unrecognised type, such as
+        // a shielded receiver type that a later revision defines, must re-encode with
+        // the `zu` prefix.
+        for items in items_with_unrecognised_receiver() {
+            let constructed = Address::try_from_items(Revision::R2, items).unwrap();
+            let zu_encoded = encode_with_prefix(&constructed, Address::MAINNET_R2);
+
+            let (net, rev, decoded) = Address::decode(&zu_encoded).unwrap();
+            assert_eq!(net, NetworkType::Main);
+            assert_eq!(rev, Revision::R2);
+            assert_eq!(decoded.items_as_parsed(), constructed.items_as_parsed());
+            assert_eq!(decoded.encode(&NetworkType::Main), zu_encoded);
+
+            // The two addresses are encoded with different prefixes, so they are not
+            // equal.
+            assert_ne!(decoded, constructed);
+        }
+    }
+
+    #[test]
+    fn tu_address_with_recognised_transparent_receiver_equals_constructed() {
+        // A constructed address with a recognized transparent receiver is encoded as
+        // `tu`, so decoding that encoding gives back the same address.
         let items = vec![
             Uitem::Data(Receiver::P2pkh([3; 20])),
-            Uitem::Data(Receiver::Unknown {
-                typecode: 0xFFFA,
-                data: vec![0; 32],
-            }),
+            Uitem::Data(Receiver::Orchard([4; 43])),
         ];
         let ua = Address::try_from_items(Revision::R2, items).unwrap();
         let encoded = ua.encode(&NetworkType::Main);
         assert!(encoded.starts_with("tu1"));
 
         let (_, _, decoded) = Address::decode(&encoded).unwrap();
-        assert_eq!(decoded, ua.with_decoded_from_tu());
+        assert_eq!(decoded, ua);
         assert_eq!(decoded.encode(&NetworkType::Main), encoded);
     }
 
@@ -872,7 +911,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([1; 43])),
@@ -893,7 +932,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            decoded_from_tu: false,
+            encode_as_tu: false,
             revision: Revision::R2,
             items: vec![
                 Uitem::Data(Receiver::Orchard([1; 43])),
@@ -1005,7 +1044,7 @@ mod tests {
         );
         assert_eq!(
             Address::decode(&encoded),
-            Ok((NetworkType::Main, Revision::R2, ua.with_decoded_from_tu()))
+            Ok((NetworkType::Main, Revision::R2, ua))
         );
     }
 }
