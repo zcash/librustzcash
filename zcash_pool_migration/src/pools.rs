@@ -5,7 +5,10 @@
 //! shapes of the transactions that move value between them. Every trait here is sealed: the pools
 //! and crossings a migration supports are the ones this crate implements.
 
+pub mod binding;
 pub mod crossing;
+#[cfg(all(test, feature = "orchard"))]
+pub(crate) mod late_bound;
 #[cfg(feature = "orchard")]
 pub mod orchard_family;
 pub mod shape;
@@ -19,6 +22,7 @@ mod sealed {
 use {
     crate::{build::BuildError, pczt_spends::RealSpendError},
     alloc::vec::Vec,
+    binding::BindingTime,
     rand_core::{CryptoRng, Rng},
     shape::BundleShape,
     zcash_primitives::transaction::{
@@ -59,6 +63,11 @@ pub trait Spendable: Pool {
 
     /// The key that authorizes spends of this pool's notes.
     type SpendingKey;
+
+    /// When the nullifier of a spend of a note a migration transaction mints is fixed, and with
+    /// it the signature over every transaction spending that note. A note already in the wallet
+    /// is mined, so a spend of it is fixed at [`BindingTime::Plan`] whatever this is.
+    const NULLIFIER_BINDING: BindingTime;
 
     /// The viewing key of the account `sk` spends for.
     fn viewing_key(sk: &Self::SpendingKey) -> Self::ViewingKey;

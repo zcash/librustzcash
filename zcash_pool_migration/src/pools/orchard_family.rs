@@ -17,7 +17,9 @@ use zcash_protocol::{
     value::{BalanceError, ZatBalance, Zatoshis},
 };
 
-use super::{Pool, Receivable, Spendable, sealed::Sealed, shape::BundleShape};
+use super::{
+    Pool, Receivable, Spendable, binding::BindingTime, sealed::Sealed, shape::BundleShape,
+};
 use crate::{
     build::{BuildError, output_action_index},
     pczt_spends::RealSpendError,
@@ -96,6 +98,10 @@ impl Spendable for Orchard {
     type Note = orchard::Note;
 
     type SpendingKey = SpendingKey;
+
+    /// An Orchard nullifier is derived from the note alone (its `rho` is the nullifier of the
+    /// spend in the same action), not from its position in the commitment tree.
+    const NULLIFIER_BINDING: BindingTime = BindingTime::Plan;
 
     fn viewing_key(sk: &SpendingKey) -> FullViewingKey {
         FullViewingKey::from(sk)
