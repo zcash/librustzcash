@@ -606,24 +606,21 @@ pub(crate) mod private {
         /// general invariants that apply to all unified containers.
         fn from_inner(revision: Revision, items: Vec<Uitem<Self::Item>>) -> Self;
 
-        /// Returns whether this container holds a transparent receiver of a type that
-        /// this library does not recognize.
+        /// Returns whether this container is a Revision 2 address that
+        /// [`Encoding::decode`] decoded from an encoding with the transparent-including
+        /// (`tu`) prefix.
         ///
-        /// Only a Revision 2 address can have this property. The decoder infers it when
-        /// the address has the transparent-including prefix but holds no transparent
-        /// receiver of a recognized type. Every other container returns `false`.
-        fn has_unrecognized_transparent_receiver(&self) -> bool {
+        /// Every other container returns `false`.
+        fn decoded_from_tu(&self) -> bool {
             false
         }
 
-        /// Returns this container, marked as holding a transparent receiver of a type
-        /// that this library does not recognize.
+        /// Returns this container, marked as decoded from an encoding with the
+        /// transparent-including (`tu`) prefix.
         ///
-        /// Preconditions: the container is a Revision 2 address that was decoded from an
-        /// encoding with the transparent-including prefix, and holds no transparent
-        /// receiver of a recognized type. A container type without a
-        /// transparent-including prefix returns itself unchanged.
-        fn with_unrecognized_transparent_receiver(self) -> Self {
+        /// Preconditions: the container is a Revision 2 address. A container type
+        /// without a transparent-including prefix returns itself unchanged.
+        fn with_decoded_from_tu(self) -> Self {
             self
         }
 
@@ -944,12 +941,11 @@ pub(crate) mod private {
                     return Err(ParseError::TransparentReceiverInR2Address);
                 }
 
-                // A `tu` address with no recognized transparent receiver holds a
-                // transparent receiver of a type that this library does not recognize.
-                // The container records that receiver, so that `encode` uses the `tu`
-                // prefix again.
-                if is_ti_hrp && !has_transparent {
-                    return Ok(result.with_unrecognized_transparent_receiver());
+                // A `tu` address may hold a transparent receiver of a type that this
+                // library does not recognize. The container records its prefix, so that
+                // `encode` uses the `tu` prefix again.
+                if is_ti_hrp {
+                    return Ok(result.with_decoded_from_tu());
                 }
             }
 
@@ -1165,11 +1161,11 @@ pub trait Encoding: private::SealedContainer {
     /// serialization invariants.
     ///
     /// A Revision 2 address that [`Encoding::decode`] decoded from an encoding with the
-    /// transparent-including prefix is encoded with that prefix, even if it holds no
-    /// transparent receiver of a type that this library recognizes.
+    /// transparent-including (`tu`) prefix is encoded with that prefix, even if it holds
+    /// no transparent receiver of a type that this library recognizes.
     fn encode(&self, network: &NetworkType) -> String {
         let has_transparent = Self::IS_ADDRESS
-            && (self.has_unrecognized_transparent_receiver()
+            && (self.decoded_from_tu()
                 || self
                     .items_as_parsed()
                     .iter()

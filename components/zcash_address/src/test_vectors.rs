@@ -50,7 +50,7 @@ fn unified() {
         let expected_addr = ZcashAddress::from_unified(
             NetworkType::Main,
             unified::Address {
-                has_unrecognized_transparent_receiver: false,
+                decoded_from_tu: false,
                 revision: Revision::R0,
                 items,
             },

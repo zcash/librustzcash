@@ -16,9 +16,10 @@ workspace.
   `Encoding::decode` decoded it from an encoding with that prefix. Previously,
   an address that held no transparent receiver of a type this library
   recognizes was re-encoded with the `zu` prefix.
-- As a consequence, such a decoded `unified::Address` is no longer equal to the
-  `unified::Address` that `Encoding::try_from_items` constructs from the same
-  items.
+- A Revision 2 `unified::Address` that `Encoding::decode` decodes from a `tu`
+  encoding is no longer equal to the `unified::Address` that
+  `Encoding::try_from_items` constructs from the same items. The same holds for
+  a `ZcashAddress` that contains such an address.
 
 ## [0.14.0] - 2026-10-21
 

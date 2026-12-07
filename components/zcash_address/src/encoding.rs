@@ -252,7 +252,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Main,
                 kind: AddressKind::Unified(unified::Address {
-                    has_unrecognized_transparent_receiver: false,
+                    decoded_from_tu: false,
                     revision: unified::Revision::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
@@ -265,7 +265,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Test,
                 kind: AddressKind::Unified(unified::Address {
-                    has_unrecognized_transparent_receiver: false,
+                    decoded_from_tu: false,
                     revision: unified::Revision::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
@@ -278,7 +278,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Regtest,
                 kind: AddressKind::Unified(unified::Address {
-                    has_unrecognized_transparent_receiver: false,
+                    decoded_from_tu: false,
                     revision: unified::Revision::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
