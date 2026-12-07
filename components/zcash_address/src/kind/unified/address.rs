@@ -117,10 +117,11 @@ impl SealedItem for Receiver {
 pub struct Address {
     pub(crate) revision: Revision,
     pub(crate) items: Vec<Uitem<Receiver>>,
-    /// Whether this Revision 2 address was decoded from an encoding with the
-    /// transparent-including prefix, while it holds no transparent receiver of a type
-    /// that this library recognizes. Such an address is encoded with that prefix.
-    pub(crate) unrecognized_transparent_prefix: bool,
+    /// Whether this Revision 2 address holds a transparent receiver of a type that this
+    /// library does not recognize. The decoder sets this when the address has the
+    /// transparent-including prefix but holds no transparent receiver of a recognized
+    /// type. Such an address is encoded with the transparent-including prefix.
+    pub(crate) has_unrecognized_transparent_receiver: bool,
 }
 
 impl Address {
@@ -175,17 +176,17 @@ impl super::private::SealedContainer for Address {
         Self {
             revision,
             items,
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
         }
     }
 
-    fn has_unrecognized_transparent_prefix(&self) -> bool {
-        self.unrecognized_transparent_prefix
+    fn has_unrecognized_transparent_receiver(&self) -> bool {
+        self.has_unrecognized_transparent_receiver
     }
 
-    fn with_unrecognized_transparent_prefix(self) -> Self {
+    fn with_unrecognized_transparent_receiver(self) -> Self {
         Self {
-            unrecognized_transparent_prefix: true,
+            has_unrecognized_transparent_receiver: true,
             ..self
         }
     }
@@ -282,7 +283,7 @@ pub mod testing {
         arb_typecodes()
             .prop_flat_map(arb_unified_address_for_typecodes)
             .prop_map(|items| Address {
-                unrecognized_transparent_prefix: false,
+                has_unrecognized_transparent_receiver: false,
                 revision: Revision::R0,
                 items,
             })
@@ -319,7 +320,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(shielded_tcs).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        unrecognized_transparent_prefix: false,
+                        has_unrecognized_transparent_receiver: false,
                         revision: Revision::R2,
                         items,
                     }
@@ -343,7 +344,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(typecodes).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        unrecognized_transparent_prefix: false,
+                        has_unrecognized_transparent_receiver: false,
                         revision: Revision::R2,
                         items,
                     }
@@ -422,7 +423,7 @@ mod tests {
     fn padding() {
         // The test cases below use `Address { revision: R0, items: vec![Uitem::Data(Receiver::Orchard([1; 43]))] }` as base.
         let _ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![Uitem::Data(Receiver::Orchard([1; 43]))],
         };
@@ -497,7 +498,7 @@ mod tests {
     #[test]
     fn duplicate_typecode() {
         let ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Sapling([1; 43])),
@@ -516,7 +517,7 @@ mod tests {
     #[test]
     fn p2pkh_and_p2sh() {
         let ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
@@ -533,7 +534,7 @@ mod tests {
     #[test]
     fn addresses_out_of_order() {
         let ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Sapling([0; 43])),
@@ -565,7 +566,7 @@ mod tests {
     #[test]
     fn receivers_are_sorted() {
         let ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
@@ -598,7 +599,7 @@ mod tests {
 
         // A UA with all receiver types
         let ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([0; 43])),
@@ -621,7 +622,7 @@ mod tests {
 
         // Transparent-only address cannot receive memos
         let transparent_only = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![Uitem::Data(Receiver::P2pkh([0; 20]))],
         };
@@ -632,7 +633,7 @@ mod tests {
 
         // Unknown receiver does not count for any pool type
         let with_unknown = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([0; 43])),
@@ -698,7 +699,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R2,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
@@ -876,7 +877,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R0,
             items: vec![
                 Uitem::Data(Receiver::Orchard([1; 43])),
@@ -897,7 +898,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            unrecognized_transparent_prefix: false,
+            has_unrecognized_transparent_receiver: false,
             revision: Revision::R2,
             items: vec![
                 Uitem::Data(Receiver::Orchard([1; 43])),
