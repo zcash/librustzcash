@@ -324,6 +324,17 @@ mod tests {
     }
 
     #[test]
+    fn logical_actions_do_not_saturate_at_the_count_width() {
+        let shape = BundleShape::orchard(u32::MAX).plus(BundleShape::ironwood(1));
+        let height = BlockHeight::from_u32(1);
+        assert_eq!(shape.logical_actions(), u64::from(u32::MAX) + 1);
+        assert_eq!(
+            shape.zip317_fee(&MAIN_NETWORK, height).ok(),
+            spec_fee(shape, height)
+        );
+    }
+
+    #[test]
     fn fee_is_not_additive() {
         let height = BlockHeight::from_u32(1);
         let one = BundleShape::orchard(1);
