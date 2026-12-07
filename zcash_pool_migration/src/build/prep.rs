@@ -55,19 +55,18 @@ use alloc::vec::Vec;
 
 use rand_core::{CryptoRng, Rng};
 
-use orchard::keys::{FullViewingKey, Scope};
+use orchard::keys::FullViewingKey;
 use zcash_primitives::transaction::builder::{BundlePadding, DeferredPcztBuilder};
 use zcash_primitives::transaction::fees::zip317::{
     FeeError as Zip317FeeError, FeeRule as Zip317FeeRule,
 };
 use zcash_protocol::consensus::{BlockHeight, Parameters};
-use zcash_protocol::memo::MemoBytes;
 
 use super::{AccountDerivation, BuildError, finalize_pczt, output_action_index};
-use crate::preparation::{PREP_TX_ACTIONS, PrepOutput};
-
-/// The internal-scope diversifier index for the wallet's own preparation outputs.
-const INTERNAL_ADDRESS_INDEX: u32 = 0;
+use crate::{
+    pools::{Spendable, orchard_family::Orchard},
+    preparation::{PREP_TX_ACTIONS, PrepOutput},
+};
 
 /// One built preparation output: its real post-shuffle action index, the planner output it
 /// realizes, and the RECOVERED note plaintext (see [`build_prep_tx`]).
@@ -168,22 +167,12 @@ where
     .with_expiry_height(BlockHeight::from_u32(expiry_height));
 
     for note in spends {
-        builder
-            .add_orchard_spend::<Zip317FeeError>(orchard_fvk.clone(), note)
+        Orchard::add_spend(&mut builder, orchard_fvk, note)
             .map_err(|e| BuildError::Build(format!("preparation: add spend: {e}")))?;
     }
 
-    let change_address = orchard_fvk.address_at(INTERNAL_ADDRESS_INDEX, Scope::Internal);
-    let internal_ovk = orchard_fvk.to_ovk(Scope::Internal);
     for output in outputs {
-        builder
-            .add_orchard_change_output::<Zip317FeeError>(
-                orchard_fvk.clone(),
-                Some(internal_ovk.clone()),
-                change_address,
-                output.value(),
-                MemoBytes::empty(),
-            )
+        Orchard::add_change_output(&mut builder, orchard_fvk, output.value())
             .map_err(|e| BuildError::Build(format!("preparation: add output: {e}")))?;
     }
 
