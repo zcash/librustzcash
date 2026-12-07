@@ -208,8 +208,8 @@ pub(crate) mod tests {
     use {
         crate::testing::db::test_rng,
         ::transparent::{
-            pczt::Bip32Derivation,
-            sighash::{SighashType, SignableInput as TransparentSignableInput},
+            pczt::{Bip32Derivation, SignatureStatus},
+            sighash::{SighashPolicy, SighashType, SignableInput as TransparentSignableInput},
         },
         bip32::ChildNumber,
         pczt::roles::{
@@ -1990,6 +1990,60 @@ pub(crate) mod tests {
                 Ok(Some(meta)) if meta.exposure() == Exposure::Unknown
             );
         }
+    }
+
+    /// Returns the signatures and required signatures of each transparent input of `pczt`,
+    /// and whether all of them are complete.
+    #[cfg(feature = "pczt-tests")]
+    fn signature_status(pczt: &pczt::Pczt) -> (Vec<(u8, u8)>, bool) {
+        let status = pczt
+            .transparent_signature_status(SighashPolicy::ALL_ONLY)
+            .unwrap();
+        (
+            status
+                .iter()
+                .map(|input| (input.signatures(), input.required()))
+                .collect(),
+            status.iter().all(SignatureStatus::is_complete),
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_signature_status() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let request = transparent_and_shielded_request(&st);
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+        )
+        .unwrap();
+        let (pczt, input_paths, _) = create_pczt(&mut st, account, &fvk, &proposal);
+        let status = |signatures| {
+            (
+                vec![(signatures, THRESHOLD); input_paths.len()],
+                signatures >= THRESHOLD,
+            )
+        };
+        assert_eq!(signature_status(&pczt), status(0));
+
+        // Each cosigner's copy carries only its own signatures.
+        let signed = keys
+            .iter()
+            .take(usize::from(THRESHOLD))
+            .map(|key| sign(&pczt, key, &input_paths))
+            .collect::<Vec<_>>();
+        for copy in &signed {
+            assert_eq!(signature_status(copy), status(1));
+        }
+
+        let combined = Combiner::new(signed.clone()).combine().unwrap();
+        assert_eq!(signature_status(&combined), status(THRESHOLD));
+        assert_matches!(SpendFinalizer::new(combined).finalize_spends(), Ok(_));
+        finish_and_store(&mut st, pczt, signed);
     }
 
     #[test]
