@@ -2647,6 +2647,15 @@ pub trait WalletRead {
         )
     }
 
+    /// Returns, for each of the given transparent receivers in order, what
+    /// [`Self::get_transparent_address_metadata`] returns for it.
+    #[cfg(feature = "transparent-inputs")]
+    fn get_transparent_addresses_metadata(
+        &self,
+        account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error>;
+
     /// Returns the maximum block height at which a transparent output belonging to the wallet has
     /// been observed.
     ///

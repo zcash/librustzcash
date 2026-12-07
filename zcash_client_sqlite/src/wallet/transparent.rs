@@ -2917,161 +2917,194 @@ pub(crate) fn get_transparent_address_metadata<P: consensus::Parameters>(
     account_uuid: AccountUuid,
     address: &TransparentAddress,
 ) -> Result<Option<TransparentAddressMetadata>, SqliteClientError> {
-    let address_str = address.encode(params);
-    let addr_meta = conn
-        .query_row(
-            "SELECT
-                account_id,
-                diversifier_index_be,
-                key_scope,
-                imported_transparent_receiver_pubkey,
-                exposed_at_height,
-                transparent_receiver_next_check_time,
-                imported_transparent_receiver_script,
-                accounts.p2sh_ivk_item_cache IS NOT NULL AS has_p2sh_item
-             FROM addresses
-             JOIN accounts ON addresses.account_id = accounts.id
-             WHERE accounts.uuid = :account_uuid
-             AND cached_transparent_receiver_address = :address",
-            named_params![":account_uuid": account_uuid.0, ":address": &address_str],
+    let mut metadata = get_transparent_addresses_metadata(
+        conn,
+        params,
+        gap_limits,
+        account_uuid,
+        core::slice::from_ref(address),
+    )?;
+    // The list holds one entry, for `address`.
+    Ok(metadata.pop().flatten())
+}
+
+/// Returns the metadata of each of the given receivers of the account, in order, or `None` for a
+/// receiver that the account does not track.
+pub(crate) fn get_transparent_addresses_metadata<P: consensus::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    gap_limits: &GapLimits,
+    account_uuid: AccountUuid,
+    addresses: &[TransparentAddress],
+) -> Result<Vec<Option<TransparentAddressMetadata>>, SqliteClientError> {
+    let encoded_addresses = addresses
+        .iter()
+        .map(|address| address.encode(params))
+        .collect::<Vec<_>>();
+    let addresses_ptr = Rc::new(
+        encoded_addresses
+            .iter()
+            .cloned()
+            .map(Value::Text)
+            .collect::<Vec<_>>(),
+    );
+    let mut stmt = conn.prepare_cached(
+        "SELECT
+            cached_transparent_receiver_address,
+            account_id,
+            diversifier_index_be,
+            key_scope,
+            imported_transparent_receiver_pubkey,
+            exposed_at_height,
+            transparent_receiver_next_check_time,
+            imported_transparent_receiver_script,
+            accounts.p2sh_ivk_item_cache IS NOT NULL AS has_p2sh_item
+         FROM addresses
+         JOIN accounts ON addresses.account_id = accounts.id
+         WHERE accounts.uuid = :account_uuid
+         AND cached_transparent_receiver_address IN rarray(:addresses)",
+    )?;
+    let tracked = stmt
+        .query_and_then(
+            named_params![":account_uuid": account_uuid.0, ":addresses": &addresses_ptr],
             |row| {
-                let account_id = row.get("account_id").map(AccountRef)?;
-                let scope_code = row.get("key_scope")?;
-                let derivation =
-                    AddressDerivation::from_p2sh_item_presence(row.get("has_p2sh_item")?);
-
-                let next_check_time = row
-                    .get::<_, Option<i64>>("transparent_receiver_next_check_time")?
-                    .map(decode_epoch_seconds)
-                    .transpose()
-                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-
-                Ok(KeyScope::decode(scope_code).and_then(|key_scope| {
-                    let address_index = address_index_from_diversifier_index_be(row.get("diversifier_index_be")?)?;
-                    let exposed_at_height = row.get::<_, Option<u32>>("exposed_at_height")?.map(BlockHeight::from);
-
-                    match key_scope.as_transparent().zip(address_index) {
-                        Some((t_key_scope, address_index)) => {
-                            let exposure = exposed_at_height.map_or(
-                                Ok::<_, SqliteClientError>(Exposure::Unknown),
-                                |at_height| {
-                                    let gap_metadata = match gap_limits.limit_for(t_key_scope) {
-                                        None => GapMetadata::DerivationUnknown,
-                                        Some(gap_limit) => {
-                                            find_gap_start(conn, account_id, t_key_scope, gap_limit)?.map_or(
-                                                GapMetadata::GapRecoverable { gap_limit },
-                                                |gap_start| {
-                                                    if let Some(gap_position) = address_index.index().checked_sub(gap_start.index()) {
-                                                        GapMetadata::InGap {
-                                                            gap_position,
-                                                            gap_limit,
-                                                        }
-                                                    } else {
-                                                        GapMetadata::GapRecoverable { gap_limit }
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    };
-
-                                    Ok(Exposure::Exposed {
-                                        at_height,
-                                        gap_metadata
-                                    })
-                                }
-                            )?;
-
-                            derivation.metadata(t_key_scope, address_index, exposure, next_check_time)
-                        }
-                        None => {
-                            let _imported_transparent_receiver_script_bytes: Option<Vec<u8>> = row.get("imported_transparent_receiver_script")?;
-                            let _pubkey_bytes = row.get::<_, Option<Vec<u8>>>("imported_transparent_receiver_pubkey")?;
-
-                            let _standalone_exposure = exposed_at_height.map_or(
-                                Exposure::Unknown,
-                                |at_height| Exposure::Exposed {
-                                    at_height,
-                                    gap_metadata: GapMetadata::DerivationUnknown
-                                }
-                            );
-
-                            #[cfg(feature = "transparent-key-import")]
-                            {
-                                if let Some(ref rs_bytes) = _imported_transparent_receiver_script_bytes {
-
-                                    let imported_transparent_receiver_script =
-                                        script::Redeem::parse(&Code(rs_bytes.clone())).map_err(|e| {
-                                            SqliteClientError::CorruptedData(format!(
-                                                "Invalid redeem script: {e:?}"
-                                            ))
-                                        })?;
-
-                                    Ok(TransparentAddressMetadata::standalone_script(
-                                        imported_transparent_receiver_script,
-                                        _standalone_exposure,
-                                        next_check_time,
-                                    ))
-                                } else if let Some(ref pubkey_bytes_vec) = _pubkey_bytes {
-                                    let pubkey_bytes = PublicKeyBytes::try_from(pubkey_bytes_vec.clone()).map_err(|_| {
-                                        SqliteClientError::CorruptedData(
-                                            "imported_transparent_receiver_pubkey must be 33 bytes in length".to_string()
-                                        )
-                                    })?;
-                                    let pubkey = secp256k1::PublicKey::from_bytes(pubkey_bytes)?;
-
-                                    Ok(TransparentAddressMetadata::standalone_p2pkh(
-                                        pubkey,
-                                        _standalone_exposure,
-                                        next_check_time,
-                                    ))
-                                } else {
-                                    // A Foreign row with neither imported-material column set
-                                    // is an address imported without key material.
-                                    Ok(TransparentAddressMetadata::standalone_address(
-                                        _standalone_exposure,
-                                        next_check_time,
-                                    ))
-                                }
-                            }
-
-                            #[cfg(not(feature = "transparent-key-import"))]
-                            {
-                                if _pubkey_bytes.is_some() || _imported_transparent_receiver_script_bytes.is_some() {
-                                    Err(SqliteClientError::CorruptedData(
-                                        "standalone imported transparent addresses are not supported by this build of `zcash_client_sqlite`".to_string()
-                                    ))
-                                } else {
-                                    Err(SqliteClientError::CorruptedData(
-                                        "imported_transparent_receiver_pubkey or imported_transparent_receiver_script must be set for \"standalone\" transparent addresses".to_string()
-                                    ))
-                                }
-                            }
-                        }
-                    }
-                }))
+                let metadata = address_metadata_from_row(conn, gap_limits, row)?;
+                Ok::<_, SqliteClientError>((row.get::<_, String>(0)?, metadata))
             },
-        )
-        .optional()?
+        )?
+        .collect::<Result<HashMap<_, _>, _>>()?;
+
+    // The legacy transparent address of the account, which the wallet may not track.
+    let legacy_address = get_legacy_transparent_address(params, conn, account_uuid)?;
+    Ok(addresses
+        .iter()
+        .zip(&encoded_addresses)
+        .map(|(address, encoded)| match tracked.get(encoded) {
+            Some(metadata) => Some(metadata.clone()),
+            None => match legacy_address {
+                Some((legacy_taddr, address_index)) if &legacy_taddr == address => {
+                    Some(TransparentAddressMetadata::derived(
+                        Scope::External.into(),
+                        address_index,
+                        Exposure::CannotKnow,
+                        None,
+                    ))
+                }
+                _ => None,
+            },
+        })
+        .collect())
+}
+
+/// Returns the metadata of the address of `row`, which selects the columns of the `addresses`
+/// table that it reads, and `has_p2sh_item` for its account.
+fn address_metadata_from_row(
+    conn: &rusqlite::Connection,
+    gap_limits: &GapLimits,
+    row: &Row,
+) -> Result<TransparentAddressMetadata, SqliteClientError> {
+    let account_id = row.get("account_id").map(AccountRef)?;
+    let scope_code = row.get("key_scope")?;
+    let derivation = AddressDerivation::from_p2sh_item_presence(row.get("has_p2sh_item")?);
+
+    let next_check_time = row
+        .get::<_, Option<i64>>("transparent_receiver_next_check_time")?
+        .map(decode_epoch_seconds)
         .transpose()?;
 
-    if addr_meta.is_some() {
-        return Ok(addr_meta);
-    }
+    KeyScope::decode(scope_code).and_then(|key_scope| {
+        let address_index =
+            address_index_from_diversifier_index_be(row.get("diversifier_index_be")?)?;
+        let exposed_at_height = row
+            .get::<_, Option<u32>>("exposed_at_height")?
+            .map(BlockHeight::from);
 
-    if let Some((legacy_taddr, address_index)) =
-        get_legacy_transparent_address(params, conn, account_uuid)?
-        && &legacy_taddr == address
-    {
-        let metadata = TransparentAddressMetadata::derived(
-            Scope::External.into(),
-            address_index,
-            Exposure::CannotKnow,
-            None,
-        );
-        return Ok(Some(metadata));
-    }
+        match key_scope.as_transparent().zip(address_index) {
+            Some((t_key_scope, address_index)) => {
+                let exposure = exposed_at_height.map_or(
+                    Ok::<_, SqliteClientError>(Exposure::Unknown),
+                    |at_height| {
+                        let gap_metadata = match gap_limits.limit_for(t_key_scope) {
+                            None => GapMetadata::DerivationUnknown,
+                            Some(gap_limit) => {
+                                find_gap_start(conn, account_id, t_key_scope, gap_limit)?.map_or(
+                                    GapMetadata::GapRecoverable { gap_limit },
+                                    |gap_start| {
+                                        if let Some(gap_position) =
+                                            address_index.index().checked_sub(gap_start.index())
+                                        {
+                                            GapMetadata::InGap {
+                                                gap_position,
+                                                gap_limit,
+                                            }
+                                        } else {
+                                            GapMetadata::GapRecoverable { gap_limit }
+                                        }
+                                    },
+                                )
+                            }
+                        };
 
-    Ok(None)
+                        Ok(Exposure::Exposed {
+                            at_height,
+                            gap_metadata,
+                        })
+                    },
+                )?;
+
+                derivation.metadata(t_key_scope, address_index, exposure, next_check_time)
+            }
+            None => {
+                let _imported_transparent_receiver_script_bytes: Option<Vec<u8>> =
+                    row.get("imported_transparent_receiver_script")?;
+                let _pubkey_bytes =
+                    row.get::<_, Option<Vec<u8>>>("imported_transparent_receiver_pubkey")?;
+
+                let _standalone_exposure =
+                    exposed_at_height.map_or(Exposure::Unknown, |at_height| Exposure::Exposed {
+                        at_height,
+                        gap_metadata: GapMetadata::DerivationUnknown,
+                    });
+
+                #[cfg(feature = "transparent-key-import")]
+                {
+                    if let Some(ref rs_bytes) = _imported_transparent_receiver_script_bytes {
+                        let imported_transparent_receiver_script =
+                            script::Redeem::parse(&Code(rs_bytes.clone()))
+                                .map_err(SqliteClientError::UnparsableRedeemScript)?;
+
+                        Ok(TransparentAddressMetadata::standalone_script(
+                            imported_transparent_receiver_script,
+                            _standalone_exposure,
+                            next_check_time,
+                        ))
+                    } else if let Some(ref pubkey_bytes_vec) = _pubkey_bytes {
+                        let pubkey_bytes = PublicKeyBytes::try_from(pubkey_bytes_vec.clone())
+                            .map_err(|_| SqliteClientError::InvalidStoredPublicKeyLength)?;
+                        let pubkey = secp256k1::PublicKey::from_bytes(pubkey_bytes)?;
+
+                        Ok(TransparentAddressMetadata::standalone_p2pkh(
+                            pubkey,
+                            _standalone_exposure,
+                            next_check_time,
+                        ))
+                    } else {
+                        // A Foreign row with neither imported-material column set
+                        // is an address imported without key material.
+                        Ok(TransparentAddressMetadata::standalone_address(
+                            _standalone_exposure,
+                            next_check_time,
+                        ))
+                    }
+                }
+
+                #[cfg(not(feature = "transparent-key-import"))]
+                {
+                    Err(SqliteClientError::StandaloneAddressesNotSupported)
+                }
+            }
+        }
+    })
 }
 
 /// Attempts to determine the account that received the given transparent output.

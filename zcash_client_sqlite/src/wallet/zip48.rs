@@ -207,23 +207,38 @@ pub(crate) mod tests {
     #[cfg(feature = "pczt-tests")]
     use {
         crate::testing::db::test_rng,
-        ::transparent::sighash::{SighashType, SignableInput as TransparentSignableInput},
+        ::transparent::{
+            pczt::Bip32Derivation,
+            sighash::{SighashType, SignableInput as TransparentSignableInput},
+        },
+        bip32::ChildNumber,
         pczt::roles::{
             combiner::Combiner, prover::Prover, signer::Signer, spend_finalizer::SpendFinalizer,
             tx_extractor::TransactionExtractor, verifier::Verifier,
         },
-        zcash_client_backend::wallet::OvkPolicy,
+        zcash_client_backend::{
+            data_api::{
+                error::PcztError,
+                wallet::{
+                    Zip48AccountAddress, Zip48OutputRecipient, add_zip48_cosigner_derivations,
+                },
+            },
+            wallet::OvkPolicy,
+        },
+        zcash_keys::keys::transparent::{extract_zip_48_fields, zip48::CosignerDerivationError},
         zcash_primitives::transaction::{
             Transaction,
             sighash::{PrecomputedSighashData, SignableInput},
         },
         zcash_proofs::prover::LocalTxProver,
         zcash_protocol::TxId,
+        zcash_protocol::consensus::NetworkConstants as _,
         zcash_script::{
             interpreter::{CallbackTransactionSignatureChecker, Flags},
             script::{self as zs_script, Evaluable as _},
             signature::{HashType, SignedOutputs},
         },
+        zip32::fingerprint::SeedFingerprint,
     };
 
     /// The key information vector of a testnet 2-of-3 ZIP 48 account.
@@ -284,6 +299,10 @@ pub(crate) mod tests {
     /// spends from, among [`COSIGNER_SEEDS`].
     #[cfg(feature = "pczt-tests")]
     const MULTISIG_SHAPES: [(u8, usize); 3] = [(2, 3), (1, 2), (3, 3)];
+
+    /// The seed of a key that does not participate in the multisig of [`COSIGNER_SEEDS`].
+    #[cfg(feature = "pczt-tests")]
+    const OUTSIDER_SEED: [u8; 32] = [4; 32];
 
     /// The value paid from the change of a first spend, which leaves change again.
     #[cfg(feature = "pczt-tests")]
@@ -1708,6 +1727,269 @@ pub(crate) mod tests {
             second_change,
             change_value(&proposal),
         );
+    }
+
+    /// Returns the ZIP 48 paths that the only derivation of each input and output of `pczt`
+    /// records for `seed_fp`, or `None` for those without derivations.
+    #[cfg(feature = "pczt-tests")]
+    #[allow(clippy::type_complexity)]
+    fn derivation_paths(
+        st: &TestState<BlockCache, TestDb, LocalNetwork>,
+        pczt: &pczt::Pczt,
+        seed_fp: &SeedFingerprint,
+    ) -> (
+        Vec<Option<(zip32::Scope, NonHardenedChildIndex)>>,
+        Vec<Option<(zip32::Scope, NonHardenedChildIndex)>>,
+    ) {
+        let coin_type = ChildNumber::new(st.network().coin_type(), true).unwrap();
+        let path = |derivations: &BTreeMap<[u8; 33], Bip32Derivation>| match derivations
+            .values()
+            .collect::<Vec<_>>()[..]
+        {
+            [] => None,
+            [derivation] => {
+                let (account, scope, index) =
+                    extract_zip_48_fields(derivation, seed_fp, coin_type).unwrap();
+                assert_eq!(account, zip32::AccountId::ZERO);
+                Some((scope, index))
+            }
+            _ => panic!("more than one derivation"),
+        };
+        let mut paths = (vec![], vec![]);
+        Verifier::new(pczt.clone())
+            .with_transparent::<Infallible, _>(|bundle| {
+                paths.0 = bundle
+                    .inputs()
+                    .iter()
+                    .map(|input| path(input.bip32_derivation()))
+                    .collect();
+                paths.1 = bundle
+                    .outputs()
+                    .iter()
+                    .map(|output| path(output.bip32_derivation()))
+                    .collect();
+                Ok(())
+            })
+            .unwrap();
+        paths
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_cosigners_add_their_derivations() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+
+        // The creator's wallet has observed an output at the last internal address of its
+        // initial gap window, and so allocates change beyond the window of the cosigners'
+        // wallets, which have not.
+        let internal_limit = KeysGapLimits::default().internal();
+        receive(
+            &mut st,
+            &fvk.derive_address(zip32::Scope::Internal, last_index(internal_limit))
+                .0,
+            INTERNAL_LAST_OUTPOINT,
+        );
+        let request = transparent_and_shielded_request(&st);
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+        )
+        .unwrap();
+        let (pczt, input_paths, change_index) = create_pczt(&mut st, account, &fvk, &proposal);
+        assert_eq!(change_index, child_index(internal_limit));
+        let change_address = fvk.derive_address(zip32::Scope::Internal, change_index).0;
+
+        // A threshold of participants each add their derivations to their own copy using their
+        // own wallet, which tracks the same account, and sign it with the keys that the
+        // derivations name.
+        let signed = keys
+            .iter()
+            .zip(COSIGNER_SEEDS)
+            .take(usize::from(THRESHOLD))
+            .map(|(key, seed)| {
+                let (mut cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
+                let seed_fp = SeedFingerprint::from_seed(&seed).unwrap();
+                let (updated, recipients) = add_zip48_cosigner_derivations(
+                    cosigner_st.wallet_mut(),
+                    cosigner_account,
+                    pczt.clone(),
+                    &key.to_account_pubkey(),
+                    &seed_fp,
+                )
+                .unwrap();
+                let change = Zip48OutputRecipient::Account(Zip48AccountAddress::new(
+                    zip32::Scope::Internal,
+                    change_index,
+                ));
+                assert_eq!(recipients, [Zip48OutputRecipient::Foreign, change]);
+
+                // The change, beyond the cosigner's window, is now exposed in its wallet.
+                assert_matches!(
+                    cosigner_st
+                        .wallet()
+                        .get_transparent_address_metadata(cosigner_account, &change_address),
+                    Ok(Some(meta)) if matches!(meta.exposure(), Exposure::Exposed { .. })
+                );
+
+                let (inputs, outputs) = derivation_paths(&cosigner_st, &updated, &seed_fp);
+                assert_eq!(
+                    inputs,
+                    input_paths.iter().copied().map(Some).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    outputs,
+                    [None, Some((zip32::Scope::Internal, change_index))]
+                );
+                let paths = inputs.into_iter().flatten().collect::<Vec<_>>();
+                sign(&updated, key, &paths)
+            })
+            .collect();
+
+        finish_and_store(&mut st, pczt, signed);
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_cosigner_derivations_reject_other_scripts() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+
+        // A payment to an internal address of another multisig, as swapped change would be.
+        let other_change = other_2_of_3_fvk()
+            .derive_address(zip32::Scope::Internal, NonHardenedChildIndex::ZERO)
+            .0;
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Transparent(other_change).to_zcash_address(st.network()),
+            TRANSPARENT_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+        let (pczt, _, change_index) = create_pczt(&mut st, account, &fvk, &proposal);
+        let key = keys[0].to_account_pubkey();
+        let seed_fp = SeedFingerprint::from_seed(&COSIGNER_SEEDS[0]).unwrap();
+
+        let (mut cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
+        let change_address = fvk.derive_address(zip32::Scope::Internal, change_index).0;
+
+        // A key that does not participate is rejected before anything is recorded.
+        assert_matches!(
+            add_zip48_cosigner_derivations(
+                cosigner_st.wallet_mut(),
+                cosigner_account,
+                pczt.clone(),
+                &AccountPrivKey::from_seed(&TestNetwork, &OUTSIDER_SEED, zip32::AccountId::ZERO)
+                    .unwrap()
+                    .to_account_pubkey(),
+                &SeedFingerprint::from_seed(&OUTSIDER_SEED).unwrap(),
+            ),
+            Err(Error::Pczt(PcztError::Zip48CosignerDerivation(
+                CosignerDerivationError::NotParticipant
+            )))
+        );
+        assert_matches!(
+            cosigner_st
+                .wallet()
+                .get_transparent_address_metadata(cosigner_account, &change_address),
+            Ok(Some(meta)) if meta.exposure() == Exposure::Unknown
+        );
+
+        // The other multisig's address is reported as an external payment.
+        let (_, recipients) = add_zip48_cosigner_derivations(
+            cosigner_st.wallet_mut(),
+            cosigner_account,
+            pczt.clone(),
+            &key,
+            &seed_fp,
+        )
+        .unwrap();
+        assert_eq!(
+            recipients,
+            [
+                Zip48OutputRecipient::Foreign,
+                Zip48OutputRecipient::Account(Zip48AccountAddress::new(
+                    zip32::Scope::Internal,
+                    change_index
+                ))
+            ]
+        );
+
+        // Inputs that do not spend from the account.
+        let (keys, other_fvk) = signing_multisig(THRESHOLD, &OTHER_MULTISIG_SEEDS);
+        let (mut other_st, other_account) = funded_zip48_account(&other_fvk);
+        assert_matches!(
+            add_zip48_cosigner_derivations(
+                other_st.wallet_mut(),
+                other_account,
+                pczt,
+                &keys[0].to_account_pubkey(),
+                &SeedFingerprint::from_seed(&OTHER_MULTISIG_SEEDS[0]).unwrap(),
+            ),
+            Err(Error::AddressNotRecognized(_))
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_cosigner_derivations_reject_several_change_outputs() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (mut st, account) = funded_zip48_account(&fvk);
+        let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
+
+        // A payment to an internal address of the account, next to the change.
+        let paid_index = child_index(1);
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Transparent(internal(paid_index)).to_zcash_address(st.network()),
+            TRANSPARENT_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+        let pczt = st
+            .create_pczt_from_proposal::<Infallible, _, Infallible>(
+                account,
+                OvkPolicy::Discard,
+                &proposal,
+                None,
+            )
+            .unwrap();
+
+        let (mut cosigner_st, cosigner_account) = funded_zip48_account(&fvk);
+        assert_matches!(
+            add_zip48_cosigner_derivations(
+                cosigner_st.wallet_mut(),
+                cosigner_account,
+                pczt,
+                &keys[0].to_account_pubkey(),
+                &SeedFingerprint::from_seed(&COSIGNER_SEEDS[0]).unwrap(),
+            ),
+            Err(Error::DataSource(
+                SqliteClientError::MultipleChangeAddresses
+            ))
+        );
+
+        // Neither internal address is exposed in the cosigner's wallet.
+        for index in [NonHardenedChildIndex::ZERO, paid_index] {
+            assert_matches!(
+                cosigner_st
+                    .wallet()
+                    .get_transparent_address_metadata(cosigner_account, &internal(index)),
+                Ok(Some(meta)) if meta.exposure() == Exposure::Unknown
+            );
+        }
     }
 
     #[test]

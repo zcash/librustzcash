@@ -111,6 +111,13 @@ use zcash_script::script as zs_script;
 #[cfg(feature = "transparent-key-import")]
 use zcash_script::script::Evaluable;
 
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+use {
+    secp256k1::PublicKey,
+    zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48},
+    zip32::fingerprint::SeedFingerprint,
+};
+
 #[cfg(feature = "pczt")]
 use {
     crate::data_api::error::PcztError,
@@ -3452,6 +3459,275 @@ where
         .finish();
 
     Ok(pczt)
+}
+
+/// An address of a [ZIP 48] account, at a scope and address index of the account.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zip48AccountAddress {
+    scope: zip32::Scope,
+    address_index: NonHardenedChildIndex,
+}
+
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+impl Zip48AccountAddress {
+    /// Constructs the address of a ZIP 48 account at `scope` and `address_index`.
+    pub fn new(scope: zip32::Scope, address_index: NonHardenedChildIndex) -> Self {
+        Zip48AccountAddress {
+            scope,
+            address_index,
+        }
+    }
+
+    /// Returns the scope of the address. An output to an internal address is change.
+    pub fn scope(&self) -> zip32::Scope {
+        self.scope
+    }
+
+    /// Returns the address index of the address within its scope.
+    pub fn address_index(&self) -> NonHardenedChildIndex {
+        self.address_index
+    }
+}
+
+/// The recipient of a transparent output of a PCZT that spends from a [ZIP 48] account.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zip48OutputRecipient {
+    /// An address of the account.
+    Account(Zip48AccountAddress),
+    /// An address that the wallet does not recognize as an address of the account.
+    Foreign,
+}
+
+/// Adds to `pczt` the BIP 32 derivations of the keys that the participant `cosigner` of the
+/// [ZIP 48] multisig of `account_id` derives for the transparent inputs and outputs of `pczt`
+/// at addresses of the account. `seed_fingerprint` is the ZIP 32 fingerprint of the seed from
+/// which `cosigner` is derived.
+///
+/// Each transparent input must spend from an address of the account that the wallet tracks.
+/// A transparent output is to an address of the account if the wallet tracks it, or if it is
+/// the one change output that [`WalletWrite::expose_internal_addresses`] recognizes, which
+/// marks it as exposed. Other change is reported as [`Zip48OutputRecipient::Foreign`], and
+/// nothing is recorded for it. The function sets the redeem script of each input and output at
+/// an address of the account, and the derivation of the key of `cosigner` with the full ZIP 48
+/// path `m/48'/<coin_type>'/<account>'/133000'/<scope>/<address_index>`.
+///
+/// Returns the updated PCZT, and the recipient of each of its transparent outputs in order.
+///
+/// Returns:
+/// - [`Error::KeyNotAvailable`] if the account has no ZIP 48 full viewing key.
+/// - [`PcztError::NoTransparentInputs`] if `pczt` has no transparent input.
+/// - [`PcztError::UnrecognizedTransparentInput`] if a transparent input does not spend from a
+///   P2PKH or P2SH address.
+/// - [`Error::AddressNotRecognized`] if a transparent input does not spend from an address of
+///   the account that the wallet tracks.
+/// - [`PcztError::Zip48CosignerDerivation`] if `cosigner` is not a participant of the
+///   multisig, or if the wallet stores a scope and index for an address of the account from
+///   which the account derives another address.
+/// - [`Error::DataSource`] if more than one output is to an internal address of the account,
+///   from [`WalletWrite::expose_internal_addresses`].
+///
+/// The wallet is written to only after the derivations of all inputs are computed, so the
+/// errors above that concern the inputs or `cosigner` leave the wallet unchanged.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+#[allow(clippy::type_complexity)]
+pub fn add_zip48_cosigner_derivations<DbT>(
+    wallet_db: &mut DbT,
+    account_id: <DbT as WalletRead>::AccountId,
+    pczt: pczt::Pczt,
+    cosigner: &zip48::AccountPubKey,
+    seed_fingerprint: &SeedFingerprint,
+) -> Result<
+    (pczt::Pczt, Vec<Zip48OutputRecipient>),
+    Error<<DbT as WalletRead>::Error, Infallible, Infallible, Infallible, Infallible, Infallible>,
+>
+where
+    DbT: WalletWrite,
+{
+    let fvk = wallet_db
+        .get_zip48_full_viewing_key(account_id)
+        .map_err(Error::DataSource)?
+        .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?;
+
+    let mut input_addresses = vec![];
+    let mut output_addresses = vec![];
+    let updater = Updater::new(pczt).update_transparent_with(|updater| {
+        for input in updater.bundle().inputs() {
+            input_addresses.push(TransparentAddress::from_script_from_chain(
+                input.script_pubkey(),
+            ));
+        }
+        for output in updater.bundle().outputs() {
+            output_addresses.push(TransparentAddress::from_script_pubkey(
+                output.script_pubkey(),
+            ));
+        }
+        Ok(())
+    })?;
+
+    if input_addresses.is_empty() {
+        return Err(PcztError::NoTransparentInputs.into());
+    }
+    let mut inputs = vec![];
+    for (index, address) in input_addresses.into_iter().enumerate() {
+        inputs.push(address.ok_or(PcztError::UnrecognizedTransparentInput(index))?);
+    }
+
+    // The ZIP 48 paths of the input and output addresses that the wallet tracks, looked up at
+    // once.
+    let output_candidates = output_addresses
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    let paths = wallet_db
+        .get_transparent_addresses_metadata(
+            account_id,
+            &[inputs.clone(), output_candidates].concat(),
+        )
+        .map_err(Error::DataSource)?
+        .into_iter()
+        .map(
+            |metadata| match metadata.as_ref().map(TransparentAddressMetadata::source) {
+                Some(TransparentAddressSource::Zip48 {
+                    scope,
+                    address_index,
+                }) => Some(Zip48AccountAddress::new(*scope, *address_index)),
+                _ => None,
+            },
+        )
+        .collect::<Vec<_>>();
+    // A data source that returns fewer entries than addresses leaves the rest unrecognized.
+    let (input_paths, output_paths) = paths
+        .split_at_checked(inputs.len())
+        .unwrap_or((&paths[..], &[]));
+
+    // The redeem script and the derivation of each input, computed before any write.
+    let mut input_updates = vec![];
+    for (index, address) in inputs.iter().enumerate() {
+        let path = input_paths
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or(Error::AddressNotRecognized(*address))?;
+        input_updates.push(zip48_cosigner_update(
+            &fvk,
+            cosigner,
+            seed_fingerprint,
+            path,
+            address,
+        )?);
+    }
+
+    // The recipients of the outputs to tracked external addresses of the account, and the
+    // candidates for change: the other P2SH outputs, and those to tracked internal addresses.
+    let mut output_path_iter = output_paths.iter();
+    let mut recipients = vec![];
+    let mut change_candidates = vec![];
+    for (index, address) in output_addresses.iter().enumerate() {
+        let Some(address) = address else {
+            recipients.push(Zip48OutputRecipient::Foreign);
+            continue;
+        };
+        match (output_path_iter.next().copied().flatten(), address) {
+            (Some(path), _) if path.scope() == zip32::Scope::External => {
+                recipients.push(Zip48OutputRecipient::Account(path));
+            }
+            (Some(_), _) | (None, TransparentAddress::ScriptHash(_)) => {
+                recipients.push(Zip48OutputRecipient::Foreign);
+                change_candidates.push((index, *address));
+            }
+            (None, TransparentAddress::PublicKeyHash(_)) => {
+                recipients.push(Zip48OutputRecipient::Foreign);
+            }
+        }
+    }
+    let change_indices = wallet_db
+        .expose_internal_addresses(
+            account_id,
+            &change_candidates
+                .iter()
+                .map(|(_, address)| *address)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(Error::DataSource)?;
+    for ((index, _), change_index) in change_candidates.into_iter().zip(change_indices) {
+        if let Some(address_index) = change_index {
+            recipients[index] = Zip48OutputRecipient::Account(Zip48AccountAddress::new(
+                zip32::Scope::Internal,
+                address_index,
+            ));
+        }
+    }
+
+    // The redeem script and the derivation of each output to an address of the account.
+    let mut output_updates = vec![];
+    for (index, (recipient, address)) in recipients.iter().zip(&output_addresses).enumerate() {
+        if let (Zip48OutputRecipient::Account(path), Some(address)) = (recipient, address) {
+            output_updates.push((
+                index,
+                zip48_cosigner_update(&fvk, cosigner, seed_fingerprint, *path, address)?,
+            ));
+        }
+    }
+
+    let pczt = updater
+        .update_transparent_with(|mut updater| {
+            for (index, (redeem_script, pubkey, derivation)) in
+                input_updates.into_iter().enumerate()
+            {
+                updater.update_input_with(index, |mut input_updater| {
+                    input_updater.set_redeem_script(redeem_script.weaken())?;
+                    input_updater.set_bip32_derivation(pubkey.serialize(), derivation);
+                    Ok(())
+                })?;
+            }
+            for (index, (redeem_script, pubkey, derivation)) in output_updates {
+                updater.update_output_with(index, |mut output_updater| {
+                    output_updater.set_redeem_script(redeem_script)?;
+                    output_updater.set_bip32_derivation(pubkey.serialize(), derivation);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?
+        .finish();
+
+    Ok((pczt, recipients))
+}
+
+/// Returns the redeem script of the address `address` of the ZIP 48 account `fvk` at `path`,
+/// with the key that `cosigner` derives for it and the BIP 32 derivation of that key.
+///
+/// Returns [`PcztError::Zip48CosignerDerivation`] if `cosigner` is not a participant of the
+/// account, or if the account does not derive `address` at `path`.
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+fn zip48_cosigner_update(
+    fvk: &zip48::FullViewingKey,
+    cosigner: &zip48::AccountPubKey,
+    seed_fingerprint: &SeedFingerprint,
+    path: Zip48AccountAddress,
+    address: &TransparentAddress,
+) -> Result<(zs_script::Redeem, PublicKey, Bip32Derivation), PcztError> {
+    let (_, redeem_script) = fvk.derive_address(path.scope(), path.address_index());
+    let (pubkey, derivation) = fvk
+        .cosigner_bip32_derivation(
+            cosigner,
+            seed_fingerprint,
+            path.scope(),
+            path.address_index(),
+            address,
+            &redeem_script.clone().weaken(),
+        )
+        .map_err(PcztError::Zip48CosignerDerivation)?;
+    Ok((redeem_script, pubkey, derivation))
 }
 
 /// Selects the view produced by [`redact_pczt_for_signer`], according to the

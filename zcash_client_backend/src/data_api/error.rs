@@ -226,6 +226,17 @@ pub enum PcztError {
 
     /// PCZT parsing resulted in an invalid condition.
     Invalid(String),
+
+    /// The PCZT has no transparent inputs, but the operation requires at least one.
+    NoTransparentInputs,
+
+    /// The transparent input at the given index does not spend from a P2PKH or P2SH address.
+    UnrecognizedTransparentInput(usize),
+
+    /// The BIP 32 derivation of a key of a ZIP 48 cosigner cannot be computed for an input or
+    /// output of the PCZT.
+    #[cfg(feature = "zip-48")]
+    Zip48CosignerDerivation(zcash_keys::keys::transparent::zip48::CosignerDerivationError),
 }
 
 /// The ways in which a ZIP 316 Revision 2 recipient address's expiry metadata can
@@ -466,6 +477,16 @@ impl fmt::Display for PcztError {
             PcztError::Invalid(e) => {
                 write!(f, "PCZT parsing resulted in an invalid condition: {e}.")
             }
+            PcztError::NoTransparentInputs => write!(f, "The PCZT has no transparent inputs."),
+            PcztError::UnrecognizedTransparentInput(index) => write!(
+                f,
+                "Transparent input {index} does not spend from a P2PKH or P2SH address."
+            ),
+            #[cfg(feature = "zip-48")]
+            PcztError::Zip48CosignerDerivation(e) => write!(
+                f,
+                "The derivation of a key of the ZIP 48 cosigner cannot be computed: {e}."
+            ),
         }
     }
 }

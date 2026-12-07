@@ -231,6 +231,11 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
             WalletMigrationError::Other(Box::new(e))
         }
         #[cfg(feature = "transparent-inputs")]
+        e @ (SqliteClientError::InvalidStoredPublicKeyLength
+        | SqliteClientError::StandaloneAddressesNotSupported) => {
+            WalletMigrationError::Other(Box::new(e))
+        }
+        #[cfg(feature = "transparent-inputs")]
         e @ SqliteClientError::Zip48Address(_) => WalletMigrationError::Other(Box::new(e)),
         #[cfg(feature = "zip-48")]
         e @ SqliteClientError::Zip48(_) => WalletMigrationError::Other(Box::new(e)),

@@ -1640,6 +1640,21 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
     }
 
     #[cfg(feature = "transparent-inputs")]
+    fn get_transparent_addresses_metadata(
+        &self,
+        account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error> {
+        wallet::transparent::get_transparent_addresses_metadata(
+            self.conn.borrow(),
+            &self.params,
+            &self.gap_limits,
+            account,
+            addresses,
+        )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
     fn utxo_query_height(&self, account: Self::AccountId) -> Result<BlockHeight, Self::Error> {
         let account_ref = wallet::get_account_ref(self.conn.borrow(), account)?;
         wallet::transparent::utxo_query_height(self.conn.borrow(), account_ref, &self.gap_limits)

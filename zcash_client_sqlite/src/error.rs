@@ -272,6 +272,16 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     UnparsableRedeemScript(zcash_script::script::Error),
 
+    /// The public key that the wallet stores for a standalone P2PKH address is not a 33-byte
+    /// compressed encoding.
+    #[cfg(feature = "transparent-inputs")]
+    InvalidStoredPublicKeyLength,
+
+    /// The wallet stores a standalone transparent address, which this build cannot read
+    /// because the `transparent-key-import` feature is not enabled.
+    #[cfg(feature = "transparent-inputs")]
+    StandaloneAddressesNotSupported,
+
     /// The wallet cannot derive the redeem script of a stored [ZIP 48] address.
     ///
     /// [ZIP 48]: https://zips.z.cash/zip-0048
@@ -562,6 +572,16 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::UnparsableRedeemScript(e) => write!(
                 f,
                 "The stored redeem script of a standalone P2SH address cannot be parsed: {e:?}"
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::InvalidStoredPublicKeyLength => write!(
+                f,
+                "The stored public key of a standalone P2PKH address is not 33 bytes long."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::StandaloneAddressesNotSupported => write!(
+                f,
+                "The wallet stores a standalone transparent address, which this build cannot read without the `transparent-key-import` feature."
             ),
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::Zip48Address(e) => write!(f, "{e}"),
