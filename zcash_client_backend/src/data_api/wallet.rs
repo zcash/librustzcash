@@ -2234,14 +2234,29 @@ where
         utxos_spent
     };
 
+    // Only shielded outputs are encrypted to an outgoing viewing key.
+    let has_shielded_outputs = proposal_step
+        .payment_pools()
+        .values()
+        .copied()
+        .chain(
+            proposal_step
+                .balance()
+                .proposed_change()
+                .iter()
+                .map(|change| change.output_pool()),
+        )
+        .any(|pool| matches!(pool, PoolType::Shielded(_)));
+
     let (external_ovk, internal_ovk) = match ovk_policy {
-        OvkPolicy::Sender => (
+        OvkPolicy::Sender if has_shielded_outputs => (
             Some(
                 ufvk.select_ovk(zip32::Scope::External, &input_sources)
                     .ok_or(Error::KeyNotAvailable(input_sources.head))?,
             ),
             None,
         ),
+        OvkPolicy::Sender => (None, None),
         OvkPolicy::Custom {
             external_ovk,
             internal_ovk,

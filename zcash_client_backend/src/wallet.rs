@@ -1137,6 +1137,11 @@ pub enum OvkPolicy {
     /// recipients. Wallet-internal transaction outputs will be decryptable only with the wallet's
     /// internal-scoped incoming viewing key.
     ///
+    /// A transaction with no shielded outputs uses no outgoing viewing key, so it can be created
+    /// under this policy for an account whose viewing key cannot produce one, such as a
+    /// [ZIP 48] multisig account; one with shielded outputs cannot.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
     /// [`UnifiedFullViewingKey`]: zcash_keys::keys::UnifiedFullViewingKey
     /// [`UnifiedFullViewingKey::select_ovk`]: zcash_keys::keys::UnifiedFullViewingKey::select_ovk
     Sender,

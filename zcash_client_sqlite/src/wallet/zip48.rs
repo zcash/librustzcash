@@ -1543,6 +1543,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_transparent_spend_needs_no_outgoing_viewing_key() {
+        let (mut st, account) = funded_zip48_account(&testnet_2_of_3_fvk());
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Transparent(PAYMENT_RECIPIENT).to_zcash_address(st.network()),
+            TRANSPARENT_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+
+        assert_matches!(
+            st.create_pczt_from_proposal::<Infallible, _, Infallible>(
+                account,
+                OvkPolicy::Sender,
+                &proposal,
+                None,
+            ),
+            Ok(_)
+        );
+    }
+
+    #[test]
     fn import_account_zip48_rejects_equivalent_keys() {
         let (mut st, birthday) = test_state();
         let [a, b, c] = TESTNET_KEY_INFO;
