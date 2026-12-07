@@ -143,11 +143,10 @@ pub mod v1 {
 
         fn try_from(pczt: super::Pczt) -> Result<Self, Self::Error> {
             // The v1 encoding cannot represent V6 or V7 transactions.
-            if match pczt.global.tx_version {
-                zcash_protocol::constants::V6_TX_VERSION => true,
-                zcash_protocol::constants::V7_TX_VERSION => true,
-                _ => false,
-            } {
+            if matches!(
+                pczt.global.tx_version,
+                zcash_protocol::constants::V6_TX_VERSION | zcash_protocol::constants::V7_TX_VERSION
+            ) {
                 return Err(super::EncodingError::UnsupportedTxVersion);
             }
 
@@ -470,11 +469,10 @@ impl Pczt {
     pub fn serialize_with_version(self) -> Result<(EncodingVersion, Vec<u8>), EncodingError> {
         // Fast pre-checks for the conditions that most commonly rule out the
         // v1 encoding, avoiding the speculative clone below.
-        let requires_v2 = match self.global.tx_version {
-            zcash_protocol::constants::V6_TX_VERSION => true,
-            zcash_protocol::constants::V7_TX_VERSION => true,
-            _ => false,
-        };
+        let requires_v2 = matches!(
+            self.global.tx_version,
+            zcash_protocol::constants::V6_TX_VERSION | zcash_protocol::constants::V7_TX_VERSION
+        );
         if !requires_v2 && self.ironwood == orchard::EMPTY_IRONWOOD {
             // The full v1-representability conditions live in the bundle
             // conversions; attempting the conversion is the single source of
