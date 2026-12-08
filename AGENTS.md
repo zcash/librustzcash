@@ -647,7 +647,8 @@ either path can read a skill's `SKILL.md` directly.
 
 ## Changelog & Commit Discipline
 
-- For a crate listed in `.changes/projects.toml`, `CHANGELOG.md` is generated:
+- Every published crate is listed in `.changes/projects.toml`, and CI enforces
+  this; its `CHANGELOG.md` is generated:
   add a change fragment with `scripts/changelog.py new` instead of editing it,
   and never edit, move, or delete a fragment that has already merged. The
   rules below apply to the fragment's text and to the release section that

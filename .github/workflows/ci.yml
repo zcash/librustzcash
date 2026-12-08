@@ -1058,11 +1058,12 @@ jobs:
             }}
         shell: bash
         run: |
+          cargo metadata --no-deps --format-version 1 > "${RUNNER_TEMP}/metadata.json"
+          args=(--cargo-metadata "${RUNNER_TEMP}/metadata.json")
           if [[ -n "${BASE_SHA}" ]]; then
-            python3 scripts/changelog.py check --base "${BASE_SHA}"
-          else
-            python3 scripts/changelog.py check
+            args+=(--base "${BASE_SHA}")
           fi
+          python3 scripts/changelog.py check "${args[@]}"
 
   protobuf:
     name: protobuf consistency

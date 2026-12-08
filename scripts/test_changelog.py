@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -239,6 +240,48 @@ class CheckTest(unittest.TestCase):
                 self.repo.write(path, "- bulleted\n" if path.endswith("-b.md") else "text\n")
                 self.assertIn(message, self.repo.tool("check", expect=1).stderr)
                 (self.repo.root / path).unlink()
+
+
+class CargoMetadataTest(unittest.TestCase):
+    PROJECTS = {"demo": changelog.Project("demo", Path("demo/CHANGELOG.md"), "demo-")}
+
+    @staticmethod
+    def metadata(*packages: tuple[str, str, list[str] | None]) -> dict:
+        return {
+            "workspace_root": "/ws",
+            "packages": [
+                {"name": name, "manifest_path": f"/ws/{directory}/Cargo.toml", "publish": publish}
+                for name, directory, publish in packages
+            ],
+        }
+
+    def test_accepts_maintained_and_unpublished_packages(self) -> None:
+        metadata = self.metadata(("demo", "demo", None), ("mocks", "mocks", []))
+        self.assertEqual(changelog.unmaintained_crates(self.PROJECTS, metadata), [])
+
+    def test_rejects_an_unlisted_publishable_package(self) -> None:
+        for publish in (None, ["crates-io"]):
+            with self.subTest(publish=publish):
+                metadata = self.metadata(("demo", "demo", None), ("other", "other", publish))
+                (problem,) = changelog.unmaintained_crates(self.PROJECTS, metadata)
+                self.assertIn("other is published but not listed", problem)
+
+    def test_rejects_a_changelog_outside_the_package_directory(self) -> None:
+        (problem,) = changelog.unmaintained_crates(self.PROJECTS, self.metadata(("demo", "components/demo", None)))
+        self.assertIn("not components/demo/CHANGELOG.md", problem)
+
+    def test_check_reads_the_metadata_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Repository(Path(directory))
+            path = repo.root / "metadata.json"
+            path.write_text(json.dumps({
+                "workspace_root": str(repo.root),
+                "packages": [
+                    {"name": "demo", "manifest_path": str(repo.root / "demo/Cargo.toml"), "publish": None},
+                    {"name": "other", "manifest_path": str(repo.root / "other/Cargo.toml"), "publish": None},
+                ],
+            }))
+            self.assertIn("other is published", repo.tool("check", "--cargo-metadata", str(path), expect=1).stderr)
 
 
 class MigrationTest(unittest.TestCase):
