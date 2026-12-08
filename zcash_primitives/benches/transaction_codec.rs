@@ -377,8 +377,8 @@ mod v7 {
         let binding = SignableInput::V7(V7SignatureContext::OrchardBinding);
         for context in contexts.iter().chain(std::iter::once(&binding)) {
             assert_eq!(
-                precomputed.signature_hash(context).as_ref(),
-                roundtrip.signature_hash(context).as_ref()
+                precomputed.signature_hash(context).unwrap().as_ref(),
+                roundtrip.signature_hash(context).unwrap().as_ref()
             );
         }
         let mut group = c.benchmark_group(format!("transaction_sighash/{}", fixture.name));
@@ -391,7 +391,11 @@ mod v7 {
                 |b, &n| {
                     b.iter(|| {
                         for _ in 0..n {
-                            black_box(black_box(&precomputed).signature_hash(black_box(&binding)));
+                            black_box(
+                                black_box(&precomputed)
+                                    .signature_hash(black_box(&binding))
+                                    .unwrap(),
+                            );
                         }
                     })
                 },
@@ -405,7 +409,9 @@ mod v7 {
                         b.iter(|| {
                             for context in *batch {
                                 black_box(
-                                    black_box(&precomputed).signature_hash(black_box(context)),
+                                    black_box(&precomputed)
+                                        .signature_hash(black_box(context))
+                                        .unwrap(),
                                 );
                             }
                         })

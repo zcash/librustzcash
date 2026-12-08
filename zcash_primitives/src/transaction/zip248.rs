@@ -496,6 +496,13 @@ pub enum V7DigestError {
         /// The number of supplied scripts.
         scripts: usize,
     },
+    /// A previous output's `scriptPubKey` exceeds the CompactSize length limit.
+    TransparentInputScriptTooLarge {
+        /// The input spending the previous output.
+        index: usize,
+        /// The script length in bytes.
+        length: usize,
+    },
     /// A retained entry duplicates a typed bundle slot.
     DuplicateBundleType {
         /// The retained entry that conflicts with the typed bundle.
@@ -629,6 +636,10 @@ impl fmt::Display for V7DigestError {
                     "signature hashing needs {expected} previous outputs, but has {amounts} amounts and {scripts} scripts"
                 )
             }
+            Self::TransparentInputScriptTooLarge { index, length } => write!(
+                f,
+                "previous-output script at transparent input {index} exceeds the encoding limit ({length} bytes)"
+            ),
             Self::DuplicateBundleType { key } => write!(
                 f,
                 "retained bundle ({}, {}) duplicates a typed bundle slot",

@@ -39,7 +39,7 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 use {
     common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
-        Authorization, TransactionData, TxVersion, zip248::V7DigestError,
+        Authorization, TransactionData, TxVersion, sighash::SighashError, zip248::V7DigestError,
     },
     zcash_protocol::{
         consensus::{BranchId, OrchardProtocolRevision},
@@ -879,8 +879,11 @@ pub(crate) fn extract_orchard_effects(
 pub(crate) fn sighash(
     sighash_data: &PrecomputedSighashData<EffectsOnly>,
     signable_input: &SignableInput,
-) -> [u8; 32] {
-    *sighash_data.signature_hash(signable_input).as_ref()
+) -> Result<[u8; 32], ExtractError> {
+    sighash_data
+        .signature_hash(signable_input)
+        .map(|hash| *hash.as_ref())
+        .map_err(ExtractError::Sighash)
 }
 
 /// Errors that can occur while parsing PCZT bundles and extracting transaction data.
@@ -890,6 +893,8 @@ pub(crate) fn sighash(
 pub enum ExtractError {
     /// A transaction bundle digest could not be resolved.
     Digest(V7DigestError),
+    /// The extracted transaction does not support the requested signature context.
+    Sighash(SighashError),
     /// The v7 expiry height exceeds the maximum permitted by ZIP 248.
     InvalidExpiryHeight,
     /// A v7 per-signature sequence has more entries than its `u16` indices can address.
@@ -935,6 +940,7 @@ impl core::fmt::Display for ExtractError {
             ExtractError::Digest(error) => {
                 write!(f, "could not compute transaction digests: {error}")
             }
+            ExtractError::Sighash(error) => write!(f, "could not compute signature hash: {error}"),
             ExtractError::InvalidExpiryHeight => write!(f, "v7 expiry height exceeds 499,999,999"),
             ExtractError::TooManySignatureIndices { pool, count } => {
                 write!(
@@ -1068,6 +1074,7 @@ mod extraction_tests {
             )
             .unwrap()
             .signature_hash(&SignableInput::Shielded)
+            .unwrap()
             .as_ref()
             .as_slice(),
             expected

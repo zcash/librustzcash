@@ -108,7 +108,12 @@ fn zakura_vectors_match_byte_and_typed_digests_and_all_signatures() {
                 }
             };
             assert_eq!(
-                hex::encode(prepared.signature_hash(&SignableInput::V7(signer)).as_ref()),
+                hex::encode(
+                    prepared
+                        .signature_hash(&SignableInput::V7(signer))
+                        .unwrap()
+                        .as_ref()
+                ),
                 hex::encode(expected)
             );
             signatures += 1;

@@ -216,7 +216,7 @@ impl Signer {
         let shielded_sighash = if is_v7 {
             [0; 32]
         } else {
-            sighash(&sighash_data, &SignableInput::Shielded)
+            sighash(&sighash_data, &SignableInput::Shielded)?
         };
 
         Ok(Self {
@@ -296,10 +296,11 @@ impl Signer {
             return Err(Error::InvalidIndex);
         }
         if is_v7_version(self.global.tx_version) {
-            return Ok(sighash(
+            return sighash(
                 &self.sighash_data,
                 &SignableInput::V7(V7SignatureContext::SaplingSpend { index }),
-            ));
+            )
+            .map_err(Error::from);
         }
         Ok(self.shielded_sighash)
     }
@@ -318,10 +319,11 @@ impl Signer {
             return Err(Error::InvalidIndex);
         }
         if is_v7_version(self.global.tx_version) {
-            return Ok(sighash(
+            return sighash(
                 &self.sighash_data,
                 &SignableInput::V7(V7SignatureContext::OrchardAction { index }),
-            ));
+            )
+            .map_err(Error::from);
         }
         Ok(self.shielded_sighash)
     }
@@ -340,10 +342,11 @@ impl Signer {
             return Err(Error::InvalidIndex);
         }
         if is_v7_version(self.global.tx_version) {
-            return Ok(sighash(
+            return sighash(
                 &self.sighash_data,
                 &SignableInput::V7(V7SignatureContext::IronwoodAction { index }),
-            ));
+            )
+            .map_err(Error::from);
         }
         Ok(self.shielded_sighash)
     }
@@ -380,7 +383,8 @@ impl Signer {
                 },
                 self.transparent_sighash_policy(),
             )
-            .map_err(Error::TransparentSign)
+            .map_err(Error::TransparentSign)?
+            .map_err(Error::from)
     }
 
     /// Signs the transparent spend at the given index with the given spending key.
@@ -395,13 +399,14 @@ impl Signer {
     ) -> Result<(), Error> {
         let sighash_policy = self.transparent_sighash_policy();
         self.generate_or_append_transparent_signature(index, |input, sighash_data| {
-            input.sign_with_sighash_policy(
+            input.try_sign_with_sighash_policy(
                 index,
                 |input| {
                     sighash(
                         sighash_data,
                         &SignableInput::transparent(sighash_data.tx().version(), input),
                     )
+                    .map_err(Error::from)
                 },
                 sk,
                 sighash_policy,
@@ -421,13 +426,14 @@ impl Signer {
     ) -> Result<(), Error> {
         let sighash_policy = self.transparent_sighash_policy();
         self.generate_or_append_transparent_signature(index, |input, sighash_data| {
-            input.append_signature_with_sighash_policy(
+            input.try_append_signature_with_sighash_policy(
                 index,
                 |input| {
                     sighash(
                         sighash_data,
                         &SignableInput::transparent(sighash_data.tx().version(), input),
                     )
+                    .map_err(Error::from)
                 },
                 signature,
                 sighash_policy,
@@ -444,7 +450,7 @@ impl Signer {
         F: FnOnce(
             &mut transparent::pczt::Input<zcash_protocol::value::Zatoshis>,
             &PrecomputedSighashData<EffectsOnly>,
-        ) -> Result<(), transparent::pczt::SignerError>,
+        ) -> Result<(), Error>,
     {
         let input = self
             .transparent
@@ -458,7 +464,7 @@ impl Signer {
         // out the transparent bundle and calls those methods directly.
 
         // Generate or apply the signature.
-        f(input, &self.sighash_data).map_err(Error::TransparentSign)?;
+        f(input, &self.sighash_data)?;
 
         // Update transaction modifiability:
         // - If the Signer added a signature that does not use `SIGHASH_ANYONECANPAY`, the
@@ -765,6 +771,12 @@ pub enum Error {
 impl From<crate::ExtractError> for Error {
     fn from(e: crate::ExtractError) -> Self {
         Error::Extract(e)
+    }
+}
+
+impl From<transparent::pczt::SignerError> for Error {
+    fn from(error: transparent::pczt::SignerError) -> Self {
+        Error::TransparentSign(error)
     }
 }
 

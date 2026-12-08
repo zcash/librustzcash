@@ -34,8 +34,13 @@ pub enum Error {
     /// A bundle could not be built because a required signing key was missing, or
     /// insufficient keys were provided to meet a multisig threshold.
     MissingSigningKey,
-    /// The number of inputs does not match number of sighashes.
-    InputCountMismatch, // Use this for prepare_transparent_signatures
+    /// The number of transaction inputs does not match the number of signing records.
+    InputCountMismatch,
+    /// A transaction input does not spend the outpoint in its signing record.
+    InputOutpointMismatch {
+        /// The index of the mismatched input.
+        index: usize,
+    },
     /// A provided external signature was not valid for any transparent input.
     InvalidExternalSignature {
         sig_index: usize,
@@ -59,7 +64,11 @@ impl fmt::Display for Error {
             Error::MissingSigningKey => write!(f, "Missing signing key"),
             Error::InputCountMismatch => write!(
                 f,
-                "The number of inputs does not match the number of sighashes"
+                "The number of inputs does not match the number of signing records"
+            ),
+            Error::InputOutpointMismatch { index } => write!(
+                f,
+                "The outpoint of input {index} does not match its signing record"
             ),
             Error::InvalidExternalSignature { sig_index } => write!(
                 f,
@@ -429,6 +438,10 @@ impl<V: fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
 
 #[cfg(feature = "transparent-inputs")]
 impl<V: Copy + fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
+    fn input_outpoints(&self) -> Option<Vec<OutPoint>> {
+        Some(self.inputs.iter().map(|txin| txin.utxo.clone()).collect())
+    }
+
     fn input_amounts(&self) -> Vec<V> {
         self.inputs.iter().map(|txin| txin.coin.value()).collect()
     }
@@ -442,10 +455,33 @@ impl<V: Copy + fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> 
 }
 
 impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
+    fn check_signing_inputs(&self) -> Result<(), Error> {
+        #[cfg(feature = "transparent-inputs")]
+        {
+            if self.vin.len() != self.authorization.inputs.len() {
+                return Err(Error::InputCountMismatch);
+            }
+            for (index, (txin, info)) in self.vin.iter().zip(&self.authorization.inputs).enumerate()
+            {
+                if txin.prevout() != &info.utxo {
+                    return Err(Error::InputOutpointMismatch { index });
+                }
+            }
+        }
+        #[cfg(not(feature = "transparent-inputs"))]
+        if !self.vin.is_empty() {
+            return Err(Error::InputCountMismatch);
+        }
+        Ok(())
+    }
+
     /// Applies signatures to the bundle using the provided signing set.
     ///
     /// All signatures use [`SighashType::ALL`]. For other sighash types, use the PCZT
     /// signing flow.
+    ///
+    /// Returns an error without calling `calculate_sighash` if the inputs do not
+    /// match the builder's signing records.
     #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
     pub fn apply_signatures<F>(
         self,
@@ -455,13 +491,34 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     where
         F: Fn(SignableInput<V>) -> [u8; 32],
     {
+        self.try_apply_signatures(|input| Ok(calculate_sighash(input)), signing_set)
+    }
+
+    /// Applies `SIGHASH_ALL` signatures using a fallible sighash callback.
+    ///
+    /// Returns any signing or callback error instead of a partially signed bundle.
+    /// Checks that the inputs match the builder's signing records before calling
+    /// `calculate_sighash`.
+    #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
+    pub fn try_apply_signatures<F, E>(
+        self,
+        calculate_sighash: F,
+        signing_set: &TransparentSigningSet,
+    ) -> Result<Bundle<Authorized, V>, E>
+    where
+        F: Fn(SignableInput<V>) -> Result<[u8; 32], E>,
+        E: From<Error>,
+    {
+        self.check_signing_inputs()?;
+
         #[cfg(feature = "transparent-inputs")]
         let script_sigs = self
             .authorization
             .inputs
             .iter()
+            .zip(&self.vin)
             .enumerate()
-            .map(|(index, info)| {
+            .map(|(index, (info, txin))| -> Result<_, E> {
                 match &info.spend_info {
                     SpendInfo::P2pkh { pubkey } => {
                         // Find the matching signing key.
@@ -474,10 +531,12 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                         let sighash = calculate_sighash(SignableInput {
                             hash_type: SighashType::ALL,
                             index,
+                            prevout: info.utxo.clone(),
+                            sequence: txin.sequence(),
                             script_code: info.coin.script_pubkey(), // for p2pkh, always the same as script_pubkey
                             script_pubkey: info.coin.script_pubkey(),
                             value: info.coin.value(),
-                        });
+                        })?;
 
                         let msg = secp256k1::Message::from_digest(sighash);
                         let sig = secp256k1::ecdsa::sign(msg, sk);
@@ -494,10 +553,12 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                                 let sighash = calculate_sighash(SignableInput {
                                     hash_type: SighashType::ALL,
                                     index,
+                                    prevout: info.utxo.clone(),
+                                    sequence: txin.sequence(),
                                     script_code: &script_code,
                                     script_pubkey: info.coin.script_pubkey(),
                                     value: info.coin.value(),
-                                });
+                                })?;
 
                                 let msg = secp256k1::Message::from_digest(sighash);
 
@@ -530,7 +591,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                                 }
 
                                 if sigs_found < required {
-                                    return Err(Error::MissingSigningKey);
+                                    return Err(Error::MissingSigningKey.into());
                                 }
 
                                 script_sig.push(
@@ -539,21 +600,21 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
 
                                 Ok(script::Component(script_sig))
                             }
-                            _ => Err(Error::UnsupportedScript),
+                            _ => Err(Error::UnsupportedScript.into()),
                         }
                     }
                 }
             });
 
         #[cfg(not(feature = "transparent-inputs"))]
-        let script_sigs = core::iter::empty::<Result<script::Component<Opcode>, Error>>();
+        let script_sigs = core::iter::empty::<Result<script::Component<Opcode>, E>>();
 
         Ok(Bundle {
             vin: self
                 .vin
                 .iter()
                 .zip(script_sigs)
-                .map(|(txin, sig)| {
+                .map(|(txin, sig)| -> Result<_, E> {
                     Ok(TxIn::from_parts(
                         txin.prevout().clone(),
                         sig?.into(),
@@ -570,6 +631,9 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ///
     /// This method computes the sighash for each transparent input using the provided
     /// `calculate_sighash` closure.
+    ///
+    /// Returns an error without calling `calculate_sighash` if the inputs do not
+    /// match the builder's signing records.
     #[cfg(feature = "transparent-inputs")]
     pub fn prepare_transparent_signatures<F>(
         self,
@@ -578,16 +642,20 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     where
         F: Fn(SignableInput<V>) -> [u8; 32], // The closure's signature
     {
-        // Compute the sighashes for all inputs using the provided closure.
+        self.check_signing_inputs()?;
+
         let sighashes = self
             .authorization
             .inputs
             .iter()
+            .zip(&self.vin)
             .enumerate()
-            .map(|(index, info)| {
+            .map(|(index, (info, txin))| {
                 calculate_sighash(SignableInput {
                     hash_type: SighashType::ALL,
                     index,
+                    prevout: info.utxo.clone(),
+                    sequence: txin.sequence(),
                     // for p2pkh, script_code is always the same as script_pubkey
                     script_code: info.coin.script_pubkey(),
                     script_pubkey: info.coin.script_pubkey(),
@@ -721,7 +789,9 @@ impl<V: fmt::Debug> TransparentSignatureContext<V> {
 mod tests {
     use std::vec::Vec;
 
-    use super::{Error, OutPoint, SignableInput, TransparentBuilder, TxOut};
+    use super::{
+        Error, OutPoint, SignableInput, TransparentBuilder, TransparentSigningSet, TxIn, TxOut,
+    };
     use crate::address::TransparentAddress;
     use secp256k1::{Message, SecretKey};
 
@@ -749,6 +819,64 @@ mod tests {
         let outpoint = OutPoint::new(txid, 0);
 
         (sk, pk, txout, outpoint)
+    }
+
+    #[test]
+    fn signing_rejects_mutated_input_lists_before_callbacks() {
+        let mut keys = TransparentSigningSet::new();
+        let (sk, pk, coin, utxo) = new_p2pkh_spend_with_key([1; 32]);
+        keys.add_key(sk);
+        let mut builder = TransparentBuilder::empty();
+        builder.add_p2pkh_input(pk, utxo, coin.clone()).unwrap();
+        builder
+            .add_p2pkh_input(pk, OutPoint::new([1; 32], 0), coin)
+            .unwrap();
+        let bundle = builder.build().unwrap();
+
+        let mut removed = bundle.clone();
+        removed.vin.pop().unwrap();
+        let mut added = bundle.clone();
+        added.vin.push(bundle.vin[0].clone());
+        let mut reordered = bundle;
+        reordered.vin.swap(0, 1);
+        for (invalid, expected) in [
+            (removed, Error::InputCountMismatch),
+            (added, Error::InputCountMismatch),
+            (reordered, Error::InputOutpointMismatch { index: 0 }),
+        ] {
+            let callback = |_: SignableInput<'_, u64>| panic!("invalid inputs must not be signed");
+            assert_eq!(
+                invalid
+                    .clone()
+                    .apply_signatures(callback, &keys)
+                    .err()
+                    .as_ref(),
+                Some(&expected),
+            );
+            let staged_error = invalid.prepare_transparent_signatures(callback).err();
+            assert_eq!(staged_error, Some(expected));
+        }
+    }
+
+    #[test]
+    fn signing_uses_the_transaction_input_sequence() {
+        const SEQUENCE: u32 = 123;
+        let mut keys = TransparentSigningSet::new();
+        let (sk, pk, coin, utxo) = new_p2pkh_spend_with_key([1; 32]);
+        keys.add_key(sk);
+        let mut builder = TransparentBuilder::empty();
+        builder.add_p2pkh_input(pk, utxo.clone(), coin).unwrap();
+        let mut bundle = builder.build().unwrap();
+        bundle.vin[0] = TxIn::from_parts(utxo.clone(), (), SEQUENCE);
+        let callback = |input: SignableInput<'_, u64>| {
+            assert_eq!(input.prevout(), &utxo);
+            assert_eq!(*input.sequence(), SEQUENCE);
+            [0; 32]
+        };
+        let signed = bundle.clone().apply_signatures(callback, &keys).unwrap();
+        assert_eq!(signed.vin[0].sequence(), SEQUENCE);
+        let staged = bundle.prepare_transparent_signatures(callback).unwrap();
+        assert_eq!(staged.original_vin_unauthorized[0].sequence(), SEQUENCE);
     }
 
     #[test]

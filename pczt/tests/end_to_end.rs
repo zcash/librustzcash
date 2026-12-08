@@ -290,6 +290,7 @@ fn transparent_to_orchard() {
                     )
                     .unwrap(),
                 ))
+                .ok()?
                 .as_ref()
                 .to_owned(),
         )
@@ -475,6 +476,7 @@ fn transparent_p2sh_multisig_to_orchard() {
                     )
                     .unwrap(),
                 ))
+                .ok()?
                 .as_ref()
                 .to_owned(),
         )
@@ -789,6 +791,7 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
                         signable,
                     ),
                 ))
+                .ok()?
                 .as_ref()
                 .to_owned(),
         )
@@ -2195,6 +2198,7 @@ fn v7_pczt_signs_each_action_and_binding_over_its_own_digest() {
     let binding = |context| {
         *sighash_data
             .signature_hash(&SignableInput::V7(context))
+            .unwrap()
             .as_ref()
     };
     let orchard_binding = binding(V7SignatureContext::OrchardBinding);
@@ -3461,8 +3465,9 @@ fn v7_sapling_spends_use_per_index_sighashes() {
     }
 
     // The binding signature verifies against the Sapling binding digest.
-    let binding_sighash =
-        tx_effects.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding));
+    let binding_sighash = tx_effects
+        .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+        .unwrap();
     let bundle = tx.sapling_bundle().unwrap();
     let spends = bundle
         .shielded_spends()

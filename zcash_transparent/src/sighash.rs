@@ -139,7 +139,9 @@ pub trait TransparentAuthorizingContext<V> {
     fn input_scriptpubkeys(&self) -> Vec<Script>;
 }
 
-/// Genuine previous outputs used for signing, separate from transaction effects.
+/// The previous outputs spent by a transaction's transparent inputs, each with its
+/// outpoint, in input order. A signer uses them to compute the input amount and
+/// `scriptPubKey` digests.
 #[derive(Clone, Debug)]
 pub struct TransparentSigningContext<V> {
     inputs: Vec<(OutPoint, TxOut<V>)>,
@@ -199,13 +201,19 @@ impl core::error::Error for InvalidInputIndex {}
 pub struct SignableInput<'a, V> {
     pub(crate) hash_type: SighashType,
     pub(crate) index: usize,
+    /// The outpoint spent by this input.
+    pub(crate) prevout: OutPoint,
+    /// The sequence number of this input.
+    pub(crate) sequence: u32,
     pub(crate) script_code: &'a Script,
     pub(crate) script_pubkey: &'a Script,
     pub(crate) value: V,
 }
 
 impl<'a, V> SignableInput<'a, V> {
-    /// Constructs a signable input from its parts.
+    /// Constructs a signable input, recording the outpoint and sequence at `index`.
+    ///
+    /// Returns an error if `index` is out of range for `bundle`.
     pub fn from_parts<A: Authorization>(
         bundle: &Bundle<A, V>,
         hash_type: SighashType,
@@ -214,16 +222,16 @@ impl<'a, V> SignableInput<'a, V> {
         script_pubkey: &'a Script,
         value: V,
     ) -> Result<Self, InvalidInputIndex> {
-        if index >= bundle.vin.len() {
-            return Err(InvalidInputIndex {
-                index,
-                input_count: bundle.vin.len(),
-            });
-        }
+        let txin = bundle.vin.get(index).ok_or(InvalidInputIndex {
+            index,
+            input_count: bundle.vin.len(),
+        })?;
 
         Ok(Self {
             hash_type,
             index,
+            prevout: txin.prevout().clone(),
+            sequence: txin.sequence(),
             script_code,
             script_pubkey,
             value,
