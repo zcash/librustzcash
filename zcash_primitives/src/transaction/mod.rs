@@ -378,9 +378,9 @@ impl Authorization for Authorized {
 /// computed with a [`zip248::BundleDigestProvider`]:
 ///
 /// ```
-/// use crate::transaction::sighash::TransparentSigningContext;
 /// use zcash_primitives::transaction::{
-///     EffectsOnly, TransactionData, sighash::PrecomputedSighashData,
+///     EffectsOnly, TransactionData,
+///     sighash::{PrecomputedSighashData, TransparentSigningContext},
 /// };
 ///
 /// fn digests(tx: TransactionData<EffectsOnly>, context: &TransparentSigningContext<zcash_protocol::value::Zatoshis>) {
