@@ -1,10 +1,11 @@
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 
 use blake2b_simd::{Hash as Blake2bHash, Params};
 use corez::io::Write;
 
 use ::transparent::{
-    bundle::{self as transparent, TxOut},
+    bundle::{self as transparent, OutPoint, TxOut},
     sighash::{
         SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE,
         TransparentAuthorizingContext,
@@ -58,41 +59,60 @@ impl TransparentInputsDigests {
         bundle: &transparent::Bundle<A, Zatoshis>,
         context: &impl TransparentAuthorizingContext<Zatoshis>,
     ) -> Result<Self, V7DigestError> {
+        Self::for_outpoints(
+            bundle.vin().iter().map(|input| input.prevout()),
+            bundle.pq_inputs().iter().map(|input| input.prevout()),
+            context,
+        )
+    }
+
+    /// Validates and caches the previous outputs for the two independent input lists.
+    ///
+    /// Amounts and scripts must each have one entry per legacy input, in legacy
+    /// input order. Legacy outpoints are optional; if supplied, they must match
+    /// the legacy input list exactly. Each PQ context entry must include its
+    /// outpoint, and the entries must match the PQ input list in count and order.
+    /// The result owns the validated coins and commitments and does not borrow
+    /// the context. An unencodable legacy script or a count or outpoint mismatch
+    /// is an error.
+    pub(crate) fn for_outpoints(
+        inputs: impl ExactSizeIterator<Item = impl Borrow<OutPoint>>,
+        pq_outpoints: impl ExactSizeIterator<Item = impl Borrow<OutPoint>>,
+        context: &impl TransparentAuthorizingContext<Zatoshis>,
+    ) -> Result<Self, V7DigestError> {
         let input_amounts = context.input_amounts();
         let input_scripts = context.input_scriptpubkeys();
         let pq_inputs = context.pq_inputs();
-        if pq_inputs.len() != bundle.pq_inputs().len() {
+        if pq_inputs.len() != pq_outpoints.len() {
             return Err(V7DigestError::MissingPqInputContext {
-                expected: bundle.pq_inputs().len(),
+                expected: pq_outpoints.len(),
                 actual: pq_inputs.len(),
             });
         }
         let mut pq_digest = hasher(ZCASH_PQ_SPENT_OUTPUTS_PERSONALIZATION);
-        for (index, ((outpoint, coin), input)) in
-            pq_inputs.iter().zip(bundle.pq_inputs()).enumerate()
-        {
-            if outpoint != input.prevout() {
+        for (index, ((outpoint, coin), input)) in pq_inputs.iter().zip(pq_outpoints).enumerate() {
+            if outpoint != input.borrow() {
                 return Err(V7DigestError::MismatchedPqInputContext { index });
             }
             super::bytes::PqOutputBytes::from(coin)
                 .write(&mut pq_digest)
                 .expect("writing to a hasher is infallible");
         }
-        if input_amounts.len() != bundle.vin().len() || input_scripts.len() != bundle.vin().len() {
+        if input_amounts.len() != inputs.len() || input_scripts.len() != inputs.len() {
             return Err(V7DigestError::MissingTransparentInputContext {
-                expected: bundle.vin().len(),
+                expected: inputs.len(),
                 amounts: input_amounts.len(),
                 scripts: input_scripts.len(),
             });
         }
         if let Some(outpoints) = context.input_outpoints() {
-            if outpoints.len() != bundle.vin().len() {
+            if outpoints.len() != inputs.len() {
                 return Err(V7DigestError::MismatchedTransparentInputContext {
-                    index: outpoints.len().min(bundle.vin().len()),
+                    index: outpoints.len().min(inputs.len()),
                 });
             }
-            for (index, (outpoint, input)) in outpoints.iter().zip(bundle.vin()).enumerate() {
-                if outpoint != input.prevout() {
+            for (index, (outpoint, input)) in outpoints.iter().zip(inputs).enumerate() {
+                if outpoint != input.borrow() {
                     return Err(V7DigestError::MismatchedTransparentInputContext { index });
                 }
             }
@@ -183,8 +203,8 @@ impl TransparentInputsDigests {
         &self.pq_spent_outputs
     }
 
-    pub(crate) fn pq_coin(&self, index: usize) -> &transparent::pq::Output<Zatoshis> {
-        &self.pq_coins[index]
+    pub(crate) fn pq_coin(&self, index: usize) -> Option<&transparent::pq::Output<Zatoshis>> {
+        self.pq_coins.get(index)
     }
 }
 

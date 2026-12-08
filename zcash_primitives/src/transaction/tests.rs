@@ -33,9 +33,6 @@ use {
 #[cfg(test)]
 use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 
-#[cfg(test)]
-use super::sighash_v7::v7_signature_hash;
-
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod data;
 
@@ -2714,11 +2711,13 @@ mod v7_signature_digest_vectors {
                 },
             },
             sighash::{PrecomputedSighashData, SighashError, SignableInput, V7SignatureContext},
+            sighash_v5::TransparentInputsDigests,
+            sighash_v7::{SignatureContext, v7_signature_hash_core},
             transparent::OutPoint,
             txid::{TxIdDigester, to_txid_v7},
             zip248,
         },
-        Script, TestUnauthorized, TransactionData, TxIn, TxVersion, transparent, v7_signature_hash,
+        Script, TestUnauthorized, TransactionData, TxIn, TxVersion, transparent,
         with_test_transparent_auth,
     };
     use crate::{
@@ -3113,20 +3112,37 @@ mod v7_signature_digest_vectors {
     #[test]
     fn v7_rejects_missing_signing_bundles() {
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
-        for context in [
-            V7SignatureContext::SaplingSpend { index: 0 },
-            V7SignatureContext::SaplingBinding,
-            V7SignatureContext::OrchardAction { index: 0 },
-            V7SignatureContext::OrchardBinding,
-            V7SignatureContext::IronwoodAction { index: 0 },
-            V7SignatureContext::IronwoodBinding,
+        for (bundle_type, context) in [
+            (
+                zip248::BundleType::SAPLING,
+                V7SignatureContext::SaplingSpend { index: 0 },
+            ),
+            (
+                zip248::BundleType::SAPLING,
+                V7SignatureContext::SaplingBinding,
+            ),
+            (
+                zip248::BundleType::ORCHARD,
+                V7SignatureContext::OrchardAction { index: 0 },
+            ),
+            (
+                zip248::BundleType::ORCHARD,
+                V7SignatureContext::OrchardBinding,
+            ),
+            (
+                zip248::BundleType::IRONWOOD,
+                V7SignatureContext::IronwoodAction { index: 0 },
+            ),
+            (
+                zip248::BundleType::IRONWOOD,
+                V7SignatureContext::IronwoodBinding,
+            ),
         ] {
-            let bundle = context.bundle_type();
             assert_eq!(
                 sighash_data
                     .signature_hash(&SignableInput::V7(context))
                     .unwrap_err(),
-                super::super::sighash::SighashError::MissingBundle(bundle),
+                SighashError::MissingBundle(bundle_type),
             );
         }
     }
@@ -3135,24 +3151,37 @@ mod v7_signature_digest_vectors {
     fn v7_rejects_signing_indices_at_bundle_len() {
         let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
         let tx = sighash_data.tx();
-        for context in [
-            V7SignatureContext::SaplingSpend {
-                index: tx.sapling_bundle().unwrap().shielded_spends().len(),
-            },
-            V7SignatureContext::OrchardAction {
-                index: tx.orchard_bundle().unwrap().actions().len(),
-            },
-            V7SignatureContext::IronwoodAction {
-                index: tx.ironwood_bundle().unwrap().actions().len(),
-            },
+        let sapling_count = tx.sapling_bundle().unwrap().shielded_spends().len();
+        let orchard_count = tx.orchard_bundle().unwrap().actions().len();
+        let ironwood_count = tx.ironwood_bundle().unwrap().actions().len();
+        for (bundle_type, index, context) in [
+            (
+                zip248::BundleType::SAPLING,
+                sapling_count,
+                V7SignatureContext::SaplingSpend {
+                    index: sapling_count,
+                },
+            ),
+            (
+                zip248::BundleType::ORCHARD,
+                orchard_count,
+                V7SignatureContext::OrchardAction {
+                    index: orchard_count,
+                },
+            ),
+            (
+                zip248::BundleType::IRONWOOD,
+                ironwood_count,
+                V7SignatureContext::IronwoodAction {
+                    index: ironwood_count,
+                },
+            ),
         ] {
-            let bundle_type = context.bundle_type();
-            let index = context.index().unwrap();
             assert_eq!(
                 sighash_data
                     .signature_hash(&SignableInput::V7(context))
                     .unwrap_err(),
-                super::super::sighash::SighashError::IndexOutOfRange {
+                SighashError::IndexOutOfRange {
                     bundle_type,
                     index,
                     count: index
@@ -3162,7 +3191,7 @@ mod v7_signature_digest_vectors {
     }
 
     #[test]
-    fn v7_retained_transparent_inputs_prevent_shielded_signing() {
+    fn v7_retained_transparent_inputs_require_previous_outputs() {
         let transaction = |retain_inputs, pq_inputs| {
             let mut tx = sighash_tx();
             let bundle = tx.transparent_bundle.take().unwrap();
@@ -3216,17 +3245,65 @@ mod v7_signature_digest_vectors {
             tx
         };
         let context = SignableInput::V7(V7SignatureContext::SaplingBinding);
+        let original = sighash_tx();
+        let original_bundle = original.transparent_bundle().unwrap();
+        let prevout_scripts = scripts();
         for pq_inputs in [false, true] {
-            for precomputed in [
-                PrecomputedSighashData::new(transaction(true, pq_inputs), &()).unwrap(),
-                PrecomputedSighashData::new_zip244(transaction(true, pq_inputs), &()).unwrap(),
+            let expected = if pq_inputs {
+                zip248::V7DigestError::MissingPqInputContext {
+                    expected: VALUE.len(),
+                    actual: 0,
+                }
+            } else {
+                zip248::V7DigestError::MissingTransparentInputContext {
+                    expected: VALUE.len(),
+                    amounts: 0,
+                    scripts: 0,
+                }
+            };
+            assert!(matches!(
                 PrecomputedSighashData::new_zip244_with_context(
                     transaction(true, pq_inputs),
                     &(),
                     &::transparent::sighash::TransparentSigningContext::new(vec![], vec![]),
-                )
-                .unwrap(),
+                ),
+                Err(crate::transaction::sighash::Zip244Error::Digest(actual)) if actual == expected
+            ));
+            for precomputed in [
+                PrecomputedSighashData::new(transaction(true, pq_inputs), &()).unwrap(),
+                PrecomputedSighashData::new_zip244(transaction(true, pq_inputs), &()).unwrap(),
             ] {
+                let index = 0;
+                if pq_inputs {
+                    assert_eq!(
+                        precomputed
+                            .signature_hash(&SignableInput::V7(V7SignatureContext::Pq { index }))
+                            .unwrap_err(),
+                        SighashError::RetainedTransparentInputs,
+                    );
+                } else {
+                    // Unavailable previous outputs take precedence over an unsupported hash type.
+                    for hash_type in [
+                        ::transparent::sighash::SighashType::ALL,
+                        ::transparent::sighash::SighashType::NONE,
+                    ] {
+                        let input = ::transparent::sighash::SignableInput::from_inputs(
+                            original_bundle.vin(),
+                            hash_type,
+                            index,
+                            &prevout_scripts[index],
+                            &prevout_scripts[index],
+                            Zatoshis::const_from_u64(VALUE[index]),
+                        )
+                        .unwrap();
+                        let signable = SignableInput::V7(V7SignatureContext::Transparent(input));
+                        assert_eq!(
+                            precomputed.signature_hash(&signable).unwrap_err(),
+                            SighashError::RetainedTransparentInputs,
+                            "{hash_type:?}",
+                        );
+                    }
+                }
                 for context in [
                     V7SignatureContext::SaplingSpend { index: 0 },
                     V7SignatureContext::SaplingBinding,
@@ -3244,6 +3321,32 @@ mod v7_signature_digest_vectors {
                 }
             }
         }
+        let previous_outputs = ::transparent::sighash::TransparentSigningContext::new(
+            original_bundle
+                .vin()
+                .iter()
+                .zip(VALUE)
+                .zip(prevout_scripts)
+                .map(|((input, value), script)| {
+                    (
+                        input.prevout().clone(),
+                        transparent::TxOut::new(Zatoshis::const_from_u64(value), script),
+                    )
+                })
+                .collect(),
+            vec![],
+        );
+        let retained = PrecomputedSighashData::new_zip244_with_context(
+            transaction(true, false),
+            &(),
+            &previous_outputs,
+        )
+        .unwrap();
+        let original = PrecomputedSighashData::new(original, &()).unwrap();
+        assert_eq!(
+            retained.signature_hash(&context).unwrap().as_ref(),
+            original.signature_hash(&context).unwrap().as_ref(),
+        );
         // An output-only retained transparent bundle has no previous outputs to bind.
         assert!(
             PrecomputedSighashData::new(transaction(false, false), &())
@@ -3398,8 +3501,15 @@ mod v7_signature_digest_vectors {
             crate::transaction::zip248_vectors::hex("signature-no-inputs.sapling-binding"),
         );
 
+        let inputs = TransparentInputsDigests::empty();
         assert_eq!(
-            v7_signature_hash(&tx, &V7SignatureContext::SaplingBinding, &parts, None).as_ref(),
+            v7_signature_hash_core(
+                V7EffectBundleBytes::SAPLING_ID,
+                SignatureContext::Binding,
+                &txid,
+                &inputs,
+            )
+            .as_ref(),
             &expected,
         );
 
@@ -3412,7 +3522,13 @@ mod v7_signature_digest_vectors {
             crate::transaction::zip248_vectors::hex("signature-no-inputs.ironwood-binding"),
         );
         assert_eq!(
-            v7_signature_hash(&tx, &V7SignatureContext::IronwoodBinding, &parts, None,).as_ref(),
+            v7_signature_hash_core(
+                V7EffectBundleBytes::IRONWOOD_ID,
+                SignatureContext::Binding,
+                &txid,
+                &inputs,
+            )
+            .as_ref(),
             &digest(&preimage_bytes),
         );
     }

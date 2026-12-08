@@ -1,20 +1,16 @@
+use ::transparent::bundle::{OutPoint, TxOut, pq};
 use blake2b_simd::Hash as Blake2bHash;
 use corez::io::Write;
 use zcash_encoding::CompactSize;
-#[cfg(test)]
-use {::transparent::sighash::TransparentAuthorizingContext, zcash_protocol::value::Zatoshis};
+use zcash_protocol::value::Zatoshis;
 
 use crate::transaction::{
-    Authorization, TransactionData, TxId,
+    TxId,
     components::transparent::{write_outpoint, write_script},
-    sighash::V7SignatureContext,
     sighash_v5::TransparentInputsDigests,
     txid::hasher,
     zip248::BundleId,
 };
-
-#[cfg(test)]
-use crate::transaction::zip248::BundleVariant;
 
 /// The personalization of every [ZIP 248 variant 0] signature digest.
 ///
@@ -28,30 +24,64 @@ const V7_SIGHASH_VARIANT: u8 = 0x00;
 /// Domain separator for the 100-byte PQ input context.
 const PQ_SIGNATURE_CONTEXT: &[u8; 16] = b"ZTxPqSigContext_";
 
+pub(super) enum SignatureContext<'a> {
+    LegacyTransparent(LegacyTransparentContext<'a>),
+    Pq(PqContext<'a>),
+    ShieldedIndexed(u16),
+    Binding,
+}
+
+pub(super) struct LegacyTransparentContext<'a> {
+    pub(super) outpoint: &'a OutPoint,
+    pub(super) sequence: u32,
+    pub(super) prevout: &'a TxOut<Zatoshis>,
+    pub(super) index: u16,
+}
+
+pub(super) struct PqContext<'a> {
+    pub(super) outpoint: &'a OutPoint,
+    pub(super) sequence: u32,
+    pub(super) coin: &'a pq::Output<Zatoshis>,
+    pub(super) index: u16,
+}
+
 /// Computes a [ZIP 248 variant 0] signature digest.
 ///
-/// The preimage is `sighashVariant || txid_digest || amounts_sig_digest ||
+/// The preimage is `0x00 || txid_digest || amounts_sig_digest ||
 /// scriptpubkeys_sig_digest || pq_spent_outputs_digest || compactSize(bundleType) ||
-/// compactSize(bundleVariant) ||
-/// signature_context`, hashed under the `ZcashSigHash_v7_` personalization. The
-/// signature context is the final field, with no length prefix.
+/// compactSize(bundleVariant) || signature_context`, hashed with BLAKE2b-256
+/// under the `ZcashSigHash_v7_` personalization. The S.7 context has no length prefix:
 ///
-/// `context` selects the bundle, the signing position within it and the context bytes;
-/// see [`V7SignatureContext`]. `txid_digest` is the cached [ZIP 248 §S.2] digest.
-/// `inputs_digests` are the [ZIP 248 §S.3], [§S.4], and S.4b
-/// digests of every spent transparent coin, which every signature
-/// commits to regardless of its bundle, including the personalized empty-list hashes
-/// when the transaction has no transparent inputs.
+/// - [Legacy transparent]: wire outpoint, previous output value (8 bytes, little-endian),
+///   CompactSize-prefixed scriptPubKey, sequence (4 bytes, little-endian), and legacy
+///   input index.
+/// - [PQ]: `ZTxPqSigContext_`, wire outpoint, serialized spent PQ output (8-byte
+///   little-endian value, format byte, scheme byte, commitment), sequence (4 bytes,
+///   little-endian), and PQ input index.
+/// - Indexed shielded: local Spend or action index alone.
+/// - Binding: empty.
+///
+/// Indices are unsigned 16-bit little-endian integers. `txid_digest` is the [S.2 digest];
+/// `inputs_digests` commits every signature to all previous outputs through [S.3 amounts],
+/// [S.4 scriptPubKeys], and the [S.4b PQ spent-output digest], including personalized hashes
+/// for empty lists.
+///
+/// This function encodes and hashes the preimage without validating the signing request.
+/// The signing path must establish that the bundle and position exist, the index fits in
+/// `u16`, and the selected signature supports variant 0. The txid, shared digests, and
+/// context must correspond to the same transaction and its spent outputs, and the legacy
+/// context's scriptPubKey must be encodable.
 ///
 /// [ZIP 248 variant 0]: https://zips.z.cash/zip-0248#variant-0-signature-digest
-/// [ZIP 248 §S.2]: https://zips.z.cash/zip-0248#s-2-txid_digest
-/// [ZIP 248 §S.3]: https://zips.z.cash/zip-0248#s-3-amounts_sig_digest
-/// [§S.4]: https://zips.z.cash/zip-0248#s-4-scriptpubkeys_sig_digest
-pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
-    tx: &TransactionData<A>,
+/// [S.2 digest]: https://zips.z.cash/zip-0248#txid-digest
+/// [S.3 amounts]: https://zips.z.cash/zip-0248#s-3-amounts-sig-digest
+/// [S.4 scriptPubKeys]: https://zips.z.cash/zip-0248#s-4-scriptpubkeys-sig-digest
+/// [Legacy transparent]: https://zips.z.cash/zip-0248#s-7-transparent-signature-context
+/// [S.4b PQ spent-output digest]: https://github.com/zcash/zips/blob/a63a018340c2b7fd0c5e8022f6dc3603951764a8/zips/zip-0248.rst#L1915-L1930
+/// [PQ]: https://github.com/zcash/zips/blob/a63a018340c2b7fd0c5e8022f6dc3603951764a8/zips/zip-0248.rst#L1947-L1961
+pub(super) fn v7_signature_hash_core(
     bundle: BundleId,
-    context: &V7SignatureContext<'_>,
-    index: Option<u16>,
+    context: SignatureContext<'_>,
     txid_digest: &TxId,
     inputs_digests: &TransparentInputsDigests,
 ) -> Blake2bHash {
@@ -74,63 +104,42 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
         .expect("writing to a hasher is infallible");
 
     // S.7.
-    if let V7SignatureContext::Transparent(input) = context {
-        write_outpoint(&mut h, input.prevout()).expect("writing to a hasher is infallible");
-        h.write_all(&input.value().to_i64_le_bytes())
-            .expect("writing to a hasher is infallible");
-        // The matching previous-output script was encoded during precomputation.
-        write_script(&mut h, input.script_pubkey()).expect("precomputed script is encodable");
-        h.write_all(&input.sequence().to_le_bytes())
-            .expect("writing to a hasher is infallible");
-    }
-    if let V7SignatureContext::Pq { index } = context {
-        let txin = &tx
-            .transparent_bundle()
-            .expect("PQ context requires a transparent bundle")
-            .pq_inputs()[*index];
-        let coin = inputs_digests.pq_coin(*index);
-        h.write_all(PQ_SIGNATURE_CONTEXT).expect("infallible");
-        write_outpoint(&mut h, txin.prevout()).expect("infallible");
-        super::bytes::PqOutputBytes::from(coin)
-            .write(&mut h)
-            .expect("infallible");
-        h.write_all(&txin.sequence().to_le_bytes())
-            .expect("infallible");
-    }
-    if let Some(index) = index {
-        h.write_all(&index.to_le_bytes())
-            .expect("writing to a hasher is infallible");
+    match context {
+        SignatureContext::LegacyTransparent(LegacyTransparentContext {
+            outpoint,
+            sequence,
+            prevout,
+            index,
+        }) => {
+            write_outpoint(&mut h, outpoint).expect("writing to a hasher is infallible");
+            h.write_all(&prevout.value().to_i64_le_bytes())
+                .expect("writing to a hasher is infallible");
+            // The matching previous-output script was encoded during precomputation.
+            write_script(&mut h, prevout.script_pubkey()).expect("precomputed script is encodable");
+            h.write_all(&sequence.to_le_bytes())
+                .expect("writing to a hasher is infallible");
+            h.write_all(&index.to_le_bytes())
+                .expect("writing to a hasher is infallible");
+        }
+        SignatureContext::Pq(PqContext {
+            outpoint,
+            sequence,
+            coin,
+            index,
+        }) => {
+            h.write_all(PQ_SIGNATURE_CONTEXT).expect("infallible");
+            write_outpoint(&mut h, outpoint).expect("infallible");
+            super::bytes::PqOutputBytes::from(coin)
+                .write(&mut h)
+                .expect("infallible");
+            h.write_all(&sequence.to_le_bytes()).expect("infallible");
+            h.write_all(&index.to_le_bytes()).expect("infallible");
+        }
+        SignatureContext::ShieldedIndexed(index) => h
+            .write_all(&index.to_le_bytes())
+            .expect("writing to a hasher is infallible"),
+        SignatureContext::Binding => {}
     }
 
     h.finalize()
-}
-
-/// Computes uncached digests for direct digest-vector tests.
-#[cfg(test)]
-pub(crate) fn v7_signature_hash<
-    TA: TransparentAuthorizingContext<Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
->(
-    tx: &TransactionData<A>,
-    context: &V7SignatureContext<'_>,
-    txid_parts: &crate::transaction::Zip244Digests<Blake2bHash>,
-    inputs_digests: Option<&TransparentInputsDigests>,
-) -> Blake2bHash {
-    let txid = crate::transaction::txid::to_txid_v7(tx.consensus_branch_id.into(), txid_parts);
-    let empty_inputs;
-    let inputs_digests = match inputs_digests {
-        Some(digests) => digests,
-        None => {
-            empty_inputs = TransparentInputsDigests::empty();
-            &empty_inputs
-        }
-    };
-    v7_signature_hash_precomputed(
-        tx,
-        BundleId::new(context.bundle_type(), BundleVariant::DEFAULT),
-        context,
-        context.index().map(|index| u16::try_from(index).unwrap()),
-        &txid,
-        inputs_digests,
-    )
 }
