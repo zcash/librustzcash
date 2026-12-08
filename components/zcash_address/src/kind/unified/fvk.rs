@@ -635,6 +635,20 @@ mod tests {
     }
 
     #[test]
+    fn r2_construction_rejects_typed_p2sh_item_with_malformed_payload() {
+        // The decoder rejects the encoding of an empty P2SH payload, so construction
+        // rejects the typed item too.
+        let items = vec![
+            Uitem::Data(Fvk::Orchard([0; 96])),
+            Uitem::Data(Fvk::P2sh(vec![])),
+        ];
+        assert_matches!(
+            Ufvk::try_from_items(Revision::R2, items),
+            Err(ParseError::InvalidP2shItem(_))
+        );
+    }
+
+    #[test]
     fn p2sh_fvk_item_parsing() {
         use crate::kind::unified::{P2shItemError, ParseError, private::SealedItem};
 

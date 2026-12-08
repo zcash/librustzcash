@@ -574,6 +574,20 @@ mod tests {
     }
 
     #[test]
+    fn r2_construction_rejects_typed_p2sh_item_with_malformed_payload() {
+        // The decoder rejects the encoding of an empty P2SH payload, so construction
+        // rejects the typed item too.
+        let items = vec![
+            Uitem::Data(Ivk::Orchard([0; 64])),
+            Uitem::Data(Ivk::P2sh(vec![])),
+        ];
+        assert_matches!(
+            Uivk::try_from_items(Revision::R2, items),
+            Err(ParseError::InvalidP2shItem(_))
+        );
+    }
+
+    #[test]
     fn r0_uivk_treats_p2sh_item_as_unrecognised() {
         // ZIP 316 gives Typecode 0x01 no meaning in a Revision 0 UIVK, so a consumer
         // must retain it as an unrecognised item rather than interpret it as a P2SH

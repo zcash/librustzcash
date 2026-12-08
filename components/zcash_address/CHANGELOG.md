@@ -27,6 +27,16 @@ workspace.
   `Encoding::try_from_items` constructs from the same items, because the two
   are encoded with different prefixes. The same holds for a `ZcashAddress`
   that contains such an address.
+- `zcash_address::unified::Encoding::try_from_items` now interprets an unknown
+  data item or an unknown metadata item that holds a typecode with a defined
+  meaning in the same way that `Encoding::decode` interprets the encoding of
+  the item, and returns an error if the data of such an item is not valid for
+  its typecode. Previously it kept such an item unchanged.
+- `zcash_address::unified::Encoding::try_from_items` now returns
+  `ParseError::InvalidP2shItem` for a Unified Incoming Viewing Key that holds
+  an `Ivk::P2sh` item, or a Unified Full Viewing Key that holds an `Fvk::P2sh`
+  item, whose data is not a valid P2SH viewing key item. Previously it
+  returned a container whose encoding `Encoding::decode` rejected.
 
 ## [0.14.0] - 2026-10-21
 

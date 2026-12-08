@@ -481,7 +481,7 @@ mod tests {
     use proptest::{prelude::*, sample::select};
 
     use super::{Address, AddressHrp, ParseError, Receiver};
-    use crate::unified::{Bech32mZip316, Typecode};
+    use crate::unified::{Bech32mZip316, DataTypecode, MetadataTypecode, Typecode};
 
     proptest! {
         #[test]
@@ -1120,6 +1120,102 @@ mod tests {
             Address::try_from_items(Revision::R2, too_long),
             Err(ParseError::InvalidEncodedLength(length))
                 if length > *f4jumble::VALID_LENGTH.end()
+        );
+    }
+
+    #[test]
+    fn unknown_receiver_with_p2pkh_typecode_is_constructed_as_p2pkh_receiver() {
+        let items = vec![
+            Uitem::Data(Receiver::Unknown {
+                typecode: u32::from(DataTypecode::P2pkh),
+                data: vec![1; 20],
+            }),
+            Uitem::Data(Receiver::Orchard([2; 43])),
+        ];
+        let ua = Address::try_from_items(Revision::R2, items).unwrap();
+        assert_eq!(
+            ua.items_as_parsed(),
+            &[
+                Uitem::Data(Receiver::P2pkh([1; 20])),
+                Uitem::Data(Receiver::Orchard([2; 43])),
+            ]
+        );
+
+        // The encoder selects the transparent-including prefix for the receiver, so the
+        // decoder accepts the encoding.
+        let encoded = ua.encode(&NetworkType::Main);
+        assert!(
+            encoded.starts_with("tu1"),
+            "expected a tu address: {encoded}"
+        );
+        assert_eq!(
+            Address::decode(&encoded),
+            Ok((NetworkType::Main, Revision::R2, ua))
+        );
+    }
+
+    #[test]
+    fn unknown_receiver_with_sapling_typecode_and_short_data_is_rejected() {
+        let items = vec![Uitem::Data(Receiver::Unknown {
+            typecode: u32::from(DataTypecode::Sapling),
+            data: vec![0; 42],
+        })];
+        assert_matches!(
+            Address::try_from_items(Revision::R0, items),
+            Err(ParseError::InvalidEncoding(_))
+        );
+    }
+
+    #[test]
+    fn unknown_metadata_with_expiry_height_typecode_is_constructed_as_expiry_height() {
+        const EXPIRY_HEIGHT: u32 = 100;
+
+        let items = vec![
+            Uitem::Data(Receiver::Orchard([2; 43])),
+            Uitem::Metadata(MetadataItem::Unknown {
+                typecode: u32::from(MetadataTypecode::ExpiryHeight),
+                data: EXPIRY_HEIGHT.to_le_bytes().to_vec(),
+            }),
+        ];
+        let ua = Address::try_from_items(Revision::R2, items).unwrap();
+        assert_eq!(
+            ua.items_as_parsed(),
+            &[
+                Uitem::Data(Receiver::Orchard([2; 43])),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(EXPIRY_HEIGHT)),
+            ]
+        );
+    }
+
+    #[test]
+    fn expiry_height_with_wrong_length_is_rejected_by_construction_and_decoding() {
+        let short_length = size_of::<u32>() - 1;
+        let expected_error = || ParseError::InvalidMetadataLength {
+            typecode: u32::from(MetadataTypecode::ExpiryHeight),
+            expected: size_of::<u32>(),
+            actual: short_length,
+        };
+        let items = vec![
+            Uitem::Data(Receiver::Orchard([2; 43])),
+            Uitem::Metadata(MetadataItem::Unknown {
+                typecode: u32::from(MetadataTypecode::ExpiryHeight),
+                data: vec![0; short_length],
+            }),
+        ];
+        assert_eq!(
+            Address::try_from_items(Revision::R2, items.clone()),
+            Err(expected_error())
+        );
+
+        // An encoding assembled without `try_from_items`.
+        let encoded = Address {
+            hrp: AddressHrp::R2ShieldedOnly,
+            items,
+        }
+        .to_jumbled_bytes(Address::MAINNET_R2);
+        assert_eq!(
+            Address::parse_internal(Address::MAINNET_R2, &encoded[..], Revision::R2),
+            Err(expected_error())
         );
     }
 
