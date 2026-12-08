@@ -4085,7 +4085,8 @@ mod tests {
         use alloc::vec::Vec;
 
         use zcash_address::unified::{
-            self, Encoding, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision, Uitem,
+            self, Container, Encoding, Ivk, ParseError, PqP2shReceiver, PqP2shReceivers, PqScheme,
+            Revision, Typecode, Uitem,
         };
         use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType};
 
@@ -4097,13 +4098,10 @@ mod tests {
         };
         use zip32::DiversifierIndex;
 
-        #[cfg(feature = "orchard")]
-        use {
-            crate::keys::ReceiverRequirement, alloc::collections::BTreeSet,
-            zcash_address::unified::Typecode,
-        };
-
         use crate::encoding::UnifiedEncodingError;
+
+        #[cfg(feature = "orchard")]
+        use {crate::keys::ReceiverRequirement, alloc::collections::BTreeSet};
 
         #[cfg(any(feature = "orchard", feature = "sapling"))]
         use zip32::AccountId;
@@ -4141,6 +4139,42 @@ mod tests {
                 .expect("the derivation path yields a valid key");
             let fvk = orchard::keys::FullViewingKey::from(&sk);
             Ivk::Orchard(fvk.to_ivk(Scope::External).to_bytes())
+        }
+
+        #[test]
+        fn imported_pq_p2sh_only_uivk_keeps_its_list_and_encodes_at_revision_2() {
+            let list = receivers(&[1, 2]);
+            let uivk = uivk_from_items(vec![Ivk::PqP2sh(list.clone())]);
+            assert_eq!(
+                uivk.pq_p2sh()
+                    .map(|list| list.receivers().collect::<Vec<_>>()),
+                Some(vec![receiver(1), receiver(2)])
+            );
+
+            // Revision 0 defines no post-quantum P2SH item.
+            assert_eq!(
+                uivk.encode_revision(&MAIN_NETWORK, Revision::R0),
+                Err(UnifiedEncodingError::NotRepresentable {
+                    revision: Revision::R0,
+                    cause: ParseError::NotDefinedInRevision {
+                        typecode: Typecode::PQ_P2SH,
+                        revision: Revision::R0,
+                    },
+                })
+            );
+
+            // The default encoding uses Revision 2 and keeps the receivers in order.
+            let encoded = uivk
+                .encode(&MAIN_NETWORK)
+                .expect("Revision 2 encodes the key");
+            let (_, revision, container) =
+                unified::Uivk::decode(&encoded).expect("the encoding is a valid UIVK");
+            assert_eq!(revision, Revision::R2);
+            assert_eq!(container.items(), vec![Ivk::PqP2sh(list)]);
+            assert_eq!(
+                UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded),
+                Ok(uivk)
+            );
         }
 
         #[cfg(feature = "orchard")]
