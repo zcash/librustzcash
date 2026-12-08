@@ -60,6 +60,7 @@ static TABLES: Tables = Tables {
     transactions: "orchard_ironwood_migration_transactions",
     transaction_deps: "orchard_ironwood_migration_transaction_deps",
     spend_nullifiers: "orchard_ironwood_migration_spend_nullifiers",
+    minted_outputs: "orchard_ironwood_migration_minted_outputs",
     tx_due_index: "idx_orchard_ironwood_migration_tx_due",
     account_index: "idx_orchard_ironwood_migrations_account",
     source_notes: "orchard_received_notes",
@@ -980,6 +981,7 @@ mod check_step_satisfiability {
             None,
             None,
             cache(nfs),
+            Vec::new(),
             None,
             None,
         )
@@ -1012,6 +1014,7 @@ mod check_step_satisfiability {
             },
             None,
             None,
+            Vec::new(),
             Vec::new(),
             None,
             None,
@@ -1076,6 +1079,7 @@ mod check_step_satisfiability {
             None,
             None,
             cache(nfs),
+            Vec::new(),
             None,
             None,
         )
@@ -2143,6 +2147,7 @@ mod truncation_follows_the_wallet {
             None,
             unsatisfiable_at.map(|at| (at, UnsatisfiableKind::InputsSpent)),
             vec![[id as u8; 32]],
+            Vec::new(),
             None,
             None,
         )
@@ -2549,6 +2554,7 @@ mod tests {
                     None,
                     None,
                     vec![[9; 32]],
+                    Vec::new(),
                     None,
                     None,
                 )
@@ -2750,6 +2756,7 @@ mod tests {
             Some(MigrationLockOwner::from_bytes(owner)),
             None,
             txs[0].spend_nullifiers().to_vec(),
+            Vec::new(),
             None,
             None,
         )
@@ -2772,6 +2779,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
                 None,
             )
@@ -2792,6 +2800,7 @@ mod tests {
                 mined_state,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
                 None,
@@ -2911,6 +2920,7 @@ mod tests {
             Some(MigrationLockOwner::from_bytes(owner)),
             None,
             txs[0].spend_nullifiers().to_vec(),
+            Vec::new(),
             None,
             None,
         )
@@ -2981,6 +2991,7 @@ mod tests {
             Some(MigrationLockOwner::from_bytes(owner)),
             None,
             txs[0].spend_nullifiers().to_vec(),
+            Vec::new(),
             None,
             None,
         )
@@ -3141,6 +3152,7 @@ mod tests {
             Some(owner),
             unsatisfiable,
             spend_nullifiers.clone(),
+            Vec::new(),
             broadcast_failure_at,
             None,
         )
@@ -3160,6 +3172,7 @@ mod tests {
             None,
             unsatisfiable,
             spend_nullifiers,
+            Vec::new(),
             broadcast_failure_at,
             None,
         )
@@ -3236,6 +3249,7 @@ mod tests {
                 MigrationTxState::Signed,
                 lock_owner,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
                 None,
@@ -3336,6 +3350,7 @@ mod tests {
                     None,
                     None,
                     vec![[7u8; 32]],
+                    Vec::new(),
                     None,
                     None,
                 )
@@ -3432,6 +3447,7 @@ mod tests {
                 None,
                 None,
                 vec![[id as u8; 32]],
+                Vec::new(),
                 None,
                 None,
             )

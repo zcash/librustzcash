@@ -263,6 +263,7 @@ fn set_transaction_state(
                     t.lock_owner(),
                     t.unsatisfiable(),
                     t.spend_nullifiers().clone(),
+                    t.minted_outputs().clone(),
                     t.broadcast_failure_at(),
                     t.orchard_change(),
                 )

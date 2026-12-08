@@ -30,7 +30,7 @@ and this library adheres to Rust's notion of
 - `zcash_pool_migration::engine::BuiltTransaction`
 - `zcash_pool_migration::engine::ArtifactStateMismatch`
 - `zcash_pool_migration::engine::MigrationTxState::{Planned, is_built}`
-- `zcash_pool_migration::engine::MigrationTransaction::built`
+- `zcash_pool_migration::engine::MigrationTransaction::{built, minted_outputs}`
 
 ### Changed
 - `zcash_pool_migration::engine::MigrationBackend` has an associated type `Crossing`;
@@ -61,6 +61,9 @@ and this library adheres to Rust's notion of
   - takes `built: Option<BuiltTransaction>` as its third argument in place of the `pczt` and
     `txid` arguments; pass `Some(BuiltTransaction::from_parts(pczt, txid))` for a built
     transaction and `None` for a `MigrationTxState::Planned` one.
+  - takes an additional `minted_outputs: Vec<u32>` argument after `spend_nullifiers`, the
+    output position of each note a preparation transaction mints for a later transaction of the
+    migration (empty for a transfer or a transaction not yet built).
   - takes an additional `orchard_change: Option<Zatoshis>` last argument, the value the
     transaction returns to the Orchard pool as change (`None` for a transaction that produces
     none).

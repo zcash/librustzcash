@@ -313,6 +313,7 @@ fn stores_loads_and_updates_a_migration() {
         None,
         None,
         Vec::new(),
+        Vec::new(),
         None,
         None,
     )

@@ -616,6 +616,12 @@ pub struct MigrationTransaction {
     /// typed form happens in the code that already depends on `orchard`, not here.
     #[getset(get = "pub")]
     pub(crate) spend_nullifiers: Vec<[u8; 32]>,
+    /// The output position, in the built transaction, of each note a preparation transaction
+    /// mints for a later transaction of the migration to spend (its funding and intermediate
+    /// outputs, not its change), in the order the preparation plan lists them. Empty for a
+    /// transfer and for a transaction not yet built.
+    #[getset(get = "pub")]
+    pub(crate) minted_outputs: Vec<u32>,
     /// The transaction's lifecycle state.
     #[getset(get_copy = "pub")]
     pub(crate) state: MigrationTxState,
@@ -709,6 +715,7 @@ impl MigrationTransaction {
         lock_owner: Option<MigrationLockOwner>,
         unsatisfiable: Option<(BlockHeight, UnsatisfiableKind)>,
         spend_nullifiers: Vec<[u8; 32]>,
+        minted_outputs: Vec<u32>,
         broadcast_failure_at: Option<BlockHeight>,
         orchard_change: Option<Zatoshis>,
     ) -> Result<Self, ArtifactStateMismatch> {
@@ -727,6 +734,7 @@ impl MigrationTransaction {
             lock_owner,
             unsatisfiable,
             spend_nullifiers,
+            minted_outputs,
             broadcast_failure_at,
             orchard_change,
         })
@@ -4532,9 +4540,11 @@ where
             // which crossing each note funds. Change outputs are excluded: they stay in the source
             // pool and must never be matched to a feeder or funding request of a coincidentally
             // equal value.
-            for (_action_index, output, note) in placed {
+            let mut minted_outputs = Vec::new();
+            for (position, output, note) in placed {
                 match output {
                     PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => {
+                        minted_outputs.push(position);
                         self.minted.push(MintedNote {
                             value,
                             note,
@@ -4575,6 +4585,7 @@ where
                 // A freshly committed transaction carries no spent-input observation.
                 unsatisfiable: None,
                 spend_nullifiers,
+                minted_outputs,
                 // Nor a rejected broadcast: it has not been broadcast at all.
                 broadcast_failure_at: None,
                 // Its outputs are all planned Orchard notes; only a transfer returns change.
@@ -4774,6 +4785,7 @@ where
                 // A freshly committed transaction carries no spent-input observation.
                 unsatisfiable: None,
                 spend_nullifiers,
+                minted_outputs: Vec::new(),
                 // Nor a rejected broadcast: it has not been broadcast at all.
                 broadcast_failure_at: None,
                 orchard_change,
@@ -5053,6 +5065,7 @@ pub(crate) mod tests {
                 state,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
                 None,
@@ -7437,6 +7450,7 @@ mod commit_tests {
                 None,
                 Some((mark, UnsatisfiableKind::InputsSpent)),
                 vec![[7u8; 32]],
+                Vec::new(),
                 None,
                 None,
             )
@@ -7575,6 +7589,30 @@ mod commit_tests {
         for tx in &state.transactions {
             assert_eq!(tx.state, MigrationTxState::Signed, "signed at commit");
             assert!(!tx.pczt().expect("the transaction is built").is_empty());
+        }
+        // Each preparation transaction records where it placed every note it mints for a later
+        // transaction: one position per planned funding or intermediate output, in plan order,
+        // and the output at that position carries the planned value.
+        for tx in &state.transactions {
+            let MigrationTxKind::Preparation { layer, index } = tx.kind else {
+                assert!(tx.minted_outputs.is_empty(), "a transfer mints nothing");
+                continue;
+            };
+            let planned: Vec<Zatoshis> = plan.preparation().layers()[layer][index]
+                .outputs()
+                .iter()
+                .filter_map(|output| match output {
+                    PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => Some(*value),
+                    PrepOutput::Change(_) => None,
+                })
+                .collect();
+            assert_eq!(tx.minted_outputs.len(), planned.len());
+            let pczt = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                .expect("the stored PCZT parses");
+            for (position, value) in tx.minted_outputs.iter().zip(&planned) {
+                let action = &pczt.orchard().actions()[*position as usize];
+                assert_eq!(action.output().value(), &Some(u64::from(*value)));
+            }
         }
         let layer0_ids: Vec<MigrationTransferId> = state
             .transactions

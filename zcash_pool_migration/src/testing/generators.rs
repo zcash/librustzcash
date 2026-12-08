@@ -240,9 +240,13 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
         arb_state_and_spend_nullifiers(),
         arb_lock_owner(),
         arb_unsatisfiability_mark(),
-        // Paired only because `proptest` implements `Strategy` for tuples of at most twelve
-        // elements; the two are drawn independently.
-        (arb_broadcast_failure(), prop::option::of(arb_zatoshis())),
+        // Grouped only because `proptest` implements `Strategy` for tuples of at most twelve
+        // elements; the three are drawn independently.
+        (
+            arb_broadcast_failure(),
+            prop::option::of(arb_zatoshis()),
+            prop::collection::vec(any::<u32>(), 0..4),
+        ),
     )
         .prop_map(
             |(
@@ -257,7 +261,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                 (drawn_state, spend_nullifiers),
                 lock_owner,
                 unsatisfiable,
-                (broadcast_failure_at, orchard_change),
+                (broadcast_failure_at, orchard_change, drawn_minted_outputs),
             )| {
                 // A lifecycle state that carries a txid carries THIS transaction's: the row's id
                 // and the copy the state holds are one value, written to one column, so a store is
@@ -286,6 +290,12 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                     lock_owner,
                     unsatisfiable,
                     spend_nullifiers,
+                    // Only a built transaction has placed outputs.
+                    if state.is_built() {
+                        drawn_minted_outputs
+                    } else {
+                        Vec::new()
+                    },
                     broadcast_failure_at,
                     orchard_change,
                 )
@@ -352,6 +362,7 @@ pub fn arb_migration_state() -> impl Strategy<Value = MigrationState> {
                             tx.lock_owner(),
                             tx.unsatisfiable(),
                             tx.spend_nullifiers().clone(),
+                            tx.minted_outputs().clone(),
                             tx.broadcast_failure_at(),
                             tx.orchard_change(),
                         )

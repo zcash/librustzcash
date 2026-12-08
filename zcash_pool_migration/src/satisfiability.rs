@@ -1360,6 +1360,7 @@ mod advance_tests {
             lock_owner: None,
             unsatisfiable: None,
             spend_nullifiers: Vec::new(),
+            minted_outputs: Vec::new(),
             broadcast_failure_at: None,
             orchard_change: None,
         }

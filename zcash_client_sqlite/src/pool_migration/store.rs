@@ -78,6 +78,9 @@ pub(crate) struct Tables {
     /// The cached real-spend nullifiers of each migration transaction (an ordered list per
     /// transaction, one nullifier per row).
     pub spend_nullifiers: &'static str,
+    /// The output position of each note a built preparation transaction mints for a later
+    /// transaction of the migration (an ordered list per transaction, one position per row).
+    pub minted_outputs: &'static str,
     /// The index over `(state, scheduled_height)` on the transactions table.
     pub tx_due_index: &'static str,
     /// The unique index over `account_id` on the migrations table, enforcing at most one
@@ -320,6 +323,24 @@ fn create_spend_nullifiers_sql(t: &Tables) -> String {
     )
 }
 
+fn create_minted_outputs_sql(t: &Tables) -> String {
+    // Where a built preparation transaction placed each note it mints for a later transaction of
+    // the migration, in the order the preparation plan lists those notes: `ordinal` is the
+    // position in that list, `position` the note's output position in the built transaction.
+    format!(
+        "CREATE TABLE IF NOT EXISTS {} (
+            migration_id INTEGER NOT NULL,
+            transfer_id INTEGER NOT NULL,
+            ordinal INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (migration_id, transfer_id, ordinal),
+            FOREIGN KEY (migration_id, transfer_id)
+                REFERENCES {}(migration_id, transfer_id) ON DELETE CASCADE
+        )",
+        t.minted_outputs, t.transactions
+    )
+}
+
 pub(crate) fn create_tx_due_index_sql(t: &Tables) -> String {
     format!(
         "CREATE INDEX IF NOT EXISTS {} ON {} (state, scheduled_height)",
@@ -439,7 +460,7 @@ pub(crate) fn create_account_index_sql(t: &Tables) -> String {
 /// creating migration yet can be created from this directly.
 pub(crate) fn init(conn: &Connection, t: &Tables) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
-        "{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};",
+        "{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};",
         create_migrations_sql(t),
         create_crossing_values_sql(t),
         create_prep_inputs_sql(t),
@@ -448,6 +469,7 @@ pub(crate) fn init(conn: &Connection, t: &Tables) -> rusqlite::Result<()> {
         create_transactions_sql(t),
         create_transaction_deps_sql(t),
         create_spend_nullifiers_sql(t),
+        create_minted_outputs_sql(t),
         create_tx_due_index_sql(t),
         create_account_index_sql(t),
     ))
@@ -1315,6 +1337,7 @@ fn read_transactions(
         };
         let depends_on = read_deps(conn, t, migration_id, r.transfer_id)?;
         let spend_nullifiers = read_spend_nullifiers(conn, t, migration_id, r.transfer_id)?;
+        let minted_outputs = read_minted_outputs(conn, t, migration_id, r.transfer_id)?;
 
         // An unsatisfiability mark is ONE value spread over two columns: the height the
         // observation rests on and which observation it was. A name this build does not know is
@@ -1362,6 +1385,7 @@ fn read_transactions(
                 r.lock_owner.map(MigrationLockOwner::from_bytes),
                 unsatisfiable,
                 spend_nullifiers,
+                minted_outputs,
                 r.broadcast_failure_at.map(BlockHeight::from_u32),
                 orchard_change,
             )
@@ -1484,6 +1508,30 @@ fn read_spend_nullifiers(
     ))?;
     let rows = stmt.query_map(params![migration_id, transfer_id], |row| {
         row.get::<_, [u8; 32]>(0)
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// The output positions of the notes migration transaction `transfer_id` mints for later
+/// transactions, in plan order; empty for a transaction with none recorded.
+fn read_minted_outputs(
+    conn: &Connection,
+    t: &Tables,
+    migration_id: i64,
+    transfer_id: u32,
+) -> Result<Vec<u32>, Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT position FROM {}
+          WHERE migration_id = ? AND transfer_id = ?
+          ORDER BY ordinal",
+        t.minted_outputs
+    ))?;
+    let rows = stmt.query_map(params![migration_id, transfer_id], |row| {
+        row.get::<_, u32>(0)
     })?;
     let mut out = Vec::new();
     for r in rows {
@@ -1899,6 +1947,7 @@ fn replace_migration_row(
             for table in [
                 t.transaction_deps,
                 t.spend_nullifiers,
+                t.minted_outputs,
                 t.transactions,
                 t.prep_inputs,
                 t.prep_outputs,
@@ -2125,6 +2174,21 @@ fn replace_migration_row(
                     ":transfer_id": u32::from(mtx.id()),
                     ":ordinal": ordinal as u64,
                     ":nullifier": nf,
+                },
+            )?;
+        }
+        for (ordinal, position) in mtx.minted_outputs().iter().enumerate() {
+            tx.execute(
+                &format!(
+                    "INSERT INTO {} (migration_id, transfer_id, ordinal, position)
+                     VALUES (:migration_id, :transfer_id, :ordinal, :position)",
+                    t.minted_outputs
+                ),
+                named_params! {
+                    ":migration_id": migration_id,
+                    ":transfer_id": u32::from(mtx.id()),
+                    ":ordinal": ordinal as u64,
+                    ":position": position,
                 },
             )?;
         }
