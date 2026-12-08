@@ -24,11 +24,23 @@ use crate::encoding::ReadBytesExt;
 pub(crate) mod digest;
 #[cfg(test)]
 pub(crate) mod fixtures;
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+pub(crate) mod rules;
 #[cfg(all(test, feature = "sapling", feature = "orchard"))]
 mod transaction_tests;
 
 /// The size in bytes of the commitment of a PQ output.
 pub const PQ_COMMITMENT_SIZE: usize = 32;
+
+/// The largest number of entries that each of the two transparent input lists of a
+/// version 7 transaction may have: the legacy inputs, and the PQ inputs.
+///
+/// A signature digest commits to the position of its input in two bytes, so a list has
+/// at most 2^16 positions that can be signed. [ZIP 248] itself sets no limit; this one
+/// is a proposed amendment to it.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248
+pub const MAX_V7_TRANSPARENT_INPUTS_PER_LIST: usize = 1 << 16;
 
 /// The size in bytes of the value of an encoded PQ output.
 const VALUE_SIZE: usize = 8;

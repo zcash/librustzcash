@@ -36,8 +36,8 @@ impl TransactionBytes {
     ///   branch;
     /// - a corresponding effecting bundle for every value pool delta entry
     ///   whose bundle type has effecting data;
-    /// - authorizing data for a transparent bundle with inputs and for every
-    ///   Sapling, Orchard, or Ironwood effecting bundle;
+    /// - authorizing data for a transparent bundle with legacy or post-quantum
+    ///   inputs and for every Sapling, Orchard, or Ironwood effecting bundle;
     /// - assigned coinbase lockbox identifiers, coinbase spend restrictions, the Orchard `enableCrossAddress`
     ///   restriction, fee delta signs, the coinbase value pool delta relation,
     ///   equality of coinbase expiry and encoded block heights, value conservation,
@@ -47,10 +47,6 @@ impl TransactionBytes {
     /// bundle's domain and canonical field checks (curve points, proof
     /// encodings, signature-hash variants, flag bits) are applied. A bundle whose type or
     /// variant is not registered is rejected rather than converted.
-    ///
-    /// A transaction with post-quantum transparent inputs or outputs is rejected with
-    /// [`V7ConsensusError::UnsupportedBundles`](crate::transaction::V7ConsensusError::UnsupportedBundles):
-    /// their rules are not checked.
     ///
     /// The coinbase relation `coinbaseDelta = blockSubsidy - sum(mLockboxDeposits) -
     /// floor(6 * feeDelta / 10)` is checked using the encoded values. Block
@@ -67,6 +63,10 @@ impl TransactionBytes {
     /// must additionally check the delta against the referenced UTXO values.
     /// Null transparent prevouts, Orchard actions in coinbases, and Orchard-family
     /// bundles enabling neither spends nor outputs are rejected.
+    /// Post-quantum transparent inputs and outputs count as transparent inputs and
+    /// outputs in these rules, and the rules for them listed at
+    /// [`TransactionData::check_v7_consensus_rules`](crate::transaction::TransactionData::check_v7_consensus_rules)
+    /// are applied.
     /// The variant-0 transparent `SIGHASH_ALL` rule is also delegated: identifying
     /// signatures passed to `OP_CHECKSIG*` and `OP_CHECKMULTISIG*` requires the
     /// referenced `scriptPubKey` and script execution.
@@ -259,6 +259,12 @@ fn check_required_auth(body: &V7TransactionBodyBytes) -> Result<(), V7Validation
         if tx_in_count > 0 && body.transparent_auth().is_none() {
             return Err(V7ValidationError::MissingTransparentAuth { tx_in_count });
         }
+        // PQ inputs need the entry as well. With no legacy input, the error names
+        // them.
+        let pq_in_count = transparent.pq_inputs().len();
+        if pq_in_count > 0 && body.transparent_auth().is_none() {
+            return Err(V7ValidationError::MissingPqInputAuth { pq_in_count });
+        }
     }
     if body.sapling().is_some() && body.sapling_auth().is_none() {
         return Err(V7ValidationError::MissingShieldedAuth {
@@ -293,6 +299,13 @@ fn check_coinbase_restrictions(body: &V7TransactionBodyBytes) -> Result<(), V7Va
         if tx_in_count > 0 {
             return Err(V7ValidationError::Consensus(
                 crate::transaction::V7ConsensusError::CoinbaseTransparentInputs { tx_in_count },
+            ));
+        }
+        // The same rule for PQ inputs.
+        let pq_in_count = transparent.pq_inputs().len();
+        if pq_in_count > 0 {
+            return Err(V7ValidationError::Consensus(
+                crate::transaction::V7ConsensusError::CoinbasePqInputs { pq_in_count },
             ));
         }
     }

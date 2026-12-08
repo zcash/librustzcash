@@ -4038,10 +4038,16 @@ pub enum V7ValidationError {
         /// The raw `bundleType`.
         bundle_type: u64,
     },
-    /// A transparent effecting bundle with inputs has no authorizing data.
+    /// A transparent effecting bundle with legacy inputs has no authorizing data.
     MissingTransparentAuth {
-        /// The number of transparent inputs.
+        /// The number of legacy transparent inputs.
         tx_in_count: usize,
+    },
+    /// A transparent effecting bundle with post-quantum inputs, and no legacy
+    /// input, has no authorizing data.
+    MissingPqInputAuth {
+        /// The number of post-quantum inputs.
+        pq_in_count: usize,
     },
     /// A shielded effecting bundle has no authorizing data.
     MissingShieldedAuth {
@@ -4105,6 +4111,10 @@ impl core::fmt::Display for V7ValidationError {
             Self::MissingTransparentAuth { tx_in_count } => write!(
                 f,
                 "transparent bundle with {tx_in_count} input(s) has no authorizing data"
+            ),
+            Self::MissingPqInputAuth { pq_in_count } => write!(
+                f,
+                "transparent bundle with {pq_in_count} post-quantum input(s) has no authorizing data"
             ),
             Self::MissingShieldedAuth { bundle_type } => write!(
                 f,
@@ -4281,6 +4291,37 @@ pub enum V7ConsensusError {
     MissingInputSideCondition,
     /// The transaction satisfies none of the ZIP 248 output-side conditions.
     MissingOutputSideCondition,
+    /// A coinbase transaction spends a post-quantum transparent output.
+    /// (Bundle-local rule: the transparent bundle of a coinbase transaction
+    /// must have `pq_in_count = 0`.)
+    CoinbasePqInputs {
+        /// The number of post-quantum inputs.
+        pq_in_count: usize,
+    },
+    /// A post-quantum transparent output has a (format, scheme) pair that no
+    /// rule defines; see [`pq::pq_parameters`].
+    UndefinedPqParameters {
+        /// The position of the output among the post-quantum outputs.
+        index: usize,
+        /// The output's format.
+        format: pq::PqFormat,
+        /// The output's scheme.
+        scheme: pq::PqScheme,
+    },
+    /// The legacy or the post-quantum transparent input list has more than
+    /// [`pq::MAX_V7_TRANSPARENT_INPUTS_PER_LIST`] entries.
+    TooManyTransparentInputs {
+        /// The number of legacy transparent inputs.
+        tx_in_count: usize,
+        /// The number of post-quantum inputs.
+        pq_in_count: usize,
+    },
+    /// The legacy and post-quantum transparent outputs are worth more than
+    /// `MAX_MONEY` together.
+    TransparentOutputTotalTooLarge,
+    /// Two transparent inputs, legacy or post-quantum, refer to the same
+    /// previous output.
+    DuplicateTransparentPrevout,
 }
 
 #[cfg(all(feature = "sapling", feature = "orchard", zcash_unstable = "nu8"))]
@@ -4421,6 +4462,34 @@ impl core::fmt::Display for V7ConsensusError {
                 f,
                 "transaction satisfies none of the ZIP 248 output-side conditions"
             ),
+            V7ConsensusError::CoinbasePqInputs { pq_in_count } => write!(
+                f,
+                "coinbase transaction spends {pq_in_count} post-quantum transparent output(s)"
+            ),
+            V7ConsensusError::UndefinedPqParameters {
+                index,
+                format,
+                scheme,
+            } => write!(
+                f,
+                "post-quantum output {index} has the undefined format {} and scheme {}",
+                format.to_u8(),
+                scheme.to_u8()
+            ),
+            V7ConsensusError::TooManyTransparentInputs {
+                tx_in_count,
+                pq_in_count,
+            } => write!(
+                f,
+                "{tx_in_count} legacy and {pq_in_count} post-quantum transparent inputs exceed the limit of {} per list",
+                pq::MAX_V7_TRANSPARENT_INPUTS_PER_LIST
+            ),
+            V7ConsensusError::TransparentOutputTotalTooLarge => {
+                f.write_str("transparent outputs are worth more than MAX_MONEY together")
+            }
+            V7ConsensusError::DuplicateTransparentPrevout => {
+                f.write_str("two transparent inputs refer to the same previous output")
+            }
         }
     }
 }
@@ -4442,6 +4511,13 @@ impl<A: Authorization> TransactionData<A> {
     /// Orchard-family flags, null transparent prevouts, and input/output presence.
     /// Returns the first violation found.
     ///
+    /// Post-quantum transparent inputs and outputs ([`Self::pq_parts`]) are transparent
+    /// inputs and outputs in each of these rules, and each post-quantum output must
+    /// have a defined (format, scheme) pair. Last, each of the two transparent input
+    /// lists must have at most [`pq::MAX_V7_TRANSPARENT_INPUTS_PER_LIST`] entries, the
+    /// transparent outputs must be worth at most `MAX_MONEY` together, and no two
+    /// transparent inputs may refer to the same previous output.
+    ///
     /// Whether the transaction is a coinbase transaction is determined by the
     /// presence of its coinbase bundle, as ZIP 248 defines it.
     ///
@@ -4449,13 +4525,12 @@ impl<A: Authorization> TransactionData<A> {
     /// with an absent entry interpreted as zero. Orchard and Ironwood slots require
     /// `orchard_v3` and `ironwood_v3` bundles, respectively. Block- and UTXO-context checks
     /// remain the consumer's responsibility; see [`TransactionBytes::validate_v7`].
-    /// Retained bundles return [`V7ConsensusError::UnsupportedBundles`]. So do
-    /// post-quantum transparent inputs and outputs: this function does not check
-    /// their rules.
+    /// Retained bundles return [`V7ConsensusError::UnsupportedBundles`].
     ///
-    /// This does not verify proofs or signatures, detect repeated prevouts or nullifiers,
-    /// or enforce shielded spend, output, or action count limits. With transparent
-    /// inputs, the consumer must check their actual values and the total output range.
+    /// This does not verify proofs or signatures, evaluate scripts, detect repeated
+    /// nullifiers, or enforce shielded spend, output, or action count limits. With
+    /// transparent inputs, the consumer must check their actual values, and that each
+    /// input spends a coin of its own kind, legacy or post-quantum.
     pub fn check_v7_consensus_rules(&self) -> Result<(), V7ConsensusError> {
         if self.version != TxVersion::V7 {
             return Err(V7ConsensusError::NotV7);
@@ -4463,11 +4538,6 @@ impl<A: Authorization> TransactionData<A> {
         if !self.uninterpreted_effect_bundles.is_empty()
             || !self.uninterpreted_auth_bundles.is_empty()
         {
-            return Err(V7ConsensusError::UnsupportedBundles);
-        }
-        // The checks below read the legacy transparent bundle only. A transaction with
-        // PQ entries is refused, so that none is accepted without its PQ rules.
-        if !self.pq_parts.is_empty() {
             return Err(V7ConsensusError::UnsupportedBundles);
         }
         if !TxVersion::V7.valid_in_branch(self.consensus_branch_id) {
@@ -4547,7 +4617,11 @@ impl<A: Authorization> TransactionData<A> {
         // bundle.
         for (&bundle_type, _) in self.value_pool_deltas.iter() {
             let present = match bundle_type {
-                zip248::BundleType::TRANSPARENT => self.transparent_bundle.is_some(),
+                // PQ entries are in the transparent effecting bundle, also when it
+                // has no legacy entry.
+                zip248::BundleType::TRANSPARENT => {
+                    self.transparent_bundle.is_some() || !self.pq_parts.is_empty()
+                }
                 zip248::BundleType::COINBASE => self.coinbase_bundle.is_some(),
                 zip248::BundleType::SAPLING => self.sapling_bundle.is_some(),
                 zip248::BundleType::ORCHARD => self.orchard_bundle.is_some(),
@@ -4585,6 +4659,8 @@ impl<A: Authorization> TransactionData<A> {
                     tx_in_count: transparent_bundle.vin.len(),
                 });
             }
+            // The same rule for PQ inputs.
+            pq::rules::check_coinbase(&self.pq_parts)?;
 
             // [ZIP 248 §Bundle-local rules]: a coinbase transaction must not
             // spend shielded notes either.
@@ -4697,6 +4773,10 @@ impl<A: Authorization> TransactionData<A> {
             .transparent_bundle
             .as_ref()
             .map_or(0, |bundle| bundle.vout.len());
+        // [ZIP 248 §Transaction inputs and outputs]: PQ inputs and outputs count
+        // as transparent inputs and outputs.
+        let pq_in_count = self.pq_parts.inputs().len();
+        let pq_out_count = self.pq_parts.outputs().len();
         let n_spends_sapling = self
             .sapling_bundle
             .as_ref()
@@ -4732,6 +4812,7 @@ impl<A: Authorization> TransactionData<A> {
 
         let has_input_side = is_coinbase
             || tx_in_count > 0
+            || pq_in_count > 0
             || n_spends_sapling > 0
             || (n_actions_orchard > 0 && enable_spends_orchard)
             || (n_actions_ironwood > 0 && enable_spends_ironwood);
@@ -4740,6 +4821,7 @@ impl<A: Authorization> TransactionData<A> {
         }
 
         let has_output_side = tx_out_count > 0
+            || pq_out_count > 0
             || n_outputs_sapling > 0
             || (n_actions_orchard > 0 && enable_outputs_orchard)
             || (n_actions_ironwood > 0 && enable_outputs_ironwood)
@@ -4764,7 +4846,8 @@ impl<A: Authorization> TransactionData<A> {
                 .vin
                 .iter()
                 .any(|input| input.prevout() == &transparent::OutPoint::NULL)
-        }) {
+        }) || pq::rules::has_null_prevout(&self.pq_parts)
+        {
             return Err(V7ConsensusError::NullPrevout);
         }
         let output_total: i128 = self.transparent_bundle.as_ref().map_or(0, |bundle| {
@@ -4774,18 +4857,26 @@ impl<A: Authorization> TransactionData<A> {
                 .map(|output| i128::from(output.value().into_u64()))
                 .sum()
         });
+        // One delta covers the legacy and the PQ outputs.
+        let output_total = output_total + pq::rules::output_total(&self.pq_parts);
         let transparent_delta = i128::from(i64::from(
             self.value_pool_deltas
                 .transparent_value()
                 .unwrap_or(ZatBalance::zero()),
         ));
         if transparent_delta < -output_total
-            || (tx_in_count == 0 && transparent_delta != -output_total)
+            || (tx_in_count == 0 && pq_in_count == 0 && transparent_delta != -output_total)
         {
             return Err(V7ConsensusError::TransparentDeltaMismatch);
         }
 
-        Ok(())
+        pq::rules::check_output_parameters(&self.pq_parts)?;
+        // Last, so that a transaction that also breaks a rule above is reported
+        // by that rule.
+        pq::rules::check_v7_transparent_draft_rules(
+            self.transparent_bundle.as_ref(),
+            &self.pq_parts,
+        )
     }
 }
 

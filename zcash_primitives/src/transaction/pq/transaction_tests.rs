@@ -35,7 +35,6 @@ use super::{
 };
 use crate::transaction::{
     Authorized, EffectsOnly, EffectsTransactionError, Transaction, TransactionData, TxVersion,
-    V7ConsensusError, V7ValidationError,
     bytes::{OpaqueEffectBundleBytes, TransactionBytes, V7EffectBundleBytes},
     sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext, Zip244Error},
     tests::with_test_transparent_auth,
@@ -328,17 +327,11 @@ fn fixtures_read_write_and_digest_through_the_typed_layer() {
         assert_eq!(effects_tx.txid(), tx.txid(), "{name}");
         assert_eq!(effects_tx.pq_parts(), from_bytes.pq_parts(), "{name}");
 
-        // The transaction rules do not cover PQ entries, so the checks refuse them.
+        // Each fixture follows the transaction rules.
+        assert_eq!(tx.check_v7_consensus_rules(), Ok(()), "{name}");
         assert_eq!(
-            tx.check_v7_consensus_rules(),
-            Err(V7ConsensusError::UnsupportedBundles),
-            "{name}"
-        );
-        assert_eq!(
-            bytes.validate_v7(),
-            Err(V7ValidationError::Consensus(
-                V7ConsensusError::UnsupportedBundles
-            )),
+            bytes.validate_v7().map(|valid| valid.txid()),
+            Ok(tx.txid()),
             "{name}"
         );
     }
