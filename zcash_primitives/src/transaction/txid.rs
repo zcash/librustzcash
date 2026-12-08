@@ -26,7 +26,10 @@ use super::{
     },
     components::transparent::{write_outpoint, write_script, write_txout},
     uninterpreted,
-    zip248::{BundleDigestProvider, BundleId, BundleType, BundleVariant, V7DigestError},
+    zip248::{
+        BUNDLE_DIGEST_LENGTH, BundleDigestProvider, BundleId, BundleType, BundleVariant,
+        V7DigestError,
+    },
 };
 use crate::encoding::{StateWrite, WriteBytesExt};
 
@@ -143,7 +146,12 @@ pub(crate) const ZCASH_V7_EFFECTS_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZT
 pub(crate) const ZCASH_V7_AUTH_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthBnd__Hash";
 
 pub(crate) fn hasher(personal: &[u8; 16]) -> StateWrite {
-    StateWrite(Params::new().hash_length(32).personal(personal).to_state())
+    StateWrite(
+        Params::new()
+            .hash_length(BUNDLE_DIGEST_LENGTH)
+            .personal(personal)
+            .to_state(),
+    )
 }
 
 /// Builds the 16-byte BLAKE2b personalization used for txid and sighash
@@ -300,7 +308,7 @@ pub(crate) struct SaplingOutputDigestParts {
 /// Write disjoint parts of each Sapling shielded output as 3 separate hashes:
 /// * \[(cmu, epk, enc_ciphertext\[..52\])*\] personalized with ZCASH_SAPLING_OUTPUTS_COMPACT_HASH_PERSONALIZATION
 /// * \[enc_ciphertext\[52..564\]*\] (memo ciphertexts) personalized with ZCASH_SAPLING_OUTPUTS_MEMOS_HASH_PERSONALIZATION
-/// * \[(cv, enc_ciphertext\[564..\], out_ciphertext, zkproof)*\] personalized with ZCASH_SAPLING_OUTPUTS_NONCOMPACT_HASH_PERSONALIZATION
+/// * \[(cv, enc_ciphertext\[564..\], out_ciphertext)*\] personalized with ZCASH_SAPLING_OUTPUTS_NONCOMPACT_HASH_PERSONALIZATION
 ///
 /// Then, hash these together personalized with ZCASH_SAPLING_OUTPUTS_HASH_PERSONALIZATION
 pub(crate) fn hash_sapling_outputs_parts(
@@ -831,16 +839,11 @@ pub(crate) fn hash_v7_sapling_auth(
 
 /// Implements [ZIP 248 §A.1.3](https://zips.z.cash/zip-0248#a-1-3-orchard-auth-digest).
 ///
-/// Hashes `proofsOrchard` (the aggregated Halo 2 proof bytes), then each
+/// Hashes `anchorOrchard`, the aggregated Halo 2 proof bytes, then each
 /// per-action spend-auth signature wrapped as a sighash variant 0
 /// `OrchardSignature`, then the binding signature (also as an
 /// `OrchardSignature`). When there are no actions, returns
 /// `BLAKE2b-256("ZTxAuthOrchaH_v7", [])`.
-///
-/// Unlike sapling where proofs are per-spend/per-output, orchard uses a
-/// single aggregated proof for all actions. The ordering is still proof-
-/// first so that a verifier can process the proof before checking any
-/// signatures.
 pub(crate) fn hash_v7_orchard_auth(
     orchard_bundle: Option<&orchard::Bundle<orchard::Authorized, ZatBalance>>,
 ) -> Blake2bHash {
@@ -1213,14 +1216,14 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
 
     fn digest_transparent(
         &self,
-        _version: TxVersion,
+        version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        _lock_time: u32,
+        lock_time: u32,
     ) -> Self::TransparentDigest {
         transparent_bundle.map(|bundle| {
             let digests = transparent_digests(bundle);
-            if _version == TxVersion::V7 {
-                return digests.with_lock_time((!bundle.vin.is_empty()).then_some(_lock_time));
+            if version == TxVersion::V7 {
+                return digests.with_lock_time((!bundle.vin.is_empty()).then_some(lock_time));
             }
             digests
         })
@@ -1676,12 +1679,12 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
 
     fn digest_header(
         &self,
-        _version: TxVersion,
+        version: TxVersion,
         consensus_branch_id: BranchId,
         _lock_time: u32,
         _expiry_height: BlockHeight,
     ) -> Self::HeaderDigest {
-        (_version, consensus_branch_id)
+        (version, consensus_branch_id)
     }
 
     fn digest_transparent(
@@ -1872,29 +1875,33 @@ mod tests {
 
 #[cfg(test)]
 mod digest_path_tests {
-    use alloc::{vec, vec::Vec};
+    use alloc::{collections::BTreeMap, vec, vec::Vec};
 
     use ::transparent::{
         address::Script,
-        bundle::{Bundle, OutPoint, TxIn},
+        bundle::{Bundle, OutPoint, TxIn, TxOut},
     };
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
     use super::{
-        BlockTxCommitmentDigester, hash_v7_transparent_auth, hash_v7_transparent_effects_bytes,
-        transparent_digests_bytes, transparent_witness_digest,
+        BlockTxCommitmentDigester, TxIdDigester, hash_v7_transparent_auth,
+        hash_v7_transparent_effects_bytes, to_txid_v7, transparent_digests_bytes,
+        transparent_witness_digest,
     };
     use crate::transaction::{
-        Authorized, TransactionDigest, TxVersion,
+        Authorized, Transaction, TransactionData, TransactionDigest, TxVersion,
         bytes::{
-            TransactionBytes, TransparentEffectsBytes, TransparentOutputBytes,
-            TransparentOutputValueBytes, TransparentScriptBytes, V7EffectBundleBytes,
-            V7TransactionBodyBytes,
+            OrchardActionBytes, OrchardSignatureBytes, SaplingSignatureBytes, SaplingSpendBytes,
+            SighashInfoBytes, TransactionBytes, TransparentEffectsBytes, TransparentOutputBytes,
+            TransparentOutputValueBytes, TransparentScriptBytes, V7AuthBundleBytes,
+            V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
+            V7SaplingBundleBytes, V7TransactionBodyBytes,
         },
-        zip248::SuppliedBundleDigests,
+        components::GROTH_PROOF_SIZE,
+        tests::data::zip_0244,
+        uninterpreted,
+        zip248::{SuppliedBundleDigests, ValuePoolDeltas},
     };
-
-    use crate::transaction::{Transaction, tests::data::zip_0244};
 
     #[test]
     fn transparent_auth_digest_selects_only_the_transaction_version() {
@@ -1966,6 +1973,125 @@ mod digest_path_tests {
         assert_eq!(
             bytes.v7_txid(&provider).unwrap(),
             super::to_txid_v7(BranchId::Nu8.into(), &digests),
+        );
+    }
+
+    #[test]
+    fn v7_retained_shielded_byte_digests_merge_with_typed_effects_without_provider() {
+        let info = SighashInfoBytes::from_bytes(vec![1]);
+        let sapling_signature = SaplingSignatureBytes::from_parts(info.clone(), [0; 64]);
+        let sapling = V7SaplingBundleBytes::from_parts(
+            vec![SaplingSpendBytes::from_parts([0; 32], [0; 32], [0; 32])],
+            vec![],
+        );
+        let sapling_auth = V7SaplingAuthBytes::from_parts(
+            Some([0; 32]),
+            vec![[0; GROTH_PROOF_SIZE]],
+            vec![sapling_signature.clone()],
+            vec![],
+            Some(sapling_signature),
+        );
+        let orchard_signature = OrchardSignatureBytes::from_parts(info, [0; 64]);
+        let orchard = V7OrchardBundleBytes::from_parts(
+            vec![OrchardActionBytes::from_parts(
+                [0; 32], [0; 32], [0; 32], [0; 32], [0; 32], [0; 580], [0; 80],
+            )],
+            0,
+        );
+        let orchard_auth = V7OrchardAuthBytes::from_parts(
+            Some([0; 32]),
+            vec![0; ::orchard::Proof::expected_proof_size(orchard.actions().len())],
+            vec![orchard_signature.clone()],
+            Some(orchard_signature),
+        );
+        let effects = [
+            V7EffectBundleBytes::Sapling(sapling),
+            V7EffectBundleBytes::Orchard(orchard.clone()),
+            V7EffectBundleBytes::Ironwood(orchard),
+        ];
+        let auth = [
+            V7AuthBundleBytes::Sapling(sapling_auth),
+            V7AuthBundleBytes::Orchard(orchard_auth.clone()),
+            V7AuthBundleBytes::Ironwood(orchard_auth),
+        ];
+        let retained: BTreeMap<_, _> = effects
+            .iter()
+            .zip(&auth)
+            .map(|(effects, auth)| {
+                (
+                    effects.bundle_type(),
+                    uninterpreted::Bundle::from_parts(effects.clone(), Some(auth.clone())).unwrap(),
+                )
+            })
+            .collect();
+
+        let effect_digests =
+            <TxIdDigester as TransactionDigest<Authorized>>::digest_unrecognized_bundles(
+                &TxIdDigester,
+                &retained,
+                &(),
+            )
+            .unwrap();
+        let auth_digests = BlockTxCommitmentDigester
+            .digest_unrecognized_bundles(&retained, &())
+            .unwrap();
+        assert_eq!(effect_digests.len(), effects.len());
+        assert_eq!(auth_digests.len(), auth.len());
+        for (entry, (key, digest)) in effects.iter().zip(effect_digests) {
+            assert_eq!(key, entry.digest_key());
+            assert_eq!(digest, entry.effects_digest(&()).unwrap());
+        }
+        for (entry, (key, digest)) in auth.iter().zip(auth_digests) {
+            assert_eq!(key, entry.digest_key());
+            assert_eq!(digest, entry.auth_digest(&()).unwrap());
+        }
+
+        let transparent = TransparentEffectsBytes::from_parts(
+            vec![],
+            vec![TransparentOutputBytes::from_parts(
+                TransparentOutputValueBytes::from_i64(0),
+                TransparentScriptBytes::default(),
+            )],
+        );
+        let bytes = TransactionBytes::from_v7_parts(
+            BranchId::Nu8.into(),
+            0.into(),
+            V7TransactionBodyBytes::from_parts(
+                vec![],
+                core::iter::once(V7EffectBundleBytes::Transparent(transparent))
+                    .chain(effects)
+                    .collect(),
+                auth.into(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let data = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+            TxVersion::V7,
+            BranchId::Nu8,
+            0,
+            0.into(),
+            ValuePoolDeltas::empty(),
+            Some(Bundle {
+                vin: vec![],
+                vout: vec![TxOut::new(Zatoshis::ZERO, Script::default())],
+                authorization: ::transparent::bundle::Authorized,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            retained,
+        )
+        .unwrap();
+        assert_eq!(
+            to_txid_v7(BranchId::Nu8.into(), &data.txid_digests(&()).unwrap()),
+            bytes.v7_txid(&()).unwrap()
+        );
+        assert_eq!(
+            data.digest(BlockTxCommitmentDigester, &()).unwrap(),
+            bytes.v7_auth_commitment(&()).unwrap()
         );
     }
 

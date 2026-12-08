@@ -557,8 +557,8 @@ impl Transaction<EffectsOnly> {
     /// Returns [`EffectsTransactionError::UnsupportedVersion`] before version 5,
     /// [`EffectsTransactionError::InconsistentData`] for unrepresentable effects,
     /// or [`EffectsTransactionError::Digest`] for a missing effecting anchor,
-    /// incompatible bundle, or unresolved retained effecting digest. Retained
-    /// effects are only representable in version 7.
+    /// incompatible bundle version, or missing or invalid retained effecting
+    /// digest. Retained effects are only representable in version 7.
     pub fn from_effects(
         data: TransactionData<EffectsOnly>,
         provider: &impl BundleDigestProvider,
@@ -569,41 +569,42 @@ impl Transaction<EffectsOnly> {
         ) {
             return Err(EffectsTransactionError::UnsupportedVersion(data.version));
         }
-        if data
-            .transparent_bundle
-            .as_ref()
-            .is_some_and(|bundle| bundle.vin.is_empty() && bundle.vout.is_empty())
-        {
-            return Err(EffectsTransactionError::InconsistentData(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "empty transparent effecting bundles must be omitted",
-            )));
-        }
-        {
-            if data.version != TxVersion::V7 && !data.uninterpreted_bundles.is_empty() {
+        if data.version != TxVersion::V7 {
+            if data
+                .transparent_bundle
+                .as_ref()
+                .is_some_and(|bundle| bundle.vin.is_empty() && bundle.vout.is_empty())
+            {
+                return Err(EffectsTransactionError::InconsistentData(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "empty transparent effecting bundles must be omitted",
+                )));
+            }
+            if !data.uninterpreted_bundles.is_empty() {
                 return Err(EffectsTransactionError::InconsistentData(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "retained effects require the version 7 transaction format",
                 )));
             }
-            if data.version == TxVersion::V7 && data.v7_bundle_version_mismatch().is_some() {
-                return Err(V7DigestError::EffectsVersionMismatch.into());
-            }
-            if data.version == TxVersion::V7 && data.empty_v7_effect_bundle().is_some() {
-                return Err(EffectsTransactionError::InconsistentData(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "empty version 7 effecting bundles must be omitted",
-                )));
-            }
+            data.validate_effects_version_consistency(data.version)
+                .map_err(EffectsTransactionError::InconsistentData)?;
         }
-        data.validate_effects_version_consistency(data.version)
-            .map_err(EffectsTransactionError::InconsistentData)?;
-        let txid = to_txid(
-            data.version,
-            data.consensus_branch_id,
-            &data.txid_digests(provider)?,
-        )
-        .ok_or(V7DigestError::EffectsVersionMismatch)?;
+        let digests = data.txid_digests(provider).map_err(|error| match error {
+            V7DigestError::ZeroConsensusBranchId
+            | V7DigestError::EmptyEffectBundle { .. }
+            | V7DigestError::ShieldedValueBalanceMismatch { .. }
+            | V7DigestError::ConflictingValuePoolDeltaVariant { .. }
+            | V7DigestError::InconsistentSaplingAnchors
+            | V7DigestError::InvalidRetainedEffects { .. } => {
+                EffectsTransactionError::InconsistentData(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    error,
+                ))
+            }
+            _ => EffectsTransactionError::Digest(error),
+        })?;
+        let txid = to_txid(data.version, data.consensus_branch_id, &digests)
+            .ok_or(V7DigestError::EffectsVersionMismatch)?;
         Ok(Self { txid, data })
     }
 }
@@ -1479,27 +1480,20 @@ impl<A: Authorization> TransactionData<A> {
     /// Orchard-shaped digest with Ironwood personalization. Earlier transaction
     /// versions do not include Ironwood in their digest.
     ///
-    /// Returns an error if a retained bundle needs a digest not supplied by
-    /// `provider`, or if retained entries duplicate typed bundle slots.
+    /// Returns an error if version 7 fields are structurally inconsistent with
+    /// their wire encoding, or a required retained bundle digest is missing
+    /// or is not 32 bytes. This does not check consensus or require pruned
+    /// authorization data.
     /// Pre-v7 transactions do not consult `provider`.
     pub fn digest<D: TransactionDigest<A>>(
         &self,
         digester: D,
         provider: &impl BundleDigestProvider,
     ) -> Result<D::Digest, V7DigestError> {
-        if let Some(key) = v7_retained_bundle_collision(
-            &[
-                (BundleType::TRANSPARENT, self.transparent_bundle.is_some()),
-                (BundleType::COINBASE, self.coinbase_bundle.is_some()),
-                (BundleType::SAPLING, self.sapling_bundle.is_some()),
-                (BundleType::ORCHARD, self.orchard_bundle.is_some()),
-                (BundleType::IRONWOOD, self.ironwood_bundle.is_some()),
-            ],
-            &self.uninterpreted_bundles,
-        ) {
-            return Err(V7DigestError::DuplicateBundleType { key });
-        }
         let version = self.version;
+        if version == TxVersion::V7 {
+            self.check_v7_representability()?;
+        }
         let header_digest = digester.digest_header(
             version,
             self.consensus_branch_id,
@@ -1535,8 +1529,9 @@ impl<A: Authorization> TransactionData<A> {
     /// [ZIP 244]: https://zips.z.cash/zip-0244
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     ///
-    /// Returns an error if a retained effecting bundle needs a digest not
-    /// supplied by `provider`, or if retained entries duplicate typed bundle slots.
+    /// Returns an error if version 7 fields are structurally inconsistent with
+    /// their wire encoding, or a required retained effecting bundle digest is
+    /// missing or is not 32 bytes. See [`Self::digest`].
     pub fn txid_digests(
         &self,
         provider: &impl BundleDigestProvider,
@@ -1934,20 +1929,74 @@ impl TransactionData<Authorized> {
         }
         Ok(())
     }
-
-    /// Checks the format constraints required for complete serialization.
-    ///
-    /// Height-dependent availability requires `check_v7_contextual_rules`.
-    fn validate_version_consistency(&self, body_version: TxVersion) -> io::Result<()> {
-        self.validate_effects_version_consistency(body_version)?;
-        if body_version == TxVersion::V7 {
-            bytes::validate_v7_branch_id(Some(self.consensus_branch_id.into()))?;
-        }
-        Ok(())
-    }
 }
 
 impl<A: Authorization> TransactionData<A> {
+    /// Checks consistency of the typed and retained fields with the version 7
+    /// encoding, without requiring authorization or applying consensus rules.
+    fn check_v7_representability(&self) -> Result<(), V7DigestError> {
+        bytes::validate_v7_branch_id(Some(self.consensus_branch_id.into()))
+            .map_err(|_| V7DigestError::ZeroConsensusBranchId)?;
+        if self.sprout_bundle.is_some() || self.v7_bundle_version_mismatch().is_some() {
+            return Err(V7DigestError::EffectsVersionMismatch);
+        }
+        if let Some(bundle_type) = self.empty_v7_effect_bundle() {
+            return Err(V7DigestError::EmptyEffectBundle { bundle_type });
+        }
+        if let Some((bundle_type, balance, delta)) = self.v7_shielded_balance_mismatch() {
+            return Err(V7DigestError::ShieldedValueBalanceMismatch {
+                bundle_type,
+                balance,
+                delta,
+            });
+        }
+
+        let typed_slots = [
+            (BundleType::TRANSPARENT, self.transparent_bundle.is_some()),
+            (BundleType::COINBASE, self.coinbase_bundle.is_some()),
+            (BundleType::SAPLING, self.sapling_bundle.is_some()),
+            (BundleType::ORCHARD, self.orchard_bundle.is_some()),
+            (BundleType::IRONWOOD, self.ironwood_bundle.is_some()),
+        ];
+        if let Some(key) = v7_retained_bundle_collision(&typed_slots, &self.uninterpreted_bundles) {
+            return Err(V7DigestError::DuplicateBundleType { key });
+        }
+        for (bundle_type, present) in typed_slots {
+            if present
+                && let Some(variant) = self.value_pool_deltas.bundle_variant(bundle_type)
+                && variant != BundleVariant::DEFAULT
+            {
+                return Err(V7DigestError::ConflictingValuePoolDeltaVariant {
+                    key: BundleId::new(bundle_type, variant),
+                });
+            }
+        }
+        for bundle in self.uninterpreted_bundles.values() {
+            // An entry can have a recognized byte codec even when it has no
+            // typed bundle. The pair's identifiers and correspondence were
+            // checked when the retained bundle was constructed.
+            bundle
+                .effects()
+                .validate()
+                .map_err(|_| V7DigestError::InvalidRetainedEffects { key: bundle.id() })?;
+        }
+
+        if let Some(bundle) = &self.sapling_bundle {
+            let mut anchors = bundle
+                .shielded_spends()
+                .iter()
+                .filter_map(|spend| -> Option<jubjub::Base> { (*spend.anchor()).into() });
+            // Only compare known anchors. Signing and effects-only states may
+            // omit authorization data altogether.
+            if let Some(first) = anchors.next()
+                && anchors.any(|anchor| anchor != first)
+            {
+                return Err(V7DigestError::InconsistentSaplingAnchors);
+            }
+        }
+        Ok(())
+    }
+
     /// Checks that the version-dependent fields this data carries can be
     /// represented by `body_version`.
     ///
@@ -1970,6 +2019,11 @@ impl<A: Authorization> TransactionData<A> {
     /// Returns [`io::ErrorKind::InvalidInput`] if the effects cannot be
     /// represented by `body_version`. Does not check activation or authorization.
     fn validate_effects_version_consistency(&self, body_version: TxVersion) -> io::Result<()> {
+        if body_version == TxVersion::V7 {
+            return self
+                .check_v7_representability()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error));
+        }
         let unsupported_bundle = self.sprout_bundle.is_some() && !body_version.has_sprout();
         let unsupported_bundle =
             unsupported_bundle || (self.sapling_bundle.is_some() && !body_version.has_sapling());
@@ -1981,19 +2035,6 @@ impl<A: Authorization> TransactionData<A> {
                 io::ErrorKind::InvalidInput,
                 "a bundle is not supported by the transaction body version",
             ));
-        }
-
-        if body_version == TxVersion::V7 {
-            if let Some((bundle_type, _, _)) = self.v7_shielded_balance_mismatch() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    alloc::format!(
-                        "value pool delta for bundleType {} differs from its bundle's value balance",
-                        bundle_type.to_u64()
-                    ),
-                ));
-            }
-            return Ok(());
         }
 
         if self.coinbase_bundle.is_some() {
@@ -2061,35 +2102,9 @@ impl<A: Authorization> TransactionData<A> {
 impl TransactionData<Authorized> {
     /// Builds the version 7 (ZIP 248) body of this transaction.
     ///
-    /// ZIP 248 omits an empty effecting bundle, but the typed representation
-    /// can hold one, so each present bundle must be non-empty. Bundle slots
-    /// also fix their bundle version.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`io::ErrorKind::InvalidInput`] for an empty effecting bundle, a
-    /// bundle whose version does not match its slot, or a body the byte layer
-    /// rejects.
+    /// The typed fields must first pass [`Self::check_v7_representability`].
     fn v7_body(&self) -> io::Result<V7TransactionBodyBytes> {
         self.reject_unrecognized_bundles()?;
-        if let Some(bundle_type) = self.v7_bundle_version_mismatch() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                alloc::format!(
-                    "bundleType {} has the wrong bundle version for its version 7 slot",
-                    bundle_type.to_u64()
-                ),
-            ));
-        }
-        if let Some(bundle_type) = self.empty_v7_effect_bundle() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                alloc::format!(
-                    "empty effecting bundleType {} must be omitted from a version 7 transaction",
-                    bundle_type.to_u64()
-                ),
-            ));
-        }
         let value_pool_deltas = self.value_pool_deltas.to_wire_entries();
         let mut effect_bundles = Vec::new();
         let mut auth_bundles = Vec::new();
@@ -2143,7 +2158,7 @@ impl TransactionData<Authorized> {
     /// rules; `check_v7_contextual_rules` requires an inclusion height.
     pub fn freeze(self) -> io::Result<Transaction> {
         self.reject_unrecognized_bundles()?;
-        self.validate_version_consistency(self.version)?;
+        self.validate_effects_version_consistency(self.version)?;
 
         // A v7 body has additional structural invariants, such as one variant
         // per bundle type and the omission of empty effecting bundles. Build it
@@ -2170,11 +2185,18 @@ fn v7_retained_bundle_collision(
     None
 }
 
-/// Borrows an effecting entry or removes it from an owned conversion source.
+/// Borrows an effecting entry or removes it from an owned conversion source,
+/// leaving pairs with unsupported signature-hash information intact.
 fn v7_effect_for_conversion<'a>(
     body: &mut Cow<'a, V7TransactionBodyBytes>,
     bundle_type: BundleType,
 ) -> Option<Cow<'a, V7EffectBundleBytes>> {
+    if body
+        .auth_bundle(bundle_type)
+        .is_some_and(V7AuthBundleBytes::has_unsupported_sighash_info)
+    {
+        return None;
+    }
     match body {
         Cow::Borrowed(body) => (*body).effect_bundle(bundle_type).map(Cow::Borrowed),
         Cow::Owned(body) => body.take_effect_bundle(bundle_type).map(Cow::Owned),
@@ -2196,20 +2218,23 @@ fn v7_auth_for_conversion<'a>(
 fn v7_retained_for_conversion(
     body: Cow<'_, V7TransactionBodyBytes>,
 ) -> io::Result<BTreeMap<BundleType, uninterpreted::Bundle>> {
-    let is_retained =
-        |effects: &V7EffectBundleBytes| matches!(effects, V7EffectBundleBytes::Opaque(_));
+    let is_retained = |effects: &V7EffectBundleBytes, auth: Option<&V7AuthBundleBytes>| {
+        matches!(effects, V7EffectBundleBytes::Opaque(_))
+            || auth.is_some_and(V7AuthBundleBytes::has_unsupported_sighash_info)
+    };
     let mut bundles = BTreeMap::new();
     match body {
         Cow::Borrowed(body) => {
-            for effects in body.effect_bundles().iter().filter(|b| is_retained(b)) {
+            let mut auth = body.auth_bundles().iter().peekable();
+            for effects in body.effect_bundles() {
                 let bundle_type = effects.bundle_type();
-                bundles.insert(
-                    bundle_type,
-                    uninterpreted::Bundle::from_parts(
-                        effects.clone(),
-                        body.auth_bundle(bundle_type).cloned(),
-                    )?,
-                );
+                let auth = auth.next_if(|auth| auth.bundle_type() == bundle_type);
+                if is_retained(effects, auth) {
+                    bundles.insert(
+                        bundle_type,
+                        uninterpreted::Bundle::from_parts(effects.clone(), auth.cloned())?,
+                    );
+                }
             }
         }
         Cow::Owned(body) => {
@@ -2218,7 +2243,7 @@ fn v7_retained_for_conversion(
             for effects in effects {
                 let bundle_type = effects.bundle_type();
                 let auth = auth.next_if(|auth| auth.bundle_type() == bundle_type);
-                if is_retained(&effects) {
+                if is_retained(&effects, auth.as_ref()) {
                     bundles.insert(
                         bundle_type,
                         uninterpreted::Bundle::from_parts(effects, auth)?,
@@ -2302,9 +2327,6 @@ impl Transaction {
         provider: &impl BundleDigestProvider,
     ) -> io::Result<Self> {
         assert_eq!(data.version, TxVersion::V7);
-        data.validate_version_consistency(TxVersion::V7)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-
         let txid = to_txid(
             data.version,
             data.consensus_branch_id,
@@ -2320,7 +2342,9 @@ impl Transaction {
     /// Reads a transaction from its wire encoding.
     ///
     /// Interprets supported bundles and computes the transaction identifier without
-    /// transaction-local consensus validation.
+    /// transaction-local consensus validation. Known V7 bundles with unsupported
+    /// signature-hash information are available through
+    /// [`TransactionData::uninterpreted_bundles`] and prevent typed serialization.
     ///
     /// Returns an error if parsing, typed conversion, or version consistency checks fail, or
     /// if a retained effecting bundle needs an externally supplied digest.
@@ -2456,8 +2480,9 @@ impl Transaction {
 impl TransactionData<Authorized> {
     /// Interprets byte-layer data without computing an identifier or freezing it.
     ///
-    /// Unsupported v7 payloads are retained as bytes. No transaction-local
-    /// consensus validation is performed.
+    /// Unsupported v7 payloads are retained as bytes, including both components
+    /// of a bundle with unsupported signature-hash information. No
+    /// transaction-local consensus validation is performed.
     /// The supplied branch ID is used only for pre-v5 transactions.
     ///
     /// # Errors
@@ -2571,7 +2596,8 @@ impl TransactionData<Authorized> {
         }
     }
 
-    /// Interprets a v7 body, moving owned scripts and proof buffers into typed bundles.
+    /// Interprets supported v7 bundles, moving owned buffers into typed or
+    /// retained bundles as appropriate.
     fn from_v7_body(
         mut body: Cow<'_, V7TransactionBodyBytes>,
         consensus_branch_id: BranchId,
@@ -2735,7 +2761,7 @@ impl Transaction {
     /// version header, as required by the version-specific `write_v*` methods.
     fn to_bytes(&self, body_version: TxVersion) -> io::Result<TransactionBytes> {
         self.reject_unrecognized_bundles()?;
-        self.validate_version_consistency(body_version)?;
+        self.validate_effects_version_consistency(body_version)?;
         let transparent = || {
             self.transparent_bundle.as_ref().map_or_else(
                 LegacyTransparentBundleBytes::default,
@@ -2903,7 +2929,7 @@ impl Transaction {
 
     /// Streams legacy contiguous bundles through the byte layer's field encoders.
     fn write_v5_or_v6<W: Write>(&self, mut writer: W, body_version: TxVersion) -> io::Result<()> {
-        self.validate_version_consistency(body_version)?;
+        self.validate_effects_version_consistency(body_version)?;
         if body_version == TxVersion::V6 {
             for bundle in [
                 self.orchard_bundle.as_deref(),
@@ -3362,6 +3388,11 @@ pub enum V7ValidationError {
         /// The raw `bundleType`.
         bundle_type: u64,
     },
+    /// A recognized bundle has unsupported signature-hash information.
+    UnsupportedSighashInfo {
+        /// The identifier of the bundle containing the information.
+        bundle: BundleId,
+    },
     /// A bundle's payload could not be interpreted as its registered type.
     InvalidBundle {
         /// The conversion error message.
@@ -3421,6 +3452,12 @@ impl core::fmt::Display for V7ValidationError {
             Self::MissingShieldedAuth { bundle_type } => write!(
                 f,
                 "shielded bundleType {bundle_type} has no authorizing data"
+            ),
+            Self::UnsupportedSighashInfo { bundle } => write!(
+                f,
+                "unsupported signature-hash information in bundle ({}, {})",
+                bundle.bundle_type().to_u64(),
+                bundle.bundle_variant().to_u64(),
             ),
             Self::InvalidBundle { message } => {
                 write!(f, "invalid v7 bundle: {message}")
@@ -3551,7 +3588,8 @@ pub enum V7ConsensusError {
     /// A coinbase transaction has Sapling spends. (Bundle-local rule:
     /// `nSpendsSapling` must be 0 for coinbase transactions.)
     CoinbaseSaplingSpends { spend_count: usize },
-    /// A coinbase transaction contains Orchard actions, which are forbidden from NU6.3.
+    /// A coinbase transaction contains Orchard-pool actions, forbidden from NU6.3
+    /// onward by the [transaction consensus rules](https://zips.z.cash/protocol/protocol.pdf#txnconsensus).
     CoinbaseOrchardActions,
     /// An Orchard-family bundle has actions but enables neither spends nor outputs.
     NoSpendsOrOutputs {

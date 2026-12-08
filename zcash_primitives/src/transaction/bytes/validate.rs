@@ -33,7 +33,8 @@ impl TransactionBytes {
     /// - a corresponding effecting bundle for every value pool delta entry
     ///   whose bundle type has effecting data;
     /// - authorizing data for a transparent bundle with inputs and for every
-    ///   Sapling, Orchard, or Ironwood effecting bundle;
+    ///   Sapling, Orchard, or Ironwood effecting bundle, and supported
+    ///   signature-hash information in every authorizing entry;
     /// - assigned coinbase lockbox identifiers, coinbase spend restrictions, the Orchard `enableCrossAddress`
     ///   restriction, fee delta signs, the coinbase value pool delta relation,
     ///   equality of coinbase expiry and encoded block heights, value conservation,
@@ -41,7 +42,7 @@ impl TransactionBytes {
     ///
     /// Every known bundle is converted to its typed representation, so the
     /// bundle's domain and canonical field checks (curve points, proof
-    /// encodings, signature-hash variants, flag bits) are applied. A bundle whose type or
+    /// encodings, flag bits) are applied. A bundle whose type or
     /// variant is not registered is rejected rather than converted.
     /// Network activation requires [`Self::validate_v7_at`], using the actual
     /// containing or target block height. The encoded branch ID and expiry height
@@ -60,8 +61,9 @@ impl TransactionBytes {
     /// The transparent delta must equal the negated output total when there are no
     /// inputs, and cannot be less than that total otherwise. With inputs, the caller
     /// must additionally check the delta against the referenced UTXO values.
-    /// Null transparent prevouts, Orchard actions in coinbases, and Orchard-family
-    /// bundles enabling neither spends nor outputs are rejected.
+    /// Null transparent prevouts and Orchard-family bundles enabling neither
+    /// spends nor outputs are rejected. The NU6.3 ban on Orchard-pool actions
+    /// in coinbase transactions also applies to version 7.
     /// The variant-0 transparent `SIGHASH_ALL` rule is also delegated: identifying
     /// signatures passed to `OP_CHECKSIG*` and `OP_CHECKMULTISIG*` requires the
     /// referenced `scriptPubKey` and script execution.
@@ -73,8 +75,9 @@ impl TransactionBytes {
     /// consensus branch ID is not a recognized
     /// [`BranchId`],
     /// [`V7ValidationError::NotActivated`] if version 7 is incompatible with the
-    /// encoded consensus branch, and the other [`V7ValidationError`] variants
-    /// for the rules listed above.
+    /// encoded consensus branch, [`V7ValidationError::UnsupportedSighashInfo`]
+    /// for unsupported signature-hash information, and the other
+    /// [`V7ValidationError`] variants for the rules listed above.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn validate_v7(&self) -> Result<Transaction, V7ValidationError> {
@@ -103,6 +106,14 @@ impl TransactionBytes {
         check_required_auth(body)?;
         check_coinbase_restrictions(body)?;
         check_orchard_cross_address(body)?;
+
+        for auth in body.auth_bundles() {
+            if auth.has_unsupported_sighash_info() {
+                return Err(V7ValidationError::UnsupportedSighashInfo {
+                    bundle: auth.digest_key(),
+                });
+            }
+        }
 
         let transaction =
             Transaction::from_v7_body_ref(body, branch_id, self.lock_time(), self.expiry_height())

@@ -714,9 +714,9 @@ impl SaplingBundleBytes {
 /// A CompactSize-prefixed `sighashInfo` value.
 ///
 /// The bytes are retained verbatim. Sighash variant 0 is the only variant
-/// defined for transparent, Sapling and Orchard bundles, and its `sighashInfo` is the
-/// single byte `0x00`; [`Self::is_v0`] reports whether that is the case. The
-/// byte layer does not reject other variants; typed conversion does.
+/// supported for transparent, Sapling, Orchard, and Ironwood bundles, and its
+/// `sighashInfo` is the single byte `0x00`. Other values prevent conversion
+/// to typed authorization.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SighashInfoBytes {
     bytes: Vec<u8>,

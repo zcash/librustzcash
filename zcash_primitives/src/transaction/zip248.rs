@@ -224,6 +224,9 @@ impl BundleId {
 // Bundle digest resolution
 // ---------------------------------------------------------------------------
 
+/// ZIP 248 hashes each bundle using BLAKE2b-256.
+pub(super) const BUNDLE_DIGEST_LENGTH: usize = 32;
+
 /// A source of canonical per-bundle digests for bundles the byte layer does not
 /// interpret.
 ///
@@ -231,7 +234,8 @@ impl BundleId {
 /// have an effecting digest without authorizing data, and a caller may know one
 /// digest without the other. The provider is consulted only for bundles whose
 /// payload the byte layer cannot digest itself. Each result records its variant;
-/// digest consumers require it to match the transaction's variant exactly.
+/// digest consumers require it to match the transaction's variant exactly and
+/// require the digest to be 32 bytes.
 /// The unit value `()` supplies no digests.
 /// A provider describes one transaction and binds each bundle type to a single
 /// variant across both effecting and authorizing digests.
@@ -440,7 +444,7 @@ impl BundleDigestProvider for SuppliedBundleDigests {
     }
 }
 
-/// An error resolving the per-bundle digests of a version 7 transaction.
+/// An error computing transaction or signature digests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum V7DigestError {
@@ -455,6 +459,34 @@ pub enum V7DigestError {
     NotV7,
     /// The bundle is not supported by the selected transaction format.
     EffectsVersionMismatch,
+    /// The version 7 header cannot encode a zero consensus branch ID.
+    ZeroConsensusBranchId,
+    /// A present effecting bundle must be omitted when empty.
+    EmptyEffectBundle {
+        /// The empty bundle's type.
+        bundle_type: BundleType,
+    },
+    /// The explicit value pool delta disagrees with the shielded bundle's balance.
+    ShieldedValueBalanceMismatch {
+        /// The bundle whose balance is inconsistent.
+        bundle_type: BundleType,
+        /// The value balance in the typed bundle.
+        balance: ZatBalance,
+        /// The value pool delta, or zero if omitted.
+        delta: ZatBalance,
+    },
+    /// The value pool delta for a typed bundle has a non-default variant.
+    ConflictingValuePoolDeltaVariant {
+        /// The value pool delta whose variant conflicts with the typed bundle.
+        key: BundleId,
+    },
+    /// Two Sapling spends have different anchors, but version 7 encodes only one.
+    InconsistentSaplingAnchors,
+    /// The retained effecting fields cannot be encoded for this bundle.
+    InvalidRetainedEffects {
+        /// The retained bundle with invalid effecting fields.
+        key: BundleId,
+    },
     /// Signature hashing requires one genuine previous output per transparent input.
     MissingTransparentInputContext {
         /// The number of transparent inputs.
@@ -479,6 +511,20 @@ pub enum V7DigestError {
     MissingAuthDigest {
         /// The bundle whose digest is missing.
         key: BundleId,
+    },
+    /// A supplied effecting-data digest is not 32 bytes.
+    InvalidEffectsDigestLength {
+        /// The bundle for which the digest was supplied.
+        key: BundleId,
+        /// The digest's length in bytes.
+        actual: usize,
+    },
+    /// A supplied authorizing-data digest is not 32 bytes.
+    InvalidAuthDigestLength {
+        /// The bundle for which the digest was supplied.
+        key: BundleId,
+        /// The digest's length in bytes.
+        actual: usize,
     },
     /// An effecting-data digest was supplied more than once for the same key.
     DuplicateEffectsDigest {
@@ -541,6 +587,38 @@ impl fmt::Display for V7DigestError {
             Self::EffectsVersionMismatch => {
                 f.write_str("bundle is not supported by this transaction format")
             }
+            Self::ZeroConsensusBranchId => {
+                f.write_str("version 7 requires a nonzero consensus branch ID")
+            }
+            Self::EmptyEffectBundle { bundle_type } => write!(
+                f,
+                "empty effecting bundleType {} must be omitted from a version 7 transaction",
+                bundle_type.to_u64()
+            ),
+            Self::ShieldedValueBalanceMismatch {
+                bundle_type,
+                balance,
+                delta,
+            } => write!(
+                f,
+                "value pool delta {delta:?} for bundleType {} differs from its bundle's value balance {balance:?}",
+                bundle_type.to_u64()
+            ),
+            Self::ConflictingValuePoolDeltaVariant { key } => write!(
+                f,
+                "bundleType {} has a typed bundle but its value pool delta has variant {}",
+                key.bundle_type().to_u64(),
+                key.bundle_variant().to_u64()
+            ),
+            Self::InconsistentSaplingAnchors => {
+                f.write_str("version 7 Sapling spends must share one anchor")
+            }
+            Self::InvalidRetainedEffects { key } => write!(
+                f,
+                "retained effects for bundle ({}, {}) are not representable",
+                key.bundle_type().to_u64(),
+                key.bundle_variant().to_u64()
+            ),
             Self::MissingTransparentInputContext {
                 expected,
                 amounts,
@@ -566,6 +644,18 @@ impl fmt::Display for V7DigestError {
             Self::MissingAuthDigest { key } => write!(
                 f,
                 "no authorizing-data digest supplied for bundle ({}, {})",
+                key.bundle_type().to_u64(),
+                key.bundle_variant().to_u64()
+            ),
+            Self::InvalidEffectsDigestLength { key, actual } => write!(
+                f,
+                "effecting-data digest for bundle ({}, {}) has {actual} bytes; expected {BUNDLE_DIGEST_LENGTH}",
+                key.bundle_type().to_u64(),
+                key.bundle_variant().to_u64()
+            ),
+            Self::InvalidAuthDigestLength { key, actual } => write!(
+                f,
+                "authorizing-data digest for bundle ({}, {}) has {actual} bytes; expected {BUNDLE_DIGEST_LENGTH}",
                 key.bundle_type().to_u64(),
                 key.bundle_variant().to_u64()
             ),
@@ -623,8 +713,7 @@ impl fmt::Display for V7DigestError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for V7DigestError {}
+impl core::error::Error for V7DigestError {}
 
 // CoinbaseBundle
 // ---------------------------------------------------------------------------
@@ -947,8 +1036,8 @@ impl CoinbaseBundle {
     /// transaction value pool, given the block's gross transaction fees: the
     /// block subsidy, less the total lockbox deposits and less the
     /// [ZIP 235 §Consensus rule changes](https://zips.z.cash/zip-0235#consensusrulechanges)
-    /// NSM fee contribution
-    /// `floor(6 * transaction_fees / 10)`.
+    /// NSM fee contribution `floor(6 * transaction_fees / 10)`. ZIP 235
+    /// activates at NU7, before version 7 transactions are enabled at NU8.
     ///
     /// This is the value that
     /// $\mathsf{mValuePoolDeltas}[\mathsf{CoinbaseBundleId}]$

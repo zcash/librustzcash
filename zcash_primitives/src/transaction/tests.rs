@@ -40,6 +40,10 @@ use super::sighash_v7::v7_signature_hash;
 pub mod data;
 
 #[cfg(test)]
+#[path = "digest_integrity_tests.rs"]
+mod digest_integrity_tests;
+
+#[cfg(test)]
 mod legacy;
 
 /// An empty NU7 v6 codec fixture, not a spendable transaction. The header follows ZIP 229;
@@ -2445,6 +2449,18 @@ mod v7_signature_digest_vectors {
             (sapling, orchard, ironwood)
         };
         let (sapling, orchard, ironwood) = shielded();
+        // The vectors encode zero shielded deltas. Keep the generated effecting
+        // fields and match those deltas in the typed bundles.
+        let sapling = sapling::Bundle::from_parts(
+            sapling.shielded_spends().to_vec(),
+            sapling.shielded_outputs().to_vec(),
+            ZatBalance::zero(),
+            *sapling.authorization(),
+        )
+        .unwrap();
+        let zero_balance = |_| Ok::<_, core::convert::Infallible>(ZatBalance::zero());
+        let orchard = orchard.try_map_value_balance(zero_balance).unwrap();
+        let ironwood = ironwood.try_map_value_balance(zero_balance).unwrap();
 
         let scripts = scripts();
         let transparent = transparent::Bundle {
@@ -6144,12 +6160,13 @@ mod v7_byte_digests {
         with_test_transparent_auth,
     };
     use crate::transaction::{
-        V7ConsensusError,
+        V7ConsensusError, V7ValidationError,
         bytes::{
             BundleType, BundleVariant, OpaqueAuthBundleBytes, OpaqueEffectBundleBytes,
             OrchardSignatureBytes, SaplingSignatureBytes, SighashInfoBytes, TransactionBytes,
-            V7AuthBundleBytes, V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes,
-            V7SaplingAuthBytes, V7TransactionBodyBytes, ValuePoolDeltaBytes,
+            TransparentAuthBytes, TransparentInputAuthBytes, V7AuthBundleBytes,
+            V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
+            V7TransactionBodyBytes, ValuePoolDeltaBytes,
         },
         sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext, Zip244Error},
         txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid_v7},
@@ -7600,6 +7617,162 @@ mod v7_byte_digests {
 
     fn orchard_sig(sig: &OrchardSignatureBytes, info: &SighashInfoBytes) -> OrchardSignatureBytes {
         OrchardSignatureBytes::from_parts(info.clone(), *sig.signature())
+    }
+
+    #[test]
+    fn v7_retains_unsupported_sighash_info_at_each_position() {
+        let mut runner = proptest::test_runner::TestRunner::default();
+        let mut typed = typed_v7_tx(&mut runner, true, true, true, false);
+        typed.lock_time = 0x0102_0304;
+        let original = byte_tx(&typed);
+        let original_txid = original.v7_txid(&()).unwrap();
+        let original_auth = original.v7_auth_commitment(&()).unwrap();
+        let body = original.body().as_v7().unwrap();
+
+        for (_, info) in rejected_sighash_infos() {
+            for auth in body.auth_bundles() {
+                let bundle = auth.digest_key();
+                for replace_binding in [false, true] {
+                    let modified = match auth {
+                        V7AuthBundleBytes::Transparent(_) if replace_binding => continue,
+                        V7AuthBundleBytes::Transparent(auth) => {
+                            let mut inputs = auth.inputs().to_vec();
+                            inputs[0] = TransparentInputAuthBytes::from_parts(
+                                info.clone(),
+                                inputs[0].script_sig().clone(),
+                            );
+                            V7AuthBundleBytes::Transparent(TransparentAuthBytes::from_parts(inputs))
+                        }
+                        V7AuthBundleBytes::Sapling(auth) => {
+                            let mut sigs = auth.spend_auth_sigs().to_vec();
+                            let mut binding = auth.binding_sig().unwrap().clone();
+                            if replace_binding {
+                                binding = sapling_binding_sig(&binding, &info);
+                            } else {
+                                sigs[0] = sapling_spend_sig(&sigs[0], &info);
+                            }
+                            V7AuthBundleBytes::Sapling(V7SaplingAuthBytes::from_parts(
+                                auth.anchor().copied(),
+                                auth.spend_proofs().to_vec(),
+                                sigs,
+                                auth.output_proofs().to_vec(),
+                                Some(binding),
+                            ))
+                        }
+                        V7AuthBundleBytes::Orchard(auth) | V7AuthBundleBytes::Ironwood(auth) => {
+                            let mut sigs = auth.spend_auth_sigs().to_vec();
+                            let mut binding = auth.binding_sig().unwrap().clone();
+                            if replace_binding {
+                                binding = orchard_sig(&binding, &info);
+                            } else {
+                                sigs[0] = orchard_sig(&sigs[0], &info);
+                            }
+                            let modified = V7OrchardAuthBytes::from_parts(
+                                auth.anchor().copied(),
+                                auth.proof().to_vec(),
+                                sigs,
+                                Some(binding),
+                            );
+                            if bundle.bundle_type() == BundleType::ORCHARD {
+                                V7AuthBundleBytes::Orchard(modified)
+                            } else {
+                                V7AuthBundleBytes::Ironwood(modified)
+                            }
+                        }
+                        V7AuthBundleBytes::Opaque(_) => unreachable!("fixture uses known bundles"),
+                    };
+
+                    let bytes = TransactionBytes::from_v7_parts(
+                        BranchId::Nu8.into(),
+                        original.expiry_height(),
+                        V7TransactionBodyBytes::from_parts(
+                            body.value_pool_deltas().to_vec(),
+                            body.effect_bundles().to_vec(),
+                            body.auth_bundles()
+                                .iter()
+                                .map(|auth| {
+                                    if auth.digest_key() == bundle {
+                                        modified.clone()
+                                    } else {
+                                        auth.clone()
+                                    }
+                                })
+                                .collect(),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+                    let mut wire = Vec::new();
+                    bytes.write(&mut wire).unwrap();
+                    let parsed_bytes = TransactionBytes::read(&wire[..]).unwrap();
+                    assert_eq!(parsed_bytes, bytes);
+                    assert_eq!(parsed_bytes.v7_txid(&()).unwrap(), original_txid);
+                    let auth = parsed_bytes.v7_auth_commitment(&()).unwrap();
+                    assert_ne!(auth, original_auth);
+
+                    let expected = V7ValidationError::UnsupportedSighashInfo { bundle };
+                    assert_eq!(parsed_bytes.validate_v7().unwrap_err(), expected);
+                    assert_eq!(
+                        Transaction::read_and_validate_v7(&wire[..]).unwrap_err(),
+                        expected
+                    );
+
+                    let bundle_type = bundle.bundle_type();
+                    let effects = body.effect_bundle(bundle_type).unwrap();
+                    let owned = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
+                    let borrowed = Transaction::from_v7_body_ref(
+                        parsed_bytes.body().as_v7().unwrap(),
+                        BranchId::Nu8,
+                        parsed_bytes.lock_time(),
+                        parsed_bytes.expiry_height(),
+                    )
+                    .unwrap();
+                    for tx in [owned, borrowed] {
+                        assert_eq!(tx.txid(), original_txid);
+                        assert_eq!(tx.auth_commitment(&()).unwrap(), auth);
+                        assert_eq!(tx.lock_time(), original.lock_time());
+                        assert_eq!(tx.uninterpreted_bundles().len(), 1);
+                        let retained = &tx.uninterpreted_bundles()[&bundle_type];
+                        assert_eq!(retained.effects(), effects);
+                        assert_eq!(retained.auth(), Some(&modified));
+                        for (slot, present) in [
+                            (BundleType::TRANSPARENT, tx.transparent_bundle().is_some()),
+                            (BundleType::SAPLING, tx.sapling_bundle().is_some()),
+                            (BundleType::ORCHARD, tx.orchard_bundle().is_some()),
+                            (BundleType::IRONWOOD, tx.ironwood_bundle().is_some()),
+                        ] {
+                            assert_eq!(present, slot != bundle_type);
+                        }
+                        let mut rewritten = Vec::new();
+                        assert!(tx.write(&mut rewritten).is_err());
+                        assert!(rewritten.is_empty());
+
+                        let projected = tx.into_effects().unwrap();
+                        assert_eq!(projected.txid(), original_txid);
+                        let retained = &projected.uninterpreted_bundles()[&bundle_type];
+                        assert_eq!(retained.effects(), effects);
+                        assert!(retained.auth().is_none());
+                        assert_eq!(
+                            Transaction::from_effects(projected.into_data(), &())
+                                .unwrap()
+                                .txid(),
+                            original_txid,
+                        );
+                    }
+
+                    let projected = TransactionData::<EffectsOnly>::from_effects_bytes(
+                        parsed_bytes,
+                        BranchId::Nu8,
+                    )
+                    .unwrap();
+                    assert!(projected.uninterpreted_bundles().is_empty());
+                    assert_eq!(
+                        Transaction::from_effects(projected, &()).unwrap().txid(),
+                        original_txid
+                    );
+                }
+            }
+        }
     }
 
     /// Each sighash position is checked on its own, so a failure at a spend

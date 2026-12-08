@@ -11,7 +11,10 @@ use super::{
     CoinbaseBundleBytes, TransparentAuthBytes, TransparentEffectsBytes, V7OrchardAuthBytes,
     V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes,
 };
-use crate::transaction::zip248::{self, BundleId, BundleType, BundleVariant};
+use crate::transaction::{
+    txid,
+    zip248::{self, BUNDLE_DIGEST_LENGTH, BundleId, BundleType, BundleVariant, V7DigestError},
+};
 
 /// The size in bytes of a value pool delta.
 const VALUE_SIZE: usize = 8;
@@ -346,6 +349,16 @@ impl V7EffectBundleBytes {
         }
     }
 
+    /// Checks the local structure of the effecting fields.
+    pub(in crate::transaction) fn validate(&self) -> io::Result<()> {
+        match self {
+            Self::Transparent(effects) => effects.validate(),
+            Self::Sapling(effects) => effects.validate(),
+            Self::Orchard(effects) | Self::Ironwood(effects) => effects.validate(),
+            Self::Coinbase(_) | Self::Opaque(_) => Ok(()),
+        }
+    }
+
     /// Writes this entry's effecting payload.
     pub fn write_effects<W: Write>(&self, mut writer: W) -> io::Result<()> {
         match self {
@@ -358,23 +371,31 @@ impl V7EffectBundleBytes {
     }
 
     /// Computes this entry's effecting-data digest.
+    ///
+    /// Returns an error if an opaque bundle's digest is unavailable or is not
+    /// 32 bytes.
     pub fn effects_digest(
         &self,
         provider: &impl zip248::BundleDigestProvider,
     ) -> Result<blake2b_simd::Hash, zip248::V7DigestError> {
-        use super::super::txid;
-
         match self {
             Self::Transparent(bundle) => Ok(txid::hash_v7_transparent_effects_bytes(bundle)),
             Self::Coinbase(bundle) => Ok(txid::hash_v7_coinbase_effects_bytes(bundle)),
             Self::Sapling(bundle) => Ok(txid::hash_v7_sapling_effects_bytes(bundle)),
             Self::Orchard(bundle) => Ok(txid::hash_v7_orchard_effects_bytes(bundle)),
             Self::Ironwood(bundle) => Ok(txid::hash_v7_ironwood_effects_bytes(bundle)),
-            Self::Opaque(bundle) => provider
-                .effects_digest(bundle.id.bundle_type())
-                .filter(|(variant, _)| *variant == bundle.id.bundle_variant())
-                .map(|(_, digest)| digest)
-                .ok_or(zip248::V7DigestError::MissingEffectsDigest { key: bundle.id }),
+            Self::Opaque(bundle) => {
+                let key = bundle.id;
+                let (_, digest) = provider
+                    .effects_digest(key.bundle_type())
+                    .filter(|(variant, _)| *variant == key.bundle_variant())
+                    .ok_or(V7DigestError::MissingEffectsDigest { key })?;
+                let actual = digest.as_bytes().len();
+                if actual != BUNDLE_DIGEST_LENGTH {
+                    return Err(V7DigestError::InvalidEffectsDigestLength { key, actual });
+                }
+                Ok(digest)
+            }
         }
     }
 }
@@ -395,6 +416,28 @@ pub enum V7AuthBundleBytes {
 }
 
 impl V7AuthBundleBytes {
+    /// Returns whether a recognized bundle contains signature-hash information
+    /// that cannot be represented in its typed authorization.
+    pub(in crate::transaction) fn has_unsupported_sighash_info(&self) -> bool {
+        match self {
+            Self::Transparent(auth) => auth
+                .inputs()
+                .iter()
+                .any(|input| !input.sighash_info().is_v0()),
+            Self::Sapling(auth) => auth
+                .binding_sig()
+                .into_iter()
+                .chain(auth.spend_auth_sigs())
+                .any(|sig| !sig.sighash_info().is_v0()),
+            Self::Orchard(auth) | Self::Ironwood(auth) => auth
+                .binding_sig()
+                .into_iter()
+                .chain(auth.spend_auth_sigs())
+                .any(|sig| !sig.sighash_info().is_v0()),
+            Self::Opaque(_) => false,
+        }
+    }
+
     /// Checks that authorizing fields correspond to the effecting entry.
     pub(in crate::transaction) fn validate_for_effect(
         &self,
@@ -443,22 +486,30 @@ impl V7AuthBundleBytes {
     }
 
     /// Computes this entry's authorizing-data digest.
+    ///
+    /// Returns an error if an opaque bundle's digest is unavailable or is not
+    /// 32 bytes.
     pub fn auth_digest(
         &self,
         provider: &impl zip248::BundleDigestProvider,
     ) -> Result<blake2b_simd::Hash, zip248::V7DigestError> {
-        use super::super::txid;
-
         match self {
             Self::Transparent(bundle) => Ok(txid::hash_v7_transparent_auth_bytes(bundle)),
             Self::Sapling(bundle) => Ok(txid::hash_v7_sapling_auth_bytes(bundle)),
             Self::Orchard(bundle) => Ok(txid::hash_v7_orchard_auth_bytes(bundle)),
             Self::Ironwood(bundle) => Ok(txid::hash_v7_ironwood_auth_bytes(bundle)),
-            Self::Opaque(bundle) => provider
-                .auth_digest(bundle.id.bundle_type())
-                .filter(|(variant, _)| *variant == bundle.id.bundle_variant())
-                .map(|(_, digest)| digest)
-                .ok_or(zip248::V7DigestError::MissingAuthDigest { key: bundle.id }),
+            Self::Opaque(bundle) => {
+                let key = bundle.id;
+                let (_, digest) = provider
+                    .auth_digest(key.bundle_type())
+                    .filter(|(variant, _)| *variant == key.bundle_variant())
+                    .ok_or(V7DigestError::MissingAuthDigest { key })?;
+                let actual = digest.as_bytes().len();
+                if actual != BUNDLE_DIGEST_LENGTH {
+                    return Err(V7DigestError::InvalidAuthDigestLength { key, actual });
+                }
+                Ok(digest)
+            }
         }
     }
 }
@@ -705,7 +756,7 @@ impl V7TransactionBodyBytes {
                 bundle.effects_digest(provider)?,
             ));
         }
-        Ok(super::super::txid::hash_v7_effects_bundles(
+        Ok(txid::hash_v7_effects_bundles(
             entries.iter().map(|(key, digest)| (*key, digest)),
         ))
     }
@@ -722,7 +773,7 @@ impl V7TransactionBodyBytes {
                 bundle.auth_digest(provider)?,
             ));
         }
-        Ok(super::super::txid::hash_v7_auth_bundles(
+        Ok(txid::hash_v7_auth_bundles(
             entries.iter().map(|(key, digest)| (*key, digest)),
         ))
     }
@@ -801,14 +852,7 @@ impl V7TransactionBodyBytes {
             insert_variant(&mut variants, entry.bundle_type(), entry.bundle_variant())?;
         }
         for bundle in &self.effect_bundles {
-            match bundle {
-                V7EffectBundleBytes::Transparent(effects) => effects.validate()?,
-                V7EffectBundleBytes::Sapling(effects) => effects.validate()?,
-                V7EffectBundleBytes::Orchard(effects) | V7EffectBundleBytes::Ironwood(effects) => {
-                    effects.validate()?
-                }
-                V7EffectBundleBytes::Coinbase(_) | V7EffectBundleBytes::Opaque(_) => {}
-            }
+            bundle.validate()?;
             insert_variant(&mut variants, bundle.bundle_type(), bundle.bundle_variant())?;
         }
         for bundle in &self.auth_bundles {
