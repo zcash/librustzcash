@@ -21,6 +21,10 @@ workspace.
 - `zcash_protocol::local_consensus::LocalNetwork::nu8`
 
 ### Changed
+- `zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID}` are now
+  available without `zcash_unstable="nutachyon"`.
+- `zcash_protocol::constants::V7_VERSION_GROUP_ID` changes from the placeholder
+  `0x74616368` to the assigned ZIP 248 identifier `0x8787A320`.
 - `zcash_protocol::TxId::from_hex` now returns
   `Result<TxId, zcash_encoding::ReverseHexError>` instead of `Option<TxId>`.
 - `zcash_protocol::consensus::Parameters` now documents the requirement that
