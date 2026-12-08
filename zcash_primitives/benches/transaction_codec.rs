@@ -142,6 +142,10 @@ fn fixture(version: TxVersion, input_count: usize) -> Fixture {
                 LOCK_TIME,
                 EXPIRY_HEIGHT,
                 (ZatBalance::from(input_total) - ZatBalance::from(output_total)).unwrap(),
+                |prevout| {
+                    (*prevout.hash() == PREVOUT_HASH && (prevout.n() as usize) < input_count)
+                        .then_some(INPUT_VALUE)
+                },
                 Zatoshis::ZERO,
                 Some(transparent),
                 Some(sapling),

@@ -648,6 +648,7 @@ impl Pczt {
         let sapling_bundle = extract_sapling(&sapling.bundle)?;
         let orchard_bundle = extract_orchard(&orchard.bundle)?;
         let ironwood_bundle = extract_ironwood(&ironwood.bundle)?;
+        let mut prevouts = transparent.inputs().iter();
 
         let tx_data = match version {
             TxVersion::V6 => TransactionData::from_parts_v6(
@@ -665,6 +666,12 @@ impl Pczt {
                 lock_time,
                 global.expiry_height.into(),
                 transparent_delta,
+                |prevout| {
+                    let input = prevouts.next()?;
+                    (input.prevout_txid() == prevout.hash()
+                        && *input.prevout_index() == prevout.n())
+                    .then_some(*input.value())
+                },
                 Zatoshis::ZERO,
                 transparent_bundle,
                 sapling_bundle,

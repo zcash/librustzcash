@@ -41,7 +41,7 @@ use zcash_protocol::{
         V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
         V7_VERSION_GROUP_ID,
     },
-    value::{BalanceError, MAX_MONEY, ZatBalance, Zatoshis},
+    value::{BalanceError, ZatBalance, Zatoshis},
 };
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
@@ -74,6 +74,8 @@ pub enum TransactionBalanceError {
     V7AccountingRequired,
     /// The supplied transparent balance is incompatible with the bundle's inputs and outputs.
     TransparentBalanceMismatch,
+    /// The previous output for the transparent input at `index` is unavailable.
+    UnknownTransparentInput { index: usize },
     /// The fee inferred from the value pool deltas is out of range.
     FeeOutOfRange(BalanceError),
     /// The supplied fee does not balance the value pool deltas.
@@ -86,6 +88,12 @@ impl fmt::Display for TransactionBalanceError {
             Self::V7AccountingRequired => f.write_str("v7 requires explicit value pool accounting"),
             Self::TransparentBalanceMismatch => {
                 f.write_str("transparent value balance is incompatible with the bundle")
+            }
+            Self::UnknownTransparentInput { index } => {
+                write!(
+                    f,
+                    "previous output for transparent input {index} is unavailable"
+                )
             }
             Self::FeeOutOfRange(e) => write!(f, "derived fee is out of range: {e}"),
             Self::ValueImbalance => f.write_str("v7 value pool deltas do not sum to zero"),
@@ -1008,13 +1016,18 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// The transparent value balance is input value minus output value. The
     /// shielded balances come from the bundles. Together, the balances must
-    /// equal the fee plus the ZIP 233 amount. The caller must compute the
-    /// transparent balance using the spent outputs.
+    /// equal the fee plus the ZIP 233 amount. `prevout_value` must return the
+    /// value of each referenced output from a trusted source, or `None` if
+    /// unavailable. The constructor checks the supplied transparent balance
+    /// against these values and the bundle's outputs; it does not authenticate
+    /// the source or check that the outputs remain unspent.
     ///
     /// # Errors
     ///
     /// Returns [`TransactionBalanceError::TransparentBalanceMismatch`] if the
-    /// transparent balance cannot match the bundle, or
+    /// transparent balance differs from input value minus output value,
+    /// [`TransactionBalanceError::UnknownTransparentInput`] if a referenced
+    /// output is unavailable, or
     /// [`TransactionBalanceError::ValueImbalance`] if the deltas do not sum to zero.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v7(
@@ -1022,6 +1035,7 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_value_balance: ZatBalance,
+        prevout_value: impl FnMut(&OutPoint) -> Option<Zatoshis>,
         zip233_amount: Zatoshis,
         fee: Zatoshis,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
@@ -1034,6 +1048,7 @@ impl<A: Authorization> TransactionData<A> {
             lock_time,
             expiry_height,
             transparent_value_balance,
+            prevout_value,
             zip233_amount,
             Some(fee),
             transparent_bundle,
@@ -1049,7 +1064,9 @@ impl<A: Authorization> TransactionData<A> {
     /// # Errors
     ///
     /// Returns [`TransactionBalanceError::TransparentBalanceMismatch`] if the
-    /// transparent balance cannot match the bundle, or
+    /// transparent balance differs from input value minus output value,
+    /// [`TransactionBalanceError::UnknownTransparentInput`] if a referenced
+    /// output is unavailable, or
     /// [`TransactionBalanceError::FeeOutOfRange`] if the derived fee is negative
     /// or exceeds the monetary range.
     #[allow(clippy::too_many_arguments)]
@@ -1058,6 +1075,7 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_value_balance: ZatBalance,
+        prevout_value: impl FnMut(&OutPoint) -> Option<Zatoshis>,
         zip233_amount: Zatoshis,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
@@ -1069,6 +1087,7 @@ impl<A: Authorization> TransactionData<A> {
             lock_time,
             expiry_height,
             transparent_value_balance,
+            prevout_value,
             zip233_amount,
             None,
             transparent_bundle,
@@ -1084,6 +1103,7 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_value_balance: ZatBalance,
+        mut prevout_value: impl FnMut(&OutPoint) -> Option<Zatoshis>,
         zip233_amount: Zatoshis,
         fee: Option<Zatoshis>,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
@@ -1091,20 +1111,20 @@ impl<A: Authorization> TransactionData<A> {
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
     ) -> Result<Self, TransactionBalanceError> {
-        let output_total: i128 = transparent_bundle.as_ref().map_or(0, |bundle| {
-            bundle
-                .vout
-                .iter()
-                .map(|output| i128::from(output.value().into_u64()))
-                .sum()
-        });
-        let implied_input_total = i128::from(i64::from(transparent_value_balance)) + output_total;
-        let input_count = transparent_bundle
-            .as_ref()
-            .map_or(0, |bundle| bundle.vin.len());
-        // Collection lengths on supported targets fit in i128.
-        let max_input_total = input_count as i128 * i128::from(MAX_MONEY);
-        if !(0..=max_input_total).contains(&implied_input_total) {
+        // Widen the accumulation so offsetting input and output totals need
+        // not individually fit in ZatBalance.
+        let mut actual_balance: i128 = 0;
+        if let Some(bundle) = &transparent_bundle {
+            for (index, input) in bundle.vin.iter().enumerate() {
+                let value = prevout_value(input.prevout())
+                    .ok_or(TransactionBalanceError::UnknownTransparentInput { index })?;
+                actual_balance += i128::from(value.into_u64());
+            }
+            for output in &bundle.vout {
+                actual_balance -= i128::from(output.value().into_u64());
+            }
+        }
+        if actual_balance != i128::from(i64::from(transparent_value_balance)) {
             return Err(TransactionBalanceError::TransparentBalanceMismatch);
         }
 

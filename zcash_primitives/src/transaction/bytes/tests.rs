@@ -770,6 +770,7 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
                 0,
                 1.into(),
                 ZatBalance::zero(),
+                |_| Some(Zatoshis::const_from_u64(1000)),
                 Zatoshis::ZERO,
                 Zatoshis::ZERO,
                 Some(transparent.clone()),

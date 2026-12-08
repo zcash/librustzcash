@@ -707,6 +707,7 @@ pub(crate) mod tests {
                 0,
                 height + 1,
                 ZatBalance::zero(),
+                |prevout| (*prevout == FOREIGN_OUTPOINT).then_some(RECEIVED_VALUE),
                 Zatoshis::ZERO,
                 Zatoshis::ZERO,
                 transparent_bundle,

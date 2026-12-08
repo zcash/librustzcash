@@ -713,6 +713,7 @@ mod tests {
             version: TxVersion,
             vin: Vec<TxIn<TransparentAuthorized>>,
         ) -> Transaction {
+            let funded_prevout = vin.first().map(|input| input.prevout().clone());
             let transparent_bundle = Some(Bundle {
                 vin,
                 ..transparent_outputs_only()
@@ -723,6 +724,13 @@ mod tests {
                     0,
                     TEST_HEIGHT,
                     ZatBalance::zero(),
+                    |prevout| {
+                        Some(if Some(prevout) == funded_prevout.as_ref() {
+                            TEST_OUTPUT_VALUE
+                        } else {
+                            Zatoshis::ZERO
+                        })
+                    },
                     Zatoshis::ZERO,
                     Zatoshis::ZERO,
                     transparent_bundle,

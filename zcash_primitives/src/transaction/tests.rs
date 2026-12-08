@@ -454,6 +454,7 @@ fn v7_empty_transaction_matches_zip248_digests() {
         0,
         100u32.into(),
         ZatBalance::zero(),
+        |_| None,
         Zatoshis::ZERO,
         Zatoshis::ZERO,
         None,
@@ -750,6 +751,7 @@ fn v7_is_enabled_by_nu8_and_roundtrips() {
         0,
         0u32.into(),
         ZatBalance::zero(),
+        |_| None,
         Zatoshis::ZERO,
         Zatoshis::ZERO,
         None,
@@ -1013,6 +1015,7 @@ fn orchard_with_balance(
 
 #[cfg(test)]
 mod v7_balance_tests {
+    use alloc::collections::BTreeMap;
     use proptest::test_runner::TestRunner;
     use zcash_protocol::value::{BalanceError, MAX_BALANCE, MAX_MONEY};
 
@@ -1060,6 +1063,7 @@ mod v7_balance_tests {
                 0,
                 expiry_height,
                 transparent_balance,
+                |_| Zatoshis::try_from(transparent_balance).ok(),
                 zip233_amount,
                 fee,
                 transparent,
@@ -1073,6 +1077,7 @@ mod v7_balance_tests {
                 0,
                 expiry_height,
                 transparent_balance,
+                |_| Zatoshis::try_from(transparent_balance).ok(),
                 zip233_amount,
                 transparent,
                 None,
@@ -1165,7 +1170,7 @@ mod v7_balance_tests {
     }
 
     #[test]
-    fn v7_accounting_checks_the_implied_input_amount_range() {
+    fn v7_accounting_checks_referenced_input_values() {
         let one = Zatoshis::const_from_u64(1);
         let max = Zatoshis::const_from_u64(MAX_MONEY);
         for input_count in [1, 2] {
@@ -1189,6 +1194,7 @@ mod v7_balance_tests {
                         0,
                         100.into(),
                         ZatBalance::from(one),
+                        |prevout| Some(if prevout.n() == 0 { max } else { one }),
                         Zatoshis::ZERO,
                         fee,
                         transparent,
@@ -1202,6 +1208,7 @@ mod v7_balance_tests {
                         0,
                         100.into(),
                         ZatBalance::from(one),
+                        |prevout| Some(if prevout.n() == 0 { max } else { one }),
                         Zatoshis::ZERO,
                         transparent,
                         None,
@@ -1217,6 +1224,78 @@ mod v7_balance_tests {
                 } else {
                     assert_eq!(result.unwrap().fee_amount(), Some(one));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn v7_accounting_lookup_is_keyed_by_outpoint() {
+        let first = transparent::OutPoint::new([1; 32], 0);
+        let second = transparent::OutPoint::new([2; 32], 1);
+        let inputs = [
+            (first.clone(), Zatoshis::const_from_u64(4)),
+            (second.clone(), Zatoshis::const_from_u64(6)),
+        ];
+        let outputs = Zatoshis::const_from_u64(5);
+        let bundle = transparent::Bundle {
+            vin: [first.clone(), second.clone()]
+                .into_iter()
+                .map(|prevout| TxIn::from_parts(prevout, Script::default(), u32::MAX))
+                .collect(),
+            vout: vec![transparent::TxOut::new(outputs, Script::default())],
+            authorization: transparent::Authorized,
+        };
+        let wrong = transparent::OutPoint::new([3; 32], 1);
+        for derive_fee in [false, true] {
+            for (prevouts, claimed, expected) in [
+                (BTreeMap::from(inputs.clone()), 5, Ok(())),
+                (
+                    BTreeMap::from(inputs.clone()),
+                    6,
+                    Err(TransactionBalanceError::TransparentBalanceMismatch),
+                ),
+                (
+                    BTreeMap::from([inputs[0].clone()]),
+                    5,
+                    Err(TransactionBalanceError::UnknownTransparentInput { index: 1 }),
+                ),
+                (
+                    BTreeMap::from([inputs[0].clone(), (wrong.clone(), inputs[1].1)]),
+                    5,
+                    Err(TransactionBalanceError::UnknownTransparentInput { index: 1 }),
+                ),
+            ] {
+                let lookup = |prevout: &transparent::OutPoint| prevouts.get(prevout).copied();
+                let balance = ZatBalance::const_from_i64(claimed);
+                let result = if derive_fee {
+                    TransactionData::<Authorized>::from_parts_v7_balanced(
+                        BranchId::Nu8,
+                        0,
+                        100.into(),
+                        balance,
+                        lookup,
+                        Zatoshis::ZERO,
+                        Some(bundle.clone()),
+                        None,
+                        None,
+                        None,
+                    )
+                } else {
+                    TransactionData::<Authorized>::from_parts_v7(
+                        BranchId::Nu8,
+                        0,
+                        100.into(),
+                        balance,
+                        lookup,
+                        Zatoshis::ZERO,
+                        Zatoshis::from_nonnegative_i64(claimed).unwrap(),
+                        Some(bundle.clone()),
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                assert_eq!(result.map(|_| ()), expected);
             }
         }
     }
@@ -1241,6 +1320,7 @@ mod v7_balance_tests {
                 0,
                 100.into(),
                 ZatBalance::from(fee),
+                |_| None,
                 Zatoshis::ZERO,
                 fee,
                 None,
@@ -1261,6 +1341,7 @@ mod v7_balance_tests {
                 0,
                 100.into(),
                 ZatBalance::zero(),
+                |_| None,
                 Zatoshis::ZERO,
                 Zatoshis::ZERO,
                 outputs,
