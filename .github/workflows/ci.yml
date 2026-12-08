@@ -564,12 +564,10 @@ jobs:
           cargo add --path "$CRATES/zcash_primitives" --no-default-features
           cargo add --path "$CRATES/components/zcash_protocol" --no-default-features
           cargo add rand_core@0.10 --no-default-features
-          cargo add sapling-crypto --git https://github.com/zcash/sapling-crypto \
-            --rev c870a25ab3323d4c113105f48be959dd7d142995 \
+          cargo add sapling-crypto@0.9 \
             --no-default-features --optional --rename sapling \
             --features test-dependencies
-          cargo add orchard --git https://github.com/zcash/orchard \
-            --rev 413c112358751f77439410d5ecd69d665d48e777 \
+          cargo add orchard@0.16 \
             --no-default-features --optional
           cat >> Cargo.toml <<'TOML'
 
