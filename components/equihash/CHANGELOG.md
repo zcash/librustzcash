@@ -7,9 +7,6 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
-### Changed
-- MSRV is now 1.89
-
 ## [0.3.1] - 2026-10-22
 
 ### Added
