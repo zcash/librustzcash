@@ -10,7 +10,7 @@ use zcash_protocol::value::Zatoshis;
 /// transactional (non-coinbase) Orchard-pool bundle of the given bundle type and
 /// version, carrying the given numbers of requested spends and outputs.
 ///
-/// The caller must pass the same [`BundleType`](orchard::builder::BundleType) the
+/// The caller must pass the same [`BundleType`] the
 /// transaction builder will be configured with: the builder enforces an exact
 /// balance against the fee computed from these counts.
 pub(crate) fn transactional_action_count(
