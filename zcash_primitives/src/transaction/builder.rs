@@ -587,6 +587,17 @@ fn orchard_action_count(
     bundle_type.num_actions(flags, num_spends, num_outputs)
 }
 
+fn check_non_coinbase_expiry_height<FE>(
+    version: TxVersion,
+    expiry_height: BlockHeight,
+) -> Result<(), Error<FE>> {
+    if version == TxVersion::V7 && u32::from(expiry_height) > zip248::MAX_EXPIRY_HEIGHT {
+        Err(Error::InvalidExpiryHeight { expiry_height })
+    } else {
+        Ok(())
+    }
+}
+
 /// A builder for V6 and later transactions constructed as PCZTs with their
 /// Orchard-family anchors DEFERRED to proving time, per [ZIP 374].
 ///
@@ -802,6 +813,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// result to the PCZT Creator (`build_from_parts`), then finalize, sign, and — at
     /// proving time — install the real anchor and witnesses through the PCZT Updater
     /// role before proving.
+    ///
+    /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
@@ -813,6 +826,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 || !builder.changes().is_empty()
         }
 
+        check_non_coinbase_expiry_height(self.tx_version, self.expiry_height)?;
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
         // After fees are accounted for, the value balance of the transaction must be zero.
@@ -1044,13 +1058,8 @@ impl<P, U> Builder<P, U> {
             ));
         }
 
-        if version == TxVersion::V7
-            && !self.build_config.is_coinbase()
-            && u32::from(self.expiry_height) > zip248::MAX_EXPIRY_HEIGHT
-        {
-            return Err(Error::InvalidExpiryHeight {
-                expiry_height: self.expiry_height,
-            });
+        if !self.build_config.is_coinbase() {
+            check_non_coinbase_expiry_height(version, self.expiry_height)?;
         }
 
         if matches!(self.build_config, BuildConfig::Coinbase { .. }) && version == TxVersion::V7
@@ -1150,8 +1159,8 @@ impl<P: consensus::Parameters> Builder<P, ()> {
     /// [`default_tx_expiry_delta`] for the consensus branch in effect at `target_height`. For a
     /// coinbase transaction, it is set to `target_height`. Override it with
     /// [`Self::with_expiry_height`].
-    /// `BuildConfig::V7Coinbase` selects V7; other configurations use the branch's
-    /// suggested version.
+    /// [`BuildConfig::V7Coinbase`] selects V7, and [`BuildConfig::Coinbase`] selects V6
+    /// at NuTachyon. Otherwise the builder uses the branch's suggested version.
     pub fn new(params: P, target_height: BlockHeight, build_config: BuildConfig) -> Self {
         let consensus_branch_id = BranchId::for_height(&params, target_height);
         // `bundle_version_for_branch` returns `Some` exactly for the branches in
@@ -1160,11 +1169,13 @@ impl<P: consensus::Parameters> Builder<P, ()> {
         let bundle_version =
             bundle_version_for_branch(consensus_branch_id, orchard::ValuePool::Orchard);
         // Default transaction version for the branch.
-        let tx_version = TxVersion::suggested_for_branch(consensus_branch_id);
-        let tx_version = if matches!(build_config, BuildConfig::V7Coinbase(_)) {
-            TxVersion::V7
-        } else {
-            tx_version
+        let tx_version = match &build_config {
+            BuildConfig::V7Coinbase(_) => TxVersion::V7,
+            #[cfg(zcash_unstable = "nutachyon")]
+            BuildConfig::Coinbase { .. } if consensus_branch_id == BranchId::NuTachyon => {
+                TxVersion::V6
+            }
+            _ => TxVersion::suggested_for_branch(consensus_branch_id),
         };
 
         let orchard_builder = bundle_version.and_then(|v| build_config.orchard_builder(v));
@@ -2473,6 +2484,102 @@ mod testing {
 #[cfg(all(test, feature = "circuits"))]
 mod coinbase_tests;
 
+#[cfg(all(
+    test,
+    zcash_unstable = "nutachyon",
+    any(feature = "circuits", feature = "non-standard-fees")
+))]
+mod nutachyon_tests {
+    use rand::rngs::SysRng;
+    use rand_core::UnwrapErr;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        local_consensus::LocalNetwork,
+        value::Zatoshis,
+    };
+
+    use super::{TxVersion, tests::nu8_test_network};
+
+    #[cfg(feature = "circuits")]
+    use {
+        super::{BuildConfig, Builder, tests::standard_build_config},
+        transparent::{address::TransparentAddress, builder::TransparentSigningSet},
+    };
+
+    #[cfg(feature = "non-standard-fees")]
+    use {
+        super::{BundlePadding, DeferredPcztBuilder, Error},
+        crate::transaction::{fees::fixed, zip248::MAX_EXPIRY_HEIGHT},
+        core::convert::Infallible,
+    };
+
+    fn nutachyon_test_network() -> (LocalNetwork, BlockHeight) {
+        let nu8_network = nu8_test_network();
+        let activation = nu8_network.nu8.unwrap() + 1;
+        (
+            LocalNetwork {
+                nu_tachyon: Some(activation),
+                ..nu8_network
+            },
+            activation,
+        )
+    }
+
+    #[cfg(feature = "circuits")]
+    #[test]
+    fn legacy_coinbase_builds_as_v6_while_standard_defaults_to_v7() {
+        let (params, height) = nutachyon_test_network();
+        let standard = Builder::new(params, height, standard_build_config());
+        assert_eq!(standard.tx_version, TxVersion::V7);
+
+        let mut coinbase = Builder::new(params, height, BuildConfig::Coinbase { miner_data: None });
+        coinbase
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                Zatoshis::const_from_u64(50_000),
+            )
+            .unwrap();
+        let result = coinbase
+            .mock_build(&TransparentSigningSet::new(), &[], &[], UnwrapErr(SysRng))
+            .unwrap();
+        let tx = result.transaction();
+        assert_eq!(tx.version(), TxVersion::V6);
+        assert_eq!(tx.consensus_branch_id(), BranchId::NuTachyon);
+    }
+
+    #[cfg(feature = "non-standard-fees")]
+    #[test]
+    fn deferred_pczt_builder_enforces_v7_expiry_height_limit() {
+        let (params, height) = nutachyon_test_network();
+        let build = |expiry| {
+            DeferredPcztBuilder::new::<Infallible>(
+                params,
+                height,
+                BundlePadding::DEFAULT,
+                BundlePadding::DEFAULT,
+            )
+            .unwrap()
+            .with_expiry_height(expiry)
+            .build_for_pczt(
+                UnwrapErr(SysRng),
+                &fixed::FeeRule::non_standard(Zatoshis::ZERO),
+            )
+        };
+
+        let limit = BlockHeight::from_u32(MAX_EXPIRY_HEIGHT);
+        let result = build(limit).unwrap();
+        assert_eq!(result.pczt_parts.version, TxVersion::V7);
+        assert_eq!(result.pczt_parts.consensus_branch_id, BranchId::NuTachyon);
+        assert_eq!(result.pczt_parts.expiry_height, limit);
+
+        let invalid = limit + 1;
+        assert!(matches!(
+            build(invalid),
+            Err(Error::InvalidExpiryHeight { expiry_height }) if expiry_height == invalid
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Fixtures are pre-Revision-2 (no NU7 activation), where the fee is the 5000-zatoshi constant.
@@ -2642,7 +2749,7 @@ mod tests {
     }
 
     #[cfg(any(feature = "circuits", feature = "non-standard-fees"))]
-    fn standard_build_config() -> BuildConfig {
+    pub(super) fn standard_build_config() -> BuildConfig {
         BuildConfig::Standard {
             sapling_anchor: None,
             orchard_anchor: None,

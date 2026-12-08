@@ -264,18 +264,10 @@ impl Signer {
     /// [`Self::ironwood_sighash`] for those.
     ///
     /// This can be used to produce a signature externally suitable for passing to e.g.
-    /// [`Self::apply_orchard_signature`].}
+    /// [`Self::apply_orchard_signature`].
     ///
     /// Returns [`Error::NoSharedShieldedSighash`] for version 7.
     pub fn shielded_sighash(&self) -> Result<[u8; 32], Error> {
-        self.try_shielded_sighash()
-    }
-
-    /// Returns the shared shielded signature digest for a pre-v7 transaction.
-    ///
-    /// Returns [`Error::NoSharedShieldedSighash`] for v7, whose Spend, action and
-    /// binding signatures each use a distinct digest.
-    pub fn try_shielded_sighash(&self) -> Result<[u8; 32], Error> {
         if is_v7_version(self.global.tx_version) {
             Err(Error::NoSharedShieldedSighash)
         } else {
@@ -812,10 +804,7 @@ mod tests {
             .build()
             .unwrap();
             let signer = Signer::new(pczt).unwrap();
-            assert_eq!(
-                signer.try_shielded_sighash().unwrap(),
-                signer.shielded_sighash().unwrap()
-            );
+            assert!(signer.shielded_sighash().is_ok());
             for index in [0, usize::MAX] {
                 assert!(matches!(
                     signer.sapling_sighash(index),
@@ -874,17 +863,13 @@ mod tests {
         const EXPIRY_DISABLED: u32 = 0;
         /// Mainnet's registered coin type.
         const COIN_TYPE: u32 = 133;
-        let pczt = Creator::new_v7(BranchId::Nu8.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
+        let pczt = Creator::new_v7(EXPIRY_DISABLED, COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();
         let signer = Signer::new(pczt).unwrap();
         assert!(matches!(
             signer.shielded_sighash(),
-            Err(super::Error::NoSharedShieldedSighash)
-        ));
-        assert!(matches!(
-            signer.try_shielded_sighash(),
             Err(super::Error::NoSharedShieldedSighash)
         ));
         assert!(matches!(
@@ -903,7 +888,7 @@ mod tests {
 
     #[test]
     fn v7_external_signatures_reject_wrong_digests_without_mutation() {
-        let mut pczt = Creator::new_v7(BranchId::Nu8.into(), 100, 133, None, None)
+        let mut pczt = Creator::new_v7(100, 133, None, None)
             .unwrap()
             .build()
             .unwrap();
@@ -1059,7 +1044,7 @@ mod tests {
             Creator::new(BranchId::Nu6_3.into(), EXPIRY_HEIGHT, COIN_TYPE, None, None).unwrap(),
         );
         let creators = creators.chain(core::iter::once(
-            Creator::new_v7(BranchId::Nu8.into(), EXPIRY_HEIGHT, COIN_TYPE, None, None).unwrap(),
+            Creator::new_v7(EXPIRY_HEIGHT, COIN_TYPE, None, None).unwrap(),
         ));
         #[cfg(zcash_unstable = "nutachyon")]
         let creators = creators.chain(core::iter::once(
@@ -1201,7 +1186,6 @@ mod v7_policy_tests {
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
-    use zcash_protocol::consensus::BranchId;
 
     use super::{Error, Signer};
     use crate::{
@@ -1224,7 +1208,7 @@ mod v7_policy_tests {
         script_pubkey.extend_from_slice(&hash160);
         script_pubkey.extend_from_slice(&[0x88, 0xac]);
 
-        let mut pczt = Creator::new_v7(BranchId::Nu8.into(), 100, 133, None, None)
+        let mut pczt = Creator::new_v7(100, 133, None, None)
             .unwrap()
             .build()
             .unwrap();

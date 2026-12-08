@@ -442,6 +442,7 @@ mod tests {
             None,
             None,
         )
+        .unwrap()
     }
 
     #[test]

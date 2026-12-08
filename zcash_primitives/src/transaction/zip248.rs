@@ -10,7 +10,6 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::fmt;
 
-use corez::io;
 use zcash_encoding::MAX_COMPACT_SIZE;
 use zcash_protocol::{
     consensus::BlockHeight,
@@ -20,7 +19,11 @@ use zcash_protocol::{
 use crate::transaction::bytes::ValuePoolDeltaBytes;
 
 #[cfg(test)]
-use {alloc::vec, corez::io::Read, zcash_encoding::CompactSize};
+use {
+    alloc::vec,
+    corez::io::{self, Read},
+    zcash_encoding::CompactSize,
+};
 
 // ---------------------------------------------------------------------------
 // Bundle type and variant identifiers
@@ -85,6 +88,12 @@ impl BundleType {
     }
 }
 
+impl fmt::Display for BundleType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A bundle variant identifier from the V7 Transaction Bundle Type Registry.
 ///
 /// The registry is open: future ZIPs may assign variants this implementation
@@ -115,6 +124,12 @@ impl BundleVariant {
     /// Returns `true` if this implementation recognizes the bundle variant.
     pub const fn is_known(self) -> bool {
         self.0 == Self::DEFAULT.0
+    }
+}
+
+impl fmt::Display for BundleVariant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -487,9 +502,24 @@ pub enum V7DigestError {
         /// The retained bundle with invalid effecting fields.
         key: BundleId,
     },
+    /// An effecting payload cannot be encoded.
+    InvalidEffectsEncoding {
+        /// The bundle whose effecting fields are invalid.
+        key: BundleId,
+    },
+    /// An authorizing payload cannot be encoded.
+    InvalidAuthEncoding {
+        /// The bundle whose authorizing fields are invalid.
+        key: BundleId,
+    },
     /// An effecting payload exceeds the per-entry wire size limit.
     EffectPayloadTooLarge {
         /// The bundle whose effecting payload is too large.
+        key: BundleId,
+    },
+    /// An authorizing payload exceeds the per-entry wire size limit.
+    AuthPayloadTooLarge {
+        /// The bundle whose authorizing payload is too large.
         key: BundleId,
     },
     /// Signature hashing requires one genuine previous output per transparent input.
@@ -631,9 +661,27 @@ impl fmt::Display for V7DigestError {
                 key.bundle_type().to_u64(),
                 key.bundle_variant().to_u64()
             ),
+            Self::InvalidEffectsEncoding { key } => write!(
+                f,
+                "effecting payload for bundle ({}, {}) cannot be encoded",
+                key.bundle_type().to_u64(),
+                key.bundle_variant().to_u64()
+            ),
+            Self::InvalidAuthEncoding { key } => write!(
+                f,
+                "authorizing payload for bundle ({}, {}) cannot be encoded",
+                key.bundle_type().to_u64(),
+                key.bundle_variant().to_u64()
+            ),
             Self::EffectPayloadTooLarge { key } => write!(
                 f,
                 "effecting payload for bundle ({}, {}) exceeds the per-entry size limit",
+                key.bundle_type().to_u64(),
+                key.bundle_variant().to_u64()
+            ),
+            Self::AuthPayloadTooLarge { key } => write!(
+                f,
+                "authorizing payload for bundle ({}, {}) exceeds the per-entry size limit",
                 key.bundle_type().to_u64(),
                 key.bundle_variant().to_u64()
             ),
@@ -1095,8 +1143,8 @@ pub enum ValuePoolDeltaError {
     DuplicateEntry,
     /// The bundle type already has an entry with a different variant.
     VariantMismatch {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The bundle type shared by the conflicting entries.
+        bundle_type: BundleType,
     },
 }
 
@@ -1153,7 +1201,7 @@ impl ValuePoolDeltas {
                     ValuePoolDeltaError::DuplicateEntry
                 } else {
                     ValuePoolDeltaError::VariantMismatch {
-                        bundle_type: id.bundle_type().to_u64(),
+                        bundle_type: id.bundle_type(),
                     }
                 });
             }
@@ -1200,38 +1248,14 @@ impl ValuePoolDeltas {
             .and_then(|value| Zatoshis::try_from(-value).ok())
     }
 
-    /// Builds a map from canonically ordered wire entries in one pass.
-    pub(crate) fn from_wire_entries<I>(entries: I) -> io::Result<Self>
-    where
-        I: IntoIterator<Item = io::Result<(BundleType, BundleVariant, ZatBalance)>>,
-    {
+    /// Converts validated wire entries, which have unique types and nonzero values.
+    pub(crate) fn from_wire_entries<E>(
+        entries: impl IntoIterator<Item = Result<(BundleType, VPDeltaValue), E>>,
+    ) -> Result<Self, E> {
         let mut result = Self::empty();
-        let mut previous_type = None;
         for entry in entries {
-            let (bundle_type, variant, value) = entry?;
-            if value == ZatBalance::zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "a zero-valued value pool delta must be elided",
-                ));
-            }
-            if previous_type.is_some_and(|previous| bundle_type <= previous) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "value pool deltas are not in canonical order",
-                ));
-            }
-            if result
-                .entries
-                .insert(bundle_type, (variant, value))
-                .is_some()
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "a bundle type appears more than once",
-                ));
-            }
-            previous_type = Some(bundle_type);
+            let (bundle_type, value) = entry?;
+            result.entries.insert(bundle_type, value);
         }
         Ok(result)
     }
@@ -1373,9 +1397,7 @@ mod fixtures {
             if let Some(&(existing, _)) = self.entries.get(&bundle_type)
                 && existing != variant
             {
-                return Err(ValuePoolDeltaError::VariantMismatch {
-                    bundle_type: bundle_type.to_u64(),
-                });
+                return Err(ValuePoolDeltaError::VariantMismatch { bundle_type });
             }
             Ok(())
         }
@@ -1887,7 +1909,7 @@ mod tests {
         let before = vp.clone().build().to_wire_entries();
 
         let expected = Err(ValuePoolDeltaError::VariantMismatch {
-            bundle_type: BundleType::SAPLING.to_u64(),
+            bundle_type: BundleType::SAPLING,
         });
         assert_eq!(
             vp.set(

@@ -126,7 +126,8 @@ fn fixture(version: TxVersion, input_count: usize) -> Fixture {
             None,
             Some(sapling),
             Some(orchard_bundle(&orchard, BundleVersion::orchard_v2())),
-        ),
+        )
+        .unwrap(),
         TxVersion::V7 => {
             let input_total = (0..input_count)
                 .map(|_| INPUT_VALUE)
@@ -141,6 +142,7 @@ fn fixture(version: TxVersion, input_count: usize) -> Fixture {
                 LOCK_TIME,
                 EXPIRY_HEIGHT,
                 (ZatBalance::from(input_total) - ZatBalance::from(output_total)).unwrap(),
+                Zatoshis::ZERO,
                 Some(transparent),
                 Some(sapling),
                 Some(orchard_bundle(&orchard, BundleVersion::orchard_v3())),

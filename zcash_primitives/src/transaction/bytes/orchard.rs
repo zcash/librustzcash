@@ -573,7 +573,9 @@ impl V7OrchardAuthBytes {
 
     /// Writes the authorizing data.
     ///
-    /// Returns an error if there are no actions, anchor, or binding signature.
+    /// Returns an error if there are no actions, anchor, or binding signature,
+    /// if the proof length disagrees with the number of spend signatures, or
+    /// if a signature's `sighashInfo` exceeds the CompactSize length limit.
     pub fn write_auth<W: Write>(&self, mut writer: W) -> io::Result<()> {
         if self.spend_auth_sigs.is_empty() || self.binding_sig.is_none() {
             return Err(io::Error::new(
@@ -587,6 +589,12 @@ impl V7OrchardAuthBytes {
                 "Orchard authorizing data requires an anchor",
             ));
         };
+        if expected_proof_size(self.spend_auth_sigs.len()) != Some(self.proof.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Orchard proof length does not correspond to the spend signatures",
+            ));
+        }
         writer.write_all(anchor)?;
         Vector::write_bytes(&mut writer, &self.proof)?;
         for sig in &self.spend_auth_sigs {

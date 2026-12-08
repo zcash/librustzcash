@@ -8,8 +8,6 @@
 //! domain and canonical field checks, and applies the typed transaction-local
 //! consensus rules.
 
-use alloc::format;
-
 use zcash_protocol::consensus::{BlockHeight, BranchId, Parameters};
 
 use crate::transaction::{
@@ -116,10 +114,7 @@ impl TransactionBytes {
         }
 
         let transaction =
-            Transaction::from_v7_body_ref(body, branch_id, self.lock_time(), self.expiry_height())
-                .map_err(|error| V7ValidationError::InvalidBundle {
-                    message: format!("{error}"),
-                })?;
+            Transaction::from_v7_body_ref(body, branch_id, self.lock_time(), self.expiry_height())?;
 
         transaction
             .check_v7_consensus_rules()
@@ -198,25 +193,19 @@ fn check_registry_entry(
     map: V7BundleMap,
 ) -> Result<(), V7ValidationError> {
     if !bundle_type.is_known() {
-        return Err(V7ValidationError::UnknownBundleType {
-            bundle_type: bundle_type.to_u64(),
-        });
+        return Err(V7ValidationError::UnknownBundleType { bundle_type });
     }
     if !bundle_variant.is_known() {
         return Err(V7ValidationError::UnknownBundleVariant {
-            bundle_type: bundle_type.to_u64(),
-            bundle_variant: bundle_variant.to_u64(),
+            bundle_type,
+            bundle_variant,
         });
     }
     let Some(row) = zip248::bundle_registry_row(bundle_type) else {
-        return Err(V7ValidationError::UnknownBundleType {
-            bundle_type: bundle_type.to_u64(),
-        });
+        return Err(V7ValidationError::UnknownBundleType { bundle_type });
     };
     if row.reserved {
-        return Err(V7ValidationError::ReservedBundleType {
-            bundle_type: bundle_type.to_u64(),
-        });
+        return Err(V7ValidationError::ReservedBundleType { bundle_type });
     }
     let permitted = match map {
         V7BundleMap::ValuePoolDeltas => row.value_pool_deltas,
@@ -224,10 +213,7 @@ fn check_registry_entry(
         V7BundleMap::AuthBundles => row.auth_bundles,
     };
     if !permitted {
-        return Err(V7ValidationError::ProhibitedBundleEntry {
-            bundle_type: bundle_type.to_u64(),
-            map,
-        });
+        return Err(V7ValidationError::ProhibitedBundleEntry { bundle_type, map });
     }
     Ok(())
 }
@@ -251,9 +237,7 @@ fn check_required_effects(body: &V7TransactionBodyBytes) -> Result<(), V7Validat
             _ => true,
         };
         if !present {
-            return Err(V7ValidationError::MissingEffectBundle {
-                bundle_type: entry.bundle_type().to_u64(),
-            });
+            return Err(V7ValidationError::MissingEffectBundle { bundle_type });
         }
     }
     Ok(())
@@ -272,7 +256,7 @@ fn check_required_auth(body: &V7TransactionBodyBytes) -> Result<(), V7Validation
     }
     if body.sapling().is_some() && body.sapling_auth().is_none() {
         return Err(V7ValidationError::MissingShieldedAuth {
-            bundle_type: BundleType::SAPLING.to_u64(),
+            bundle_type: BundleType::SAPLING,
         });
     }
     for (bundle_type, present) in [
@@ -280,9 +264,7 @@ fn check_required_auth(body: &V7TransactionBodyBytes) -> Result<(), V7Validation
         (BundleType::IRONWOOD, body.ironwood().is_some()),
     ] {
         if present && body.auth_bundle(bundle_type).is_none() {
-            return Err(V7ValidationError::MissingShieldedAuth {
-                bundle_type: bundle_type.to_u64(),
-            });
+            return Err(V7ValidationError::MissingShieldedAuth { bundle_type });
         }
     }
     Ok(())

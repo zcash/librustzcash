@@ -961,6 +961,8 @@ pub(crate) fn hash_v7_value_pool_deltas_bytes(entries: &[ValuePoolDeltaBytes]) -
 }
 
 /// The transparent effect sub-digests of a byte-layer bundle.
+///
+/// The bundle's outputs must have passed wire encoding validation.
 pub(crate) fn transparent_digests_bytes(
     bundle: &TransparentEffectsBytes,
 ) -> TransparentDigests<Blake2bHash> {
@@ -980,7 +982,7 @@ pub(crate) fn transparent_digests_bytes(
     for output in bundle.outputs() {
         output
             .write(&mut outputs)
-            .expect("writing to a hasher is infallible");
+            .expect("validated transparent output encodes to the hasher");
     }
 
     TransparentDigests::from_parts(
@@ -1080,18 +1082,18 @@ fn orchard_action_parts(action: &OrchardActionBytes) -> OrchardActionDigestParts
 }
 
 /// [ZIP 248 §A.1.0](https://zips.z.cash/zip-0248#a-1-0-transparent-auth-digest)
-/// over a byte-layer transparent bundle.
+/// over a byte-layer transparent bundle that has passed wire encoding validation.
 pub(crate) fn hash_v7_transparent_auth_bytes(bundle: &TransparentAuthBytes) -> Blake2bHash {
     let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
     for input in bundle.inputs() {
         input
             .sighash_info()
             .write(&mut h)
-            .expect("writing to a hasher is infallible");
+            .expect("validated sighash information encodes to the hasher");
         input
             .script_sig()
             .write(&mut h)
-            .expect("writing to a hasher is infallible");
+            .expect("validated transparent script encodes to the hasher");
     }
     h.finalize()
 }

@@ -187,7 +187,7 @@ pub(crate) mod tests {
             ZIP212_GRACE_PERIOD,
         },
         local_consensus::LocalNetwork,
-        value::Zatoshis,
+        value::{ZatBalance, Zatoshis},
     };
     use zip321::{Payment, TransactionRequest};
 
@@ -692,26 +692,40 @@ pub(crate) mod tests {
         // A mined transaction from someone else pays the last address of the external window.
         let height = tip + 1;
         let branch_id = BranchId::for_height(st.network(), height);
-        let tx = TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
-            TxVersion::suggested_for_branch(branch_id),
-            branch_id,
-            0,
-            height + 1,
-            Some(Bundle {
-                vin: vec![TxIn::from_parts(
-                    FOREIGN_OUTPOINT,
-                    Script::default(),
-                    u32::MAX,
-                )],
-                vout: vec![TxOut::new(RECEIVED_VALUE, address.script().into())],
-                authorization: Authorized,
-            }),
-            None,
-            None,
-            None,
-        )
-        .freeze()
-        .unwrap();
+        let transparent_bundle = Some(Bundle {
+            vin: vec![TxIn::from_parts(
+                FOREIGN_OUTPOINT,
+                Script::default(),
+                u32::MAX,
+            )],
+            vout: vec![TxOut::new(RECEIVED_VALUE, address.script().into())],
+            authorization: Authorized,
+        });
+        let data = match TxVersion::suggested_for_branch(branch_id) {
+            TxVersion::V7 => TransactionData::from_parts_v7(
+                branch_id,
+                0,
+                height + 1,
+                ZatBalance::zero(),
+                Zatoshis::ZERO,
+                Zatoshis::ZERO,
+                transparent_bundle,
+                None,
+                None,
+                None,
+            ),
+            version => TransactionData::from_parts(
+                version,
+                branch_id,
+                0,
+                height + 1,
+                transparent_bundle,
+                None,
+                None,
+                None,
+            ),
+        };
+        let tx = data.unwrap().freeze().unwrap();
         let (mined_height, _) = st.generate_next_block_from_tx(0, &tx);
         st.scan_cached_blocks(mined_height, 1);
         let network = *st.network();

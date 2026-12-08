@@ -932,6 +932,7 @@ fn fake_transparent_coinbase_tx(
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -2601,6 +2602,7 @@ fn fake_transparent_payment_tx(
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }

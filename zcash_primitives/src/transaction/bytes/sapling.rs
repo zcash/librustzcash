@@ -1000,8 +1000,9 @@ impl V7SaplingAuthBytes {
 
     /// Writes the authorizing data.
     ///
-    /// Returns an error if the spend and output proof sequences are empty or
-    /// the binding signature is absent.
+    /// Returns an error if both proof sequences are empty, the binding
+    /// signature is missing, the spend proofs, signatures, and anchor disagree,
+    /// or a signature's `sighashInfo` exceeds the CompactSize length limit.
     pub fn write_auth<W: Write>(&self, mut writer: W) -> io::Result<()> {
         if (self.spend_proofs.is_empty() && self.output_proofs.is_empty())
             || self.binding_sig.is_none()
@@ -1009,6 +1010,14 @@ impl V7SaplingAuthBytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Sapling authorizing data requires spends or outputs and a binding signature",
+            ));
+        }
+        if self.spend_proofs.len() != self.spend_auth_sigs.len()
+            || self.spend_proofs.is_empty() != self.anchor.is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Sapling spend proofs, signatures, and anchor do not correspond",
             ));
         }
         if let Some(anchor) = &self.anchor {

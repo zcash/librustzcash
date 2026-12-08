@@ -192,6 +192,9 @@ pub struct Block {
 impl Block {
     /// Parses a block from bytes.
     ///
+    /// A null transparent input is accepted only in the first transaction of
+    /// a block when that transaction uses the pre-v7 coinbase format.
+    ///
     /// Limitation: currently this method returns an error if given a genesis block.
     pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
         let header = BlockHeader::read(&mut reader)?;
@@ -290,30 +293,28 @@ impl Block {
             Transaction::read(r, consensus_branch_id)
         })?;
 
-        // A v7 coinbase is identified by its coinbase bundle, not its inputs. In v7 a
-        // null outpoint no longer identifies a coinbase transaction; it remains
-        // unspendable and must be rejected by input/UTXO validation. Earlier versions
-        // still use a null transparent input as the coinbase marker.
-        for tx in &non_coinbase {
-            {
-                if tx.version() == TxVersion::V7 {
-                    if crate::transaction::coinbase::is_coinbase(tx) {
-                        return Err(corez::io::Error::new(
-                            ErrorKind::Other,
-                            "non-first tx of block has coinbase bundle",
-                        ));
-                    }
-                    continue;
-                }
+        // Only a pre-v7 coinbase uses a null transparent input to mark coinbase
+        // status. A v7 coinbase is marked by its coinbase bundle instead.
+        for (index, tx) in core::iter::once(&coinbase).chain(&non_coinbase).enumerate() {
+            let is_v7 = tx.version() == TxVersion::V7;
+            if index != 0 && is_v7 && is_coinbase(tx) {
+                return Err(corez::io::Error::new(
+                    ErrorKind::Other,
+                    "non-first tx of block has coinbase bundle",
+                ));
             }
-
-            if tx
-                .transparent_bundle()
-                .is_some_and(|b| b.vin.iter().any(|txin| txin.prevout() == &OutPoint::NULL))
+            if (is_v7 || index != 0)
+                && tx
+                    .transparent_bundle()
+                    .is_some_and(|b| b.vin.iter().any(|txin| txin.prevout() == &OutPoint::NULL))
             {
                 return Err(corez::io::Error::new(
                     ErrorKind::Other,
-                    "non-coinbase tx has null transparent input",
+                    if is_v7 {
+                        "v7 tx has null transparent input"
+                    } else {
+                        "non-coinbase tx has null transparent input"
+                    },
                 ));
             }
         }
@@ -652,6 +653,13 @@ mod tests {
         /// A v7 coinbase transaction with transparent outputs, no transparent inputs, and
         /// balanced value pool deltas.
         fn v7_coinbase(height: BlockHeight) -> Transaction {
+            v7_coinbase_with_inputs(height, vec![])
+        }
+
+        fn v7_coinbase_with_inputs(
+            height: BlockHeight,
+            vin: Vec<TxIn<TransparentAuthorized>>,
+        ) -> Transaction {
             let coinbase =
                 zip248::CoinbaseBundle::from_parts(height, TEST_OUTPUT_VALUE, vec![], vec![], None)
                     .unwrap();
@@ -677,7 +685,10 @@ mod tests {
                 0,
                 height,
                 vp.build(),
-                Some(transparent_outputs_only()),
+                Some(Bundle {
+                    vin,
+                    ..transparent_outputs_only()
+                }),
                 None,
                 None,
                 None,
@@ -702,21 +713,36 @@ mod tests {
             version: TxVersion,
             vin: Vec<TxIn<TransparentAuthorized>>,
         ) -> Transaction {
-            TransactionData::<Authorized>::from_parts(
-                version,
-                BranchId::Nu8,
-                0,
-                TEST_HEIGHT,
-                Some(Bundle {
-                    vin,
-                    ..transparent_outputs_only()
-                }),
-                None,
-                None,
-                None,
-            )
-            .freeze()
-            .unwrap()
+            let transparent_bundle = Some(Bundle {
+                vin,
+                ..transparent_outputs_only()
+            });
+            let data = if version == TxVersion::V7 {
+                TransactionData::<Authorized>::from_parts_v7(
+                    BranchId::Nu8,
+                    0,
+                    TEST_HEIGHT,
+                    ZatBalance::zero(),
+                    Zatoshis::ZERO,
+                    Zatoshis::ZERO,
+                    transparent_bundle,
+                    None,
+                    None,
+                    None,
+                )
+            } else {
+                TransactionData::<Authorized>::from_parts(
+                    version,
+                    BranchId::Nu8,
+                    0,
+                    TEST_HEIGHT,
+                    transparent_bundle,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            data.unwrap().freeze().unwrap()
         }
 
         fn spending_input(prevout: OutPoint) -> TxIn<TransparentAuthorized> {
@@ -755,17 +781,7 @@ mod tests {
         /// means it must have a coinbase bundle.
         #[test]
         fn v7_non_coinbase_first_transaction_is_rejected() {
-            let tx = TransactionData::<Authorized>::from_parts_v7(
-                BranchId::Nu8,
-                0,
-                TEST_HEIGHT,
-                Some(transparent_outputs_only()),
-                None,
-                None,
-                None,
-            )
-            .freeze()
-            .unwrap();
+            let tx = transparent_transaction(TxVersion::V7, vec![spending_input(OutPoint::fake())]);
             let bytes = block_bytes(&[tx]);
 
             let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
@@ -806,19 +822,30 @@ mod tests {
             }
         }
 
-        /// A null transparent input does not make a later v7 transaction a coinbase.
         #[test]
-        fn later_v7_null_input_is_accepted() {
-            let bytes = block_bytes(&[
-                v7_coinbase(TEST_HEIGHT),
-                transparent_transaction(TxVersion::V7, vec![spending_input(OutPoint::NULL)]),
-            ]);
-            let block = Block::read(&bytes[..], &nu8_test_network()).unwrap();
-            assert_eq!(block.vtx().len(), 2);
+        fn first_v7_null_input_is_rejected() {
+            let bytes = block_bytes(&[v7_coinbase_with_inputs(
+                TEST_HEIGHT,
+                vec![spending_input(OutPoint::NULL)],
+            )]);
+            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            assert!(alloc::format!("{error}").contains("v7 tx has null transparent input"));
+        }
 
-            let mut reencoded = Vec::new();
-            block.write(&mut reencoded).unwrap();
-            assert_eq!(reencoded, bytes);
+        #[test]
+        fn later_v7_null_input_is_rejected() {
+            let bytes = block_bytes(&[
+                legacy_coinbase(),
+                transparent_transaction(
+                    TxVersion::V7,
+                    vec![
+                        spending_input(OutPoint::fake()),
+                        spending_input(OutPoint::NULL),
+                    ],
+                ),
+            ]);
+            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            assert!(alloc::format!("{error}").contains("v7 tx has null transparent input"));
         }
 
         #[test]

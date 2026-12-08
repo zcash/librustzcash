@@ -157,7 +157,8 @@ fn effects_only_v5_preserves_effecting_anchors() {
         None,
         Some(test_sapling_bundle(&mut runner)),
         Some(test_orchard_bundle(&mut runner)),
-    );
+    )
+    .unwrap();
     let effects = original.clone().into_effects().unwrap();
     assert_eq!(
         effects.sapling_bundle().unwrap().shielded_spends()[0]
@@ -222,7 +223,8 @@ fn nu7_v5_encoding_and_digests_are_feature_independent() {
         None,
         None,
         None,
-    );
+    )
+    .unwrap();
     let expected = hex::decode(DIGEST).unwrap();
     assert_eq!(v5_shielded_sighash(&data).as_bytes(), expected);
     let tx = TransactionData::from_parts(
@@ -235,6 +237,7 @@ fn nu7_v5_encoding_and_digests_are_feature_independent() {
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap();
     let encoded = hex::decode(ENCODED).unwrap();
@@ -261,6 +264,7 @@ fn nu7_v5_encoding_and_digests_are_feature_independent() {
             None,
             None,
         )
+        .unwrap()
         .freeze()
         .unwrap();
         assert_eq!(tx_bytes(&zero), encoded);
@@ -290,7 +294,8 @@ fn freeze_rejects_nonzero_zip233_in_v5_and_v6() {
                         None,
                         None,
                         None,
-                    );
+                    )
+                    .unwrap();
                 assert_eq!(
                     data.freeze().unwrap_err().kind(),
                     corez::io::ErrorKind::InvalidInput
@@ -343,6 +348,7 @@ fn legacy_v1_to_v3_read_roundtrip() {
             None,
             None,
         )
+        .unwrap()
         .freeze()
         .unwrap();
 
@@ -410,6 +416,16 @@ fn suggested_version_for_nu8_is_v6() {
     assert!(TxVersion::V7.valid_in_branch(BranchId::Nu8));
 }
 
+#[cfg(zcash_unstable = "nutachyon")]
+#[test]
+fn suggested_version_for_nutachyon_is_v7() {
+    assert_eq!(
+        TxVersion::suggested_for_branch(BranchId::NuTachyon),
+        TxVersion::V7
+    );
+    assert!(TxVersion::V7.valid_in_branch(BranchId::NuTachyon));
+}
+
 /// Cross-checks the v7 digest tree against a separate transcription of [ZIP 248] with Python's
 /// `hashlib.blake2b` (see `tests/data/zip_0248/README.md`):
 ///
@@ -433,10 +449,21 @@ fn suggested_version_for_nu8_is_v6() {
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 #[test]
 fn v7_empty_transaction_matches_zip248_digests() {
-    let tx =
-        TransactionData::from_parts_v7(BranchId::Nu8, 0, 100u32.into(), None, None, None, None)
-            .freeze()
-            .unwrap();
+    let tx = TransactionData::from_parts_v7(
+        BranchId::Nu8,
+        0,
+        100u32.into(),
+        ZatBalance::zero(),
+        Zatoshis::ZERO,
+        Zatoshis::ZERO,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .freeze()
+    .unwrap();
 
     assert_eq!(
         hex::encode(tx.txid().as_ref()),
@@ -559,7 +586,10 @@ fn balanced_vp(
 /// are supplied.
 #[test]
 fn retained_v7_constructor_rejects_nondefault_value_pool_delta_for_typed_slot() {
-    use crate::transaction::zip248::{BundleType, BundleVariant, ValuePoolDeltasBuilder};
+    use crate::transaction::{
+        TransactionPartsError,
+        zip248::{BundleId, BundleType, BundleVariant, ValuePoolDeltasBuilder},
+    };
 
     let mut runner = proptest::test_runner::TestRunner::default();
     let bundle = sapling_bundle_with_value_balance(
@@ -568,9 +598,10 @@ fn retained_v7_constructor_rejects_nondefault_value_pool_delta_for_typed_slot() 
     );
 
     let mut vp = ValuePoolDeltasBuilder::new();
+    let delta_variant = BundleVariant::new(1).expect("bundle variant is in range");
     vp.insert(
         BundleType::SAPLING,
-        BundleVariant::new(1).expect("bundle variant is in range"),
+        delta_variant,
         ZatBalance::from_i64(-1).unwrap(),
     )
     .unwrap();
@@ -590,7 +621,13 @@ fn retained_v7_constructor_rejects_nondefault_value_pool_delta_for_typed_slot() 
         Default::default(),
     )
     .unwrap_err();
-    assert_eq!(error.kind(), corez::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error,
+        TransactionPartsError::ConflictingVariant {
+            bundle: BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT),
+            delta_variant,
+        },
+    );
 }
 
 /// ZIP 248 has one bundle-wide Sapling anchor, so spends with different anchors
@@ -708,9 +745,21 @@ fn v7_is_enabled_by_nu8_and_roundtrips() {
     assert!(TxVersion::V7.valid_in_branch(BranchId::Nu8));
     assert!(!TxVersion::V7.valid_in_branch(BranchId::Nu6_3));
 
-    let tx = TransactionData::from_parts_v7(BranchId::Nu8, 0, 0u32.into(), None, None, None, None)
-        .freeze()
-        .unwrap();
+    let tx = TransactionData::from_parts_v7(
+        BranchId::Nu8,
+        0,
+        0u32.into(),
+        ZatBalance::zero(),
+        Zatoshis::ZERO,
+        Zatoshis::ZERO,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .freeze()
+    .unwrap();
 
     let mut encoded = Vec::new();
     tx.write(&mut encoded).unwrap();
@@ -756,6 +805,7 @@ fn v5_auth_commitment_in_nu6_3_does_not_include_ironwood_digest() {
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap();
 
@@ -851,6 +901,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
         tx_data.sapling_bundle().cloned(),
         tx_data.orchard_bundle().cloned(),
     )
+    .unwrap()
     .freeze()
     .unwrap();
     assert!(legacy_rebuilt.ironwood_bundle().is_none());
@@ -966,21 +1017,24 @@ mod v7_balance_tests {
     use zcash_protocol::value::{BalanceError, MAX_BALANCE, MAX_MONEY};
 
     use super::{
-        Authorized, BranchId, Script, TransactionData, TxIn, ZatBalance, Zatoshis,
-        bundle_with_flags, orchard_with_balance, test_ironwood_bundle, test_orchard_bundle,
-        transparent,
+        Authorized, BranchId, Script, Transaction, TransactionData, TxIn, TxVersion, ZatBalance,
+        Zatoshis, bundle_with_flags, orchard_with_balance, test_ironwood_bundle,
+        test_orchard_bundle, transparent,
     };
+    use crate::transaction::{TransactionBalanceError, zip248::BundleType};
 
     /// Largest valid signed monetary balance.
     const MAX: ZatBalance = ZatBalance::const_from_i64(MAX_BALANCE);
     /// Both shielded input and output sides are enabled.
     const SPENDS_AND_OUTPUTS: u8 = 0b11;
 
-    fn balanced(
+    fn construct(
         transparent_balance: ZatBalance,
         orchard_balance: ZatBalance,
         ironwood_balance: ZatBalance,
-    ) -> Result<TransactionData<Authorized>, BalanceError> {
+        zip233_amount: Zatoshis,
+        fee: Option<Zatoshis>,
+    ) -> Result<TransactionData<Authorized>, TransactionBalanceError> {
         let mut runner = TestRunner::deterministic();
         let orchard = orchard_with_balance(
             bundle_with_flags(&test_orchard_bundle(&mut runner), SPENDS_AND_OUTPUTS),
@@ -990,41 +1044,62 @@ mod v7_balance_tests {
             bundle_with_flags(&test_ironwood_bundle(&mut runner), SPENDS_AND_OUTPUTS),
             ironwood_balance,
         );
-        TransactionData::from_parts_v7_balanced(
-            BranchId::Nu8,
-            0,
-            100.into(),
-            transparent_balance,
-            Some(transparent::Bundle {
-                vin: vec![TxIn::from_parts(
-                    transparent::OutPoint::new([1; 32], 0),
-                    Script::default(),
-                    u32::MAX,
-                )],
-                vout: vec![],
-                authorization: transparent::Authorized,
-            }),
-            None,
-            Some(orchard),
-            Some(ironwood),
-        )
+        let transparent = Some(transparent::Bundle {
+            vin: vec![TxIn::from_parts(
+                transparent::OutPoint::new([1; 32], 0),
+                Script::default(),
+                u32::MAX,
+            )],
+            vout: vec![],
+            authorization: transparent::Authorized,
+        });
+        let expiry_height = 100.into();
+        if let Some(fee) = fee {
+            TransactionData::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                expiry_height,
+                transparent_balance,
+                zip233_amount,
+                fee,
+                transparent,
+                None,
+                Some(orchard),
+                Some(ironwood),
+            )
+        } else {
+            TransactionData::from_parts_v7_balanced(
+                BranchId::Nu8,
+                0,
+                expiry_height,
+                transparent_balance,
+                zip233_amount,
+                transparent,
+                None,
+                Some(orchard),
+                Some(ironwood),
+            )
+        }
     }
 
     #[test]
-    fn v7_balanced_fee_accepts_offsetting_deltas() {
-        let data = balanced(MAX, MAX, -MAX).unwrap();
-        assert_eq!(data.fee_amount(), Some(Zatoshis::const_from_u64(MAX_MONEY)));
-        let tx = data.freeze().unwrap();
-        assert_eq!(tx.check_v7_consensus_rules(), Ok(()));
+    fn v7_accounting_accepts_offsetting_deltas() {
+        let max_fee = Zatoshis::const_from_u64(MAX_MONEY);
+        for fee in [None, Some(max_fee)] {
+            let data = construct(MAX, MAX, -MAX, Zatoshis::ZERO, fee).unwrap();
+            assert_eq!(data.fee_amount(), Some(max_fee));
+            let tx = data.freeze().unwrap();
+            assert_eq!(tx.check_v7_consensus_rules(), Ok(()));
+        }
     }
 
     #[test]
-    fn v7_balanced_fee_checks_only_the_final_range() {
+    fn v7_accounting_derived_fee_checks_only_the_final_range() {
         for (transparent, orchard, ironwood, expected) in [
             (
+                ZatBalance::zero(),
+                ZatBalance::zero(),
                 ZatBalance::const_from_i64(-1),
-                ZatBalance::zero(),
-                ZatBalance::zero(),
                 Err(BalanceError::Underflow),
             ),
             (
@@ -1033,7 +1108,6 @@ mod v7_balance_tests {
                 ZatBalance::zero(),
                 Err(BalanceError::Overflow),
             ),
-            (-MAX, -MAX, MAX, Err(BalanceError::Underflow)),
             (MAX, -MAX, ZatBalance::zero(), Ok(Zatoshis::ZERO)),
             (
                 ZatBalance::const_from_i64(7),
@@ -1043,12 +1117,172 @@ mod v7_balance_tests {
             ),
         ] {
             assert_eq!(
-                balanced(transparent, orchard, ironwood)
+                construct(transparent, orchard, ironwood, Zatoshis::ZERO, None)
                     .map(|data| data.fee_amount().unwrap_or(Zatoshis::ZERO)),
-                expected,
+                expected.map_err(TransactionBalanceError::FeeOutOfRange),
                 "{transparent:?}, {orchard:?}, {ironwood:?}",
             );
         }
+    }
+
+    #[test]
+    fn v7_accounting_can_offset_zip233_and_fee_above_the_single_delta_limit() {
+        let max_amount = Zatoshis::const_from_u64(MAX_MONEY);
+        for fee in [None, Some(max_amount)] {
+            let data = construct(MAX, MAX, ZatBalance::zero(), max_amount, fee).unwrap();
+            assert_eq!(data.fee_amount(), Some(max_amount));
+            assert_eq!(data.value_pool_deltas().zip233_amount(), Some(max_amount));
+        }
+    }
+
+    #[test]
+    fn v7_accounting_records_transparent_shielded_zip233_and_fee_deltas() {
+        let transparent = ZatBalance::const_from_i64(7);
+        let orchard = ZatBalance::const_from_i64(11);
+        let ironwood = ZatBalance::const_from_i64(-5);
+        let zip233 = Zatoshis::const_from_u64(3);
+        let fee = Zatoshis::const_from_u64(10);
+        for fee_arg in [None, Some(fee)] {
+            let tx = construct(transparent, orchard, ironwood, zip233, fee_arg)
+                .unwrap()
+                .freeze()
+                .unwrap();
+            let mut bytes = vec![];
+            tx.write(&mut bytes).unwrap();
+            let tx = Transaction::read(bytes.as_slice(), BranchId::Nu8).unwrap();
+            let deltas = tx.value_pool_deltas();
+            for (bundle, expected) in [
+                (BundleType::TRANSPARENT, transparent),
+                (BundleType::ORCHARD, orchard),
+                (BundleType::IRONWOOD, ironwood),
+                (BundleType::ZIP233_NSM, -zip233),
+                (BundleType::FEE, -fee),
+            ] {
+                assert_eq!(deltas.value_delta(bundle), Some(expected));
+            }
+            assert_eq!(tx.check_v7_consensus_rules(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn v7_accounting_checks_the_implied_input_amount_range() {
+        let one = Zatoshis::const_from_u64(1);
+        let max = Zatoshis::const_from_u64(MAX_MONEY);
+        for input_count in [1, 2] {
+            for fee in [Some(one), None] {
+                let transparent = Some(transparent::Bundle {
+                    vin: (0..input_count)
+                        .map(|index| {
+                            TxIn::from_parts(
+                                transparent::OutPoint::new([1; 32], index),
+                                Script::default(),
+                                u32::MAX,
+                            )
+                        })
+                        .collect(),
+                    vout: vec![transparent::TxOut::new(max, Script::default())],
+                    authorization: transparent::Authorized,
+                });
+                let result = if let Some(fee) = fee {
+                    TransactionData::<Authorized>::from_parts_v7(
+                        BranchId::Nu8,
+                        0,
+                        100.into(),
+                        ZatBalance::from(one),
+                        Zatoshis::ZERO,
+                        fee,
+                        transparent,
+                        None,
+                        None,
+                        None,
+                    )
+                } else {
+                    TransactionData::<Authorized>::from_parts_v7_balanced(
+                        BranchId::Nu8,
+                        0,
+                        100.into(),
+                        ZatBalance::from(one),
+                        Zatoshis::ZERO,
+                        transparent,
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                if input_count == 1 {
+                    assert!(matches!(
+                        result,
+                        Err(TransactionBalanceError::TransparentBalanceMismatch)
+                    ));
+                } else {
+                    assert_eq!(result.unwrap().fee_amount(), Some(one));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v7_accounting_rejects_inconsistent_parts() {
+        let zip233 = Zatoshis::const_from_u64(3);
+        let fee = Zatoshis::const_from_u64(10);
+        assert!(matches!(
+            construct(
+                ZatBalance::const_from_i64(7),
+                ZatBalance::const_from_i64(11),
+                ZatBalance::const_from_i64(-5),
+                Zatoshis::ZERO,
+                Some(fee),
+            ),
+            Err(TransactionBalanceError::ValueImbalance)
+        ));
+        assert!(matches!(
+            TransactionData::<Authorized>::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                100.into(),
+                ZatBalance::from(fee),
+                Zatoshis::ZERO,
+                fee,
+                None,
+                None,
+                None,
+                None,
+            ),
+            Err(TransactionBalanceError::TransparentBalanceMismatch)
+        ));
+        let outputs = Some(transparent::Bundle {
+            vin: vec![],
+            vout: vec![transparent::TxOut::new(zip233, Script::default())],
+            authorization: transparent::Authorized,
+        });
+        assert!(matches!(
+            TransactionData::<Authorized>::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                100.into(),
+                ZatBalance::zero(),
+                Zatoshis::ZERO,
+                Zatoshis::ZERO,
+                outputs,
+                None,
+                None,
+                None,
+            ),
+            Err(TransactionBalanceError::TransparentBalanceMismatch)
+        ));
+        assert!(matches!(
+            TransactionData::<Authorized>::from_parts(
+                TxVersion::V7,
+                BranchId::Nu8,
+                0,
+                100.into(),
+                None,
+                None,
+                None,
+                None
+            ),
+            Err(TransactionBalanceError::V7AccountingRequired)
+        ));
     }
 }
 
@@ -1072,11 +1306,13 @@ fn legacy_bundle_mapping_refreshes_shielded_deltas() {
             .unwrap()
         };
     for version in [TxVersion::V4, TxVersion::V5, TxVersion::V6] {
-        let original = TransactionData::<Authorized>::from_parts_v6_or_v7(
+        let original = TransactionData::<Authorized>::from_parts_deriving_shielded_deltas(
             version,
             BranchId::Nu7,
             0,
             0u32.into(),
+            Zatoshis::ZERO,
+            None,
             None,
             Some(with_sapling_balance(sapling.clone(), ORIGINAL_BALANCE)),
             (version != TxVersion::V4)
@@ -1162,11 +1398,12 @@ fn legacy_streaming_writers_borrow_proof_and_scripts() {
 
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     for version in [TxVersion::V5, TxVersion::V6] {
-        let tx = TransactionData::from_parts_v6_or_v7(
+        let tx = TransactionData::from_parts_deriving_shielded_deltas(
             version,
             BranchId::Nu7,
             0,
             0u32.into(),
+            Zatoshis::ZERO,
             Some(transparent::Bundle {
                 vin: vec![TxIn::from_parts(
                     transparent::OutPoint::NULL,
@@ -1176,6 +1413,7 @@ fn legacy_streaming_writers_borrow_proof_and_scripts() {
                 vout: vec![],
                 authorization: transparent::Authorized,
             }),
+            None,
             Some(test_sapling_bundle(&mut runner)),
             Some(test_orchard_bundle(&mut runner)),
             None,
@@ -1331,6 +1569,7 @@ fn v5_tx_with_orchard_bundle(
         None,
         Some(orchard_bundle),
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -1349,6 +1588,7 @@ fn v5_tx_data_with_orchard_bundle(
         None,
         Some(orchard_bundle),
     )
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -1365,6 +1605,7 @@ fn v5_tx_with_sapling_bundle(
         Some(sapling_bundle),
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -1383,6 +1624,7 @@ fn v5_tx_data_with_sapling_bundle(
         Some(sapling_bundle),
         None,
     )
+    .unwrap()
 }
 
 /// Clears the cross-address flag on an Orchard bundle (preserving spends/outputs)
@@ -2163,7 +2405,8 @@ fn zip_0244() {
             txdata.sprout_bundle().cloned(),
             txdata.sapling_bundle().cloned(),
             txdata.orchard_bundle().cloned(),
-        );
+        )
+        .unwrap();
         #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         let tdata = TransactionData::from_parts_with_zip233(
             txdata.version(),
@@ -2175,7 +2418,8 @@ fn zip_0244() {
             txdata.sprout_bundle().cloned(),
             txdata.sapling_bundle().cloned(),
             txdata.orchard_bundle().cloned(),
-        );
+        )
+        .unwrap();
         (tdata, txdata.digest(TxIdDigester, &()).unwrap())
     }
 
@@ -4560,10 +4804,10 @@ mod zip248_tests {
     mod v7_validation {
         use super::super::super::{
             Authorized, Transaction, TransactionBytes, TransactionData, TxVersion, V7BundleMap,
-            V7ConsensusError, V7ValidationError,
+            V7ConsensusError, V7ConversionError, V7ValidationError,
             bytes::{TransactionBodyBytes, V5TransactionBodyBytes},
             coinbase::is_coinbase,
-            zip248,
+            zip248::{self, BundleId, BundleType, BundleVariant},
         };
         use super::super::{
             bundle_with_flags, orchard_with_balance, test_ironwood_bundle, test_orchard_bundle,
@@ -5055,7 +5299,8 @@ mod zip248_tests {
             let bytes = wire_tx(BranchId::Nu8, &[], &[(42, 0, vec![0xAA])], &[]);
             assert!(matches!(
                 validate(&bytes),
-                Err(V7ValidationError::UnknownBundleType { bundle_type: 42 })
+                Err(V7ValidationError::UnknownBundleType { bundle_type })
+                    if bundle_type == BundleType::new(42).unwrap()
             ));
         }
 
@@ -5065,9 +5310,9 @@ mod zip248_tests {
             assert!(matches!(
                 validate(&bytes),
                 Err(V7ValidationError::UnknownBundleVariant {
-                    bundle_type: 2,
-                    bundle_variant: 1
-                })
+                    bundle_type: BundleType::SAPLING,
+                    bundle_variant,
+                }) if bundle_variant == BundleVariant::new(1).unwrap()
             ));
         }
 
@@ -5082,7 +5327,7 @@ mod zip248_tests {
             assert!(matches!(
                 validate(&bytes),
                 Err(V7ValidationError::ProhibitedBundleEntry {
-                    bundle_type: 1,
+                    bundle_type: BundleType::COINBASE,
                     map: V7BundleMap::AuthBundles
                 })
             ));
@@ -5094,7 +5339,7 @@ mod zip248_tests {
             assert!(matches!(
                 validate(&bytes),
                 Err(V7ValidationError::ProhibitedBundleEntry {
-                    bundle_type: 5,
+                    bundle_type: BundleType::FEE,
                     map: V7BundleMap::EffectBundles
                 })
             ));
@@ -5106,7 +5351,7 @@ mod zip248_tests {
             assert!(matches!(
                 validate(&bytes),
                 Err(V7ValidationError::ProhibitedBundleEntry {
-                    bundle_type: 6,
+                    bundle_type: BundleType::ZIP233_NSM,
                     map: V7BundleMap::EffectBundles
                 })
             ));
@@ -5117,7 +5362,9 @@ mod zip248_tests {
             let bytes = wire_tx(BranchId::Nu8, &[vp_entry(0, 0, -1000)], &[], &[]);
             assert!(matches!(
                 validate(&bytes),
-                Err(V7ValidationError::MissingEffectBundle { bundle_type: 0 })
+                Err(V7ValidationError::MissingEffectBundle {
+                    bundle_type: BundleType::TRANSPARENT,
+                })
             ));
         }
 
@@ -5140,7 +5387,9 @@ mod zip248_tests {
             let bytes = wire_tx(BranchId::Nu8, &[], &[(2, 0, sapling_effects())], &[]);
             assert!(matches!(
                 validate(&bytes),
-                Err(V7ValidationError::MissingShieldedAuth { bundle_type: 2 })
+                Err(V7ValidationError::MissingShieldedAuth {
+                    bundle_type: BundleType::SAPLING,
+                })
             ));
         }
 
@@ -5149,7 +5398,9 @@ mod zip248_tests {
             let bytes = wire_tx(BranchId::Nu8, &[], &[(3, 0, orchard_effects(0))], &[]);
             assert!(matches!(
                 validate(&bytes),
-                Err(V7ValidationError::MissingShieldedAuth { bundle_type: 3 })
+                Err(V7ValidationError::MissingShieldedAuth {
+                    bundle_type: BundleType::ORCHARD,
+                })
             ));
         }
 
@@ -5158,7 +5409,9 @@ mod zip248_tests {
             let bytes = wire_tx(BranchId::Nu8, &[], &[(4, 0, orchard_effects(0))], &[]);
             assert!(matches!(
                 validate(&bytes),
-                Err(V7ValidationError::MissingShieldedAuth { bundle_type: 4 })
+                Err(V7ValidationError::MissingShieldedAuth {
+                    bundle_type: BundleType::IRONWOOD,
+                })
             ));
         }
 
@@ -5494,10 +5747,13 @@ mod zip248_tests {
                     Ok(())
                 };
                 assert_eq!(tx.check_v7_consensus_rules(), expected);
-                assert_eq!(
-                    validate(&bytes).map(|_| ()),
-                    expected.map_err(V7ValidationError::Consensus),
-                );
+                match expected {
+                    Ok(()) => assert!(validate(&bytes).is_ok()),
+                    Err(expected) => assert!(matches!(
+                        validate(&bytes),
+                        Err(V7ValidationError::Consensus(actual)) if actual == expected
+                    )),
+                }
                 let frozen = tx.into_data().freeze().unwrap();
                 let mut serialized = Vec::new();
                 frozen.write(&mut serialized).unwrap();
@@ -5553,10 +5809,10 @@ mod zip248_tests {
                     tx.check_v7_contextual_rules(&params, before),
                     Err(error.clone()),
                 );
-                assert_eq!(
+                assert!(matches!(
                     bytes.validate_v7_at(&params, before),
-                    Err(V7ValidationError::Consensus(error)),
-                );
+                    Err(V7ValidationError::Consensus(actual)) if actual == error
+                ));
                 for height in [100, 101].map(BlockHeight::from_u32) {
                     assert_eq!(tx.check_v7_contextual_rules(&params, height), Ok(()));
                     assert_eq!(bytes.validate_v7_at(&params, height).unwrap(), tx);
@@ -5586,10 +5842,10 @@ mod zip248_tests {
                     bytes.body().as_v7().unwrap().clone(),
                 )
                 .unwrap();
-                assert_eq!(
+                assert!(matches!(
                     wrong_branch_bytes.validate_v7_at(&params, height),
-                    Err(V7ValidationError::Consensus(mismatch)),
-                );
+                    Err(V7ValidationError::Consensus(actual)) if actual == mismatch
+                ));
                 let mut undeployed = params;
                 undeployed.nu8 = None;
                 assert!(matches!(
@@ -5609,7 +5865,10 @@ mod zip248_tests {
             );
             assert!(matches!(
                 validate(&bytes),
-                Err(V7ValidationError::InvalidBundle { .. })
+                Err(V7ValidationError::InvalidBundle {
+                    source: V7ConversionError::InvalidPayload { bundle, source },
+                }) if bundle == BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT)
+                    && source.kind() == corez::io::ErrorKind::InvalidInput
             ));
         }
 
@@ -5623,7 +5882,10 @@ mod zip248_tests {
             );
             assert!(matches!(
                 validate(&bytes),
-                Err(V7ValidationError::InvalidBundle { .. })
+                Err(V7ValidationError::InvalidBundle {
+                    source: V7ConversionError::InvalidPayload { bundle, source },
+                }) if bundle == BundleId::new(BundleType::ORCHARD, BundleVariant::DEFAULT)
+                    && source.kind() == corez::io::ErrorKind::InvalidData
             ));
         }
 
@@ -5635,15 +5897,11 @@ mod zip248_tests {
                 &[(0, 0, transparent_input_effects(true))],
                 &[(0, 0, transparent_auth(1))],
             );
-            assert_eq!(
-                validate(&bytes).unwrap_err(),
-                V7ValidationError::UnsupportedSighashInfo {
-                    bundle: zip248::BundleId::new(
-                        zip248::BundleType::TRANSPARENT,
-                        zip248::BundleVariant::DEFAULT,
-                    ),
-                }
-            );
+            assert!(matches!(
+                validate(&bytes),
+                Err(V7ValidationError::UnsupportedSighashInfo { bundle })
+                    if bundle == BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT)
+            ));
         }
 
         #[test]
@@ -5751,7 +6009,13 @@ mod zip248_tests {
             let bytes = [0u8; 4];
             assert!(matches!(
                 Transaction::read_and_validate_v7(&bytes[..]),
-                Err(V7ValidationError::InvalidEncoding { .. })
+                Err(V7ValidationError::InvalidEncoding { source })
+                    if source.kind() == corez::io::ErrorKind::InvalidData
+            ));
+            assert!(matches!(
+                Transaction::read_and_validate_v7(&[][..]),
+                Err(V7ValidationError::InvalidEncoding { source })
+                    if source.kind() == corez::io::ErrorKind::UnexpectedEof
             ));
         }
 
@@ -6216,10 +6480,12 @@ mod zip248_tests {
         fn missing_effect_is_rejected_for_every_effect_bearing_type() {
             for bundle_type in 0u64..=4 {
                 let bytes = wire_tx(BranchId::Nu8, &[vp_entry(bundle_type, 0, 1)], &[], &[]);
-                assert_eq!(
-                    validate(&bytes).unwrap_err(),
-                    V7ValidationError::MissingEffectBundle { bundle_type },
-                );
+                let bundle_type = BundleType::new(bundle_type).expect("bundle type is in range");
+                assert!(matches!(
+                    validate(&bytes),
+                    Err(V7ValidationError::MissingEffectBundle { bundle_type: actual })
+                        if actual == bundle_type
+                ));
 
                 let tx = super::super::super::TransactionData::<
                     super::super::super::Authorized,
@@ -6228,7 +6494,7 @@ mod zip248_tests {
                     BranchId::Nu8,
                     0,
                     BlockHeight::from_u32(100),
-                    super::super::balanced_vp(zip248::BundleType::new(bundle_type).expect("bundle type is in range")),
+                    super::super::balanced_vp(bundle_type),
                     None,
                     None,
                     None,
@@ -6271,7 +6537,7 @@ mod v7_byte_digests {
         with_test_transparent_auth,
     };
     use crate::transaction::{
-        V7ConsensusError, V7ValidationError,
+        TransactionPartsError, V7ConsensusError, V7ValidationError,
         bytes::{
             BundleType, BundleVariant, OpaqueAuthBundleBytes, OpaqueEffectBundleBytes,
             OrchardSignatureBytes, SaplingSignatureBytes, SighashInfoBytes, TransactionBytes,
@@ -6281,6 +6547,7 @@ mod v7_byte_digests {
         },
         sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext, Zip244Error},
         txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid_v7},
+        uninterpreted,
         zip248::{self, BundleDigestProvider, BundleId, SuppliedBundleDigests, V7DigestError},
     };
     use ::transparent::{
@@ -7111,6 +7378,7 @@ mod v7_byte_digests {
                     Some(sapling),
                     Some(orchard),
                 )
+                .unwrap()
             } else {
                 TransactionData::<Authorized>::from_parts_v6(
                     branch,
@@ -7828,12 +8096,16 @@ mod v7_byte_digests {
                     let auth = parsed_bytes.v7_auth_commitment(&()).unwrap();
                     assert_ne!(auth, original_auth);
 
-                    let expected = V7ValidationError::UnsupportedSighashInfo { bundle };
-                    assert_eq!(parsed_bytes.validate_v7().unwrap_err(), expected);
-                    assert_eq!(
-                        Transaction::read_and_validate_v7(&wire[..]).unwrap_err(),
-                        expected
-                    );
+                    for result in [
+                        parsed_bytes.validate_v7(),
+                        Transaction::read_and_validate_v7(&wire[..]),
+                    ] {
+                        assert!(matches!(
+                            result,
+                            Err(V7ValidationError::UnsupportedSighashInfo { bundle: actual })
+                                if actual == bundle
+                        ));
+                    }
 
                     let bundle_type = bundle.bundle_type();
                     let effects = body.effect_bundle(bundle_type).unwrap();
@@ -8527,6 +8799,7 @@ mod v7_byte_digests {
             None,
             crate::transaction::uninterpreted::from_maps(effects, auth)?,
         )
+        .map_err(|error| corez::io::Error::new(corez::io::ErrorKind::InvalidInput, error))
     }
 
     #[test]
@@ -8814,21 +9087,47 @@ mod v7_byte_digests {
         let body = bytes.body().as_v7().unwrap();
         let effect = body.effect_bundle(key.bundle_type()).unwrap().clone();
         let auth = body.auth_bundle(key.bundle_type()).unwrap().clone();
+        let retained =
+            uninterpreted::Bundle::from_parts(effect.clone(), Some(auth.clone())).unwrap();
         let empty = zip248::ValuePoolDeltas::empty;
         let wrong_type =
             BundleType::new(RETAINED_UNKNOWN_TYPE + 1).expect("bundle type is in range");
-        for (effects, auth) in [
-            (
-                BTreeMap::from([(wrong_type, effect.clone())]),
-                BTreeMap::new(),
+        let construct = |version, vp, map_key, bundle, transparent| {
+            TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                version,
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(100),
+                vp,
+                transparent,
+                None,
+                None,
+                None,
+                None,
+                None,
+                BTreeMap::from([(map_key, bundle)]),
+            )
+            .unwrap_err()
+        };
+        assert_eq!(
+            construct(TxVersion::V7, empty(), wrong_type, retained.clone(), None),
+            TransactionPartsError::RetainedBundleKeyMismatch {
+                map_key: wrong_type,
+                bundle: key,
+            },
+        );
+        assert_eq!(
+            construct(
+                TxVersion::V6,
+                empty(),
+                key.bundle_type(),
+                retained.clone(),
+                None
             ),
-            (
-                BTreeMap::new(),
-                BTreeMap::from([(wrong_type, auth.clone())]),
-            ),
-        ] {
-            assert!(retained_constructor(empty(), effects, auth, None).is_err());
-        }
+            TransactionPartsError::RetainedBundlesRequireV7 {
+                version: TxVersion::V6,
+            },
+        );
         let different_variant = V7AuthBundleBytes::Opaque(
             OpaqueAuthBundleBytes::from_parts(
                 BundleId::new(key.bundle_type(), BundleVariant::DEFAULT),
@@ -8853,14 +9152,18 @@ mod v7_byte_digests {
                 ZatBalance::from_i64(1).unwrap(),
             )
             .unwrap();
-        assert!(
-            retained_constructor(
+        assert_eq!(
+            construct(
+                TxVersion::V7,
                 conflicting_delta.build(),
-                BTreeMap::from([(key.bundle_type(), effect)]),
-                BTreeMap::from([(key.bundle_type(), auth)]),
+                key.bundle_type(),
+                retained,
                 None,
-            )
-            .is_err()
+            ),
+            TransactionPartsError::ConflictingVariant {
+                bundle: key,
+                delta_variant: BundleVariant::DEFAULT,
+            },
         );
         let colliding = BundleId::new(
             BundleType::TRANSPARENT,
@@ -8869,23 +9172,16 @@ mod v7_byte_digests {
         let effect = V7EffectBundleBytes::Opaque(
             OpaqueEffectBundleBytes::from_parts(colliding, vec![0xAA]).unwrap(),
         );
-        let auth = V7AuthBundleBytes::Opaque(
-            OpaqueAuthBundleBytes::from_parts(colliding, vec![0xBB]).unwrap(),
+        assert_eq!(
+            construct(
+                TxVersion::V7,
+                empty(),
+                BundleType::TRANSPARENT,
+                uninterpreted::Bundle::from_parts(effect, None).unwrap(),
+                Some(transparent_bundle()),
+            ),
+            TransactionPartsError::TypedBundleCollision { bundle: colliding },
         );
-        for (effects, auth) in [
-            (
-                BTreeMap::from([(BundleType::TRANSPARENT, effect)]),
-                BTreeMap::new(),
-            ),
-            (
-                BTreeMap::new(),
-                BTreeMap::from([(BundleType::TRANSPARENT, auth)]),
-            ),
-        ] {
-            assert!(
-                retained_constructor(empty(), effects, auth, Some(transparent_bundle())).is_err()
-            );
-        }
     }
 
     #[test]

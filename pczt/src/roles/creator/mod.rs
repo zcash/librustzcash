@@ -23,11 +23,15 @@ use {
 #[cfg(feature = "orchard")]
 use crate::orchard::bundle_version_for_revision;
 
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 use zcash_protocol::{
     consensus::BranchId,
-    constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    constants::{
+        V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
+    },
 };
+
+#[cfg(any(test, zcash_unstable = "nutachyon"))]
+use zcash_protocol::constants::V7_VERSION_GROUP_ID;
 
 /// Initial flags allowing any modification.
 const INITIAL_TX_MODIFIABLE: u8 = FLAG_TRANSPARENT_INPUTS_MODIFIABLE
@@ -44,8 +48,6 @@ pub enum Error {
     /// The transaction version implied by the consensus branch ID does not carry an
     /// Ironwood bundle.
     IronwoodNotSupported,
-    /// V7 is incompatible with the requested branch or unavailable at the target height.
-    V7NotActivated,
     /// The v7 expiry height exceeds the maximum permitted by ZIP 248.
     InvalidExpiryHeight,
     /// The consensus branch ID does not correspond to any known network upgrade.
@@ -73,28 +75,12 @@ fn consensus_branch_id_for_pczt(consensus_branch_id: u32) -> Result<BranchId, Er
     }
 }
 
-/// Returns whether the encoded branch is compatible with the v7 format.
-///
-/// This mirrors `TxVersion::V7::valid_in_branch` without naming
-/// `zcash_primitives`, which is an optional dependency that a standalone PCZT
-/// build need not enable.
-fn v7_valid_in_branch(branch_id: BranchId) -> bool {
-    match branch_id {
-        BranchId::Nu8 => true,
-        #[cfg(zcash_unstable = "nutachyon")]
-        BranchId::NuTachyon => true,
-        BranchId::Sprout
-        | BranchId::Overwinter
-        | BranchId::Sapling
-        | BranchId::Blossom
-        | BranchId::Heartwood
-        | BranchId::Canopy
-        | BranchId::Nu5
-        | BranchId::Nu6
-        | BranchId::Nu6_1
-        | BranchId::Nu6_2
-        | BranchId::Nu6_3
-        | BranchId::Nu7 => false,
+#[cfg(any(test, zcash_unstable = "nutachyon"))]
+fn validate_v7_expiry_height(expiry_height: u32) -> Result<(), Error> {
+    if expiry_height > crate::common::MAX_V7_EXPIRY_HEIGHT {
+        Err(Error::InvalidExpiryHeight)
+    } else {
+        Ok(())
     }
 }
 
@@ -125,7 +111,8 @@ impl Creator {
     ///
     /// Returns [`Error::UnknownConsensusBranchId`] if `consensus_branch_id` is not
     /// a recognized branch ID, or [`Error::UnsupportedConsensusBranchId`] if it
-    /// predates the v5 transaction format.
+    /// predates the v5 transaction format. Returns [`Error::InvalidExpiryHeight`]
+    /// if the selected version is V7 and `expiry_height` exceeds the ZIP 248 limit.
     pub fn new(
         consensus_branch_id: u32,
         expiry_height: u32,
@@ -133,86 +120,26 @@ impl Creator {
         sapling_anchor: Option<[u8; 32]>,
         orchard_anchor: Option<[u8; 32]>,
     ) -> Result<Self, Error> {
-        let v7 = match consensus_branch_id_for_pczt(consensus_branch_id)? {
-            #[cfg(zcash_unstable = "nutachyon")]
-            BranchId::NuTachyon => true,
-            _ => false,
-        };
-        Self::with_version(
-            consensus_branch_id,
-            expiry_height,
-            coin_type,
-            sapling_anchor,
-            orchard_anchor,
-            v7,
-        )
-    }
-
-    /// Creates a new PCZT that uses the v7 transaction format.
-    ///
-    /// The arguments and their constraints are those of [`Creator::new`], except
-    /// that `consensus_branch_id` must also be compatible with the v7 format.
-    /// This checks no network activation height.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Creator::new`], or [`Error::V7NotActivated`] if
-    /// `consensus_branch_id` does not activate the v7 format, or
-    /// [`Error::InvalidExpiryHeight`] if `expiry_height` exceeds 499,999,999.
-    #[cfg(test)]
-    pub(crate) fn new_v7(
-        consensus_branch_id: u32,
-        expiry_height: u32,
-        coin_type: u32,
-        sapling_anchor: Option<[u8; 32]>,
-        orchard_anchor: Option<[u8; 32]>,
-    ) -> Result<Self, Error> {
-        Self::with_version(
-            consensus_branch_id,
-            expiry_height,
-            coin_type,
-            sapling_anchor,
-            orchard_anchor,
-            true,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn with_version(
-        consensus_branch_id: u32,
-        expiry_height: u32,
-        coin_type: u32,
-        sapling_anchor: Option<[u8; 32]>,
-        orchard_anchor: Option<[u8; 32]>,
-        v7: bool,
-    ) -> Result<Self, Error> {
         let branch_id = consensus_branch_id_for_pczt(consensus_branch_id)?;
-
-        if v7 && expiry_height > crate::common::MAX_V7_EXPIRY_HEIGHT {
-            return Err(Error::InvalidExpiryHeight);
-        }
-
-        let (tx_version, version_group_id) = match (v7, branch_id) {
-            (true, _) if v7_valid_in_branch(branch_id) => (V7_TX_VERSION, V7_VERSION_GROUP_ID),
-            (true, _) => return Err(Error::V7NotActivated),
-            _ => match branch_id {
-                // Pre-NU5 branches are rejected by `consensus_branch_id_for_pczt`; NU5
-                // through NU6.2 use the v5 transaction format.
-                BranchId::Sprout
-                | BranchId::Overwinter
-                | BranchId::Sapling
-                | BranchId::Blossom
-                | BranchId::Heartwood
-                | BranchId::Canopy
-                | BranchId::Nu5
-                | BranchId::Nu6
-                | BranchId::Nu6_1
-                | BranchId::Nu6_2 => (V5_TX_VERSION, V5_VERSION_GROUP_ID),
-                BranchId::Nu6_3 | BranchId::Nu7 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
-                BranchId::Nu8 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
-                #[cfg(zcash_unstable = "nutachyon")]
-                BranchId::NuTachyon => (V7_TX_VERSION, V7_VERSION_GROUP_ID),
-            },
+        let (tx_version, version_group_id) = match branch_id {
+            // Pre-NU5 branches are rejected by `consensus_branch_id_for_pczt`; NU5
+            // through NU6.2 use the v5 transaction format.
+            BranchId::Sprout
+            | BranchId::Overwinter
+            | BranchId::Sapling
+            | BranchId::Blossom
+            | BranchId::Heartwood
+            | BranchId::Canopy
+            | BranchId::Nu5
+            | BranchId::Nu6
+            | BranchId::Nu6_1
+            | BranchId::Nu6_2 => (V5_TX_VERSION, V5_VERSION_GROUP_ID),
+            BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
+            #[cfg(zcash_unstable = "nutachyon")]
+            BranchId::NuTachyon => {
+                validate_v7_expiry_height(expiry_height)?;
+                (V7_TX_VERSION, V7_VERSION_GROUP_ID)
+            }
         };
 
         Ok(Self {
@@ -227,6 +154,30 @@ impl Creator {
             sapling_anchor,
             orchard_anchor,
             ironwood_anchor: None,
+        })
+    }
+
+    /// Creates a V7 PCZT for the NU8 branch.
+    ///
+    /// Returns [`Error::InvalidExpiryHeight`] if `expiry_height` exceeds the ZIP 248 limit.
+    #[cfg(test)]
+    pub(crate) fn new_v7(
+        expiry_height: u32,
+        coin_type: u32,
+        sapling_anchor: Option<[u8; 32]>,
+        orchard_anchor: Option<[u8; 32]>,
+    ) -> Result<Self, Error> {
+        validate_v7_expiry_height(expiry_height)?;
+        Ok(Self {
+            tx_version: V7_TX_VERSION,
+            version_group_id: V7_VERSION_GROUP_ID,
+            ..Self::new(
+                BranchId::Nu8.into(),
+                expiry_height,
+                coin_type,
+                sapling_anchor,
+                orchard_anchor,
+            )?
         })
     }
 
@@ -486,20 +437,12 @@ mod tests {
         assert_eq!(pczt.global.tx_version, V6_TX_VERSION);
         assert_eq!(pczt.global.version_group_id, V6_VERSION_GROUP_ID);
 
-        {
-            let pczt = Creator::new_v7(
-                BranchId::Nu8.into(),
-                10_000_000,
-                133,
-                Some([0; 32]),
-                Some([0; 32]),
-            )
+        let pczt = Creator::new_v7(10_000_000, 133, Some([0; 32]), Some([0; 32]))
             .unwrap()
             .build()
             .unwrap();
-            assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
-            assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
-        }
+        assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
+        assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
     }
 
     #[cfg(zcash_unstable = "nutachyon")]
@@ -507,7 +450,7 @@ mod tests {
     fn nutachyon_defaults_to_v7() {
         let pczt = Creator::new(
             BranchId::NuTachyon.into(),
-            10_000_000,
+            crate::common::MAX_V7_EXPIRY_HEIGHT,
             133,
             Some([0; 32]),
             Some([0; 32]),
@@ -518,59 +461,16 @@ mod tests {
         assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
         assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
 
-        let pczt = Creator::new_v7(
-            BranchId::NuTachyon.into(),
-            10_000_000,
-            133,
-            Some([0; 32]),
-            Some([0; 32]),
-        )
-        .unwrap()
-        .build()
-        .unwrap();
-        assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
-    }
-
-    #[test]
-    fn v7_opt_in_requires_a_v7_branch() {
         assert!(matches!(
-            Creator::new_v7(
-                BranchId::Nu7.into(),
-                10_000_000,
+            Creator::new(
+                BranchId::NuTachyon.into(),
+                crate::common::MAX_V7_EXPIRY_HEIGHT + 1,
                 133,
                 Some([0; 32]),
                 Some([0; 32])
             ),
-            Err(Error::V7NotActivated)
+            Err(Error::InvalidExpiryHeight)
         ));
-    }
-
-    #[cfg(feature = "zcp-builder")]
-    #[test]
-    fn v7_branch_compatibility_agrees_with_transaction_version() {
-        for branch in [
-            BranchId::Sprout,
-            BranchId::Overwinter,
-            BranchId::Sapling,
-            BranchId::Blossom,
-            BranchId::Heartwood,
-            BranchId::Canopy,
-            BranchId::Nu5,
-            BranchId::Nu6,
-            BranchId::Nu6_1,
-            BranchId::Nu6_2,
-            BranchId::Nu6_3,
-            BranchId::Nu7,
-            BranchId::Nu8,
-            #[cfg(zcash_unstable = "nutachyon")]
-            BranchId::NuTachyon,
-        ] {
-            assert_eq!(
-                super::v7_valid_in_branch(branch),
-                zcash_primitives::transaction::TxVersion::V7.valid_in_branch(branch),
-                "{branch:?}",
-            );
-        }
     }
 
     #[test]

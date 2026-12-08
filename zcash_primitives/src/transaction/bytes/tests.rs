@@ -2,8 +2,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use zcash_encoding::CompactSize;
-use zcash_protocol::consensus::{BlockHeight, BranchId};
-use zcash_protocol::constants::MAX_BLOCK_BYTES;
+use zcash_protocol::{
+    consensus::{BlockHeight, BranchId},
+    constants::MAX_BLOCK_BYTES,
+    value::{ZatBalance, Zatoshis},
+};
 
 use crate::transaction::{
     Authorization, Authorized, EffectsOnly, EffectsTransactionError, Transaction, TransactionData,
@@ -651,7 +654,8 @@ fn cached_effects_versions_access_and_authorized_defaults() {
             None,
             None,
             None,
-        );
+        )
+        .unwrap();
         let expected = crate::transaction::txid::to_txid(
             version,
             BranchId::Nu7,
@@ -696,7 +700,8 @@ fn cached_effects_versions_access_and_authorized_defaults() {
             None,
             None,
             None,
-        );
+        )
+        .unwrap();
         assert!(matches!(
             Transaction::from_effects(data, &()),
             Err(EffectsTransactionError::UnsupportedVersion(found)) if found == version
@@ -719,7 +724,8 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         None,
         None,
         None,
-    );
+    )
+    .unwrap();
     let cached = Transaction {
         txid: crate::transaction::TxId::from_bytes([0; 32]),
         data,
@@ -737,6 +743,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap();
     let _: &Transaction<Authorized> = &complete;
@@ -757,16 +764,31 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
             transparent.vin[0].script_sig(),
             &::transparent::address::Script::default()
         );
-        let original = TransactionData::<Authorized>::from_parts(
-            version,
-            branch,
-            0,
-            1.into(),
-            Some(transparent.clone()),
-            None,
-            None,
-            None,
-        );
+        let original = match version {
+            TxVersion::V7 => TransactionData::<Authorized>::from_parts_v7(
+                branch,
+                0,
+                1.into(),
+                ZatBalance::zero(),
+                Zatoshis::ZERO,
+                Zatoshis::ZERO,
+                Some(transparent.clone()),
+                None,
+                None,
+                None,
+            ),
+            _ => TransactionData::<Authorized>::from_parts(
+                version,
+                branch,
+                0,
+                1.into(),
+                Some(transparent.clone()),
+                None,
+                None,
+                None,
+            ),
+        }
+        .unwrap();
         let data = original.clone().into_effects().unwrap();
         let complete = original.freeze().unwrap();
         let expected_txid = complete.txid();
@@ -793,7 +815,8 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
             None,
             None,
             None,
-        );
+        )
+        .unwrap();
         assert!(matches!(
             data.clone().into_effects(),
             Err(EffectsTransactionError::UnsupportedVersion(found)) if found == version
@@ -814,7 +837,8 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
         Some(sprout),
         None,
         None,
-    );
+    )
+    .unwrap();
     assert!(matches!(
         inconsistent.into_effects(),
         Err(EffectsTransactionError::InconsistentData(_))
@@ -828,7 +852,10 @@ mod v7 {
     use proptest::strategy::ValueTree;
 
     use super::*;
-    use crate::transaction::zip248::V7DigestError;
+    use crate::transaction::{
+        EffectsBytesError, V7ConversionError, V7ValidationError,
+        bytes::ValuePoolDeltaConversionError, txid, zip248::V7DigestError,
+    };
 
     fn v7_transparent() -> TransparentBundleBytes {
         let effects = TransparentEffectsBytes::from_parts(
@@ -854,6 +881,132 @@ mod v7 {
             vec![output(1000, &[0x51])],
         );
         TransparentBundleBytes::from_parts(effects, None).unwrap()
+    }
+
+    fn transparent_effects_with_script_len(script_len: usize) -> TransparentEffectsBytes {
+        TransparentEffectsBytes::from_parts(
+            vec![],
+            vec![TransparentOutputBytes::from_parts(
+                TransparentOutputValueBytes::from_i64(1),
+                TransparentScriptBytes::from_bytes(vec![0x51; script_len]),
+            )],
+        )
+    }
+
+    fn transparent_auth_with_script_len(script_len: usize) -> TransparentAuthBytes {
+        TransparentAuthBytes::from_parts(vec![TransparentInputAuthBytes::from_parts(
+            SighashInfoBytes::v0(),
+            TransparentScriptBytes::from_bytes(vec![0x51; script_len]),
+        )])
+    }
+
+    #[test]
+    fn v7_standalone_digests_reject_unencodable_transparent_scripts() {
+        let script_len = zcash_encoding::MAX_COMPACT_SIZE as usize + 1;
+        let key = BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
+        assert_eq!(
+            V7EffectBundleBytes::Transparent(transparent_effects_with_script_len(script_len))
+                .effects_digest(&()),
+            Err(V7DigestError::InvalidEffectsEncoding { key }),
+        );
+        assert_eq!(
+            V7AuthBundleBytes::Transparent(transparent_auth_with_script_len(script_len))
+                .auth_digest(&()),
+            Err(V7DigestError::InvalidAuthEncoding { key }),
+        );
+    }
+
+    #[test]
+    fn v7_standalone_digests_enforce_payload_bounds() {
+        let mut effect_header = vec![];
+        transparent_effects_with_script_len(0)
+            .write(&mut effect_header)
+            .unwrap();
+        let mut auth_header = vec![];
+        transparent_auth_with_script_len(0)
+            .write(&mut auth_header)
+            .unwrap();
+        let script_prefix_growth =
+            CompactSize::serialized_size(MAX_BLOCK_BYTES) - CompactSize::serialized_size(0);
+        let effect_script_len = MAX_BLOCK_BYTES - effect_header.len() - script_prefix_growth;
+        let auth_script_len = MAX_BLOCK_BYTES - auth_header.len() - script_prefix_growth;
+        let key = BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
+
+        let effects = transparent_effects_with_script_len(effect_script_len);
+        let auth = transparent_auth_with_script_len(auth_script_len);
+        let mut payload = vec![];
+        effects.write(&mut payload).unwrap();
+        assert_eq!(payload.len(), MAX_BLOCK_BYTES);
+        payload.clear();
+        auth.write(&mut payload).unwrap();
+        assert_eq!(payload.len(), MAX_BLOCK_BYTES);
+        let expected_effects = txid::hash_v7_transparent_effects_bytes(&effects);
+        let expected_auth = txid::hash_v7_transparent_auth_bytes(&auth);
+        assert_eq!(
+            V7EffectBundleBytes::Transparent(effects).effects_digest(&()),
+            Ok(expected_effects),
+        );
+        assert_eq!(
+            V7AuthBundleBytes::Transparent(auth).auth_digest(&()),
+            Ok(expected_auth),
+        );
+        assert_eq!(
+            V7EffectBundleBytes::Transparent(transparent_effects_with_script_len(
+                effect_script_len + 1,
+            ))
+            .effects_digest(&()),
+            Err(V7DigestError::EffectPayloadTooLarge { key }),
+        );
+        assert_eq!(
+            V7AuthBundleBytes::Transparent(transparent_auth_with_script_len(auth_script_len + 1))
+                .auth_digest(&()),
+            Err(V7DigestError::AuthPayloadTooLarge { key }),
+        );
+    }
+
+    #[test]
+    fn v7_standalone_digests_validate_known_payload_structure() {
+        for effect in [
+            V7EffectBundleBytes::Transparent(TransparentEffectsBytes::default()),
+            V7EffectBundleBytes::Sapling(v7_sapling_empty()),
+            V7EffectBundleBytes::Orchard(v7_orchard_empty()),
+            V7EffectBundleBytes::Ironwood(v7_orchard_empty()),
+        ] {
+            assert_eq!(
+                effect.effects_digest(&()),
+                Err(V7DigestError::InvalidEffectsEncoding {
+                    key: effect.digest_key(),
+                }),
+            );
+        }
+
+        let sapling = v7_sapling_auth();
+        let orchard = v7_orchard_auth();
+        let wrong_orchard_proof_length = V7OrchardAuthBytes::from_parts(
+            orchard.anchor().copied(),
+            vec![],
+            orchard.spend_auth_sigs().to_vec(),
+            orchard.binding_sig().cloned(),
+        );
+        for auth in [
+            V7AuthBundleBytes::Transparent(TransparentAuthBytes::default()),
+            V7AuthBundleBytes::Sapling(V7SaplingAuthBytes::from_parts(
+                None,
+                sapling.spend_proofs().to_vec(),
+                sapling.spend_auth_sigs().to_vec(),
+                sapling.output_proofs().to_vec(),
+                sapling.binding_sig().cloned(),
+            )),
+            V7AuthBundleBytes::Orchard(wrong_orchard_proof_length.clone()),
+            V7AuthBundleBytes::Ironwood(wrong_orchard_proof_length),
+        ] {
+            assert_eq!(
+                auth.auth_digest(&()),
+                Err(V7DigestError::InvalidAuthEncoding {
+                    key: auth.digest_key(),
+                }),
+            );
+        }
     }
 
     #[test]
@@ -1388,6 +1541,7 @@ mod v7 {
             None,
             crate::transaction::uninterpreted::from_maps(effects, auth)?,
         )
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
 
     #[test]
@@ -1431,10 +1585,12 @@ mod v7 {
         assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
         assert!(matches!(
             bytes.validate_v7(),
-            Err(crate::transaction::V7ValidationError::ProhibitedBundleEntry {
-                bundle_type,
-                map: crate::transaction::V7BundleMap::AuthBundles,
-            }) if bundle_type == BundleType::COINBASE.to_u64()
+            Err(
+                crate::transaction::V7ValidationError::ProhibitedBundleEntry {
+                    bundle_type: BundleType::COINBASE,
+                    map: crate::transaction::V7BundleMap::AuthBundles,
+                }
+            )
         ));
     }
 
@@ -1792,39 +1948,40 @@ mod v7 {
 
     #[test]
     fn v7_effects_projection_rejects_invalid_supported_effects() {
-        let invalid = v7_tx(v7_body(
-            vec![],
-            vec![V7EffectBundleBytes::Transparent(
-                TransparentEffectsBytes::from_parts(vec![], vec![output(-1, &[0x51])]),
-            )],
-        ));
-        assert!(
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                invalid,
-                BranchId::Nu8
-            )
-            .is_err()
-        );
-        assert!(
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                v7_tx(v7_body(
+        for (effect, kind) in [
+            (
+                V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
                     vec![],
-                    vec![V7EffectBundleBytes::Sapling(v7_sapling())]
+                    vec![output(-1, &[0x51])],
                 )),
-                BranchId::Nu8,
-            )
-            .is_err()
-        );
-        for effect in [
-            V7EffectBundleBytes::Orchard(v7_orchard()),
-            V7EffectBundleBytes::Ironwood(v7_orchard()),
+                io::ErrorKind::InvalidData,
+            ),
+            (
+                V7EffectBundleBytes::Sapling(v7_sapling()),
+                io::ErrorKind::InvalidInput,
+            ),
+            (
+                V7EffectBundleBytes::Orchard(v7_orchard()),
+                io::ErrorKind::InvalidData,
+            ),
+            (
+                V7EffectBundleBytes::Ironwood(v7_orchard()),
+                io::ErrorKind::InvalidData,
+            ),
         ] {
+            let expected = effect.digest_key();
+            let result = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
+                v7_tx(v7_body(vec![], vec![effect])),
+                BranchId::Nu8,
+            );
             assert!(
-                TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                    v7_tx(v7_body(vec![], vec![effect])),
-                    BranchId::Nu8,
-                )
-                .is_err()
+                matches!(
+                    &result,
+                    Err(EffectsBytesError::Conversion(V7ConversionError::InvalidPayload {
+                        bundle, source
+                    })) if *bundle == expected && source.kind() == kind
+                ),
+                "{result:?}",
             );
         }
     }
@@ -1843,40 +2000,63 @@ mod v7 {
             )),
         )
         .unwrap();
-        assert_eq!(
+        assert!(matches!(
             TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
                 legacy,
                 BranchId::Nu8
-            )
-            .unwrap_err()
-            .kind(),
-            io::ErrorKind::InvalidInput,
-        );
+            ),
+            Err(EffectsBytesError::UnsupportedVersion(TxVersion::V5))
+        ));
         /// A branch ID not assigned by the consensus registry.
         const UNKNOWN_BRANCH: u32 = 0x1234_5678;
         let unknown_branch =
             TransactionBytes::from_v7_parts(UNKNOWN_BRANCH, 0.into(), v7_body(vec![], vec![]))
                 .unwrap();
-        assert!(
+        assert!(matches!(
             TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
                 unknown_branch,
                 BranchId::Nu8
-            )
-            .is_err()
-        );
+            ),
+            Err(EffectsBytesError::UnrecognizedBranchId {
+                branch_id: UNKNOWN_BRANCH
+            })
+        ));
         let invalid_amount = v7_tx(v7_body(
             vec![zec_delta(BundleType::FEE.to_u64(), i64::MAX)],
             vec![],
         ));
-        assert_eq!(
+        let projection_error =
             TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                invalid_amount,
-                BranchId::Nu8
+                invalid_amount.clone(),
+                BranchId::Nu8,
             )
-            .unwrap_err()
-            .kind(),
-            io::ErrorKind::InvalidData,
-        );
+            .unwrap_err();
+        let validation_error = invalid_amount.validate_v7().unwrap_err();
+        for source in [
+            core::error::Error::source(&projection_error).unwrap(),
+            core::error::Error::source(&validation_error).unwrap(),
+        ] {
+            assert_eq!(
+                source
+                    .source()
+                    .unwrap()
+                    .downcast_ref::<ValuePoolDeltaConversionError>(),
+                Some(&ValuePoolDeltaConversionError::OutOfRange {
+                    bundle: BundleId::new(BundleType::FEE, BundleVariant::DEFAULT),
+                    value: i64::MAX,
+                }),
+            );
+        }
+        assert!(matches!(
+            projection_error,
+            EffectsBytesError::Conversion(V7ConversionError::ValuePoolDelta(_))
+        ));
+        assert!(matches!(
+            validation_error,
+            V7ValidationError::InvalidBundle {
+                source: V7ConversionError::ValuePoolDelta(_)
+            }
+        ));
     }
 
     #[test]
@@ -5340,12 +5520,12 @@ mod raw_branch_id {
         assert_eq!(auth_commitment, expected_auth);
 
         // Consensus validation still requires a recognized, activating branch.
-        assert_eq!(
+        assert!(matches!(
             parsed.validate_v7(),
             Err(V7ValidationError::UnrecognizedBranchId {
                 branch_id: UNKNOWN_BRANCH_ID,
             })
-        );
+        ));
 
         // Parsing and re-serialization are unaffected by the digests.
         let mut reserialized = Vec::new();

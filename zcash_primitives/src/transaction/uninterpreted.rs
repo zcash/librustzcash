@@ -48,9 +48,8 @@ impl fmt::Display for Error {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for Error {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::IdentifierMismatch { .. } => None,
             Self::InvalidAuthorization(error) => Some(error),
@@ -60,7 +59,7 @@ impl std::error::Error for Error {
 
 impl From<Error> for io::Error {
     fn from(error: Error) -> Self {
-        io::Error::new(io::ErrorKind::InvalidInput, alloc::format!("{error}"))
+        io::Error::new(io::ErrorKind::InvalidInput, error)
     }
 }
 

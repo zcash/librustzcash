@@ -39,7 +39,8 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 use {
     common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
-        Authorization, TransactionData, TxVersion, sighash::SighashError, zip248::V7DigestError,
+        Authorization, TransactionBalanceError, TransactionData, TxVersion, sighash::SighashError,
+        zip248::V7DigestError,
     },
     zcash_protocol::{
         consensus::{BranchId, OrchardProtocolRevision},
@@ -658,21 +659,19 @@ impl Pczt {
                 orchard_bundle,
                 ironwood_bundle,
             ),
-            // ZIP 248 requires the value pool deltas to sum to zero. The
-            // transparent pool's delta is only knowable here, from the input
-            // values the PCZT records; an authorized transparent bundle does
-            // not carry them.
+            // PCZT does not carry a ZIP 233 amount or an explicit fee.
             TxVersion::V7 => TransactionData::from_parts_v7_balanced(
                 consensus_branch_id,
                 lock_time,
                 global.expiry_height.into(),
                 transparent_delta,
+                Zatoshis::ZERO,
                 transparent_bundle,
                 sapling_bundle,
                 orchard_bundle,
                 ironwood_bundle,
             )
-            .map_err(ExtractError::TransparentValueBalance)?,
+            .map_err(ExtractError::TransactionBalance)?,
             _ => TransactionData::from_parts(
                 version,
                 consensus_branch_id,
@@ -682,7 +681,8 @@ impl Pczt {
                 None,
                 sapling_bundle,
                 orchard_bundle,
-            ),
+            )
+            .map_err(ExtractError::TransactionBalance)?,
         };
 
         Ok(ParsedPczt {
@@ -1069,6 +1069,8 @@ pub enum ExtractError {
     /// The value that the PCZT's transparent inputs and outputs move through the
     /// transparent pool is not representable.
     TransparentValueBalance(BalanceError),
+    /// The extracted transaction's value pool accounting is invalid.
+    TransactionBalance(TransactionBalanceError),
     /// An error occurred extracting the Ironwood protocol bundle from the Ironwood PCZT bundle.
     IronwoodExtract(::orchard::pczt::TxExtractorError),
     /// The PCZT carries Ironwood bundle data, but its transaction version does not
@@ -1119,6 +1121,9 @@ impl core::fmt::Display for ExtractError {
             ExtractError::TransparentValueBalance(e) => {
                 write!(f, "the transparent value balance is not representable: {e}")
             }
+            ExtractError::TransactionBalance(e) => {
+                write!(f, "could not balance the extracted transaction: {e}")
+            }
             ExtractError::IronwoodExtract(e) => {
                 write!(f, "could not extract the Ironwood bundle: {e}")
             }
@@ -1161,7 +1166,14 @@ impl core::fmt::Display for ExtractError {
 }
 
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-impl core::error::Error for ExtractError {}
+impl core::error::Error for ExtractError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::TransactionBalance(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// Errors that can occur while parsing a PCZT.
 #[derive(Debug)]
@@ -1198,13 +1210,33 @@ impl core::error::Error for ParseError {}
 #[cfg(all(test, any(feature = "io-finalizer", feature = "signer")))]
 mod extraction_tests {
     use zcash_primitives::transaction::{
-        EffectsOnly, TransactionData, TxVersion,
+        EffectsOnly, TransactionBalanceError, TransactionData, TxVersion,
         sighash::{PrecomputedSighashData, SignableInput},
         txid::{TxIdDigester, to_txid},
     };
     use zcash_protocol::consensus::BranchId;
 
     use crate::{ExtractError, roles::creator::Creator};
+
+    #[test]
+    fn transaction_balance_error_preserves_fee_source() {
+        let error = ExtractError::TransactionBalance(TransactionBalanceError::FeeOutOfRange(
+            zcash_protocol::value::BalanceError::Underflow,
+        ));
+        let accounting = core::error::Error::source(&error).unwrap();
+        assert!(
+            accounting
+                .downcast_ref::<TransactionBalanceError>()
+                .is_some()
+        );
+        assert_eq!(
+            accounting
+                .source()
+                .unwrap()
+                .downcast_ref::<zcash_protocol::value::BalanceError>(),
+            Some(&zcash_protocol::value::BalanceError::Underflow),
+        );
+    }
 
     #[test]
     fn nu7_pczt_preserves_canonical_v6_digests() {
@@ -1301,16 +1333,10 @@ mod extraction_tests {
 
     #[test]
     fn nu8_pczt_extracts_as_v7() {
-        let pczt = Creator::new_v7(
-            BranchId::Nu8.into(),
-            10_000_000,
-            133,
-            Some([0; 32]),
-            Some([0; 32]),
-        )
-        .unwrap()
-        .build()
-        .unwrap();
+        let pczt = Creator::new_v7(10_000_000, 133, Some([0; 32]), Some([0; 32]))
+            .unwrap()
+            .build()
+            .unwrap();
 
         let tx_data: TransactionData<EffectsOnly> = pczt.into_effects().unwrap();
         assert_eq!(tx_data.version(), TxVersion::V7);
@@ -1346,7 +1372,7 @@ mod extraction_tests {
         const RNG_SEED: [u8; 32] = [0; 32];
 
         fn empty() -> Pczt {
-            Creator::new_v7(BranchId::Nu8.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
+            Creator::new_v7(EXPIRY_DISABLED, COIN_TYPE, None, None)
                 .unwrap()
                 .build()
                 .unwrap()
@@ -1416,7 +1442,7 @@ mod extraction_tests {
         #[test]
         fn v7_expiry_height_is_checked_at_creation_and_import() {
             for expiry in [EXPIRY_DISABLED, MAX_V7_EXPIRY_HEIGHT] {
-                let pczt = Creator::new_v7(BranchId::Nu8.into(), expiry, COIN_TYPE, None, None)
+                let pczt = Creator::new_v7(expiry, COIN_TYPE, None, None)
                     .unwrap()
                     .build()
                     .unwrap();
@@ -1427,7 +1453,7 @@ mod extraction_tests {
             }
             let invalid = MAX_V7_EXPIRY_HEIGHT + 1;
             assert!(matches!(
-                Creator::new_v7(BranchId::Nu8.into(), invalid, COIN_TYPE, None, None),
+                Creator::new_v7(invalid, COIN_TYPE, None, None),
                 Err(CreatorError::InvalidExpiryHeight)
             ));
             let mut pczt = empty();

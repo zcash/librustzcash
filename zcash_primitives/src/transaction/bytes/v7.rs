@@ -1,7 +1,8 @@
 //! Byte-level representation of the version 7 (ZIP 248) transaction body.
 
-use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
+use core::fmt;
+
 use corez::io::{self, Read, Write};
 use zcash_encoding::CompactSize;
 use zcash_protocol::{constants::MAX_BLOCK_BYTES, value::ZatBalance};
@@ -18,6 +19,37 @@ use crate::transaction::{
 
 /// The size in bytes of a value pool delta.
 const VALUE_SIZE: usize = 8;
+
+/// Maximum read request for a bundle payload whose length is untrusted.
+const BUNDLE_READ_CHUNK_LEN: usize = 4096;
+
+/// Failure to interpret a wire value pool delta as a typed amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ValuePoolDeltaConversionError {
+    /// The wire value is outside the [`ZatBalance`] monetary range.
+    OutOfRange {
+        /// The bundle to which the delta applies.
+        bundle: BundleId,
+        /// The raw signed value from the wire.
+        value: i64,
+    },
+}
+
+impl fmt::Display for ValuePoolDeltaConversionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfRange { bundle, value } => {
+                write!(
+                    f,
+                    "value pool delta {value} for bundle {bundle:?} is out of range"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for ValuePoolDeltaConversionError {}
 
 /// A single value pool delta entry in its wire representation.
 ///
@@ -145,17 +177,20 @@ pub(crate) fn read_bundle_data_framing<R: Read>(
     let id = BundleId::new(bundle_type, bundle_variant);
     check_bundle(id)?;
     let data_len = CompactSize::read_t::<_, usize>(&mut reader)?;
-    // The payload is allocated before it is read, so bound the claimed length
-    // by something a transaction could actually contain: no bundle can exceed
-    // the maximum block size.
     if data_len > MAX_BLOCK_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "v7 bundle data length exceeds the maximum block size",
         ));
     }
-    let mut data = alloc::vec![0u8; data_len];
-    reader.read_exact(&mut data)?;
+    // Grow only as data arrives, with at most one chunk of read-ahead.
+    let mut data = Vec::new();
+    while data.len() < data_len {
+        let filled = data.len();
+        let end = filled + (data_len - filled).min(BUNDLE_READ_CHUNK_LEN);
+        data.resize(end, 0);
+        reader.read_exact(&mut data[filled..end])?;
+    }
     Ok((id, data))
 }
 
@@ -370,7 +405,11 @@ impl V7EffectBundleBytes {
 
     /// Checks the encoded payload length of a structurally valid effect entry.
     pub(in crate::transaction) fn check_payload_size(&self) -> Result<(), V7DigestError> {
-        check_effect_payload_size(self.digest_key(), |counter| match self {
+        check_effect_payload_size(self.digest_key(), |counter| self.measure_effects(counter))
+    }
+
+    fn measure_effects(&self, counter: &mut PayloadCounter) -> io::Result<()> {
+        match self {
             Self::Sapling(bundle) => V7SaplingBundleBytes::count_effects(
                 counter,
                 bundle.spends().len(),
@@ -380,7 +419,7 @@ impl V7EffectBundleBytes {
                 V7OrchardBundleBytes::count_effects(counter, bundle.actions().len())
             }
             _ => self.write_effects(counter),
-        })
+        }
     }
 
     /// Writes this entry's effecting payload.
@@ -396,20 +435,28 @@ impl V7EffectBundleBytes {
 
     /// Computes this entry's effecting-data digest.
     ///
-    /// Returns an error if an opaque bundle's digest is unavailable or is not
-    /// 32 bytes.
+    /// Returns an error if the entry has no valid wire encoding, its encoded
+    /// payload exceeds the maximum block size, or an opaque entry's digest is
+    /// unavailable or is not 32 bytes.
     pub fn effects_digest(
         &self,
         provider: &impl zip248::BundleDigestProvider,
     ) -> Result<blake2b_simd::Hash, zip248::V7DigestError> {
+        let key = self.digest_key();
+        self.validate()
+            .map_err(|_| V7DigestError::InvalidEffectsEncoding { key })?;
+        check_digest_payload(
+            |counter| self.measure_effects(counter),
+            V7DigestError::InvalidEffectsEncoding { key },
+            V7DigestError::EffectPayloadTooLarge { key },
+        )?;
         match self {
             Self::Transparent(bundle) => Ok(txid::hash_v7_transparent_effects_bytes(bundle)),
             Self::Coinbase(bundle) => Ok(txid::hash_v7_coinbase_effects_bytes(bundle)),
             Self::Sapling(bundle) => Ok(txid::hash_v7_sapling_effects_bytes(bundle)),
             Self::Orchard(bundle) => Ok(txid::hash_v7_orchard_effects_bytes(bundle)),
             Self::Ironwood(bundle) => Ok(txid::hash_v7_ironwood_effects_bytes(bundle)),
-            Self::Opaque(bundle) => {
-                let key = bundle.id;
+            Self::Opaque(_) => {
                 let (_, digest) = provider
                     .effects_digest(key.bundle_type())
                     .filter(|(variant, _)| *variant == key.bundle_variant())
@@ -511,19 +558,26 @@ impl V7AuthBundleBytes {
 
     /// Computes this entry's authorizing-data digest.
     ///
-    /// Returns an error if an opaque bundle's digest is unavailable or is not
-    /// 32 bytes.
+    /// Returns an error if the entry has no valid wire encoding, its encoded
+    /// payload exceeds the maximum block size, or an opaque entry's digest is
+    /// unavailable or is not 32 bytes. This does not check correspondence with
+    /// an effecting entry.
     pub fn auth_digest(
         &self,
         provider: &impl zip248::BundleDigestProvider,
     ) -> Result<blake2b_simd::Hash, zip248::V7DigestError> {
+        let key = self.digest_key();
+        check_digest_payload(
+            |counter| self.write_auth(counter),
+            V7DigestError::InvalidAuthEncoding { key },
+            V7DigestError::AuthPayloadTooLarge { key },
+        )?;
         match self {
             Self::Transparent(bundle) => Ok(txid::hash_v7_transparent_auth_bytes(bundle)),
             Self::Sapling(bundle) => Ok(txid::hash_v7_sapling_auth_bytes(bundle)),
             Self::Orchard(bundle) => Ok(txid::hash_v7_orchard_auth_bytes(bundle)),
             Self::Ironwood(bundle) => Ok(txid::hash_v7_ironwood_auth_bytes(bundle)),
-            Self::Opaque(bundle) => {
-                let key = bundle.id;
+            Self::Opaque(_) => {
                 let (_, digest) = provider
                     .auth_digest(key.bundle_type())
                     .filter(|(variant, _)| *variant == key.bundle_variant())
@@ -593,15 +647,20 @@ impl V7TransactionBodyBytes {
     }
 
     /// Interprets the value pool delta entries as a typed map.
-    pub fn to_value_pool_deltas(&self) -> io::Result<zip248::ValuePoolDeltas> {
+    ///
+    /// Returns [`ValuePoolDeltaConversionError::OutOfRange`] if an entry is
+    /// outside the [`ZatBalance`] monetary range.
+    pub fn to_value_pool_deltas(
+        &self,
+    ) -> Result<zip248::ValuePoolDeltas, ValuePoolDeltaConversionError> {
         zip248::ValuePoolDeltas::from_wire_entries(self.value_pool_deltas.iter().map(|entry| {
             let value = ZatBalance::from_i64(entry.value()).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "value pool delta out of valid monetary range",
-                )
+                ValuePoolDeltaConversionError::OutOfRange {
+                    bundle: BundleId::new(entry.bundle_type(), entry.bundle_variant()),
+                    value: entry.value(),
+                }
             })?;
-            Ok((entry.bundle_type(), entry.bundle_variant(), value))
+            Ok((entry.bundle_type(), (entry.bundle_variant(), value)))
         }))
     }
 
@@ -629,7 +688,7 @@ impl V7TransactionBodyBytes {
     ///
     /// The effecting entries are kept in canonical `bundleType` order, so this
     /// is a binary search.
-    pub fn effect_bundle(&self, bundle_type: BundleType) -> Option<&V7EffectBundleBytes> {
+    pub(crate) fn effect_bundle(&self, bundle_type: BundleType) -> Option<&V7EffectBundleBytes> {
         self.effect_bundles
             .binary_search_by_key(&bundle_type, V7EffectBundleBytes::bundle_type)
             .ok()
@@ -640,7 +699,7 @@ impl V7TransactionBodyBytes {
     ///
     /// The authorizing entries are kept in canonical `bundleType` order, so
     /// this is a binary search.
-    pub fn auth_bundle(&self, bundle_type: BundleType) -> Option<&V7AuthBundleBytes> {
+    pub(crate) fn auth_bundle(&self, bundle_type: BundleType) -> Option<&V7AuthBundleBytes> {
         self.auth_bundles
             .binary_search_by_key(&bundle_type, V7AuthBundleBytes::bundle_type)
             .ok()
@@ -1171,23 +1230,15 @@ pub(super) struct PayloadCounter(usize);
 
 impl PayloadCounter {
     pub(super) fn add_len(&mut self, len: usize) -> io::Result<()> {
-        let len = self
-            .0
-            .checked_add(len)
-            .ok_or_else(|| invalid_input("bundle payload exceeds the maximum block size"))?;
-        check_payload_len(len)?;
-        self.0 = len;
-        Ok(())
+        self.0 = self.0.saturating_add(len);
+        check_payload_len(self.0)
     }
 
     pub(super) fn add_fixed_vector(&mut self, count: usize, item_len: usize) -> io::Result<()> {
         // A vector of fixed, nonzero-width items below the payload limit also
         // has a count below the CompactSize limit.
-        let len = count
-            .checked_mul(item_len)
-            .ok_or_else(|| invalid_input("bundle payload exceeds the maximum block size"))?;
         self.add_len(CompactSize::serialized_size(count))?;
-        self.add_len(len)
+        self.add_len(count.saturating_mul(item_len))
     }
 }
 
@@ -1208,6 +1259,21 @@ fn payload_len(write: impl FnOnce(&mut PayloadCounter) -> io::Result<()>) -> io:
     write(&mut counter)?;
     check_payload_len(counter.0)?;
     Ok(counter.0)
+}
+
+/// Distinguishes a payload bound failure from failure to encode a field.
+fn check_digest_payload(
+    write: impl FnOnce(&mut PayloadCounter) -> io::Result<()>,
+    invalid_encoding: V7DigestError,
+    payload_too_large: V7DigestError,
+) -> Result<(), V7DigestError> {
+    let mut counter = PayloadCounter::default();
+    let result = write(&mut counter);
+    if counter.0 > MAX_BLOCK_BYTES {
+        Err(payload_too_large)
+    } else {
+        result.map_err(|_| invalid_encoding)
+    }
 }
 
 /// Checks the payload size of each present typed V7 effect entry.
@@ -1266,4 +1332,85 @@ fn write_bundle_data_header<W: Write>(mut writer: W, id: BundleId, len: usize) -
 /// Constructs an invalid-input error for an in-memory structural violation.
 fn invalid_input(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    struct BoundedReader<'a> {
+        bytes: &'a [u8],
+        chunk_reads: usize,
+        eof_reads: usize,
+    }
+
+    impl Read for BoundedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(buf.len() <= BUNDLE_READ_CHUNK_LEN);
+            if self.bytes.is_empty() {
+                self.eof_reads += 1;
+            }
+            if buf.len() == BUNDLE_READ_CHUNK_LEN {
+                self.chunk_reads += 1;
+            }
+            self.bytes.read(buf)
+        }
+    }
+
+    #[test]
+    fn v7_bundle_framing_bounds_reads_on_truncated_payload() {
+        let id = BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
+        let mut encoded = vec![];
+        write_bundle_data_header(&mut encoded, id, MAX_BLOCK_BYTES).unwrap();
+        let mut reader = BoundedReader {
+            bytes: &encoded,
+            chunk_reads: 0,
+            eof_reads: 0,
+        };
+        let error = read_bundle_data_framing(&mut reader, |_| Ok(())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(reader.chunk_reads, 1);
+    }
+
+    #[test]
+    fn v7_bundle_framing_rejects_oversized_length_before_payload_read() {
+        let id = BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
+        let mut encoded = vec![];
+        write_bundle_data_header(&mut encoded, id, MAX_BLOCK_BYTES + 1).unwrap();
+        let mut reader = BoundedReader {
+            bytes: &encoded,
+            chunk_reads: 0,
+            eof_reads: 0,
+        };
+        let error = read_bundle_data_framing(&mut reader, |_| Ok(())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(reader.bytes.is_empty());
+        assert_eq!(reader.eof_reads, 0);
+        assert_eq!(reader.chunk_reads, 0);
+    }
+
+    #[test]
+    fn v7_bundle_framing_reads_multiple_chunks_without_overreading() {
+        let id = BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
+        let payload: Vec<u8> = (0..(2 * BUNDLE_READ_CHUNK_LEN + 13))
+            .map(|i| i as u8)
+            .collect();
+        let trailing = [0x5a];
+        let mut encoded = vec![];
+        write_bundle_data_framing(&mut encoded, id, &payload).unwrap();
+        encoded.extend(trailing);
+        let mut reader = BoundedReader {
+            bytes: &encoded,
+            chunk_reads: 0,
+            eof_reads: 0,
+        };
+        assert_eq!(
+            read_bundle_data_framing(&mut reader, |_| Ok(())).unwrap(),
+            (id, payload),
+        );
+        assert_eq!(reader.chunk_reads, 2);
+        assert_eq!(reader.bytes, trailing);
+    }
 }

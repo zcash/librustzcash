@@ -78,7 +78,7 @@ pub use self::{
     },
     v7::{
         OpaqueAuthBundleBytes, OpaqueEffectBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes,
-        V7TransactionBodyBytes, ValuePoolDeltaBytes,
+        V7TransactionBodyBytes, ValuePoolDeltaBytes, ValuePoolDeltaConversionError,
     },
 };
 pub use self::{

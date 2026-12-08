@@ -1033,6 +1033,7 @@ mod tests {
             None,
             None,
         )
+        .unwrap()
         .freeze()
         .expect("transaction data is complete");
 

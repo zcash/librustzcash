@@ -409,7 +409,7 @@ mod tests {
             None,
             None,
             None,
-        ));
+        ).unwrap());
 
         // Check that we can apply this migration.
         WalletMigrator::new()

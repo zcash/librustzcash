@@ -524,6 +524,7 @@ mod tests {
             Some(bundle),
             None,
         )
+        .unwrap()
         .freeze()
         .expect("the transaction data is well-formed")
     }
@@ -686,6 +687,7 @@ mod tests {
             None,
             Some(bundle),
         )
+        .unwrap()
         .freeze()
         .expect("the transaction data is well-formed")
     }

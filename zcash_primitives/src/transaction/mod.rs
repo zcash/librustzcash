@@ -29,7 +29,7 @@ mod zakura_tests;
 #[cfg(test)]
 mod zip248_vectors;
 
-use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{convert::TryFrom, fmt, ops::Deref};
 
 use ::transparent::bundle::{self as transparent, OutPoint, TxIn};
@@ -44,7 +44,7 @@ use zcash_protocol::{
         V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
         V7_VERSION_GROUP_ID,
     },
-    value::{BalanceError, ZatBalance, Zatoshis},
+    value::{BalanceError, MAX_MONEY, ZatBalance, Zatoshis},
 };
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
@@ -54,7 +54,7 @@ use self::{
         CoinbaseBundleBytes, LegacyTransparentBundleBytes, SaplingBundleBytes, SproutBundleBytes,
         TransactionBodyBytes, TransactionBytes, V4SaplingBundleBytes, V7AuthBundleBytes,
         V7EffectBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
-        transparent::TransparentBundleBytes,
+        ValuePoolDeltaConversionError, transparent::TransparentBundleBytes,
     },
     components::{orchard as orchard_serialization, sapling as sapling_serialization, sprout},
     txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid},
@@ -68,6 +68,42 @@ use self::{
 use ::sapling::builder as sapling_builder;
 
 pub use zcash_protocol::TxId;
+
+/// An accounting error constructing transaction data from bundles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TransactionBalanceError {
+    /// V7 requires the transparent value balance, ZIP 233 amount, and fee.
+    V7AccountingRequired,
+    /// The supplied transparent balance is incompatible with the bundle's inputs and outputs.
+    TransparentBalanceMismatch,
+    /// The fee inferred from the value pool deltas is out of range.
+    FeeOutOfRange(BalanceError),
+    /// The supplied fee does not balance the value pool deltas.
+    ValueImbalance,
+}
+
+impl fmt::Display for TransactionBalanceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::V7AccountingRequired => f.write_str("v7 requires explicit value pool accounting"),
+            Self::TransparentBalanceMismatch => {
+                f.write_str("transparent value balance is incompatible with the bundle")
+            }
+            Self::FeeOutOfRange(e) => write!(f, "derived fee is out of range: {e}"),
+            Self::ValueImbalance => f.write_str("v7 value pool deltas do not sum to zero"),
+        }
+    }
+}
+
+impl core::error::Error for TransactionBalanceError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::FeeOutOfRange(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// The set of defined transaction format versions.
 ///
@@ -224,6 +260,8 @@ impl TxVersion {
     }
 
     /// Suggests the transaction version that should be used in the given Zcash epoch.
+    ///
+    /// Suggests V6 for NU8 and V7 for the experimental NuTachyon branch.
     pub fn suggested_for_branch(consensus_branch_id: BranchId) -> Self {
         match consensus_branch_id {
             BranchId::Sprout => TxVersion::Sprout(2),
@@ -238,10 +276,8 @@ impl TxVersion {
             BranchId::Nu6_3 => TxVersion::V6,
             BranchId::Nu7 => TxVersion::V6,
             BranchId::Nu8 => TxVersion::V6,
-            // NuTachyon follows NU8, so it also defaults to the oldest valid
-            // format. V7 remains an explicit opt-in.
             #[cfg(zcash_unstable = "nutachyon")]
-            BranchId::NuTachyon => TxVersion::V6,
+            BranchId::NuTachyon => TxVersion::V7,
         }
     }
 
@@ -810,7 +846,12 @@ impl<A: Authorization> TransactionData<A> {
         .flatten()
     }
 
-    /// Constructs a `TransactionData` from its constituent parts.
+    /// Constructs a non-V7 `TransactionData` from its constituent parts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransactionBalanceError::V7AccountingRequired`] for V7; use
+    /// [`Self::from_parts_v7`] instead.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         version: TxVersion,
@@ -821,7 +862,7 @@ impl<A: Authorization> TransactionData<A> {
         sprout_bundle: Option<sprout::Bundle>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Self {
+    ) -> Result<Self, TransactionBalanceError> {
         Self::from_parts_inner(
             version,
             consensus_branch_id,
@@ -838,8 +879,13 @@ impl<A: Authorization> TransactionData<A> {
     /// Constructs a `TransactionData` containing a ZIP 233 amount from its constituent parts.
     ///
     /// The amount is carried as a ZIP 248 value pool delta. No implemented format
-    /// supports a nonzero amount; [`Self::freeze`] rejects it when this data is
-    /// authorized. Zero preserves the ordinary transaction format.
+    /// before V7 supports a nonzero amount; [`Self::freeze`] rejects it when
+    /// this data is authorized. Zero preserves the ordinary transaction format.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransactionBalanceError::V7AccountingRequired`] for V7; use
+    /// [`Self::from_parts_v7`] instead.
     #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_with_zip233(
@@ -852,7 +898,7 @@ impl<A: Authorization> TransactionData<A> {
         sprout_bundle: Option<sprout::Bundle>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Self {
+    ) -> Result<Self, TransactionBalanceError> {
         Self::from_parts_inner(
             version,
             consensus_branch_id,
@@ -877,31 +923,22 @@ impl<A: Authorization> TransactionData<A> {
         sprout_bundle: Option<sprout::Bundle>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Self {
-        let value_pool_deltas = ValuePoolDeltas::from_entries(
-            Self::shielded_value_pool_deltas(sapling_bundle.as_ref(), orchard_bundle.as_ref())
-                .chain([(
-                    BundleId::new(BundleType::ZIP233_NSM, BundleVariant::DEFAULT),
-                    -zip233_amount,
-                )]),
-        )
-        .expect("derived entries have distinct bundle types");
-
-        Self::from_parts_with_value_pool_deltas(
+    ) -> Result<Self, TransactionBalanceError> {
+        if version == TxVersion::V7 {
+            return Err(TransactionBalanceError::V7AccountingRequired);
+        }
+        Ok(Self::from_parts_deriving_shielded_deltas(
             version,
             consensus_branch_id,
             lock_time,
             expiry_height,
-            value_pool_deltas,
+            zip233_amount,
             transparent_bundle,
             sprout_bundle,
             sapling_bundle,
             orchard_bundle,
             None,
-            None,
-            BTreeMap::new(),
-        )
-        .expect("derived default-variant deltas and empty retained maps are consistent")
+        ))
     }
 
     /// Constructs a V6 [`TransactionData`] from its constituent parts,
@@ -926,12 +963,14 @@ impl<A: Authorization> TransactionData<A> {
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
     ) -> Self {
-        Self::from_parts_v6_or_v7(
+        Self::from_parts_deriving_shielded_deltas(
             TxVersion::V6,
             consensus_branch_id,
             lock_time,
             expiry_height,
+            Zatoshis::ZERO,
             transparent_bundle,
+            None,
             sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
@@ -954,64 +993,52 @@ impl<A: Authorization> TransactionData<A> {
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
     ) -> Self {
-        Self::from_parts_v6_or_v7_inner(
+        Self::from_parts_deriving_shielded_deltas(
             TxVersion::V6,
             consensus_branch_id,
             lock_time,
             expiry_height,
             zip233_amount,
             transparent_bundle,
+            None,
             sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
         )
     }
 
-    /// Constructs a V7 [`TransactionData`] from its per-protocol bundles.
+    /// Constructs a non-coinbase V7 [`TransactionData`] using the supplied fee.
+    ///
+    /// The transparent value balance is input value minus output value. The
+    /// shielded balances come from the bundles. Together, the balances must
+    /// equal the fee plus the ZIP 233 amount. The caller must compute the
+    /// transparent balance using the spent outputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransactionBalanceError::TransparentBalanceMismatch`] if the
+    /// transparent balance cannot match the bundle, or
+    /// [`TransactionBalanceError::ValueImbalance`] if the deltas do not sum to zero.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v7(
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
-        orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-        ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Self {
-        Self::from_parts_v6_or_v7(
-            TxVersion::V7,
-            consensus_branch_id,
-            lock_time,
-            expiry_height,
-            transparent_bundle,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
-        )
-    }
-
-    /// Constructs a V7 [`TransactionData`] containing a ZIP 233 amount.
-    ///
-    /// ZIP 233 deploys with ZIP 248. Network availability requires parameters
-    /// and the containing or target block height.
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_parts_v7_with_zip233(
-        consensus_branch_id: BranchId,
-        lock_time: u32,
-        expiry_height: BlockHeight,
+        transparent_value_balance: ZatBalance,
         zip233_amount: Zatoshis,
+        fee: Zatoshis,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Self {
-        Self::from_parts_v6_or_v7_inner(
-            TxVersion::V7,
+    ) -> Result<Self, TransactionBalanceError> {
+        Self::from_parts_v7_inner(
             consensus_branch_id,
             lock_time,
             expiry_height,
+            transparent_value_balance,
             zip233_amount,
+            Some(fee),
             transparent_bundle,
             sapling_bundle,
             orchard_bundle,
@@ -1019,104 +1046,133 @@ impl<A: Authorization> TransactionData<A> {
         )
     }
 
-    /// Constructs a v7 [`TransactionData`] whose value pool deltas balance.
+    /// Constructs a non-coinbase V7 [`TransactionData`] as in [`Self::from_parts_v7`],
+    /// deriving the fee from the balances and ZIP 233 amount.
     ///
-    /// [ZIP 248] requires the sum of all value pool deltas to be zero. The
-    /// shielded deltas come from the bundles' value balances, but the
-    /// transparent pool's delta cannot be recovered from an authorized
-    /// transparent bundle, which records no input values, so the caller
-    /// supplies it; the fee delta is then whatever balances the transaction.
+    /// # Errors
     ///
-    /// Returns [`BalanceError::Overflow`] if the final fee exceeds the monetary
-    /// range, or [`BalanceError::Underflow`] if it is negative.
-    ///
-    /// [ZIP 248]: https://zips.z.cash/zip-0248
+    /// Returns [`TransactionBalanceError::TransparentBalanceMismatch`] if the
+    /// transparent balance cannot match the bundle, or
+    /// [`TransactionBalanceError::FeeOutOfRange`] if the derived fee is negative
+    /// or exceeds the monetary range.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v7_balanced(
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_value_balance: ZatBalance,
+        zip233_amount: Zatoshis,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Result<Self, BalanceError> {
-        let mut data = Self::from_parts_v6_or_v7_inner(
+    ) -> Result<Self, TransactionBalanceError> {
+        Self::from_parts_v7_inner(
+            consensus_branch_id,
+            lock_time,
+            expiry_height,
+            transparent_value_balance,
+            zip233_amount,
+            None,
+            transparent_bundle,
+            sapling_bundle,
+            orchard_bundle,
+            ironwood_bundle,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts_v7_inner(
+        consensus_branch_id: BranchId,
+        lock_time: u32,
+        expiry_height: BlockHeight,
+        transparent_value_balance: ZatBalance,
+        zip233_amount: Zatoshis,
+        fee: Option<Zatoshis>,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
+        sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
+        orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+    ) -> Result<Self, TransactionBalanceError> {
+        let output_total: i128 = transparent_bundle.as_ref().map_or(0, |bundle| {
+            bundle
+                .vout
+                .iter()
+                .map(|output| i128::from(output.value().into_u64()))
+                .sum()
+        });
+        let implied_input_total = i128::from(i64::from(transparent_value_balance)) + output_total;
+        let input_count = transparent_bundle
+            .as_ref()
+            .map_or(0, |bundle| bundle.vin.len());
+        // Collection lengths on supported targets fit in i128.
+        let max_input_total = input_count as i128 * i128::from(MAX_MONEY);
+        if !(0..=max_input_total).contains(&implied_input_total) {
+            return Err(TransactionBalanceError::TransparentBalanceMismatch);
+        }
+
+        let entries = [
+            Some((BundleType::TRANSPARENT, transparent_value_balance)),
+            sapling_bundle
+                .as_ref()
+                .map(|b| (BundleType::SAPLING, *b.value_balance())),
+            orchard_bundle
+                .as_ref()
+                .map(|b| (BundleType::ORCHARD, *b.value_balance())),
+            ironwood_bundle
+                .as_ref()
+                .map(|b| (BundleType::IRONWOOD, *b.value_balance())),
+            Some((BundleType::ZIP233_NSM, -zip233_amount)),
+        ];
+        // Five individually bounded deltas fit in i64. The intermediate sum
+        // need not fit in ZatBalance even when the fee is in range.
+        let total: i64 = entries
+            .iter()
+            .flatten()
+            .map(|&(_, value)| i64::from(value))
+            .sum();
+        let fee = match fee {
+            Some(fee) if i64::from(ZatBalance::from(fee)) == total => fee,
+            Some(_) => return Err(TransactionBalanceError::ValueImbalance),
+            None => Zatoshis::from_nonnegative_i64(total)
+                .map_err(TransactionBalanceError::FeeOutOfRange)?,
+        };
+        let value_pool_deltas = ValuePoolDeltas::from_entries(
+            entries
+                .into_iter()
+                .flatten()
+                .chain([(BundleType::FEE, -fee)])
+                .map(|(ty, value)| (BundleId::new(ty, BundleVariant::DEFAULT), value)),
+        )
+        .expect("derived entries have distinct bundle types");
+        Ok(Self::from_parts_with_value_pool_deltas(
             TxVersion::V7,
             consensus_branch_id,
             lock_time,
             expiry_height,
-            Zatoshis::ZERO,
+            value_pool_deltas,
             transparent_bundle,
+            None,
             sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
-        );
-        // At most five deltas, each bounded by MAX_MONEY, fit in i64. Only the
-        // final fee must fit the monetary range; intermediate sums may exceed it.
-        let total = [
-            Some(transparent_value_balance),
-            data.value_pool_deltas.value_delta(BundleType::SAPLING),
-            data.value_pool_deltas.value_delta(BundleType::ORCHARD),
-            data.value_pool_deltas.value_delta(BundleType::IRONWOOD),
-            data.value_pool_deltas.value_delta(BundleType::COINBASE),
-        ]
-        .into_iter()
-        .flatten()
-        .map(i64::from)
-        .sum::<i64>();
-
-        let fee = Zatoshis::from_nonnegative_i64(total)?;
-        data.value_pool_deltas = ValuePoolDeltas::from_entries(
-            data.value_pool_deltas
-                .iter()
-                .map(|(&ty, &(variant, value))| (BundleId::new(ty, variant), value))
-                .chain([
-                    (
-                        BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
-                        transparent_value_balance,
-                    ),
-                    (BundleId::new(BundleType::FEE, BundleVariant::DEFAULT), -fee),
-                ]),
+            None,
+            BTreeMap::new(),
         )
-        .expect("derived entries have distinct bundle types");
-
-        Ok(data)
+        .expect("derived default-variant deltas and empty retained maps are consistent"))
     }
 
+    // Legacy accounting leaves the fee implicit. Test strategies may also use
+    // this path to generate structurally representable V7 data without a UTXO set.
     #[allow(clippy::too_many_arguments)]
-    fn from_parts_v6_or_v7(
-        version: TxVersion,
-        consensus_branch_id: BranchId,
-        lock_time: u32,
-        expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
-        orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-        ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Self {
-        Self::from_parts_v6_or_v7_inner(
-            version,
-            consensus_branch_id,
-            lock_time,
-            expiry_height,
-            Zatoshis::ZERO,
-            transparent_bundle,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn from_parts_v6_or_v7_inner(
+    fn from_parts_deriving_shielded_deltas(
         version: TxVersion,
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
+        sprout_bundle: Option<sprout::Bundle>,
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
@@ -1142,7 +1198,7 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             value_pool_deltas,
             transparent_bundle,
-            None,
+            sprout_bundle,
             sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
@@ -1155,18 +1211,15 @@ impl<A: Authorization> TransactionData<A> {
     /// Constructs a `TransactionData` from per-protocol bundles and an
     /// explicit [`ValuePoolDeltas`] map.
     ///
-    /// This is the constructor for callers that need to preserve value pool
-    /// deltas that cannot be derived from the bundles, such as the transparent
-    /// pool's delta, the fee, or a coinbase bundle's contribution. The
-    /// [`Self::from_parts`] and [`Self::from_parts_v6`] constructors derive the
-    /// shielded deltas from the bundles' value balances.
+    /// Use this to preserve an existing delta map or construct a coinbase
+    /// transaction. Use [`Self::from_parts_v7`] to derive and balance the map
+    /// for a non-coinbase V7 transaction.
     ///
     /// # Errors
     ///
-    /// Returns an error if retained entries have mismatched map keys, conflicting
-    /// variants, or duplicate a typed bundle slot.
-    /// Non-v7 transactions cannot contain retained entries.
-    /// Typed bundles require default-variant value pool deltas.
+    /// Returns [`TransactionPartsError`] for retained bundles with mismatched map
+    /// keys, collision with a typed bundle slot, retained bundles before V7, or
+    /// a typed or retained bundle whose value pool delta uses a different variant.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_with_value_pool_deltas(
         version: TxVersion,
@@ -1181,7 +1234,7 @@ impl<A: Authorization> TransactionData<A> {
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         coinbase_bundle: Option<zip248::CoinbaseBundle>,
         uninterpreted_bundles: BTreeMap<BundleType, uninterpreted::Bundle>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, TransactionPartsError> {
         let typed_slots = [
             (BundleType::TRANSPARENT, transparent_bundle.is_some()),
             (BundleType::COINBASE, coinbase_bundle.is_some()),
@@ -1191,47 +1244,34 @@ impl<A: Authorization> TransactionData<A> {
         ];
         for &(slot, present) in &typed_slots {
             if present
-                && value_pool_deltas
-                    .bundle_variant(slot)
-                    .is_some_and(|variant| variant != BundleVariant::DEFAULT)
+                && let Some(delta_variant) = value_pool_deltas.bundle_variant(slot)
+                && delta_variant != BundleVariant::DEFAULT
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "typed bundle conflicts with a non-default value pool delta variant",
-                ));
+                return Err(TransactionPartsError::ConflictingVariant {
+                    bundle: BundleId::new(slot, BundleVariant::DEFAULT),
+                    delta_variant,
+                });
             }
         }
-        {
-            if version != TxVersion::V7 && !uninterpreted_bundles.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "retained bundles require transaction version 7",
-                ));
+        if version != TxVersion::V7 && !uninterpreted_bundles.is_empty() {
+            return Err(TransactionPartsError::RetainedBundlesRequireV7 { version });
+        }
+        for (&map_key, bundle) in &uninterpreted_bundles {
+            let bundle = bundle.id();
+            if map_key != bundle.bundle_type() {
+                return Err(TransactionPartsError::RetainedBundleKeyMismatch { map_key, bundle });
             }
-            if let Some(key) = v7_retained_bundle_collision(&typed_slots, &uninterpreted_bundles) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    alloc::format!("{}", V7DigestError::DuplicateBundleType { key }),
-                ));
+            if let Some(delta_variant) = value_pool_deltas.bundle_variant(map_key)
+                && delta_variant != bundle.bundle_variant()
+            {
+                return Err(TransactionPartsError::ConflictingVariant {
+                    bundle,
+                    delta_variant,
+                });
             }
-            for (bundle_type, bundle) in &uninterpreted_bundles {
-                let key = bundle.id();
-                if *bundle_type != key.bundle_type() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "retained bundle map key differs from its entry's bundle type",
-                    ));
-                }
-                if value_pool_deltas
-                    .bundle_variant(*bundle_type)
-                    .is_some_and(|v| v != key.bundle_variant())
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "bundle type has conflicting variants",
-                    ));
-                }
-            }
+        }
+        if let Some(bundle) = v7_retained_bundle_collision(&typed_slots, &uninterpreted_bundles) {
+            return Err(TransactionPartsError::TypedBundleCollision { bundle });
         }
         Ok(TransactionData {
             version,
@@ -1763,68 +1803,86 @@ impl TransactionData<EffectsOnly> {
     ///
     /// # Errors
     ///
-    /// Returns an error for a non-v7 encoding, an unknown encoded branch ID,
-    /// amounts outside the typed monetary range, or invalid supported effecting
-    /// fields. Neither anchors, proofs, nor signatures are required or interpreted.
+    /// Returns [`EffectsBytesError::UnsupportedVersion`] for a non-v7 encoding,
+    /// [`EffectsBytesError::UnrecognizedBranchId`] for an unknown encoded branch ID,
+    /// or [`EffectsBytesError::Conversion`] for invalid supported effecting fields
+    /// or amounts outside the typed monetary range. Neither anchors, proofs, nor
+    /// signatures are required or interpreted.
     pub fn from_effects_bytes(
         bytes: TransactionBytes,
         _consensus_branch_id: BranchId,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, EffectsBytesError> {
+        let version = bytes.version();
         let lock_time = bytes.lock_time();
         let expiry_height = bytes.expiry_height();
-        let branch_id = bytes.try_consensus_branch_id()?;
+        let raw_branch_id = bytes.raw_consensus_branch_id();
         let TransactionBodyBytes::V7(body) = bytes.into_body() else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "effects projection requires version 7",
-            ));
+            return Err(EffectsBytesError::UnsupportedVersion(version));
         };
-        let branch_id = branch_id.expect("version 7 encodes a consensus branch ID");
-        let value_pool_deltas = body.to_value_pool_deltas()?;
+        let raw_branch_id = raw_branch_id.expect("version 7 encodes a consensus branch ID");
+        let branch_id = BranchId::try_from(raw_branch_id).map_err(|_| {
+            EffectsBytesError::UnrecognizedBranchId {
+                branch_id: raw_branch_id,
+            }
+        })?;
+        let value_pool_deltas = body
+            .to_value_pool_deltas()
+            .map_err(V7ConversionError::from)?;
         let mut transparent_bundle = None;
         let mut coinbase_bundle = None;
         let mut sapling_bundle = None;
         let (mut orchard_bundle, mut ironwood_bundle) = (None, None);
         let mut uninterpreted = BTreeMap::new();
         for effects in body.into_effect_bundles() {
-            let bundle_type = effects.bundle_type();
+            let bundle = effects.digest_key();
+            let invalid_payload = |source| V7ConversionError::InvalidPayload { bundle, source };
             match effects {
                 V7EffectBundleBytes::Transparent(effects) => {
-                    transparent_bundle = effects.into_effects()?;
+                    transparent_bundle = effects.into_effects().map_err(invalid_payload)?;
                 }
                 V7EffectBundleBytes::Coinbase(effects) => {
-                    coinbase_bundle = Some(effects.to_coinbase_bundle()?);
+                    coinbase_bundle = Some(effects.to_coinbase_bundle().map_err(invalid_payload)?);
                 }
                 V7EffectBundleBytes::Sapling(effects) => {
-                    sapling_bundle = Some(sapling_serialization::effects_from_v7_bytes(
-                        &effects,
-                        value_pool_deltas
-                            .value_delta(BundleType::SAPLING)
-                            .unwrap_or(ZatBalance::zero()),
-                    )?);
+                    sapling_bundle = Some(
+                        sapling_serialization::effects_from_v7_bytes(
+                            &effects,
+                            value_pool_deltas
+                                .value_delta(BundleType::SAPLING)
+                                .unwrap_or(ZatBalance::zero()),
+                        )
+                        .map_err(invalid_payload)?,
+                    );
                 }
                 V7EffectBundleBytes::Orchard(effects) => {
-                    orchard_bundle = Some(orchard_serialization::effects_from_v7_bytes(
-                        &effects,
-                        value_pool_deltas
-                            .value_delta(BundleType::ORCHARD)
-                            .unwrap_or(ZatBalance::zero()),
-                        orchard::bundle::BundleVersion::orchard_v3(),
-                    )?);
+                    orchard_bundle = Some(
+                        orchard_serialization::effects_from_v7_bytes(
+                            &effects,
+                            value_pool_deltas
+                                .value_delta(BundleType::ORCHARD)
+                                .unwrap_or(ZatBalance::zero()),
+                            orchard::bundle::BundleVersion::orchard_v3(),
+                        )
+                        .map_err(invalid_payload)?,
+                    );
                 }
                 V7EffectBundleBytes::Ironwood(effects) => {
-                    ironwood_bundle = Some(orchard_serialization::effects_from_v7_bytes(
-                        &effects,
-                        value_pool_deltas
-                            .value_delta(BundleType::IRONWOOD)
-                            .unwrap_or(ZatBalance::zero()),
-                        orchard::bundle::BundleVersion::ironwood_v3(),
-                    )?);
+                    ironwood_bundle = Some(
+                        orchard_serialization::effects_from_v7_bytes(
+                            &effects,
+                            value_pool_deltas
+                                .value_delta(BundleType::IRONWOOD)
+                                .unwrap_or(ZatBalance::zero()),
+                            orchard::bundle::BundleVersion::ironwood_v3(),
+                        )
+                        .map_err(invalid_payload)?,
+                    );
                 }
                 effects => {
                     uninterpreted.insert(
-                        bundle_type,
-                        uninterpreted::Bundle::from_parts(effects, None)?,
+                        bundle.bundle_type(),
+                        uninterpreted::Bundle::from_parts(effects, None)
+                            .map_err(V7ConversionError::from)?,
                     );
                 }
             }
@@ -1843,6 +1901,7 @@ impl TransactionData<EffectsOnly> {
             coinbase_bundle,
             uninterpreted,
         )
+        .map_err(|error| V7ConversionError::from(error).into())
     }
 }
 
@@ -2220,7 +2279,7 @@ fn v7_auth_for_conversion<'a>(
 /// Retains uninterpreted effect/auth pairs without shifting the remaining entries.
 fn v7_retained_for_conversion(
     body: Cow<'_, V7TransactionBodyBytes>,
-) -> io::Result<BTreeMap<BundleType, uninterpreted::Bundle>> {
+) -> Result<BTreeMap<BundleType, uninterpreted::Bundle>, V7ConversionError> {
     let is_retained = |effects: &V7EffectBundleBytes, auth: Option<&V7AuthBundleBytes>| {
         matches!(effects, V7EffectBundleBytes::Opaque(_))
             || auth.is_some_and(V7AuthBundleBytes::has_unsupported_sighash_info)
@@ -2280,7 +2339,8 @@ impl Transaction {
             TxVersion::V5 => Ok(Self::from_data_v5(data)),
             TxVersion::V6 => Ok(Self::from_data_v6(data)),
             // v7 is the ZIP 248 extensible format, not v6's flat layout.
-            TxVersion::V7 => Self::from_data_v7(data, &()),
+            TxVersion::V7 => Self::from_data_v7(data, &())
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
         }
     }
 
@@ -2328,14 +2388,12 @@ impl Transaction {
     fn from_data_v7(
         data: TransactionData<Authorized>,
         provider: &impl BundleDigestProvider,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, V7DigestError> {
         assert_eq!(data.version, TxVersion::V7);
         let txid = to_txid(
             data.version,
             data.consensus_branch_id,
-            &data.digest(TxIdDigester, provider).map_err(|error| {
-                io::Error::new(io::ErrorKind::InvalidData, alloc::format!("{error}"))
-            })?,
+            &data.digest(TxIdDigester, provider)?,
         )
         .expect("is v7 tx");
 
@@ -2413,7 +2471,8 @@ impl Transaction {
                 txid: TxId::from_bytes(legacy_hash),
                 data,
             }),
-            TxVersion::V7 => Self::from_data_v7(data, provider),
+            TxVersion::V7 => Self::from_data_v7(data, provider)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
             _ => Self::from_data(data),
         }
     }
@@ -2434,10 +2493,8 @@ impl Transaction {
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn read_and_validate_v7<R: Read>(reader: R) -> Result<Self, V7ValidationError> {
-        let bytes =
-            TransactionBytes::read(reader).map_err(|error| V7ValidationError::InvalidEncoding {
-                message: alloc::format!("{error}"),
-            })?;
+        let bytes = TransactionBytes::read(reader)
+            .map_err(|source| V7ValidationError::InvalidEncoding { source })?;
         bytes.validate_v7()
     }
 
@@ -2454,10 +2511,8 @@ impl Transaction {
         params: &P,
         height: BlockHeight,
     ) -> Result<Self, V7ValidationError> {
-        let bytes =
-            TransactionBytes::read(reader).map_err(|error| V7ValidationError::InvalidEncoding {
-                message: alloc::format!("{error}"),
-            })?;
+        let bytes = TransactionBytes::read(reader)
+            .map_err(|source| V7ValidationError::InvalidEncoding { source })?;
         bytes.validate_v7_at(params, height)
     }
 
@@ -2467,16 +2522,18 @@ impl Transaction {
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, V7ValidationError> {
         Self::from_data_v7(
             TransactionData::from_v7_body(
                 Cow::Borrowed(body),
                 consensus_branch_id,
                 lock_time,
                 expiry_height,
-            )?,
+            )
+            .map_err(|source| V7ValidationError::InvalidBundle { source })?,
             &(),
         )
+        .map_err(V7ValidationError::Digest)
     }
 }
 
@@ -2513,14 +2570,16 @@ impl TransactionData<Authorized> {
                     None => None,
                 };
 
-                Ok(Self::from_parts(
+                Ok(Self::from_parts_deriving_shielded_deltas(
                     version,
                     consensus_branch_id,
                     lock_time,
                     expiry_height,
+                    Zatoshis::ZERO,
                     transparent_bundle,
                     sprout_bundle,
                     sapling_bundle,
+                    None,
                     None,
                 ))
             }
@@ -2541,15 +2600,17 @@ impl TransactionData<Authorized> {
                     })
                     .transpose()?;
 
-                Ok(Self::from_parts(
+                Ok(Self::from_parts_deriving_shielded_deltas(
                     version,
                     consensus_branch_id,
                     lock_time,
                     expiry_height,
+                    Zatoshis::ZERO,
                     transparent_bundle,
                     None,
                     sapling_bundle,
                     orchard_bundle,
+                    None,
                 ))
             }
             TransactionBodyBytes::V6(body) => {
@@ -2595,6 +2656,7 @@ impl TransactionData<Authorized> {
                     lock_time,
                     expiry_height,
                 )
+                .map_err(Into::into)
             }
         }
     }
@@ -2606,12 +2668,9 @@ impl TransactionData<Authorized> {
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, V7ConversionError> {
         if body.coinbase().is_some() && body.auth_bundle(BundleType::COINBASE).is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "variant-0 coinbase bundle cannot have typed authorizing data",
-            ));
+            return Err(V7ConversionError::CoinbaseAuthorization);
         }
 
         let value_pool_deltas = body.to_value_pool_deltas()?;
@@ -2636,14 +2695,19 @@ impl TransactionData<Authorized> {
                             ),
                         },
                     );
-                TransparentBundleBytes::from_parts(effects, auth)?.into_authorized()
+                TransparentBundleBytes::from_parts(effects, auth)
+                    .and_then(TransparentBundleBytes::into_authorized)
+                    .map_err(|source| {
+                        V7ConversionError::invalid_payload(BundleType::TRANSPARENT, source)
+                    })
             })
             .transpose()?
             .flatten();
         let coinbase_bundle = body
             .coinbase()
             .map(CoinbaseBundleBytes::to_coinbase_bundle)
-            .transpose()?;
+            .transpose()
+            .map_err(|source| V7ConversionError::invalid_payload(BundleType::COINBASE, source))?;
         let sapling_bundle = body
             .sapling()
             .is_some()
@@ -2653,13 +2717,11 @@ impl TransactionData<Authorized> {
                 let V7EffectBundleBytes::Sapling(effects) = effects.as_ref() else {
                     unreachable!("only interpreted Sapling effects are converted");
                 };
-                let auth =
-                    v7_auth_for_conversion(&mut body, BundleType::SAPLING).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "v7 Sapling effecting data has no authorizing data",
-                        )
-                    })?;
+                let auth = v7_auth_for_conversion(&mut body, BundleType::SAPLING).ok_or(
+                    V7ConversionError::MissingAuthorization {
+                        bundle_type: BundleType::SAPLING,
+                    },
+                )?;
                 let V7AuthBundleBytes::Sapling(auth) = auth.as_ref() else {
                     unreachable!("only interpreted Sapling authorizing data is converted");
                 };
@@ -2669,6 +2731,7 @@ impl TransactionData<Authorized> {
                         .value_delta(BundleType::SAPLING)
                         .unwrap_or(ZatBalance::zero()),
                 )
+                .map_err(|source| V7ConversionError::invalid_payload(BundleType::SAPLING, source))
             })
             .transpose()?;
         let orchard_bundle = body
@@ -2680,13 +2743,11 @@ impl TransactionData<Authorized> {
                 let V7EffectBundleBytes::Orchard(effects) = effects.as_ref() else {
                     unreachable!("only interpreted Orchard effects are converted");
                 };
-                let auth =
-                    v7_auth_for_conversion(&mut body, BundleType::ORCHARD).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "v7 Orchard effecting data has no authorizing data",
-                        )
-                    })?;
+                let auth = v7_auth_for_conversion(&mut body, BundleType::ORCHARD).ok_or(
+                    V7ConversionError::MissingAuthorization {
+                        bundle_type: BundleType::ORCHARD,
+                    },
+                )?;
                 let value_balance = value_pool_deltas
                     .value_delta(BundleType::ORCHARD)
                     .unwrap_or(ZatBalance::zero());
@@ -2703,6 +2764,7 @@ impl TransactionData<Authorized> {
                     }
                     _ => unreachable!("only interpreted Orchard authorizing data is converted"),
                 }
+                .map_err(|source| V7ConversionError::invalid_payload(BundleType::ORCHARD, source))
             })
             .transpose()?;
         let ironwood_bundle = body
@@ -2714,13 +2776,11 @@ impl TransactionData<Authorized> {
                 let V7EffectBundleBytes::Ironwood(effects) = effects.as_ref() else {
                     unreachable!("only interpreted Ironwood effects are converted");
                 };
-                let auth =
-                    v7_auth_for_conversion(&mut body, BundleType::IRONWOOD).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "v7 Ironwood effecting data has no authorizing data",
-                        )
-                    })?;
+                let auth = v7_auth_for_conversion(&mut body, BundleType::IRONWOOD).ok_or(
+                    V7ConversionError::MissingAuthorization {
+                        bundle_type: BundleType::IRONWOOD,
+                    },
+                )?;
                 let value_balance = value_pool_deltas
                     .value_delta(BundleType::IRONWOOD)
                     .unwrap_or(ZatBalance::zero());
@@ -2737,6 +2797,7 @@ impl TransactionData<Authorized> {
                     }
                     _ => unreachable!("only interpreted Ironwood authorizing data is converted"),
                 }
+                .map_err(|source| V7ConversionError::invalid_payload(BundleType::IRONWOOD, source))
             })
             .transpose()?;
 
@@ -2754,6 +2815,7 @@ impl TransactionData<Authorized> {
             coinbase_bundle,
             v7_retained_for_conversion(body)?,
         )
+        .map_err(Into::into)
     }
 }
 
@@ -3297,6 +3359,213 @@ pub enum DigestError {
     NotSigned,
 }
 
+/// Inconsistent parts supplied to [`TransactionData::from_parts_with_value_pool_deltas`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TransactionPartsError {
+    /// A retained bundle was stored under a different bundle type.
+    RetainedBundleKeyMismatch {
+        /// The map key used to store the retained bundle.
+        map_key: BundleType,
+        /// The identifier of the retained bundle.
+        bundle: BundleId,
+    },
+    /// A typed or retained bundle disagrees with the variant in its value pool delta.
+    ConflictingVariant {
+        /// The identifier of the typed or retained bundle.
+        bundle: BundleId,
+        /// The variant in the value pool delta entry.
+        delta_variant: BundleVariant,
+    },
+    /// A retained bundle duplicates the bundle type of a typed bundle.
+    TypedBundleCollision {
+        /// The identifier of the retained bundle.
+        bundle: BundleId,
+    },
+    /// A transaction other than V7 included retained bundles.
+    RetainedBundlesRequireV7 {
+        /// The requested transaction version.
+        version: TxVersion,
+    },
+}
+
+impl fmt::Display for TransactionPartsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RetainedBundleKeyMismatch { map_key, bundle } => {
+                write!(
+                    f,
+                    "retained bundle {bundle:?} is stored under bundle type {map_key}"
+                )
+            }
+            Self::ConflictingVariant {
+                bundle,
+                delta_variant,
+            } => {
+                write!(
+                    f,
+                    "bundle {bundle:?} conflicts with value pool delta variant {delta_variant}"
+                )
+            }
+            Self::TypedBundleCollision { bundle } => {
+                write!(
+                    f,
+                    "retained bundle {bundle:?} duplicates a typed bundle slot"
+                )
+            }
+            Self::RetainedBundlesRequireV7 { version } => {
+                write!(
+                    f,
+                    "retained bundles require transaction version 7, not {version:?}"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for TransactionPartsError {}
+
+/// Failure to project [`TransactionData<EffectsOnly>`] from wire data.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum EffectsBytesError {
+    /// Effects projection requires transaction version 7.
+    UnsupportedVersion(TxVersion),
+    /// The encoded consensus branch ID is not recognized.
+    UnrecognizedBranchId {
+        /// The raw `nConsensusBranchId` value.
+        branch_id: u32,
+    },
+    /// The V7 body could not be represented as typed effects.
+    Conversion(V7ConversionError),
+}
+
+impl fmt::Display for EffectsBytesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedVersion(version) => {
+                write!(f, "effects projection requires version 7, not {version:?}")
+            }
+            Self::UnrecognizedBranchId { branch_id } => {
+                write!(f, "unrecognized consensus branch ID {branch_id:#010x}")
+            }
+            Self::Conversion(error) => error.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for EffectsBytesError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Conversion(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<V7ConversionError> for EffectsBytesError {
+    fn from(error: V7ConversionError) -> Self {
+        Self::Conversion(error)
+    }
+}
+
+/// Failure to represent a V7 wire body as typed transaction data.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum V7ConversionError {
+    /// A value pool delta is outside the typed monetary range.
+    ValuePoolDelta(ValuePoolDeltaConversionError),
+    /// A supported bundle's fields could not be interpreted.
+    InvalidPayload {
+        /// The identifier of the bundle being converted.
+        bundle: BundleId,
+        /// The error reported by the bundle codec.
+        source: io::Error,
+    },
+    /// A variant-0 coinbase bundle has authorizing data.
+    CoinbaseAuthorization,
+    /// A shielded bundle is missing authorization needed for typed conversion.
+    MissingAuthorization {
+        /// The shielded bundle type.
+        bundle_type: BundleType,
+    },
+    /// Retained effecting and authorizing entries do not correspond.
+    RetainedBundle(uninterpreted::Error),
+    /// The converted parts are inconsistent with one another.
+    InconsistentParts(TransactionPartsError),
+}
+
+impl V7ConversionError {
+    fn invalid_payload(bundle_type: BundleType, source: io::Error) -> Self {
+        Self::InvalidPayload {
+            bundle: BundleId::new(bundle_type, BundleVariant::DEFAULT),
+            source,
+        }
+    }
+}
+
+impl fmt::Display for V7ConversionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ValuePoolDelta(error) => error.fmt(f),
+            Self::InvalidPayload { bundle, source } => {
+                write!(f, "invalid payload for bundle {bundle:?}: {source}")
+            }
+            Self::CoinbaseAuthorization => {
+                f.write_str("variant-0 coinbase bundle cannot have typed authorizing data")
+            }
+            Self::MissingAuthorization { bundle_type } => {
+                write!(f, "v7 bundle type {bundle_type} has no authorizing data")
+            }
+            Self::RetainedBundle(error) => error.fmt(f),
+            Self::InconsistentParts(error) => error.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for V7ConversionError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::ValuePoolDelta(error) => Some(error),
+            Self::InvalidPayload { source, .. } => Some(source),
+            Self::RetainedBundle(error) => Some(error),
+            Self::InconsistentParts(error) => Some(error),
+            Self::CoinbaseAuthorization | Self::MissingAuthorization { .. } => None,
+        }
+    }
+}
+
+impl From<ValuePoolDeltaConversionError> for V7ConversionError {
+    fn from(error: ValuePoolDeltaConversionError) -> Self {
+        Self::ValuePoolDelta(error)
+    }
+}
+
+impl From<uninterpreted::Error> for V7ConversionError {
+    fn from(error: uninterpreted::Error) -> Self {
+        Self::RetainedBundle(error)
+    }
+}
+
+impl From<TransactionPartsError> for V7ConversionError {
+    fn from(error: TransactionPartsError) -> Self {
+        Self::InconsistentParts(error)
+    }
+}
+
+impl From<V7ConversionError> for io::Error {
+    fn from(error: V7ConversionError) -> Self {
+        let kind = match &error {
+            V7ConversionError::InvalidPayload { source, .. } => source.kind(),
+            V7ConversionError::RetainedBundle(_) | V7ConversionError::InconsistentParts(_) => {
+                io::ErrorKind::InvalidInput
+            }
+            _ => io::ErrorKind::InvalidData,
+        };
+        Self::new(kind, error)
+    }
+}
+
 /// A V7 transaction map whose registry column is being checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -3327,13 +3596,13 @@ impl core::fmt::Display for V7BundleMap {
 /// consensus rules in [`V7ConsensusError`].
 ///
 /// [`TransactionBytes::validate_v7`]: crate::transaction::bytes::TransactionBytes::validate_v7
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum V7ValidationError {
     /// The wire encoding could not be parsed.
     InvalidEncoding {
-        /// The parser's error message.
-        message: String,
+        /// The original read or parser error.
+        source: io::Error,
     },
     /// The transaction is not a version 7 transaction.
     NotV7,
@@ -3354,32 +3623,32 @@ pub enum V7ValidationError {
     },
     /// A bundle type is not registered for version 7.
     UnknownBundleType {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The unregistered bundle type.
+        bundle_type: BundleType,
     },
     /// A bundle variant is not registered for its bundle type.
     UnknownBundleVariant {
-        /// The raw `bundleType`.
-        bundle_type: u64,
-        /// The raw `bundleVariant`.
-        bundle_variant: u64,
+        /// The bundle type with an unregistered variant.
+        bundle_type: BundleType,
+        /// The unregistered variant.
+        bundle_variant: BundleVariant,
     },
     /// A reserved bundle type appears in a map.
     ReservedBundleType {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The reserved bundle type.
+        bundle_type: BundleType,
     },
     /// A bundle type appears in a map whose registry column is prohibited.
     ProhibitedBundleEntry {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The bundle type prohibited in the map.
+        bundle_type: BundleType,
         /// The map containing the prohibited entry.
         map: V7BundleMap,
     },
     /// A value pool delta entry has no corresponding effecting bundle.
     MissingEffectBundle {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The bundle type without effects.
+        bundle_type: BundleType,
     },
     /// A transparent effecting bundle with inputs has no authorizing data.
     MissingTransparentAuth {
@@ -3388,19 +3657,21 @@ pub enum V7ValidationError {
     },
     /// A shielded effecting bundle has no authorizing data.
     MissingShieldedAuth {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The shielded bundle type without authorization.
+        bundle_type: BundleType,
     },
     /// A recognized bundle has unsupported signature-hash information.
     UnsupportedSighashInfo {
         /// The identifier of the bundle containing the information.
         bundle: BundleId,
     },
-    /// A bundle's payload could not be interpreted as its registered type.
+    /// The wire body could not be converted to typed transaction data.
     InvalidBundle {
-        /// The conversion error message.
-        message: String,
+        /// The typed conversion error.
+        source: V7ConversionError,
     },
+    /// The typed transaction identifier could not be computed.
+    Digest(V7DigestError),
     /// A transaction-local consensus rule was violated.
     Consensus(V7ConsensusError),
 }
@@ -3408,8 +3679,8 @@ pub enum V7ValidationError {
 impl core::fmt::Display for V7ValidationError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::InvalidEncoding { message } => {
-                write!(f, "invalid v7 transaction encoding: {message}")
+            Self::InvalidEncoding { source } => {
+                write!(f, "invalid v7 transaction encoding: {source}")
             }
             Self::NotV7 => f.write_str("transaction is not a version 7 transaction"),
             Self::UnrecognizedBranchId { branch_id } => {
@@ -3459,19 +3730,29 @@ impl core::fmt::Display for V7ValidationError {
             Self::UnsupportedSighashInfo { bundle } => write!(
                 f,
                 "unsupported signature-hash information in bundle ({}, {})",
-                bundle.bundle_type().to_u64(),
-                bundle.bundle_variant().to_u64(),
+                bundle.bundle_type(),
+                bundle.bundle_variant(),
             ),
-            Self::InvalidBundle { message } => {
-                write!(f, "invalid v7 bundle: {message}")
+            Self::InvalidBundle { source } => {
+                write!(f, "invalid v7 bundle: {source}")
             }
+            Self::Digest(error) => write!(f, "{error}"),
             Self::Consensus(error) => write!(f, "{error}"),
         }
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for V7ValidationError {}
+impl core::error::Error for V7ValidationError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::InvalidEncoding { source } => Some(source),
+            Self::InvalidBundle { source } => Some(source),
+            Self::Digest(error) => Some(error),
+            Self::Consensus(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// Errors that can be returned by [`TransactionData::check_v7_consensus_rules`].
 ///
@@ -3551,26 +3832,26 @@ pub enum V7ConsensusError {
     /// A value pool delta entry names a bundle type that is not registered for
     /// version 7.
     UnregisteredBundleType {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The unregistered bundle type.
+        bundle_type: BundleType,
     },
     /// A value pool delta entry names a bundle variant that is not registered
     /// for its bundle type.
     UnregisteredBundleVariant {
-        /// The raw `bundleType`.
-        bundle_type: u64,
-        /// The raw `bundleVariant`.
-        bundle_variant: u64,
+        /// The bundle type with an unregistered variant.
+        bundle_type: BundleType,
+        /// The unregistered variant.
+        bundle_variant: BundleVariant,
     },
     /// A registered bundle type is unavailable at the supplied inclusion height.
     BundleNotActivated {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The inactive bundle type.
+        bundle_type: BundleType,
     },
     /// A value pool delta entry has no corresponding effecting bundle.
     MissingEffectBundle {
-        /// The raw `bundleType`.
-        bundle_type: u64,
+        /// The bundle type without effects.
+        bundle_type: BundleType,
     },
     /// A coinbase transaction has the `enableSpends` bit of `flagsOrchard`
     /// set in an Orchard protocol bundle. (Bundle-local rule.)
@@ -3798,8 +4079,7 @@ impl core::fmt::Display for V7ConsensusError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for V7ConsensusError {}
+impl core::error::Error for V7ConsensusError {}
 
 fn check_v7_network_context<P: zcash_protocol::consensus::Parameters>(
     params: &P,
@@ -3859,9 +4139,7 @@ impl<A: Authorization> TransactionData<A> {
             );
         for bundle_type in types {
             if !bundle_type.is_available(params, height) {
-                return Err(V7ConsensusError::BundleNotActivated {
-                    bundle_type: bundle_type.to_u64(),
-                });
+                return Err(V7ConsensusError::BundleNotActivated { bundle_type });
             }
         }
         Ok(())
@@ -3945,20 +4223,16 @@ impl<A: Authorization> TransactionData<A> {
         // authorizing entries are rejected before these checks.
         for (&bundle_type, (bundle_variant, _)) in self.value_pool_deltas.iter() {
             if !bundle_type.is_known() {
-                return Err(V7ConsensusError::UnregisteredBundleType {
-                    bundle_type: bundle_type.to_u64(),
-                });
+                return Err(V7ConsensusError::UnregisteredBundleType { bundle_type });
             }
             if !bundle_variant.is_known() {
                 return Err(V7ConsensusError::UnregisteredBundleVariant {
-                    bundle_type: bundle_type.to_u64(),
-                    bundle_variant: bundle_variant.to_u64(),
+                    bundle_type,
+                    bundle_variant: *bundle_variant,
                 });
             }
             if zip248::bundle_registry_row(bundle_type).is_none_or(|row| !row.value_pool_deltas) {
-                return Err(V7ConsensusError::UnregisteredBundleType {
-                    bundle_type: bundle_type.to_u64(),
-                });
+                return Err(V7ConsensusError::UnregisteredBundleType { bundle_type });
             }
         }
 
@@ -3975,9 +4249,7 @@ impl<A: Authorization> TransactionData<A> {
                 _ => true,
             };
             if !present {
-                return Err(V7ConsensusError::MissingEffectBundle {
-                    bundle_type: bundle_type.to_u64(),
-                });
+                return Err(V7ConsensusError::MissingEffectBundle { bundle_type });
             }
         }
 
@@ -4267,7 +4539,10 @@ pub mod testing {
     use proptest::prelude::*;
 
     use ::transparent::bundle::testing::{self as transparent};
-    use zcash_protocol::{consensus::BranchId, value::testing::arb_zatoshis};
+    use zcash_protocol::{
+        consensus::BranchId,
+        value::{Zatoshis, testing::arb_zatoshis},
+    };
 
     use super::{
         Authorized, Transaction, TransactionData, TxVersion,
@@ -4278,7 +4553,7 @@ pub mod testing {
     };
 
     #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-    use zcash_protocol::value::{MAX_MONEY, Zatoshis};
+    use zcash_protocol::value::MAX_MONEY;
 
     pub use zcash_protocol::testing::arb_txid;
 
@@ -4314,12 +4589,14 @@ pub mod testing {
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
             version in Just(version),
         ) -> TransactionData<Authorized> {
-            TransactionData::from_parts_v6_or_v7(
+            TransactionData::from_parts_deriving_shielded_deltas(
                 version,
                 consensus_branch_id,
                 lock_time,
                 expiry_height.into(),
+                Zatoshis::ZERO,
                 transparent_bundle,
+                None,
                 sapling_bundle,
                 orchard_bundle,
                 ironwood_bundle,
@@ -4341,7 +4618,7 @@ pub mod testing {
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
             version in Just(version),
         ) -> TransactionData<Authorized> {
-            TransactionData::from_parts_v6_or_v7_inner(
+            TransactionData::from_parts_deriving_shielded_deltas(
                 version,
                 consensus_branch_id,
                 lock_time,
@@ -4352,6 +4629,7 @@ pub mod testing {
                     Zatoshis::ZERO
                 },
                 transparent_bundle,
+                None,
                 sapling_bundle,
                 orchard_bundle,
                 ironwood_bundle,

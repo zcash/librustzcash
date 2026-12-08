@@ -11,6 +11,7 @@ workspace.
 ## [Unreleased]
 
 ### Added
+- `core::error::Error` for `zcash_protocol::value::BalanceError` without `std`.
 - `zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT`
 - `zcash_protocol::consensus::{default_tx_expiry_delta,
   OVERWINTER_DEFAULT_TX_EXPIRY_DELTA, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
