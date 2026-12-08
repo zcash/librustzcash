@@ -807,7 +807,9 @@ pub(crate) mod private {
         /// A caller can construct an unknown data item or an unknown metadata item that
         /// holds a typecode with a defined meaning. A decoder interprets the encoding of
         /// such an item according to that meaning, and this function interprets the item
-        /// in the same way.
+        /// in the same way. A caller can also construct a typed data item whose data the
+        /// decoder rejects, such as an `Ivk::P2sh` item with an empty payload. This
+        /// function checks the data of each typed data item as the decoder does.
         ///
         /// Preconditions: None.
         ///
@@ -816,8 +818,10 @@ pub(crate) mod private {
         /// - `item`: the item to interpret.
         ///
         /// Outputs: the interpreted item for an unknown data item or an unknown metadata
-        /// item, and `item` unchanged for every other item. Returns an error if `item` is
-        /// an unknown item that a decoder would reject.
+        /// item, and `item` unchanged for every other item. Returns an error if the
+        /// decoder rejects the encoding of `item`. A typed P2SH item in a Revision 0
+        /// viewing key is an exception: this function returns the item unchanged, and
+        /// `try_from_items_internal` rejects the item.
         ///
         /// Side effects: None.
         fn canonical_item(
@@ -829,7 +833,12 @@ pub(crate) mod private {
                     super::DataTypecode::Unknown(tc) => {
                         Self::parse_item(revision, tc, d.data().to_vec())
                     }
-                    _ => Ok(item),
+                    // ZIP 316 defines no P2SH item in a Revision 0 viewing key, so the
+                    // payload has no format to check.
+                    super::DataTypecode::P2sh if revision == Revision::R0 && !Self::IS_ADDRESS => {
+                        Ok(item)
+                    }
+                    typecode => Self::Item::parse(typecode, d.data()).map(Uitem::Data),
                 },
                 Uitem::Metadata(MetadataItem::Unknown { typecode, data }) => {
                     Self::parse_item(revision, *typecode, data.clone())
