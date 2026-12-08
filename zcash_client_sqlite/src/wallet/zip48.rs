@@ -839,6 +839,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn zip48_next_available_address_for_a_request_that_allows_transparent() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+
+        let allows_transparent = UnifiedAddressRequest::unsafe_custom(
+            ReceiverRequirement::Allow,
+            ReceiverRequirement::Omit,
+            ReceiverRequirement::Allow,
+        );
+        let mut indices = vec![];
+        for request in [UnifiedAddressRequest::ALLOW_ALL, allows_transparent] {
+            let (ua, index) = st
+                .wallet_mut()
+                .get_next_available_address(account.id(), request)
+                .unwrap()
+                .unwrap();
+            let child_index = NonHardenedChildIndex::try_from(index).unwrap();
+            let expected = fvk.derive_address(zip32::Scope::External, child_index).0;
+            assert_eq!(
+                ua.transparent().and_then(TransparentReceiver::legacy),
+                Some(&expected)
+            );
+            indices.push(child_index);
+        }
+
+        // Each call exposes the address it returns, so the second is at a later index.
+        assert!(indices[0] < indices[1]);
+    }
+
+    #[test]
     fn zip48_internal_address_reservation() {
         let (mut st, birthday) = test_state();
         let fvk = testnet_2_of_3_fvk();
