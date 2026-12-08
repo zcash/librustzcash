@@ -1,6 +1,8 @@
 use alloc::vec::Vec;
 use core::{convert::TryInto, fmt};
 
+use zcash_protocol::consensus::NetworkType;
+
 use super::{
     Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem,
     private::{SealedContainer, SealedItem, validate_p2sh_item},
@@ -188,6 +190,20 @@ impl SealedContainer for Uivk {
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Ivk>>) -> Self {
         Self { revision, items }
+    }
+
+    fn encoding_hrp(&self, network: &NetworkType) -> &'static str {
+        match self.revision {
+            Revision::R0 => constants::hrp_unified_ivk(*network),
+            Revision::R2 => constants::hrp_unified_ivk_r2(*network),
+        }
+    }
+
+    fn with_decoded_hrp(self, _hrp: &str) -> Result<Self, ParseError> {
+        // A UIVK has one HRP per network and revision. The decoder found the network and
+        // revision of this UIVK from `hrp`, so there is nothing further to check or
+        // record.
+        Ok(self)
     }
 }
 
@@ -554,6 +570,20 @@ mod tests {
         assert_eq!(
             Ivk::parse(DataTypecode::P2sh, &fvk_notation),
             Err(ParseError::InvalidP2shItem(P2shItemError::Multipath))
+        );
+    }
+
+    #[test]
+    fn r2_construction_rejects_typed_p2sh_item_with_malformed_payload() {
+        // The decoder rejects the encoding of an empty P2SH payload, so construction
+        // rejects the typed item too.
+        let items = vec![
+            Uitem::Data(Ivk::Orchard([0; 64])),
+            Uitem::Data(Ivk::P2sh(vec![])),
+        ];
+        assert_matches!(
+            Uivk::try_from_items(Revision::R2, items),
+            Err(ParseError::InvalidP2shItem(_))
         );
     }
 
