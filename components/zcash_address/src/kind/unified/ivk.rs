@@ -798,6 +798,21 @@ mod tests {
             // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316,
             // which has no meaning in any revision.
             const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+            /// Chain code plus compressed pubkey.
+            const KEY_INFO_LEN: usize = 65;
+
+            // A structurally valid P2SH viewing key item, so that the companion check
+            // and not the payload check rejects the container.
+            let p2sh_policy = {
+                let template = "sh(sortedmulti(2,@0/*,@1/*,@2/*))";
+                let n_keys = 3;
+                let mut payload = vec![];
+                zcash_encoding::CompactSize::write(&mut payload, template.len()).unwrap();
+                payload.extend_from_slice(template.as_bytes());
+                zcash_encoding::CompactSize::write(&mut payload, n_keys).unwrap();
+                payload.extend_from_slice(&vec![0u8; n_keys * KEY_INFO_LEN]);
+                payload
+            };
 
             let pq_item = Ivk::PqP2sh(
                 PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
@@ -808,6 +823,7 @@ mod tests {
             );
             for other in [
                 Ivk::P2pkh([0; 65]),
+                Ivk::P2sh(p2sh_policy),
                 Ivk::Sapling([0; 64]),
                 Ivk::Unknown {
                     typecode: EXPERIMENTAL_TYPECODE,
