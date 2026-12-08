@@ -247,6 +247,11 @@ pub trait PoolMigrationWrite: PoolMigrationRead {
 
     /// Advance one stored transaction's lifecycle state (for example after the application broadcasts
     /// it, or the chain mines it).
+    ///
+    /// `state` must agree with whether the transaction is built
+    /// ([`MigrationTxState::is_built`]): building a [`Planned`](MigrationTxState::Planned)
+    /// transaction replaces the migration ([`Self::replace_migration`]) rather than updating a row.
+    /// A store may reject an update that disagrees.
     fn update_transaction(
         &mut self,
         id: MigrationTransferId,
@@ -404,6 +409,11 @@ impl fmt::Display for ParseMigrationTxKindError {
 /// Where a migration transaction is in its lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MigrationTxState {
+    /// Committed but not yet built: the transaction has no PCZT and no transaction id. Its
+    /// [`kind`](MigrationTransaction::kind) locates it in the migration's
+    /// [`preparation`](MigrationState::preparation) plan and
+    /// [`denominations`](MigrationState::denominations), which is everything needed to build it.
+    Planned,
     /// Built and awaiting an EXTERNAL signature: its UNSIGNED PCZT is held in
     /// [`pczt`](MigrationTransaction::pczt), exported for a hardware or offline signer.
     /// [`apply_signature`](MigrationState::apply_signature) moves it to [`Signed`](Self::Signed) once the
@@ -419,6 +429,69 @@ pub enum MigrationTxState {
     Broadcast { txid: TxId },
     /// Mined at the given height, with the transaction id it was broadcast under.
     Mined { txid: TxId, height: BlockHeight },
+}
+
+impl MigrationTxState {
+    /// Whether a transaction in this state has been built, and so carries a
+    /// [`BuiltTransaction`]. Every state except [`Planned`](Self::Planned) is built.
+    pub fn is_built(&self) -> bool {
+        !matches!(self, MigrationTxState::Planned)
+    }
+}
+
+/// The built artifact of a migration transaction: its serialized PCZT and the id of the
+/// transaction that PCZT describes.
+///
+/// The PCZT (`pczt::Pczt::serialize`) tracks the transaction's lifecycle: unsigned while it awaits
+/// an external signature ([`AwaitingSignature`](MigrationTxState::AwaitingSignature)), then
+/// pre-signed with anchors and witnesses deferred (ZIP 374), then proven, ready to broadcast. The
+/// id is fixed from the moment the transaction is built: signing and proving add only authorizing
+/// data, which the txid digest does not cover.
+#[derive(Clone, Debug, PartialEq, Eq, Getters, CopyGetters)]
+pub struct BuiltTransaction {
+    /// The serialized PCZT.
+    #[getset(get = "pub")]
+    pub(crate) pczt: Vec<u8>,
+    /// The id of the transaction the PCZT describes.
+    #[getset(get_copy = "pub")]
+    pub(crate) txid: TxId,
+}
+
+impl BuiltTransaction {
+    /// Pair a serialized PCZT with the id of the transaction it describes, as a store reads them
+    /// back. The caller is responsible for `txid` being the PCZT's own id.
+    pub fn from_parts(pczt: Vec<u8>, txid: TxId) -> Self {
+        Self { pczt, txid }
+    }
+}
+
+/// The error returned by [`MigrationTransaction::from_parts`] when the built artifact disagrees
+/// with the lifecycle state: a [`Planned`](MigrationTxState::Planned) transaction carrying a
+/// [`BuiltTransaction`], or any other state without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArtifactStateMismatch {
+    state: MigrationTxState,
+}
+
+impl ArtifactStateMismatch {
+    /// The lifecycle state the artifact disagreed with.
+    pub fn state(&self) -> MigrationTxState {
+        self.state
+    }
+}
+
+impl fmt::Display for ArtifactStateMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.state.is_built() {
+            write!(
+                f,
+                "a migration transaction in state {:?} has no built PCZT",
+                self.state
+            )
+        } else {
+            f.write_str("a planned migration transaction carries a built PCZT")
+        }
+    }
 }
 
 /// The opaque token identifying the holder of the wallet-side locks on a migration transaction's
@@ -473,15 +546,10 @@ pub struct MigrationTransaction {
     /// What it does (a preparation transaction or a transfer).
     #[getset(get_copy = "pub")]
     pub(crate) kind: MigrationTxKind,
-    /// The serialized PCZT (`pczt::Pczt::serialize`), whose contents track the transaction's
-    /// lifecycle: unsigned bytes while the transaction awaits an external signature
-    /// ([`AwaitingSignature`](MigrationTxState::AwaitingSignature)), then the pre-signed PCZT
-    /// with anchors and witnesses still deferred (ZIP 374), then — once the application proves
-    /// it — the PROVEN PCZT, witnesses and anchors installed and proofs attached, ready to
-    /// broadcast. Every transaction is built when the migration is committed — one signing
-    /// phase — so this is always present.
-    #[getset(get = "pub")]
-    pub(crate) pczt: Vec<u8>,
+    /// The built artifact (the PCZT and the transaction id it describes), or `None` while the
+    /// transaction is [`Planned`](MigrationTxState::Planned). Present exactly when
+    /// [`state`](Self::state) is built ([`MigrationTxState::is_built`]).
+    pub(crate) built: Option<BuiltTransaction>,
     /// The transactions that must be mined before this one may be broadcast (the preparation layer
     /// dependency graph; empty for an independent transaction).
     #[getset(get = "pub")]
@@ -503,20 +571,6 @@ pub struct MigrationTransaction {
     /// (which waits on its dependencies rather than anchoring to a drawn boundary).
     #[getset(get_copy = "pub")]
     pub(crate) anchor_boundary: Option<BlockHeight>,
-    /// The id of the transaction this PCZT describes, derived once when it was built.
-    ///
-    /// Available from that moment, and fixed from there: the txid must be computed in order to
-    /// derive the signature hash, so it exists before there is anything to sign. Everything after
-    /// it — the signatures, and the anchor and witnesses ZIP 374 defers to proving — is
-    /// AUTHORIZING data, outside the effecting data the txid digest covers.
-    ///
-    /// Stored rather than re-derived, because every reader wants it and none should pay a PCZT
-    /// parse for it: the drive loop asks the wallet whether it has seen each transaction mine, and
-    /// [`MigrationState::mark_broadcast`] no longer has to be TOLD an id the state already holds.
-    /// Only [`rebuild_expired_transfer`] changes it, and only because a rebuild is a genuinely
-    /// different transaction.
-    #[getset(get_copy = "pub")]
-    pub(crate) txid: TxId,
     /// The standing determination that this transaction is UNSATISFIABLE — its inputs can never
     /// again all exist unspent on chain — as ONE value: the height of the chain state the
     /// observation rests on, paired with WHAT was observed. `None` while no such determination
@@ -612,6 +666,25 @@ impl MigrationTransaction {
         self.unsatisfiable.map(|(_, kind)| kind)
     }
 
+    /// The built artifact, or `None` while the transaction is
+    /// [`Planned`](MigrationTxState::Planned).
+    pub fn built(&self) -> Option<&BuiltTransaction> {
+        self.built.as_ref()
+    }
+
+    /// The serialized PCZT, or `None` while the transaction is
+    /// [`Planned`](MigrationTxState::Planned).
+    pub fn pczt(&self) -> Option<&[u8]> {
+        self.built.as_ref().map(|b| b.pczt.as_slice())
+    }
+
+    /// The id of the transaction the PCZT describes, or `None` while the transaction is
+    /// [`Planned`](MigrationTxState::Planned). Fixed once built; only
+    /// [`rebuild_expired_transfer`] replaces it, because a rebuild is a different transaction.
+    pub fn txid(&self) -> Option<TxId> {
+        self.built.as_ref().map(|b| b.txid)
+    }
+
     /// Reassemble a stored migration transaction from its persisted parts, exactly as a store read
     /// them back (the inverse of the accessors). A store that persists the unsatisfiability mark's
     /// halves in separate places must reject a row holding one without the other as corrupt on
@@ -620,39 +693,43 @@ impl MigrationTransaction {
     /// `broadcast_failure_at` is independent of that mark in both directions: a rejected
     /// broadcast the wallet cannot yet explain carries no mark, and an adjudicated one carries a
     /// mark and no report.
+    ///
+    /// Returns [`ArtifactStateMismatch`] when `built` is present for a
+    /// [`Planned`](MigrationTxState::Planned) state, or absent for any other state.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         id: MigrationTransferId,
         kind: MigrationTxKind,
-        pczt: Vec<u8>,
+        built: Option<BuiltTransaction>,
         depends_on: Vec<MigrationTransferId>,
         scheduled_height: BlockHeight,
         expiry_height: BlockHeight,
         anchor_boundary: Option<BlockHeight>,
-        txid: TxId,
         state: MigrationTxState,
         lock_owner: Option<MigrationLockOwner>,
         unsatisfiable: Option<(BlockHeight, UnsatisfiableKind)>,
         spend_nullifiers: Vec<[u8; 32]>,
         broadcast_failure_at: Option<BlockHeight>,
         orchard_change: Option<Zatoshis>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, ArtifactStateMismatch> {
+        if built.is_some() != state.is_built() {
+            return Err(ArtifactStateMismatch { state });
+        }
+        Ok(Self {
             id,
             kind,
-            pczt,
+            built,
             depends_on,
             scheduled_height,
             expiry_height,
             anchor_boundary,
-            txid,
             state,
             lock_owner,
             unsatisfiable,
             spend_nullifiers,
             broadcast_failure_at,
             orchard_change,
-        }
+        })
     }
 }
 
@@ -790,6 +867,7 @@ impl AsRef<str> for MigrationTxState {
     /// [`from_stored`](Self::from_stored).
     fn as_ref(&self) -> &str {
         match self {
+            MigrationTxState::Planned => "planned",
             MigrationTxState::AwaitingSignature => "awaiting_signature",
             MigrationTxState::Signed => "signed",
             MigrationTxState::Proved => "proved",
@@ -843,6 +921,7 @@ impl MigrationTxState {
         mined_height: Option<BlockHeight>,
     ) -> Result<Self, ParseMigrationTxStateError> {
         Ok(match state {
+            "planned" => MigrationTxState::Planned,
             "awaiting_signature" => MigrationTxState::AwaitingSignature,
             "signed" => MigrationTxState::Signed,
             "proved" => MigrationTxState::Proved,
@@ -965,19 +1044,21 @@ impl MigrationState {
     /// [`MigrationProver::lock_spent_notes`]). It is recorded in the same pass as the proven bytes
     /// so a store write persists the artifact and its lock token together: a caller that persists
     /// after proving can never end up with a proved transaction whose locks it can no longer name.
+    ///
+    /// Has no effect on a [`Planned`](MigrationTxState::Planned) transaction, which has no PCZT to
+    /// replace.
     pub fn set_transaction_proved(
         &mut self,
         id: MigrationTransferId,
         proven_pczt: Vec<u8>,
         lock_owner: Option<MigrationLockOwner>,
     ) {
-        for tx in &mut self.transactions {
-            if tx.id() == id {
-                tx.pczt = proven_pczt;
-                tx.state = MigrationTxState::Proved;
-                tx.lock_owner = lock_owner;
-                break;
-            }
+        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id)
+            && let Some(built) = tx.built.as_mut()
+        {
+            built.pczt = proven_pczt;
+            tx.state = MigrationTxState::Proved;
+            tx.lock_owner = lock_owner;
         }
     }
 
@@ -3032,7 +3113,8 @@ where
     // exactly as long as the transaction that spends them can still be mined.
     let lock_expiry_height = tx.expiry_height();
 
-    let pczt = pczt::Pczt::parse(tx.pczt()).map_err(ProveError::Parse)?;
+    let pczt =
+        pczt::Pczt::parse(tx.pczt().ok_or(ProveError::NotReady(id))?).map_err(ProveError::Parse)?;
     // Retained for the lock step below: proving installs the spend witnesses, which is exactly the
     // marker `lock_spent_notes` reads to tell a real spend from a padding dummy.
     let unproven = pczt.clone();
@@ -3181,7 +3263,8 @@ where
     // as long as the preparation that spends them can still be mined.
     let lock_expiry_height = tx.expiry_height();
 
-    let pczt = pczt::Pczt::parse(tx.pczt()).map_err(ProveError::Parse)?;
+    let pczt =
+        pczt::Pczt::parse(tx.pczt().ok_or(ProveError::NotReady(id))?).map_err(ProveError::Parse)?;
     // Retained for the lock step below: proving installs the spend witnesses, which is exactly the
     // marker `lock_spent_notes` reads to tell a real spend from a padding dummy.
     let unproven = pczt.clone();
@@ -3715,13 +3798,12 @@ where
         .iter_mut()
         .find(|t| t.id == id)
         .expect("the transaction was found above");
-    tx.pczt = bytes;
     tx.scheduled_height = scheduled_height;
     tx.expiry_height = expiry_height;
     tx.anchor_boundary = Some(anchor_boundary);
     // A rebuild is a genuinely DIFFERENT transaction — fresh anchor, fresh expiry, signed anew —
     // so the stored id is replaced rather than carried over. This is the only place it changes.
-    tx.txid = txid;
+    tx.built = Some(BuiltTransaction { pczt: bytes, txid });
     tx.state = new_state;
     tx.spend_nullifiers = spend_nullifiers;
     tx.orchard_change = orchard_change;
@@ -4480,12 +4562,11 @@ where
             self.transactions.push(MigrationTransaction {
                 id,
                 kind: planned_tx.kind(),
-                pczt: bytes,
+                built: Some(BuiltTransaction { pczt: bytes, txid }),
                 depends_on,
                 scheduled_height,
                 expiry_height,
                 anchor_boundary: None,
-                txid,
                 state: tx_state,
                 // The engine does not yet acquire locks; a later slice that draws a
                 // `LockOwner` for the commit would set this here.
@@ -4680,12 +4761,11 @@ where
             self.transactions.push(MigrationTransaction {
                 id,
                 kind: planned_tx.kind(),
-                pczt: bytes,
+                built: Some(BuiltTransaction { pczt: bytes, txid }),
                 depends_on,
                 scheduled_height,
                 expiry_height,
                 anchor_boundary: Some(anchor_boundary),
-                txid,
                 state: tx_state,
                 // The engine does not yet acquire locks; a later slice that draws a
                 // `LockOwner` for the commit would set this here.
@@ -4922,6 +5002,69 @@ pub(crate) mod tests {
         // A mined row missing its txid does not reconstruct.
         assert!(
             MigrationTxState::from_stored("mined", None, Some(BlockHeight::from_u32(10))).is_err()
+        );
+    }
+
+    /// The `Planned` wire name is pinned, it reconstructs without a txid or height, and it is the
+    /// only state that is not built.
+    #[test]
+    fn planned_state_is_pinned_and_unbuilt() {
+        assert_eq!(MigrationTxState::Planned.as_ref(), "planned");
+        assert_eq!(
+            MigrationTxState::from_stored("planned", None, None),
+            Ok(MigrationTxState::Planned)
+        );
+        let txid = TxId::from_bytes([7; 32]);
+        let built = [
+            MigrationTxState::AwaitingSignature,
+            MigrationTxState::Signed,
+            MigrationTxState::Proved,
+            MigrationTxState::Broadcast { txid },
+            MigrationTxState::Mined {
+                txid,
+                height: BlockHeight::from_u32(10),
+            },
+        ];
+        assert!(!MigrationTxState::Planned.is_built());
+        assert!(built.iter().all(MigrationTxState::is_built));
+    }
+
+    /// `MigrationTransaction::from_parts` accepts a built artifact exactly when the state is
+    /// built, and reports the state it disagreed with otherwise.
+    #[test]
+    fn from_parts_requires_the_artifact_exactly_when_built() {
+        let artifact = || {
+            Some(BuiltTransaction::from_parts(
+                vec![1],
+                TxId::from_bytes([7; 32]),
+            ))
+        };
+        let parts = |built: Option<BuiltTransaction>, state: MigrationTxState| {
+            MigrationTransaction::from_parts(
+                MigrationTransferId::new(0),
+                MigrationTxKind::Transfer { crossing: 0 },
+                built,
+                Vec::new(),
+                BlockHeight::from_u32(0),
+                BlockHeight::from_u32(0),
+                None,
+                state,
+                None,
+                None,
+                Vec::new(),
+                None,
+                None,
+            )
+        };
+        assert!(parts(None, MigrationTxState::Planned).is_ok());
+        assert!(parts(artifact(), MigrationTxState::Signed).is_ok());
+        assert_eq!(
+            parts(artifact(), MigrationTxState::Planned).map_err(|e| e.state()),
+            Err(MigrationTxState::Planned)
+        );
+        assert_eq!(
+            parts(None, MigrationTxState::Signed).map_err(|e| e.state()),
+            Err(MigrationTxState::Signed)
         );
     }
 
@@ -6120,8 +6263,9 @@ mod commit_tests {
         for tx in &state.transactions {
             // ONE signing phase: everything is signed at commit, before anything mines.
             assert_eq!(tx.state, MigrationTxState::Signed, "signed at commit");
-            assert!(!tx.pczt.is_empty());
-            let parsed = pczt::Pczt::parse(&tx.pczt).expect("the stored PCZT parses");
+            assert!(!tx.pczt().expect("the transaction is built").is_empty());
+            let parsed = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                .expect("the stored PCZT parses");
             // Anchors are deferred (ZIP 374): every stored PCZT carries ABSENT anchors, and the
             // pre-signature commits to the stored canonical expiry for the drawn schedule.
             assert!(parsed.orchard().anchor().is_none());
@@ -6197,7 +6341,8 @@ mod commit_tests {
         // Every committed transaction caches its real-spend nullifiers, matching the
         // deferred-witness identification the prover uses (ZIP 374: dummies carry witnesses).
         for tx in &state.transactions {
-            let parsed = pczt::Pczt::parse(&tx.pczt).expect("stored PCZT parses");
+            let parsed = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                .expect("stored PCZT parses");
             let expected: Vec<[u8; 32]> = crate::pczt_spends::real_spend_nullifiers(&parsed)
                 .expect("a committed transaction's stored PCZT has real spends")
                 .into_iter()
@@ -6261,7 +6406,8 @@ mod commit_tests {
 
         let mut spends_awaiting_signature = 0;
         for tx in &state.transactions {
-            let pczt = pczt::Pczt::parse(&tx.pczt).expect("a stored PCZT parses");
+            let pczt = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                .expect("a stored PCZT parses");
             spends_awaiting_signature += assert_every_spend_is_identifiable(&pczt);
         }
         assert!(
@@ -6286,7 +6432,8 @@ mod commit_tests {
             .transactions
             .iter()
             .map(|tx| {
-                let pczt = pczt::Pczt::parse(&tx.pczt).expect("a stored PCZT parses");
+                let pczt = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                    .expect("a stored PCZT parses");
                 spend_signability(&pczt).1
             })
             .sum::<usize>();
@@ -6375,7 +6522,11 @@ mod commit_tests {
             new.expiry_height > old.expiry_height,
             "a fresh, later canonical expiry"
         );
-        assert_ne!(new.pczt, old.pczt, "a freshly built and re-signed PCZT");
+        assert_ne!(
+            new.pczt().expect("the transaction is built"),
+            old.pczt().expect("the transaction is built"),
+            "a freshly built and re-signed PCZT"
+        );
         // The refreshed nullifier cache equals the expired transaction's: rebuilding re-funds the
         // transfer with the same note IDENTITY, and a note's nullifier is schedule-independent.
         assert!(!new.spend_nullifiers.is_empty());
@@ -6405,7 +6556,8 @@ mod commit_tests {
         );
 
         // The rebuilt PCZT is a valid pre-signed transfer with deferred anchors and the new expiry.
-        let parsed = pczt::Pczt::parse(&new.pczt).expect("the rebuilt PCZT parses");
+        let parsed = pczt::Pczt::parse(new.pczt().expect("the transaction is built"))
+            .expect("the rebuilt PCZT parses");
         assert!(parsed.orchard().anchor().is_none());
         assert!(parsed.ironwood().anchor().is_none());
         assert_eq!(
@@ -6526,7 +6678,8 @@ mod commit_tests {
         )
         .expect("a plan priced at the commit target commits");
         for tx in state.transactions() {
-            let pczt = pczt::Pczt::parse(tx.pczt()).expect("the stored PCZT parses");
+            let pczt = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                .expect("the stored PCZT parses");
             let fee = match tx.kind() {
                 MigrationTxKind::Preparation { .. } => prep_fee_after,
                 MigrationTxKind::Transfer { .. } => buffer_after,
@@ -6600,7 +6753,8 @@ mod commit_tests {
         let statuses = state.transaction_statuses(DuenessTargets::at(target));
         let mut with_change = 0;
         for tx in state.transactions() {
-            let pczt = pczt::Pczt::parse(tx.pczt()).expect("the stored PCZT parses");
+            let pczt = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                .expect("the stored PCZT parses");
             let status = statuses
                 .iter()
                 .find(|s| s.id() == tx.id())
@@ -6898,7 +7052,8 @@ mod commit_tests {
         }
         let old = state.transactions[0].clone();
         assert!(matches!(old.state, MigrationTxState::Proved));
-        let proven = pczt::Pczt::parse(&old.pczt).expect("the proven PCZT parses");
+        let proven = pczt::Pczt::parse(old.pczt().expect("the transaction is built"))
+            .expect("the proven PCZT parses");
         assert!(
             matches!(
                 crate::pczt_spends::real_spend_nullifiers(&proven),
@@ -7008,8 +7163,8 @@ mod commit_tests {
             .find(|t| t.id == victim.id)
             .expect("the rebuilt transfer is still stored");
         assert_eq!(
-            real_spend_nullifier(&rebuilt.pczt),
-            real_spend_nullifier(&victim.pczt),
+            real_spend_nullifier(rebuilt.pczt().expect("the transaction is built")),
+            real_spend_nullifier(victim.pczt().expect("the transaction is built")),
             "the rebuilt transfer spends the same funding note its expired PCZT spent"
         );
     }
@@ -7106,12 +7261,16 @@ mod commit_tests {
         let rebuilt = state.transactions[0].clone();
         assert_eq!(rebuilt.state, MigrationTxState::AwaitingSignature);
         assert_eq!(unsigned_rebuild.id(), old.id);
-        assert_eq!(*unsigned_rebuild.pczt(), rebuilt.pczt);
+        assert_eq!(
+            *unsigned_rebuild.pczt(),
+            rebuilt.pczt().expect("the transaction is built")
+        );
         assert_eq!(
             unsigned_rebuild.actions(),
             CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS
         );
-        let parsed = pczt::Pczt::parse(&rebuilt.pczt).expect("the rebuilt PCZT parses");
+        let parsed = pczt::Pczt::parse(rebuilt.pczt().expect("the transaction is built"))
+            .expect("the rebuilt PCZT parses");
         assert_eq!(
             *parsed.global().expiry_height(),
             u32::from(rebuilt.expiry_height)
@@ -7136,8 +7295,8 @@ mod commit_tests {
         // leaves unsigned.
         assert_eq!(assert_every_spend_is_identifiable(&parsed), 1);
         assert_eq!(
-            real_spend_nullifier(&rebuilt.pczt),
-            real_spend_nullifier(&old.pczt),
+            real_spend_nullifier(rebuilt.pczt().expect("the transaction is built")),
+            real_spend_nullifier(old.pczt().expect("the transaction is built")),
             "the same funding note funds the rebuilt transfer"
         );
 
@@ -7258,24 +7417,29 @@ mod commit_tests {
         state.transactions[0].unsatisfiable = None;
         let producer_id = MigrationTransferId::new(77);
         state.transactions[0].depends_on = vec![producer_id];
-        state.transactions.push(MigrationTransaction::from_parts(
-            producer_id,
-            MigrationTxKind::Preparation { layer: 0, index: 0 },
-            Vec::new(),
-            Vec::new(),
-            BlockHeight::from_u32(0),
-            BlockHeight::from_u32(0),
-            None,
-            TxId::from_bytes([7; 32]),
-            MigrationTxState::Broadcast {
-                txid: TxId::from_bytes([7; 32]),
-            },
-            None,
-            Some((mark, UnsatisfiableKind::InputsSpent)),
-            vec![[7u8; 32]],
-            None,
-            None,
-        ));
+        state.transactions.push(
+            MigrationTransaction::from_parts(
+                producer_id,
+                MigrationTxKind::Preparation { layer: 0, index: 0 },
+                Some(BuiltTransaction::from_parts(
+                    Vec::new(),
+                    TxId::from_bytes([7; 32]),
+                )),
+                Vec::new(),
+                BlockHeight::from_u32(0),
+                BlockHeight::from_u32(0),
+                None,
+                MigrationTxState::Broadcast {
+                    txid: TxId::from_bytes([7; 32]),
+                },
+                None,
+                Some((mark, UnsatisfiableKind::InputsSpent)),
+                vec![[7u8; 32]],
+                None,
+                None,
+            )
+            .expect("the transaction is built"),
+        );
         assert!(matches!(
             rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, id, &mut rng),
             Err(RebuildError::Unsatisfiable(rejected)) if rejected == id
@@ -7408,7 +7572,7 @@ mod commit_tests {
         assert_eq!(state.transactions.len(), prep_count + transfer_count);
         for tx in &state.transactions {
             assert_eq!(tx.state, MigrationTxState::Signed, "signed at commit");
-            assert!(!tx.pczt.is_empty());
+            assert!(!tx.pczt().expect("the transaction is built").is_empty());
         }
         let layer0_ids: Vec<MigrationTransferId> = state
             .transactions
@@ -7953,7 +8117,10 @@ mod commit_tests {
             .expect("the account's own key rebuilds");
         assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
         assert_ne!(
-            state.transactions[0].pczt, before.pczt,
+            state.transactions[0]
+                .pczt()
+                .expect("the transaction is built"),
+            before.pczt().expect("the transaction is built"),
             "the rebuild really did replace the artifact",
         );
     }

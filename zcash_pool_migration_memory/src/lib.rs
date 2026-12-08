@@ -237,6 +237,10 @@ pub fn shared_anchor_witnesses(
 /// carries (its unsatisfiability mark, its broadcast-failure report): a store advancing a
 /// lifecycle state records exactly that, and dropping a field here would silently erase a
 /// determination the engine is relying on.
+///
+/// A state that disagrees with whether the transaction is built (a built row moved to
+/// [`Planned`](MigrationTxState::Planned), or a planned row to any other state) leaves it
+/// unchanged: building a planned transaction replaces the migration rather than updating a row.
 fn set_transaction_state(
     stored: &mut MigrationState,
     id: MigrationTransferId,
@@ -250,12 +254,11 @@ fn set_transaction_state(
                 MigrationTransaction::from_parts(
                     t.id(),
                     t.kind(),
-                    t.pczt().clone(),
+                    t.built().cloned(),
                     t.depends_on().clone(),
                     t.scheduled_height(),
                     t.expiry_height(),
                     t.anchor_boundary(),
-                    t.txid(),
                     state,
                     t.lock_owner(),
                     t.unsatisfiable(),
@@ -263,6 +266,7 @@ fn set_transaction_state(
                     t.broadcast_failure_at(),
                     t.orchard_change(),
                 )
+                .unwrap_or_else(|_| t.clone())
             } else {
                 t.clone()
             }

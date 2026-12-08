@@ -973,7 +973,7 @@ mod tests {
         );
         assert_eq!(
             state.transactions()[0].txid(),
-            derived,
+            Some(derived),
             "and the row itself carries the same id",
         );
     }
