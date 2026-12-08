@@ -1,28 +1,232 @@
 use alloc::vec;
 
-use ::transparent::{bundle, sighash::TransparentSigningContext};
+use ::transparent::{address::Script, bundle, sighash::TransparentSigningContext};
 use blake2b_simd::{Hash, Params};
 use proptest::test_runner::TestRunner;
-use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+use zcash_encoding::CompactSize;
+use zcash_protocol::{
+    consensus::BranchId,
+    constants::MAX_BLOCK_BYTES,
+    value::{ZatBalance, Zatoshis},
+};
+use zcash_script::script::Code;
 
 use super::{
-    sapling_bundle_with_distinct_spend_anchors, test_sapling_bundle, v7_data_with_deltas,
-    with_test_transparent_auth,
+    sapling_bundle_with_distinct_spend_anchors, test_sapling_bundle,
+    test_sapling_output_only_bundle, v7_data_with_deltas, with_test_transparent_auth,
 };
 
 use crate::transaction::{
-    Authorized, EffectsOnly, EffectsTransactionError, Transaction, TransactionData,
+    Authorized, EffectsOnly, EffectsTransactionError, Transaction, TransactionData, TxVersion,
     bytes::{
-        OpaqueAuthBundleBytes, OpaqueEffectBundleBytes, TransactionBytes, V7AuthBundleBytes,
-        V7EffectBundleBytes, V7TransactionBodyBytes,
+        OpaqueAuthBundleBytes, OpaqueEffectBundleBytes, SaplingOutputBytes, TransactionBytes,
+        TransparentEffectsBytes, TransparentOutputBytes, TransparentOutputValueBytes,
+        TransparentScriptBytes, V7AuthBundleBytes, V7EffectBundleBytes, V7TransactionBodyBytes,
     },
     sighash::{PrecomputedSighashData, Zip244Error},
     txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid_v7},
+    uninterpreted,
     zip248::{
         BUNDLE_DIGEST_LENGTH, BundleDigestProvider, BundleId, BundleType, BundleVariant,
         V7DigestError, ValuePoolDeltas,
     },
 };
+
+/// An outputs-only bundle encodes the input count, output count, output
+/// value, and the script's CompactSize length before the script.
+fn max_single_output_script_len() -> usize {
+    MAX_BLOCK_BYTES
+        - CompactSize::serialized_size(0)
+        - CompactSize::serialized_size(1)
+        - size_of::<i64>()
+        - CompactSize::serialized_size(MAX_BLOCK_BYTES)
+}
+
+#[test]
+fn v7_typed_effect_payload_size_boundary() {
+    let key = BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
+    let expected = V7DigestError::EffectPayloadTooLarge { key };
+    let context = TransparentSigningContext::<Zatoshis>::new(vec![]);
+    for excess in [0, 1] {
+        let script = Script(Code(vec![0; max_single_output_script_len() + excess]));
+        let output = bundle::TxOut::new(Zatoshis::ZERO, script);
+        let data = v7_data_with_deltas(
+            ValuePoolDeltas::empty(),
+            Some(bundle::Bundle {
+                vin: vec![],
+                vout: vec![output.clone()],
+                authorization: bundle::Authorized,
+            }),
+            None,
+            None,
+            None,
+        );
+        // Construct the effects directly so projection does not check the
+        // size before we exercise the cache boundary.
+        let effects = TransactionData::<EffectsOnly>::from_parts_with_value_pool_deltas(
+            TxVersion::V7,
+            BranchId::Nu8,
+            0,
+            data.expiry_height(),
+            ValuePoolDeltas::empty(),
+            Some(bundle::Bundle {
+                vin: vec![],
+                vout: vec![output],
+                authorization: bundle::EffectsOnly,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap();
+
+        if excess == 0 {
+            let txid = to_txid_v7(BranchId::Nu8.into(), &data.txid_digests(&()).unwrap());
+            let tx = data.freeze().unwrap();
+            let mut encoded = vec![];
+            tx.write(&mut encoded).unwrap();
+            // The per-entry bound does not include framing or the header.
+            assert!(encoded.len() > MAX_BLOCK_BYTES);
+            assert_eq!(tx.txid(), txid);
+            assert_eq!(
+                Transaction::from_effects(effects.clone(), &())
+                    .unwrap()
+                    .txid(),
+                txid
+            );
+            assert!(
+                PrecomputedSighashData::new_zip244_with_context(effects, &(), &context).is_ok()
+            );
+        } else {
+            assert_eq!(data.digest(TxIdDigester, &()).unwrap_err(), expected);
+            assert_eq!(data.txid_digests(&()).unwrap_err(), expected);
+            assert!(data.freeze().is_err());
+            assert_eq!(effects.txid_digests(&()).unwrap_err(), expected);
+            assert!(matches!(
+                Transaction::from_effects(effects.clone(), &()),
+                Err(EffectsTransactionError::InconsistentData(_))
+            ));
+            assert!(matches!(
+                PrecomputedSighashData::new_zip244_with_context(effects, &(), &context),
+                Err(Zip244Error::Digest(error)) if error == expected
+            ));
+        }
+    }
+}
+
+#[test]
+fn v7_effect_payload_limit_does_not_require_serializable_authorization() {
+    let data = v7_data_with_deltas(
+        ValuePoolDeltas::empty(),
+        Some(bundle::Bundle {
+            vin: vec![bundle::TxIn::from_parts(
+                bundle::OutPoint::new([1; 32], 0),
+                Script(Code(vec![0; MAX_BLOCK_BYTES])),
+                u32::MAX,
+            )],
+            vout: vec![],
+            authorization: bundle::Authorized,
+        }),
+        None,
+        None,
+        None,
+    );
+    let txid = to_txid_v7(BranchId::Nu8.into(), &data.txid_digests(&()).unwrap());
+    assert!(data.clone().freeze().is_err());
+    let effects = data.into_effects().unwrap();
+    assert_eq!(
+        Transaction::from_effects(effects, &()).unwrap().txid(),
+        txid
+    );
+}
+
+#[test]
+fn v7_recognized_retained_effect_payload_size_boundary() {
+    let key = BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
+    for excess in [0, 1] {
+        let effects = V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
+            vec![],
+            vec![TransparentOutputBytes::from_parts(
+                TransparentOutputValueBytes::from_i64(0),
+                TransparentScriptBytes::from_bytes(vec![
+                    0;
+                    max_single_output_script_len() + excess
+                ]),
+            )],
+        ));
+        let data = TransactionData::<EffectsOnly>::from_parts_with_value_pool_deltas(
+            TxVersion::V7,
+            BranchId::Nu8,
+            0,
+            1.into(),
+            ValuePoolDeltas::empty(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            [(
+                BundleType::TRANSPARENT,
+                uninterpreted::Bundle::from_parts(effects, None).unwrap(),
+            )]
+            .into(),
+        )
+        .unwrap();
+        if excess == 0 {
+            assert!(Transaction::from_effects(data, &()).is_ok());
+        } else {
+            assert_eq!(
+                data.txid_digests(&()).unwrap_err(),
+                V7DigestError::EffectPayloadTooLarge { key }
+            );
+        }
+    }
+}
+
+#[test]
+fn v7_sapling_effect_payload_size_boundary() {
+    let fixture = test_sapling_output_only_bundle(&mut TestRunner::deterministic());
+    let output = &fixture.shielded_outputs()[0];
+    let mut encoded_output = vec![];
+    SaplingOutputBytes::from_output_v5(output)
+        .write(&mut encoded_output)
+        .unwrap();
+    let output_size = encoded_output.len();
+    let max_count = (MAX_BLOCK_BYTES - CompactSize::serialized_size(0)) / output_size;
+    let encoded_len = |count| {
+        CompactSize::serialized_size(0) + CompactSize::serialized_size(count) + count * output_size
+    };
+    let max_count = if encoded_len(max_count) <= MAX_BLOCK_BYTES {
+        max_count
+    } else {
+        max_count - 1
+    };
+    assert!(encoded_len(max_count + 1) > MAX_BLOCK_BYTES);
+    for excess in [0, 1] {
+        let bundle = sapling::Bundle::from_parts(
+            vec![],
+            vec![output.clone(); max_count + excess],
+            ZatBalance::zero(),
+            *fixture.authorization(),
+        )
+        .unwrap();
+        let data = v7_data_with_deltas(ValuePoolDeltas::empty(), None, Some(bundle), None, None);
+        if excess == 0 {
+            assert!(data.freeze().is_ok());
+        } else {
+            assert_eq!(
+                data.txid_digests(&()).unwrap_err(),
+                V7DigestError::EffectPayloadTooLarge {
+                    key: BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT)
+                }
+            );
+        }
+    }
+}
 
 struct Provider {
     key: BundleId,

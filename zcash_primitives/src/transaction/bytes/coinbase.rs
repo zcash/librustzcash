@@ -182,17 +182,53 @@ impl CoinbaseBundleBytes {
     }
 
     /// Writes a coinbase bundle's effecting data.
-    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+    pub fn write<W: Write>(&self, writer: W) -> io::Result<()> {
         self.validate()?;
-        writer.write_all(&u32::from(self.block_height).to_le_bytes())?;
-        writer.write_all(&self.block_subsidy.to_le_bytes())?;
-        CompactSize::write(&mut writer, self.lockbox_deposits.len())?;
-        for (id, value) in &self.lockbox_deposits {
+        Self::write_fields(
+            writer,
+            self.block_height,
+            self.block_subsidy,
+            self.lockbox_deposits.iter().copied(),
+            &self.coinbase_data,
+            self.miner_signals(),
+        )
+    }
+
+    /// Writes a typed bundle's effects without copying its deposits or data.
+    pub(super) fn write_from_bundle<W: Write>(
+        writer: W,
+        bundle: &CoinbaseBundle,
+    ) -> io::Result<()> {
+        Self::write_fields(
+            writer,
+            bundle.block_height(),
+            u64::from(bundle.block_subsidy()),
+            bundle
+                .lockbox_deposits()
+                .iter()
+                .map(|&(id, value)| (id, u64::from(value))),
+            bundle.coinbase_data(),
+            bundle.miner_signals(),
+        )
+    }
+
+    fn write_fields<W: Write>(
+        mut writer: W,
+        block_height: BlockHeight,
+        block_subsidy: u64,
+        lockbox_deposits: impl ExactSizeIterator<Item = (LockboxId, u64)>,
+        coinbase_data: &[u8],
+        miner_signals: Option<&MinerSignals>,
+    ) -> io::Result<()> {
+        writer.write_all(&u32::from(block_height).to_le_bytes())?;
+        writer.write_all(&block_subsidy.to_le_bytes())?;
+        CompactSize::write(&mut writer, lockbox_deposits.len())?;
+        for (id, value) in lockbox_deposits {
             CompactSize::write_unbounded(&mut writer, id.to_u64())?;
             writer.write_all(&value.to_le_bytes())?;
         }
-        Vector::write_bytes(&mut writer, &self.coinbase_data)?;
-        match &self.miner_signals {
+        Vector::write_bytes(&mut writer, coinbase_data)?;
+        match miner_signals {
             Some(miner_signals) => {
                 CompactSize::write(&mut writer, miner_signals.signals().len())?;
                 for signal in miner_signals.signals() {

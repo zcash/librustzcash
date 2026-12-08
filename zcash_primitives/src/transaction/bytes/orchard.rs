@@ -8,7 +8,7 @@ use zcash_encoding::{Array, CompactSize, Vector};
 use zcash_protocol::value::ZatBalance;
 
 use super::sapling::SighashInfoBytes;
-use super::{read_array, read_fixed, read_vector};
+use super::{read_array, read_fixed, read_vector, v7::PayloadCounter};
 
 /// The size in bytes of an Orchard value commitment.
 const VALUE_COMMITMENT_SIZE: usize = 32;
@@ -424,6 +424,19 @@ impl V7OrchardBundleBytes {
             ));
         }
         Ok(())
+    }
+
+    /// Counts the encoded actions and flags of a nonempty effecting bundle.
+    pub(super) fn count_effects(counter: &mut PayloadCounter, actions: usize) -> io::Result<()> {
+        const ACTION_SIZE: usize = VALUE_COMMITMENT_SIZE
+            + NULLIFIER_SIZE
+            + RK_SIZE
+            + CMX_SIZE
+            + EPHEMERAL_KEY_SIZE
+            + ENC_CIPHERTEXT_SIZE
+            + OUT_CIPHERTEXT_SIZE;
+        counter.add_fixed_vector(actions, ACTION_SIZE)?;
+        counter.add_len(size_of::<u8>())
     }
 
     /// Reads nonempty Orchard-protocol effecting data.

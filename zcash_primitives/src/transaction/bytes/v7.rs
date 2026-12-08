@@ -12,7 +12,7 @@ use super::{
     V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes,
 };
 use crate::transaction::{
-    txid,
+    Authorization, TransactionData, txid,
     zip248::{self, BUNDLE_DIGEST_LENGTH, BundleId, BundleType, BundleVariant, V7DigestError},
 };
 
@@ -366,6 +366,21 @@ impl V7EffectBundleBytes {
             Self::Orchard(effects) | Self::Ironwood(effects) => effects.validate(),
             Self::Coinbase(_) | Self::Opaque(_) => Ok(()),
         }
+    }
+
+    /// Checks the encoded payload length of a structurally valid effect entry.
+    pub(in crate::transaction) fn check_payload_size(&self) -> Result<(), V7DigestError> {
+        check_effect_payload_size(self.digest_key(), |counter| match self {
+            Self::Sapling(bundle) => V7SaplingBundleBytes::count_effects(
+                counter,
+                bundle.spends().len(),
+                bundle.outputs().len(),
+            ),
+            Self::Orchard(bundle) | Self::Ironwood(bundle) => {
+                V7OrchardBundleBytes::count_effects(counter, bundle.actions().len())
+            }
+            _ => self.write_effects(counter),
+        })
     }
 
     /// Writes this entry's effecting payload.
@@ -1152,16 +1167,33 @@ fn check_payload_len(len: usize) -> io::Result<()> {
 
 /// A writer that counts encoded bytes without retaining them.
 #[derive(Default)]
-struct PayloadCounter(usize);
+pub(super) struct PayloadCounter(usize);
 
-impl Write for PayloadCounter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+impl PayloadCounter {
+    pub(super) fn add_len(&mut self, len: usize) -> io::Result<()> {
         let len = self
             .0
-            .checked_add(bytes.len())
+            .checked_add(len)
             .ok_or_else(|| invalid_input("bundle payload exceeds the maximum block size"))?;
         check_payload_len(len)?;
         self.0 = len;
+        Ok(())
+    }
+
+    pub(super) fn add_fixed_vector(&mut self, count: usize, item_len: usize) -> io::Result<()> {
+        // A vector of fixed, nonzero-width items below the payload limit also
+        // has a count below the CompactSize limit.
+        let len = count
+            .checked_mul(item_len)
+            .ok_or_else(|| invalid_input("bundle payload exceeds the maximum block size"))?;
+        self.add_len(CompactSize::serialized_size(count))?;
+        self.add_len(len)
+    }
+}
+
+impl Write for PayloadCounter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.add_len(bytes.len())?;
         Ok(bytes.len())
     }
 
@@ -1176,6 +1208,52 @@ fn payload_len(write: impl FnOnce(&mut PayloadCounter) -> io::Result<()>) -> io:
     write(&mut counter)?;
     check_payload_len(counter.0)?;
     Ok(counter.0)
+}
+
+/// Checks the payload size of each present typed V7 effect entry.
+pub(in crate::transaction) fn check_v7_typed_effect_payload_sizes<A: Authorization>(
+    data: &TransactionData<A>,
+) -> Result<(), V7DigestError> {
+    let key = |bundle_type| BundleId::new(bundle_type, BundleVariant::DEFAULT);
+    if let Some(bundle) = data.transparent_bundle() {
+        check_effect_payload_size(key(BundleType::TRANSPARENT), |counter| {
+            TransparentEffectsBytes::write_from_bundle(counter, bundle, data.lock_time())
+        })?;
+    }
+    if let Some(bundle) = data.coinbase_bundle() {
+        check_effect_payload_size(key(BundleType::COINBASE), |counter| {
+            CoinbaseBundleBytes::write_from_bundle(counter, bundle)
+        })?;
+    }
+    if let Some(bundle) = data.sapling_bundle() {
+        check_effect_payload_size(key(BundleType::SAPLING), |counter| {
+            V7SaplingBundleBytes::count_effects(
+                counter,
+                bundle.shielded_spends().len(),
+                bundle.shielded_outputs().len(),
+            )
+        })?;
+    }
+    for (bundle_type, bundle) in [
+        (BundleType::ORCHARD, data.orchard_bundle()),
+        (BundleType::IRONWOOD, data.ironwood_bundle()),
+    ] {
+        if let Some(bundle) = bundle {
+            check_effect_payload_size(key(bundle_type), |counter| {
+                V7OrchardBundleBytes::count_effects(counter, bundle.actions().len())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn check_effect_payload_size(
+    key: BundleId,
+    measure: impl FnOnce(&mut PayloadCounter) -> io::Result<()>,
+) -> Result<(), V7DigestError> {
+    payload_len(measure)
+        .map(|_| ())
+        .map_err(|_| V7DigestError::EffectPayloadTooLarge { key })
 }
 
 /// Writes a bundle entry's key and encoded payload length.

@@ -595,7 +595,8 @@ impl Transaction<EffectsOnly> {
             | V7DigestError::ShieldedValueBalanceMismatch { .. }
             | V7DigestError::ConflictingValuePoolDeltaVariant { .. }
             | V7DigestError::InconsistentSaplingAnchors
-            | V7DigestError::InvalidRetainedEffects { .. } => {
+            | V7DigestError::InvalidRetainedEffects { .. }
+            | V7DigestError::EffectPayloadTooLarge { .. } => {
                 EffectsTransactionError::InconsistentData(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     error,
@@ -1481,9 +1482,9 @@ impl<A: Authorization> TransactionData<A> {
     /// versions do not include Ironwood in their digest.
     ///
     /// Returns an error if version 7 fields are structurally inconsistent with
-    /// their wire encoding, or a required retained bundle digest is missing
-    /// or is not 32 bytes. This does not check consensus or require pruned
-    /// authorization data.
+    /// their wire encoding, an effecting payload exceeds the per-entry size
+    /// limit, or a required retained bundle digest is missing or is not 32 bytes.
+    /// This does not check consensus or require pruned authorization data.
     /// Pre-v7 transactions do not consult `provider`.
     pub fn digest<D: TransactionDigest<A>>(
         &self,
@@ -1530,8 +1531,9 @@ impl<A: Authorization> TransactionData<A> {
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     ///
     /// Returns an error if version 7 fields are structurally inconsistent with
-    /// their wire encoding, or a required retained effecting bundle digest is
-    /// missing or is not 32 bytes. See [`Self::digest`].
+    /// their wire encoding, an effecting payload exceeds the per-entry size
+    /// limit, or a required retained effecting bundle digest is missing or is
+    /// not 32 bytes. See [`Self::digest`].
     pub fn txid_digests(
         &self,
         provider: &impl BundleDigestProvider,
@@ -1979,6 +1981,7 @@ impl<A: Authorization> TransactionData<A> {
                 .effects()
                 .validate()
                 .map_err(|_| V7DigestError::InvalidRetainedEffects { key: bundle.id() })?;
+            bundle.effects().check_payload_size()?;
         }
 
         if let Some(bundle) = &self.sapling_bundle {
@@ -1994,7 +1997,7 @@ impl<A: Authorization> TransactionData<A> {
                 return Err(V7DigestError::InconsistentSaplingAnchors);
             }
         }
-        Ok(())
+        bytes::check_v7_typed_effect_payload_sizes(self)
     }
 
     /// Checks that the version-dependent fields this data carries can be
