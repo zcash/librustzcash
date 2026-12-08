@@ -1153,8 +1153,6 @@ pub trait Encoding: private::SealedContainer {
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
         items.sort_unstable_by(Uitem::encoding_order);
-        // Only an unknown item can hold a typecode that `Typecode::try_from` rejects, so
-        // `canonical_item` also rejects every typecode above the CompactSize bound.
         let items = items
             .into_iter()
             .map(|item| Self::canonical_item(revision, item))
