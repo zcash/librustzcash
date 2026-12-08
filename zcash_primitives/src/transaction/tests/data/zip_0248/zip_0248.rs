@@ -1,5 +1,5 @@
 // Imported by scripts/import_zip248_digest_vectors.py.
-// Source: https://github.com/zcash/zcash-test-vectors/blob/0e83cc00254a6847942abbc3b803b451e50c0c21/zcash_test_vectors/zip_0248.py
+// Source: https://github.com/zcash/zcash-test-vectors/blob/0eccc80a394f64b0d0219e5ed93ad8597e145b5f/zcash_test_vectors/zip_0248.py
 
 pub(crate) struct TestVector {
     pub(crate) name: &'static str,

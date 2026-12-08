@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-SOURCE_REVISION = "0e83cc00254a6847942abbc3b803b451e50c0c21"
+SOURCE_REVISION = "0eccc80a394f64b0d0219e5ed93ad8597e145b5f"
 SOURCE_PATH = "test-vectors/json/zip_0248.json"
 
 

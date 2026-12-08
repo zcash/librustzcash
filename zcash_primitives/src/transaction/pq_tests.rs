@@ -12,7 +12,7 @@ use transparent::{
     sighash::{SighashType, SignableInput as TransparentInput, TransparentSigningContext},
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId},
+    consensus::{BlockHeight, BranchId, NetworkType},
     local_consensus::LocalNetwork,
     value::{BalanceError, MAX_MONEY, Zatoshis, testing::arb_zatoshis},
 };
@@ -28,7 +28,7 @@ use super::{
     },
     components::transparent::value_balance,
     fees::{FeeRule as _, transparent::InputSize, zip317},
-    sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
+    sighash::{PrecomputedSighashData, SighashError, SignableInput, V7SignatureContext},
     txid::TxIdDigester,
     zip248::{BundleId, BundleType, BundleVariant, V7DigestError, ValuePoolDeltasBuilder},
 };
@@ -651,6 +651,114 @@ fn pq_signing_context_is_required_and_outpoint_bound() {
             },
         );
     }
+}
+
+#[test]
+fn pq_signing_messages_frame_the_validated_coin_and_digest() {
+    // These prefixes are the independently specified format-0 signing contexts.
+    let networks = [
+        (
+            NetworkType::Main,
+            "135a434153482f50512f4f55542f6d61696e0001",
+        ),
+        (
+            NetworkType::Test,
+            "135a434153482f50512f4f55542f746573740001",
+        ),
+        (
+            NetworkType::Regtest,
+            "165a434153482f50512f4f55542f726567746573740001",
+        ),
+    ];
+    for scheme in [pq::Scheme::BONSAI, pq::Scheme::from_byte(0x42)] {
+        let spent = pq::Output::new(amount(4000), scheme, *coin(4000, 0x44).commitment());
+        let context = context([spent, coin(5000, 0x55)]);
+        let prepared =
+            PrecomputedSighashData::new_zip244_with_context(data(bundle()), &(), &context).unwrap();
+        for (network, prefix) in networks {
+            for index in 0..2 {
+                let digest = prepared
+                    .signature_hash(&SignableInput::V7(V7SignatureContext::Pq { index }))
+                    .unwrap();
+                let mut expected = hex::decode(prefix).unwrap();
+                if index == 0 {
+                    *expected.last_mut().unwrap() = scheme.to_byte();
+                }
+                assert_eq!(usize::from(expected[0]), expected.len() - 1);
+                expected.extend_from_slice(digest.as_ref());
+                assert_eq!(
+                    prepared
+                        .pq_signing_message(network, index)
+                        .unwrap()
+                        .as_ref(),
+                    expected
+                );
+                if scheme == pq::Scheme::BONSAI {
+                    assert_eq!(
+                        hex::encode(digest.as_ref()),
+                        super::zip248_vectors::hex(&alloc::format!(
+                            "pq-mixed.pq-signature-{index}"
+                        ))
+                    );
+                }
+            }
+        }
+        for index in [2, usize::MAX] {
+            assert_eq!(
+                prepared
+                    .pq_signing_message(NetworkType::Main, index)
+                    .unwrap_err(),
+                prepared
+                    .signature_hash(&SignableInput::V7(V7SignatureContext::Pq { index }))
+                    .unwrap_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn pq_signing_messages_reject_inapplicable_transactions() {
+    let mut tx = data(bundle());
+    tx.transparent_bundle = None;
+    tx.value_pool_deltas = Default::default();
+    for version in [
+        TxVersion::Sprout(1),
+        TxVersion::V4,
+        TxVersion::V5,
+        TxVersion::V6,
+        TxVersion::V7,
+    ] {
+        tx.version = version;
+        let prepared = PrecomputedSighashData::new(
+            super::tests::with_test_transparent_auth(tx.clone(), vec![], vec![]),
+            &(),
+        )
+        .unwrap();
+        assert_eq!(
+            prepared
+                .pq_signing_message(NetworkType::Main, 0)
+                .unwrap_err(),
+            if version == TxVersion::V7 {
+                SighashError::MissingBundle(BundleType::TRANSPARENT)
+            } else {
+                SighashError::ContextVersionMismatch(version)
+            }
+        );
+    }
+    let tx = data(Bundle::from_legacy_parts(
+        vec![],
+        vec![TxOut::new(Zatoshis::ZERO, auth())],
+        TransparentAuthorized,
+    ));
+    let prepared = PrecomputedSighashData::new(
+        super::tests::with_test_transparent_auth(tx, vec![], vec![]),
+        &(),
+    )
+    .unwrap();
+    assert!(matches!(
+        prepared.pq_signing_message(NetworkType::Main, 0),
+        Err(SighashError::IndexOutOfRange { count: 0, .. })
+    ));
 }
 
 #[test]

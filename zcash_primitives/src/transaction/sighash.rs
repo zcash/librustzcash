@@ -1,10 +1,10 @@
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
 use ::sapling::bundle::GrothProofBytes;
 use ::transparent::sighash::{SighashType, SignableInput as TransparentInput};
 use blake2b_simd::Hash as Blake2bHash;
-use zcash_protocol::value::Zatoshis;
+use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
 
 use super::{
     Authorization, TransactionData, TxDigests, TxId, TxVersion,
@@ -139,6 +139,17 @@ impl<'a> SignableInput<'a> {
 /// A transaction signature digest.
 #[derive(Debug)]
 pub struct SignatureHash(Blake2bHash);
+
+/// A network-separated format-0 PQ signing message, including its length-prefixed context
+/// and transaction signature digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PqSigningMessage(Vec<u8>);
+
+impl AsRef<[u8]> for PqSigningMessage {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 /// An error validating a signature request against a precomputed transaction.
 #[non_exhaustive]
@@ -528,6 +539,48 @@ impl<A: Authorization> PrecomputedSighashData<A> {
                 v5_signature_hash(&self.tx, signable_input, txid_parts, inputs_digests)
             }
         }))
+    }
+
+    /// Constructs the format-0 PQ signing message for the PQ input at `index`.
+    ///
+    /// The scheme comes from the spent coin in the validated, outpoint-bound signing
+    /// context. Unassigned scheme bytes are preserved; this does not validate scheme
+    /// assignment or perform cryptographic signing.
+    ///
+    /// Returns the errors of [`Self::signature_hash`] for a [`V7SignatureContext::Pq`]
+    /// request, including an incompatible transaction version, missing bundle, or invalid index.
+    pub fn pq_signing_message(
+        &self,
+        network: NetworkType,
+        index: usize,
+    ) -> Result<PqSigningMessage, SighashError> {
+        let digest = self.signature_hash(&SignableInput::V7(V7SignatureContext::Pq { index }))?;
+        // Signature hashing checked the index against the transaction's PQ list.
+        // Precomputation binds one cached coin to each entry of that immutable list.
+        let coin = self
+            .transparent_inputs_digests
+            .as_ref()
+            .ok_or(SighashError::MissingTransparentInputContext)?
+            .pq_coin(index);
+        /// Domain for signatures spending format-0 PQ outputs.
+        const DOMAIN: &[u8] = b"ZCASH/PQ/OUT/";
+        /// The format and scheme each occupy one context byte.
+        const OUTPUT_TAG_BYTES: usize = 2;
+        let network: &[u8] = match network {
+            NetworkType::Main => b"main",
+            NetworkType::Test => b"test",
+            NetworkType::Regtest => b"regtest",
+        };
+        // The longest fixed context is 22 bytes, so its length fits in one byte.
+        let context_len = (DOMAIN.len() + network.len() + OUTPUT_TAG_BYTES) as u8;
+        let mut message = Vec::new();
+        message.push(context_len);
+        message.extend_from_slice(DOMAIN);
+        message.extend_from_slice(network);
+        message.push(pq::SHA256_FORMAT);
+        message.push(coin.scheme().to_byte());
+        message.extend_from_slice(digest.as_ref());
+        Ok(PqSigningMessage(message))
     }
 
     fn check_transparent_input(
