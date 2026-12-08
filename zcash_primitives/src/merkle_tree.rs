@@ -1,9 +1,8 @@
 //! Parsers and serializers for Zcash Merkle trees.
 
 use alloc::vec::Vec;
-use corez::io::{self, Read, Write};
 
-use crate::encoding::{ReadBytesExt, WriteBytesExt};
+use corez::io::{self, Read, Write};
 use incrementalmerkletree::{
     Address, Hashable, Level, MerklePath, Position,
     frontier::{CommitmentTree, Frontier, NonEmptyFrontier},
@@ -11,6 +10,8 @@ use incrementalmerkletree::{
 };
 use orchard::tree::MerkleHashOrchard;
 use zcash_encoding::{Optional, Vector};
+
+use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
 /// A hashable node within a Merkle tree.
 pub trait HashSer {

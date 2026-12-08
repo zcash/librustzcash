@@ -58,6 +58,8 @@ pub struct LocalNetwork {
     pub nu7: Option<BlockHeight>,
     /// The NU8 activation height for this network, or `None` if NU8 never activates.
     pub nu8: Option<BlockHeight>,
+    /// The NuTachyon activation height for this network, or `None` if NuTachyon
+    /// never activates.
     #[cfg(zcash_unstable = "nutachyon")]
     pub nu_tachyon: Option<BlockHeight>,
 }

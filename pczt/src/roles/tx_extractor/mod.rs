@@ -2,7 +2,9 @@
 //!
 //! - Creates bindingSig and extracts the final transaction.
 
+use alloc::vec::Vec;
 use core::{cell::RefCell, marker::PhantomData};
+
 use rand_core::{CryptoRng, Rng};
 
 use zcash_primitives::transaction::{
@@ -10,7 +12,73 @@ use zcash_primitives::transaction::{
     sighash::{PrecomputedSighashData, SignableInput},
 };
 
+use ::transparent::sighash::TransparentAuthorizingContext;
+
+use zcash_primitives::transaction::sighash::V7SignatureContext;
+
 use crate::Pczt;
+
+/// A borrowed view of the digests covering the signatures of one shielded bundle.
+#[derive(Clone, Copy)]
+enum ShieldedSighashes<'a> {
+    /// Every spend or action and the binding signature sign one digest shared by every
+    /// shielded bundle.
+    Shared(&'a [u8; 32]),
+    /// Each spend or action and the binding signature sign their own digest.
+    PerItem {
+        items: &'a [[u8; 32]],
+        binding: &'a [u8; 32],
+    },
+}
+
+/// The digests the shielded signatures of a transaction are created against.
+enum ExtractorSighashes {
+    /// Every shielded input of a pre-v7 transaction signs one shared digest.
+    Shared([u8; 32]),
+    /// Each bundle of a v7 transaction has its own per-item and binding digests.
+    V7 {
+        sapling: Option<PerItemSighashes>,
+        orchard: Option<PerItemSighashes>,
+        ironwood: Option<PerItemSighashes>,
+    },
+}
+
+struct PerItemSighashes {
+    items: Vec<[u8; 32]>,
+    binding: [u8; 32],
+}
+
+impl PerItemSighashes {
+    fn view(&self) -> ShieldedSighashes<'_> {
+        ShieldedSighashes::PerItem {
+            items: &self.items,
+            binding: &self.binding,
+        }
+    }
+}
+
+impl ExtractorSighashes {
+    fn sapling(&self) -> Option<ShieldedSighashes<'_>> {
+        match self {
+            Self::Shared(sighash) => Some(ShieldedSighashes::Shared(sighash)),
+            Self::V7 { sapling, .. } => sapling.as_ref().map(PerItemSighashes::view),
+        }
+    }
+
+    fn orchard(&self) -> Option<ShieldedSighashes<'_>> {
+        match self {
+            Self::Shared(sighash) => Some(ShieldedSighashes::Shared(sighash)),
+            Self::V7 { orchard, .. } => orchard.as_ref().map(PerItemSighashes::view),
+        }
+    }
+
+    fn ironwood(&self) -> Option<ShieldedSighashes<'_>> {
+        match self {
+            Self::Shared(sighash) => Some(ShieldedSighashes::Shared(sighash)),
+            Self::V7 { ironwood, .. } => ironwood.as_ref().map(PerItemSighashes::view),
+        }
+    }
+}
 
 mod orchard;
 pub use self::orchard::OrchardError;
@@ -71,6 +139,8 @@ impl<'a> TransactionExtractor<'a> {
     ///
     /// `rng` provides the randomness for the binding signatures and for the batch
     /// validation of the extracted transaction.
+    ///
+    /// Returns [`Error::Transaction`] if the transaction cannot be serialized.
     pub fn extract<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Transaction, Error> {
         let Self {
             pczt,
@@ -99,10 +169,69 @@ impl<'a> TransactionExtractor<'a> {
             },
         )?;
 
-        // The commitment being signed is shared across all shielded inputs.
-        let sighash_data = PrecomputedSighashData::new(tx_data);
-        let shielded_sighash = sighash_data.signature_hash(&SignableInput::Shielded);
+        // The commitment being signed is shared across all shielded inputs before
+        // version 7; version 7 gives each Spend, action and binding signature its own
+        // digest, so compute those before the transaction is consumed.
+        let sighash_data =
+            PrecomputedSighashData::new(tx_data, &()).map_err(crate::ExtractError::Digest)?;
+        let is_v7 = matches!(
+            sighash_data.tx().version(),
+            zcash_primitives::transaction::TxVersion::V7
+        );
+
+        let sighashes = if is_v7 {
+            ExtractorSighashes::V7 {
+                sapling: sighash_data
+                    .tx()
+                    .sapling_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.shielded_spends().len(),
+                            |index| V7SignatureContext::SaplingSpend { index },
+                            V7SignatureContext::SaplingBinding,
+                        )
+                    })
+                    .transpose()?,
+                orchard: sighash_data
+                    .tx()
+                    .orchard_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.actions().len(),
+                            |index| V7SignatureContext::OrchardAction { index },
+                            V7SignatureContext::OrchardBinding,
+                        )
+                    })
+                    .transpose()?,
+                ironwood: sighash_data
+                    .tx()
+                    .ironwood_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.actions().len(),
+                            |index| V7SignatureContext::IronwoodAction { index },
+                            V7SignatureContext::IronwoodBinding,
+                        )
+                    })
+                    .transpose()?,
+            }
+        } else {
+            ExtractorSighashes::Shared(
+                *sighash_data
+                    .signature_hash(&SignableInput::Shielded)
+                    .map_err(crate::ExtractError::Sighash)?
+                    .as_ref(),
+            )
+        };
+
         let tx_data = sighash_data.into_tx();
+
+        let sapling_sighashes = sighashes.sapling();
+        let orchard_sighashes = sighashes.orchard();
+        let ironwood_sighashes = sighashes.ironwood();
 
         // Create the binding signatures. The bundle mappers each need the RNG, and
         // `try_map_bundles` calls them one at a time.
@@ -110,28 +239,48 @@ impl<'a> TransactionExtractor<'a> {
         let tx_data = tx_data.try_map_bundles(
             |t| Ok(t.map(|t| t.map_authorization(transparent::RemoveInputInfo))),
             |s| {
-                s.map(|s| {
-                    s.apply_binding_signature(
-                        *shielded_sighash.as_ref(),
-                        &mut **binding_rng.borrow_mut(),
-                    )
-                    .ok_or(Error::SighashMismatch)
+                s.map(|s| match sapling_sighashes.ok_or(Error::SighashMismatch)? {
+                    ShieldedSighashes::Shared(sighash) => s
+                        .apply_binding_signature(*sighash, &mut **binding_rng.borrow_mut())
+                        .ok_or(Error::SighashMismatch),
+                    ShieldedSighashes::PerItem { items, binding } => s
+                        .apply_binding_signature_with_sighashes(
+                            items,
+                            *binding,
+                            &mut **binding_rng.borrow_mut(),
+                        )
+                        .ok_or(Error::SighashMismatch),
                 })
                 .transpose()
             },
             |o| {
+                // `try_map_bundles` applies this closure to the Orchard bundle and then
+                // the Ironwood bundle, which have distinct digests. The bundle's own pool
+                // selects which set applies.
                 o.map(|o| {
-                    o.apply_binding_signature(
-                        *shielded_sighash.as_ref(),
-                        &mut **binding_rng.borrow_mut(),
-                    )
-                    .ok_or(Error::SighashMismatch)
+                    let sighashes = match o.bundle_version().value_pool() {
+                        ::orchard::ValuePool::Orchard => orchard_sighashes,
+                        ::orchard::ValuePool::Ironwood => ironwood_sighashes,
+                    }
+                    .ok_or(Error::SighashMismatch)?;
+                    match sighashes {
+                        ShieldedSighashes::Shared(sighash) => o
+                            .apply_binding_signature(*sighash, &mut **binding_rng.borrow_mut())
+                            .ok_or(Error::SighashMismatch),
+                        ShieldedSighashes::PerItem { items, binding } => o
+                            .apply_binding_signature_with_sighashes(
+                                items,
+                                *binding,
+                                &mut **binding_rng.borrow_mut(),
+                            )
+                            .ok_or(Error::SighashMismatch),
+                    }
                 })
                 .transpose()
             },
         )?;
 
-        let tx = tx_data.freeze().expect("txid construction can't fail here");
+        let tx = tx_data.freeze().map_err(Error::Transaction)?;
 
         // Now that we have a supposedly fully-authorized transaction, verify it.
         if let Some(bundle) = tx.sapling_bundle() {
@@ -142,21 +291,61 @@ impl<'a> TransactionExtractor<'a> {
                 bundle,
                 spend_vk,
                 output_vk,
-                *shielded_sighash.as_ref(),
+                sapling_sighashes.ok_or(Error::SighashMismatch)?,
             )
             .map_err(Error::Sapling)?;
         }
         if let Some(bundle) = tx.orchard_bundle() {
-            orchard::verify_bundle(&mut rng, bundle, orchard_vk, *shielded_sighash.as_ref())
-                .map_err(Error::Orchard)?;
+            orchard::verify_bundle(
+                &mut rng,
+                bundle,
+                orchard_vk,
+                orchard_sighashes.ok_or(Error::SighashMismatch)?,
+            )
+            .map_err(Error::Orchard)?;
         }
         if let Some(bundle) = tx.ironwood_bundle() {
-            orchard::verify_bundle(&mut rng, bundle, orchard_vk, *shielded_sighash.as_ref())
-                .map_err(Error::Ironwood)?;
+            orchard::verify_bundle(
+                &mut rng,
+                bundle,
+                orchard_vk,
+                ironwood_sighashes.ok_or(Error::SighashMismatch)?,
+            )
+            .map_err(Error::Ironwood)?;
         }
 
         Ok(tx)
     }
+}
+
+/// Computes the signature hash of every Spend or action of a bundle, plus that of its
+/// binding signature.
+fn v7_bundle_sighashes<TA, A>(
+    sighash_data: &PrecomputedSighashData<A>,
+    count: usize,
+    index_context: impl Fn(usize) -> V7SignatureContext<'static>,
+    binding_context: V7SignatureContext<'static>,
+) -> Result<PerItemSighashes, crate::ExtractError>
+where
+    TA: TransparentAuthorizingContext<zcash_protocol::value::Zatoshis>,
+    A: Authorization<TransparentAuth = TA>,
+{
+    let spends = (0..count)
+        .map(|index| {
+            sighash_data
+                .signature_hash(&SignableInput::V7(index_context(index)))
+                .map(|hash| *hash.as_ref())
+                .map_err(crate::ExtractError::Sighash)
+        })
+        .collect::<Result<_, _>>()?;
+    let binding = *sighash_data
+        .signature_hash(&SignableInput::V7(binding_context))
+        .map_err(crate::ExtractError::Sighash)?
+        .as_ref();
+    Ok(PerItemSighashes {
+        items: spends,
+        binding,
+    })
 }
 
 struct Unbound;
@@ -176,6 +365,8 @@ pub enum Error {
     Sapling(SaplingError),
     SaplingRequired,
     SighashMismatch,
+    /// The extracted transaction cannot be serialized.
+    Transaction(corez::io::Error),
     Transparent(TransparentError),
 }
 

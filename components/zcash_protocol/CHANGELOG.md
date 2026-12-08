@@ -11,6 +11,7 @@ workspace.
 ## [Unreleased]
 
 ### Added
+- `core::error::Error` for `zcash_protocol::value::BalanceError` without `std`.
 - `zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT`
 - `zcash_protocol::consensus::{default_tx_expiry_delta,
   OVERWINTER_DEFAULT_TX_EXPIRY_DELTA, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
@@ -21,6 +22,10 @@ workspace.
 - `zcash_protocol::local_consensus::LocalNetwork::nu8`
 
 ### Changed
+- `zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID}` are now
+  available without `zcash_unstable="nutachyon"`.
+- `zcash_protocol::constants::V7_VERSION_GROUP_ID` changes from the placeholder
+  `0x74616368` to the assigned ZIP 248 identifier `0x8787A320`.
 - `zcash_protocol::TxId::from_hex` now returns
   `Result<TxId, zcash_encoding::ReverseHexError>` instead of `Option<TxId>`.
 - `zcash_protocol::consensus::Parameters` now documents the requirement that

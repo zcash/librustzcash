@@ -23,12 +23,15 @@ use {
 #[cfg(feature = "orchard")]
 use crate::orchard::bundle_version_for_revision;
 
-#[cfg(zcash_unstable = "nutachyon")]
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 use zcash_protocol::{
     consensus::BranchId,
-    constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    constants::{
+        V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
+    },
 };
+
+#[cfg(any(test, zcash_unstable = "nutachyon"))]
+use zcash_protocol::constants::V7_VERSION_GROUP_ID;
 
 /// Initial flags allowing any modification.
 const INITIAL_TX_MODIFIABLE: u8 = FLAG_TRANSPARENT_INPUTS_MODIFIABLE
@@ -45,6 +48,8 @@ pub enum Error {
     /// The transaction version implied by the consensus branch ID does not carry an
     /// Ironwood bundle.
     IronwoodNotSupported,
+    /// The v7 expiry height exceeds the maximum permitted by ZIP 248.
+    InvalidExpiryHeight,
     /// The consensus branch ID does not correspond to any known network upgrade.
     UnknownConsensusBranchId,
     /// The network upgrade for the consensus branch ID predates the v5
@@ -70,6 +75,15 @@ fn consensus_branch_id_for_pczt(consensus_branch_id: u32) -> Result<BranchId, Er
     }
 }
 
+#[cfg(any(test, zcash_unstable = "nutachyon"))]
+fn validate_v7_expiry_height(expiry_height: u32) -> Result<(), Error> {
+    if expiry_height > crate::common::MAX_V7_EXPIRY_HEIGHT {
+        Err(Error::InvalidExpiryHeight)
+    } else {
+        Ok(())
+    }
+}
+
 pub struct Creator {
     tx_version: u32,
     version_group_id: u32,
@@ -87,8 +101,8 @@ pub struct Creator {
 impl Creator {
     /// Creates a new PCZT for the given consensus branch ID.
     ///
-    /// The transaction version is implied by the consensus branch ID: the v6
-    /// transaction format from NU6.3 onward, and the v5 format for earlier upgrades.
+    /// The transaction version is V5 before NU6.3 and V6 from NU6.3 through
+    /// NU8. The experimental NuTachyon branch selects V7.
     /// For v5 transactions, `sapling_anchor` and `orchard_anchor` must both be
     /// [`Option::Some`]. For V6 and later transactions, either anchor may be
     /// [`Option::None`] and restored later.
@@ -97,7 +111,8 @@ impl Creator {
     ///
     /// Returns [`Error::UnknownConsensusBranchId`] if `consensus_branch_id` is not
     /// a recognized branch ID, or [`Error::UnsupportedConsensusBranchId`] if it
-    /// predates the v5 transaction format.
+    /// predates the v5 transaction format. Returns [`Error::InvalidExpiryHeight`]
+    /// if the selected version is V7 and `expiry_height` exceeds the ZIP 248 limit.
     pub fn new(
         consensus_branch_id: u32,
         expiry_height: u32,
@@ -106,7 +121,6 @@ impl Creator {
         orchard_anchor: Option<[u8; 32]>,
     ) -> Result<Self, Error> {
         let branch_id = consensus_branch_id_for_pczt(consensus_branch_id)?;
-
         let (tx_version, version_group_id) = match branch_id {
             // Pre-NU5 branches are rejected by `consensus_branch_id_for_pczt`; NU5
             // through NU6.2 use the v5 transaction format.
@@ -120,11 +134,12 @@ impl Creator {
             | BranchId::Nu6
             | BranchId::Nu6_1
             | BranchId::Nu6_2 => (V5_TX_VERSION, V5_VERSION_GROUP_ID),
-            BranchId::Nu6_3 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
-            BranchId::Nu7 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
-            BranchId::Nu8 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
+            BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
             #[cfg(zcash_unstable = "nutachyon")]
-            BranchId::NuTachyon => (V7_TX_VERSION, V7_VERSION_GROUP_ID),
+            BranchId::NuTachyon => {
+                validate_v7_expiry_height(expiry_height)?;
+                (V7_TX_VERSION, V7_VERSION_GROUP_ID)
+            }
         };
 
         Ok(Self {
@@ -139,6 +154,30 @@ impl Creator {
             sapling_anchor,
             orchard_anchor,
             ironwood_anchor: None,
+        })
+    }
+
+    /// Creates a V7 PCZT for the NU8 branch.
+    ///
+    /// Returns [`Error::InvalidExpiryHeight`] if `expiry_height` exceeds the ZIP 248 limit.
+    #[cfg(test)]
+    pub(crate) fn new_v7(
+        expiry_height: u32,
+        coin_type: u32,
+        sapling_anchor: Option<[u8; 32]>,
+        orchard_anchor: Option<[u8; 32]>,
+    ) -> Result<Self, Error> {
+        validate_v7_expiry_height(expiry_height)?;
+        Ok(Self {
+            tx_version: V7_TX_VERSION,
+            version_group_id: V7_VERSION_GROUP_ID,
+            ..Self::new(
+                BranchId::Nu8.into(),
+                expiry_height,
+                coin_type,
+                sapling_anchor,
+                orchard_anchor,
+            )?
         })
     }
 
@@ -191,12 +230,7 @@ impl Creator {
     /// the consensus branch ID passed to [`Creator::new`] does not carry an Ironwood
     /// bundle.
     pub fn with_ironwood_anchor(mut self, ironwood_anchor: [u8; 32]) -> Result<Self, Error> {
-        let supports_ironwood = match self.tx_version {
-            V6_TX_VERSION => true,
-            #[cfg(zcash_unstable = "nutachyon")]
-            V7_TX_VERSION => true,
-            _ => false,
-        };
+        let supports_ironwood = matches!(self.tx_version, V6_TX_VERSION | V7_TX_VERSION);
         if !supports_ironwood {
             return Err(Error::IronwoodNotSupported);
         }
@@ -305,7 +339,6 @@ impl Creator {
             zcash_primitives::transaction::TxVersion::V4 => Some(V4_TX_VERSION),
             zcash_primitives::transaction::TxVersion::V5 => Some(V5_TX_VERSION),
             zcash_primitives::transaction::TxVersion::V6 => Some(V6_TX_VERSION),
-            #[cfg(zcash_unstable = "nutachyon")]
             zcash_primitives::transaction::TxVersion::V7 => Some(V7_TX_VERSION),
         }?;
 
@@ -353,7 +386,6 @@ impl Creator {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(zcash_unstable = "nutachyon")]
     use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
     use zcash_protocol::{
         consensus::BranchId,
@@ -390,21 +422,55 @@ mod tests {
         assert_eq!(pczt.global.tx_version, V6_TX_VERSION);
         assert_eq!(pczt.global.version_group_id, V6_VERSION_GROUP_ID);
 
-        #[cfg(zcash_unstable = "nutachyon")]
-        {
-            let pczt = Creator::new(
-                BranchId::NuTachyon.into(),
-                10_000_000,
-                133,
-                Some([0; 32]),
-                Some([0; 32]),
-            )
+        // V6 is the oldest format that supports every current pool, so it
+        // is the default even under NU8.
+        let pczt = Creator::new(
+            BranchId::Nu8.into(),
+            10_000_000,
+            133,
+            Some([0; 32]),
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(pczt.global.tx_version, V6_TX_VERSION);
+        assert_eq!(pczt.global.version_group_id, V6_VERSION_GROUP_ID);
+
+        let pczt = Creator::new_v7(10_000_000, 133, Some([0; 32]), Some([0; 32]))
             .unwrap()
             .build()
             .unwrap();
-            assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
-            assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
-        }
+        assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
+        assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
+    }
+
+    #[cfg(zcash_unstable = "nutachyon")]
+    #[test]
+    fn nutachyon_defaults_to_v7() {
+        let pczt = Creator::new(
+            BranchId::NuTachyon.into(),
+            crate::common::MAX_V7_EXPIRY_HEIGHT,
+            133,
+            Some([0; 32]),
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
+        assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
+
+        assert!(matches!(
+            Creator::new(
+                BranchId::NuTachyon.into(),
+                crate::common::MAX_V7_EXPIRY_HEIGHT + 1,
+                133,
+                Some([0; 32]),
+                Some([0; 32])
+            ),
+            Err(Error::InvalidExpiryHeight)
+        ));
     }
 
     #[test]

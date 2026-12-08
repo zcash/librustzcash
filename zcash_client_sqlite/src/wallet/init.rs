@@ -1371,6 +1371,7 @@ mod tests {
                 None,
                 None,
             )
+            .unwrap()
             .freeze()
             .unwrap();
 

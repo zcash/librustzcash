@@ -6,6 +6,17 @@
 //! ## Feature flags
 #![cfg_attr(feature = "std", doc = document_features::document_features!())]
 //!
+//! ## Protocol domains and the byte layer
+//!
+//! Typed Sapling, Orchard, and Ironwood bundles, block parsing, and ZIP 248
+//! validation are available without default features. The byte layer
+//! ([`transaction::bytes`], [`transaction::zip248`], and the byte-level
+//! [`transaction::txid`] digest functions) can parse, preserve, and digest
+//! transactions without converting them to typed bundles.
+//!
+//! PCZT construction does not require the `circuits` feature; shielded proof
+//! creation does.
+//!
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, doc(auto_cfg))]
@@ -16,7 +27,7 @@
 #![allow(clippy::single_component_path_imports)]
 #![no_std]
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 extern crate std;
 
 #[macro_use]

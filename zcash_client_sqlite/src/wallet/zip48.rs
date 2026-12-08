@@ -187,7 +187,7 @@ pub(crate) mod tests {
             ZIP212_GRACE_PERIOD,
         },
         local_consensus::LocalNetwork,
-        value::Zatoshis,
+        value::{ZatBalance, Zatoshis},
     };
     use zip321::{Payment, TransactionRequest};
 
@@ -692,26 +692,41 @@ pub(crate) mod tests {
         // A mined transaction from someone else pays the last address of the external window.
         let height = tip + 1;
         let branch_id = BranchId::for_height(st.network(), height);
-        let tx = TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
-            TxVersion::suggested_for_branch(branch_id),
-            branch_id,
-            0,
-            height + 1,
-            Some(Bundle {
-                vin: vec![TxIn::from_parts(
-                    FOREIGN_OUTPOINT,
-                    Script::default(),
-                    u32::MAX,
-                )],
-                vout: vec![TxOut::new(RECEIVED_VALUE, address.script().into())],
-                authorization: Authorized,
-            }),
-            None,
-            None,
-            None,
-        )
-        .freeze()
-        .unwrap();
+        let transparent_bundle = Some(Bundle {
+            vin: vec![TxIn::from_parts(
+                FOREIGN_OUTPOINT,
+                Script::default(),
+                u32::MAX,
+            )],
+            vout: vec![TxOut::new(RECEIVED_VALUE, address.script().into())],
+            authorization: Authorized,
+        });
+        let data = match TxVersion::suggested_for_branch(branch_id) {
+            TxVersion::V7 => TransactionData::from_parts_v7(
+                branch_id,
+                0,
+                height + 1,
+                ZatBalance::zero(),
+                |prevout| (*prevout == FOREIGN_OUTPOINT).then_some(RECEIVED_VALUE),
+                Zatoshis::ZERO,
+                Zatoshis::ZERO,
+                transparent_bundle,
+                None,
+                None,
+                None,
+            ),
+            version => TransactionData::from_parts(
+                version,
+                branch_id,
+                0,
+                height + 1,
+                transparent_bundle,
+                None,
+                None,
+                None,
+            ),
+        };
+        let tx = data.unwrap().freeze().unwrap();
         let (mined_height, _) = st.generate_next_block_from_tx(0, &tx);
         st.scan_cached_blocks(mined_height, 1);
         let network = *st.network();
@@ -1495,8 +1510,12 @@ pub(crate) mod tests {
     /// the script of the coin it spends.
     #[cfg(feature = "pczt-tests")]
     fn check_transparent_scripts(pczt: &pczt::Pczt, tx: &Transaction) {
-        let sighash_data =
-            PrecomputedSighashData::new_zip244(pczt.clone().into_effects().unwrap()).unwrap();
+        let sighash_data = PrecomputedSighashData::new_zip244_with_context(
+            pczt.clone().into_effects().unwrap(),
+            &(),
+            &pczt.transparent_signing_context().unwrap(),
+        )
+        .unwrap();
         let bundle = tx.transparent_bundle().unwrap();
         for (index, (txin, input)) in bundle
             .vin
@@ -1520,9 +1539,10 @@ pub(crate) mod tests {
                     Zatoshis::from_u64(*input.value()).unwrap(),
                 )
                 .unwrap();
-                let sighash =
-                    sighash_data.signature_hash(&SignableInput::Transparent(signable_input));
-                Some(*sighash.as_ref())
+                sighash_data
+                    .signature_hash(&SignableInput::Transparent(signable_input))
+                    .ok()
+                    .map(|sighash| *sighash.as_ref())
             };
             let checker = CallbackTransactionSignatureChecker {
                 sighash: &sighasher,
