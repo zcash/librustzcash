@@ -26,7 +26,7 @@ use std::{
 
 use transparent::bundle::TxOut;
 use zcash_address::{ConversionError, ZcashAddress};
-use zcash_keys::address::{Address, UnifiedAddress};
+use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
 use zcash_primitives::transaction::{
     TxVersion,
     fees::{FeeRule, zip317::P2PKH_STANDARD_OUTPUT_SIZE},
@@ -1051,9 +1051,11 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         continue;
                     }
 
-                    if let Some(addr) = addr.transparent() {
+                    // The wallet cannot yet build an output to a post-quantum P2SH
+                    // receiver. An address with no other usable receiver is unsupported.
+                    if let Some(TransparentReceiver::Legacy(taddr)) = addr.transparent() {
                         payment_pools.insert(*idx, PoolType::TRANSPARENT);
-                        transparent_outputs.push(TxOut::new(payment_amount, addr.script().into()));
+                        transparent_outputs.push(TxOut::new(payment_amount, taddr.script().into()));
                         continue;
                     }
 

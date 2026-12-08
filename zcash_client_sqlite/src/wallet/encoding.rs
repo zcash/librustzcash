@@ -9,7 +9,7 @@ use zcash_address::{
 };
 use zcash_client_backend::data_api::AccountSource;
 use zcash_keys::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     keys::{ReceiverRequirement, ReceiverRequirements},
 };
 use zcash_protocol::{PoolType, ShieldedPool, consensus::NetworkType, memo::MemoBytes};
@@ -278,13 +278,15 @@ impl From<&UnifiedAddress> for ReceiverFlags {
     fn from(value: &UnifiedAddress) -> Self {
         let mut flags = ReceiverFlags::UNKNOWN;
         match value.transparent() {
-            Some(PublicKeyHash(_)) => {
+            Some(TransparentReceiver::Legacy(PublicKeyHash(_))) => {
                 flags |= ReceiverFlags::P2PKH;
             }
-            Some(ScriptHash(_)) => {
+            Some(TransparentReceiver::Legacy(ScriptHash(_))) => {
                 flags |= ReceiverFlags::P2SH;
             }
-            _ => {}
+            // `ReceiverFlags` has no flag for a post-quantum P2SH receiver.
+            Some(TransparentReceiver::PqP2sh(_)) => {}
+            None => {}
         }
         if value.has_sapling() {
             flags |= ReceiverFlags::SAPLING;

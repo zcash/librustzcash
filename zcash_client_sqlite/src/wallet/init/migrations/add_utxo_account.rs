@@ -16,7 +16,7 @@ use {
     std::collections::HashMap,
     zcash_client_backend::wallet::{Exposure, TransparentAddressMetadata},
     zcash_keys::{
-        address::Address,
+        address::{Address, TransparentReceiver},
         encoding::AddressCodec,
         keys::{
             UnifiedFullViewingKey,
@@ -163,7 +163,7 @@ fn get_transparent_receivers<P: consensus::Parameters>(
                 ))),
             })?;
 
-        if let Some(taddr) = ua.transparent() {
+        if let Some(taddr) = ua.transparent().and_then(TransparentReceiver::legacy) {
             let index = NonHardenedChildIndex::from_index(u32::try_from(di).map_err(|_| {
                 SqliteClientError::CorruptedData(
                     "Unable to get diversifier for transparent address.".to_owned(),

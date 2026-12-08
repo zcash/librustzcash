@@ -3667,7 +3667,7 @@ mod tests {
     };
     use rusqlite::named_params;
     use zcash_keys::{
-        address::{Address, UnifiedAddress},
+        address::{Address, TransparentReceiver, UnifiedAddress},
         encoding::AddressCodec,
         keys::{
             ReceiverRequirement, UnifiedAddressRequest,
@@ -3766,6 +3766,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .transparent()
+            .and_then(TransparentReceiver::legacy)
             .unwrap();
 
         let mined_at = birthday + 100;
@@ -3869,6 +3870,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .transparent()
+            .and_then(TransparentReceiver::legacy)
             .unwrap();
         let taddr_str = taddr.encode(&params);
 
@@ -3977,6 +3979,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .transparent()
+            .and_then(TransparentReceiver::legacy)
             .unwrap();
         let taddr_str = taddr.encode(&params);
 
@@ -4246,7 +4249,9 @@ mod tests {
             let ua = UnifiedAddress::decode(&network, &address).unwrap();
             assert!(ua.has_orchard() || ua.has_sapling());
             assert_eq!(
-                ua.transparent().map(|taddr| taddr.encode(&network)),
+                ua.transparent()
+                    .and_then(TransparentReceiver::legacy)
+                    .map(|taddr| taddr.encode(&network)),
                 cached_taddr,
                 "address {address} omits its cached transparent receiver"
             );
@@ -5380,7 +5385,10 @@ mod tests {
             },
             wallet::WalletTransparentOutput,
         };
-        use zcash_keys::keys::{UnifiedAddressRequest, transparent::TransparentKeyScope};
+        use zcash_keys::{
+            address::TransparentReceiver,
+            keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
+        };
         use zcash_primitives::block::BlockHash;
         use zcash_protocol::{
             consensus::{self, BlockHeight},
@@ -5473,6 +5481,7 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .transparent()
+                    .and_then(TransparentReceiver::legacy)
                     .unwrap();
 
                 // A second account, so that a scenario can pit two accounts' contributions

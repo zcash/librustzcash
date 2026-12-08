@@ -24,10 +24,13 @@ use crate::{
         Account as _,
         error::Error,
         testing::{DataStoreFactory, TestCache, orchard::OrchardPoolTester},
-        wallet::{ConfirmationsPolicy, input_selection::GreedyInputSelector},
+        wallet::{
+            ConfirmationsPolicy,
+            input_selection::{GreedyInputSelector, GreedyInputSelectorError},
+        },
     },
     fees::{DustOutputPolicy, StandardFeeRule, standard},
-    proposal::{Proposal, ProposalError, Step},
+    proposal::{Proposal, Step},
     wallet::OvkPolicy,
 };
 
@@ -35,9 +38,8 @@ use crate::{
 /// transaction for a proposal that pays a post-quantum P2SH receiver in the transparent
 /// pool.
 ///
-/// `zcash_address` counts a post-quantum P2SH receiver in the transparent pool, so
-/// `Step::from_parts` accepts such a proposal. The wallet cannot yet build an output to
-/// the receiver.
+/// A post-quantum P2SH receiver is a transparent receiver, so `Step::from_parts` accepts
+/// such a proposal. The wallet cannot yet build an output to the receiver.
 pub fn transparent_payment_to_pq_p2sh_receiver_is_an_error(
     dsf: impl DataStoreFactory,
     cache: impl TestCache,
@@ -121,6 +123,53 @@ pub fn transparent_payment_to_pq_p2sh_receiver_is_an_error(
             OvkPolicy::Sender,
             &transparent_proposal,
         ),
-        Err(Error::Proposal(ProposalError::PaymentPoolsMismatch))
+        Err(Error::ProposalNotSupported)
+    );
+}
+
+/// Checks that the wallet does not propose a payment to a Unified Address whose only
+/// receiver is a post-quantum P2SH receiver, because the wallet cannot yet build an output
+/// to that receiver.
+pub fn proposal_to_pq_p2sh_only_address_is_unsupported(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<OrchardPoolTester>();
+    st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(60000));
+
+    let recipient = unified::Address::try_from_items(
+        Revision::R2,
+        vec![Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
+            PqScheme::BONSAI,
+            [0x5A; 32],
+        )))],
+    )
+    .unwrap();
+    let recipient =
+        ZcashAddress::try_from_encoded(&recipient.encode(&st.network().network_type())).unwrap();
+    let request = TransactionRequest::new(vec![Payment::without_memo(
+        recipient,
+        Zatoshis::const_from_u64(10000),
+    )])
+    .unwrap();
+
+    let change_strategy = standard::SingleOutputChangeStrategy::new(
+        StandardFeeRule::Zip317,
+        None,
+        OrchardPoolTester::SHIELDED_PROTOCOL,
+        DustOutputPolicy::default(),
+    );
+    let account = st.get_account();
+    assert_matches!(
+        st.propose_transfer(
+            account.id(),
+            &GreedyInputSelector::new(),
+            &change_strategy,
+            request,
+            ConfirmationsPolicy::MIN,
+        ),
+        Err(Error::NoteSelection(
+            GreedyInputSelectorError::UnsupportedAddress(_)
+        ))
     );
 }

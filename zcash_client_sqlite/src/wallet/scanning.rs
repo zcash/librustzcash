@@ -3419,7 +3419,10 @@ pub(crate) mod tests {
         use {
             transparent::bundle::{OutPoint, TxOut},
             zcash_client_backend::{data_api::Account, wallet::WalletTransparentOutput},
-            zcash_keys::keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
+            zcash_keys::{
+                address::TransparentReceiver,
+                keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
+            },
         };
 
         /// Returns the queue as `(start, end_exclusive, priority)` rows ordered by start.
@@ -3597,6 +3600,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .unwrap()
                 .transparent()
+                .and_then(TransparentReceiver::legacy)
                 .unwrap();
             let tip = st.wallet().chain_height().unwrap().unwrap();
             let mined_height = tip + 50;
@@ -3690,6 +3694,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .unwrap()
                 .transparent()
+                .and_then(TransparentReceiver::legacy)
                 .unwrap();
             let mined_height = st.wallet().chain_height().unwrap().unwrap() + 50;
             let utxo = WalletTransparentOutput::from_parts(

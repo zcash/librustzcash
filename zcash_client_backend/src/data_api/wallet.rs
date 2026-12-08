@@ -68,7 +68,7 @@ use sapling::{
 use transparent::{address::TransparentAddress, builder::TransparentSigningSet, bundle::OutPoint};
 use zcash_address::ZcashAddress;
 use zcash_keys::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     keys::{UnifiedFullViewingKey, UnifiedSpendingKey},
 };
 use zcash_primitives::transaction::{
@@ -2419,9 +2419,8 @@ where
 
         match recipient {
             // `Step::from_parts` checks the payment pool against the receivers that
-            // `zcash_address` recognizes. `ua` can lack a receiver that `zcash_address`
-            // counts in that pool, such as a post-quantum P2SH receiver in the
-            // transparent pool, so each arm reports a missing receiver as an error.
+            // `zcash_address` recognizes, not against `ua`. Each arm therefore reports a
+            // missing receiver as an error.
             Address::Unified(ua) => match output_pool {
                 #[cfg(not(feature = "orchard"))]
                 PoolType::Shielded(ShieldedPool::Orchard) => {
@@ -2440,10 +2439,22 @@ where
                     add_sapling_output(&mut builder, &mut sapling_output_meta, to)?;
                 }
                 PoolType::Transparent => {
-                    let to = *ua
+                    match ua
                         .transparent()
-                        .ok_or(ProposalError::PaymentPoolsMismatch)?;
-                    add_transparent_output(&mut builder, &mut transparent_output_meta, to)?;
+                        .ok_or(ProposalError::PaymentPoolsMismatch)?
+                    {
+                        TransparentReceiver::Legacy(to) => {
+                            add_transparent_output(
+                                &mut builder,
+                                &mut transparent_output_meta,
+                                *to,
+                            )?;
+                        }
+                        // The builder cannot yet produce a post-quantum output.
+                        TransparentReceiver::PqP2sh(_) => {
+                            return Err(Error::ProposalNotSupported);
+                        }
+                    }
                 }
                 #[cfg(feature = "orchard")]
                 PoolType::Shielded(ShieldedPool::Ironwood) => {

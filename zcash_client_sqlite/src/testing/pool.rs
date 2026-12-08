@@ -61,6 +61,14 @@ pub(crate) fn transparent_payment_to_pq_p2sh_receiver_is_an_error() {
     )
 }
 
+#[cfg(feature = "orchard")]
+pub(crate) fn proposal_to_pq_p2sh_only_address_is_unsupported() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::proposal_to_pq_p2sh_only_address_is_unsupported(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
 pub(crate) fn create_to_address_respects_recipient_expiry<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::create_to_address_respects_recipient_expiry::<T>(
         TestDbFactory::default(),
