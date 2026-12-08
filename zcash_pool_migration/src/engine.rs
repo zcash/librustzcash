@@ -3959,7 +3959,6 @@ type ResolvedSpend<C> = (SourceNote<C>, SpendOrigin);
 struct MintedNote<N> {
     value: Zatoshis,
     note: N,
-    /// Whether the note is a direct-funding wallet note or one a preparation transaction mints.
     origin: SpendOrigin,
     consumed: bool,
 }
