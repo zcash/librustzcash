@@ -128,3 +128,47 @@ digest output.
 
 Pre-v7 constants, property-test-generated inputs, and builder/PCZT signing
 integration fixtures are outside this generator's scope.
+
+## Zakura post-quantum interoperability corpus
+
+`zakura_pq/zip_0248_pq.rs` contains five unmodified V7 transactions from
+`zakura-core/common` revision `704335f4778d4054889c8dba18e9c24c8d1078fa`:
+legacy-only, mixed legacy/PQ, PQ-only, legacy-funded PQ outputs, and a coinbase
+with a PQ output. They use the assigned version group ID `0x8787A320` and NU8
+branch ID `0x42E13092`; no wire bytes or expected digests are adapted.
+
+https://github.com/zakura-core/common/tree/704335f4778d4054889c8dba18e9c24c8d1078fa
+
+The importer reads the rendered corpus from the pinned ValarGroup
+`zcash-test-vectors` revision and copies the accompanying Zakura `COPYRIGHT`
+and `LICENSE-APACHE`. It leaves the 170 named digest fixtures untouched.
+
+https://github.com/ValarGroup/zcash-test-vectors/tree/14c33fc9189f30e44305bdec52c0654dda2b372c
+
+With that commit available in a local checkout, run from the librustzcash root:
+
+```sh
+python3 scripts/import_zip248_pq_vectors.py /path/to/valargroup/zcash-test-vectors
+cargo test -p zcash_primitives --all-features --lib zakura_pq_vectors
+```
+
+The importer checks the SHA-256 of the companion's copies of the original
+`crates/zcash_primitives/src/transaction/v7/tests/pq_vectors.rs`
+(`710b66a2104c3d61899475b5809394433561932b2d125315d41c8d9809d0b65f`) and
+`scripts/zip248/oracle.py`
+(`228a3309b73fa6b7506fd3a0188ee62fa0cfafb56706dbb10d22224cd1aecab2`).
+From the pinned companion checkout,
+`python3 -m zcash_test_vectors.zip_0248_pq -t rust` renders the corpus after
+cross-checking the pinned txids, authorizing commitments, and all seven input
+signature digests with the Zakura oracle. The companion also computes the
+seven input digests with its own Python transcription. The import changes
+only the Rust banner and formatting and uses no librustzcash digest output.
+
+The Rust test checks exact wire round trips, txids, authorizing commitments,
+and legacy/PQ counts through byte and typed paths. It checks all seven input
+signature digests via typed signing contexts with outpoint-bound spent coins,
+including after byte-layer validation. For the four PQ inputs it also checks
+the specified regtest signing-message framing of the pinned digests; complete
+signing messages are not part of the external corpus. The scripts are opaque
+fixture bytes, not valid spends. These tests do not establish signature
+validity or network acceptance.

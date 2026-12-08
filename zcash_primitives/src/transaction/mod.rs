@@ -27,6 +27,9 @@ pub mod tests;
 mod pq_tests;
 
 #[cfg(test)]
+mod zip248_pq_vectors;
+
+#[cfg(test)]
 mod zip248_vectors;
 
 use alloc::{
