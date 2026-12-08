@@ -48,6 +48,10 @@ impl TransactionBytes {
     /// encodings, signature-hash variants, flag bits) are applied. A bundle whose type or
     /// variant is not registered is rejected rather than converted.
     ///
+    /// A transaction with post-quantum transparent inputs or outputs is rejected with
+    /// [`V7ConsensusError::UnsupportedBundles`](crate::transaction::V7ConsensusError::UnsupportedBundles):
+    /// their rules are not checked.
+    ///
     /// The coinbase relation `coinbaseDelta = blockSubsidy - sum(mLockboxDeposits) -
     /// floor(6 * feeDelta / 10)` is checked using the encoded values. Block
     /// context is still required to verify that `feeDelta` equals the actual

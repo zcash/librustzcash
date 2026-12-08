@@ -365,6 +365,10 @@ fn transaction_size_excludes_absent_shielded_bundles() {
                 crate::transaction::zip248::BundleType,
                 crate::transaction::bytes::V7AuthBundleBytes,
             >,
+        >()
+        // The lists of post-quantum inputs and outputs.
+        + core::mem::size_of::<
+            crate::transaction::pq::PqParts<::transparent::bundle::Authorized>,
         >();
     #[cfg(not(zcash_unstable = "nu8"))]
     let max_transaction_size = MAX_TRANSACTION_SIZE;
@@ -1124,16 +1128,21 @@ fn legacy_bundle_mapping_refreshes_shielded_deltas() {
                 |bundle: Option<orchard::Bundle<orchard::bundle::Authorized, ZatBalance>>| {
                     bundle.and_then(|b| balance.map(|v| orchard_with_balance(b, v)))
                 };
-            let mapped =
-                original
-                    .clone()
-                    .map_bundles::<Authorized>(|b| b, map_sapling, map_orchard);
+            let mapped = original.clone().map_bundles::<Authorized>(
+                |b| b,
+                map_sapling,
+                map_orchard,
+                #[cfg(zcash_unstable = "nu8")]
+                |pq_parts| pq_parts,
+            );
             let try_mapped = original
                 .clone()
                 .try_map_bundles::<Authorized, ()>(
                     Ok,
                     |b| Ok(map_sapling(b)),
                     |b| Ok(map_orchard(b)),
+                    #[cfg(zcash_unstable = "nu8")]
+                    Ok,
                 )
                 .unwrap();
             for data in [mapped, try_mapped] {
@@ -1839,6 +1848,8 @@ fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     prop_assert_eq!(tx.version(), txo.version());
     prop_assert_eq!(tx.lock_time(), txo.lock_time());
     prop_assert_eq!(tx.transparent_bundle(), txo.transparent_bundle());
+    #[cfg(zcash_unstable = "nu8")]
+    prop_assert_eq!(tx.pq_parts(), txo.pq_parts());
     prop_assert_eq!(tx.sapling_value_balance(), txo.sapling_value_balance());
     prop_assert_eq!(
         tx.orchard_bundle().map(|v| *v.value_balance()),
@@ -2098,6 +2109,8 @@ pub(crate) fn with_test_transparent_auth(
         },
         |b| b,
         |b| b,
+        #[cfg(zcash_unstable = "nu8")]
+        |pq_parts| pq_parts.map_script_sigs(|script_sig| script_sig),
     )
 }
 
@@ -8105,10 +8118,12 @@ mod v7_byte_digests {
     fn retained_v7_clone_and_all_mappings_preserve_both_maps() {
         let data = TransactionData::from_bytes(retained_bytes(retained_key(), true), BranchId::Nu8)
             .unwrap();
-        let mapped = data.clone().map_bundles::<Authorized>(|b| b, |b| b, |b| b);
+        let mapped =
+            data.clone()
+                .map_bundles::<Authorized>(|b| b, |b| b, |b| b, |pq_parts| pq_parts);
         let tried = data
             .clone()
-            .try_map_bundles::<Authorized, core::convert::Infallible>(Ok, Ok, Ok)
+            .try_map_bundles::<Authorized, core::convert::Infallible>(Ok, Ok, Ok, Ok)
             .unwrap();
         let authorized = data.clone().map_authorization::<Authorized>((), (), ());
         for preserved in [data.clone(), mapped, tried, authorized] {
@@ -8139,13 +8154,17 @@ mod v7_byte_digests {
         ));
         let data = TransactionData::from_bytes(bytes, BranchId::Nu8).unwrap();
         assert!(data.transparent_bundle().is_none());
-        let mapped =
-            data.clone()
-                .map_bundles::<Authorized>(|_| Some(transparent_bundle()), |b| b, |b| b);
+        let mapped = data.clone().map_bundles::<Authorized>(
+            |_| Some(transparent_bundle()),
+            |b| b,
+            |b| b,
+            |pq_parts| pq_parts,
+        );
         let tried = data
             .clone()
             .try_map_bundles::<Authorized, core::convert::Infallible>(
                 |_| Ok(Some(transparent_bundle())),
+                Ok,
                 Ok,
                 Ok,
             )

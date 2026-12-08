@@ -710,6 +710,10 @@ pub struct TransactionData<A: Authorization> {
     uninterpreted_effect_bundles: BTreeMap<BundleType, V7EffectBundleBytes>,
     #[cfg(zcash_unstable = "nu8")]
     uninterpreted_auth_bundles: BTreeMap<BundleType, V7AuthBundleBytes>,
+    /// The post-quantum transparent inputs and outputs. Only a version 7 transaction
+    /// has any.
+    #[cfg(zcash_unstable = "nu8")]
+    pq_parts: pq::PqParts<A::TransparentAuth>,
 }
 
 impl<A: Authorization> fmt::Debug for TransactionData<A> {
@@ -739,7 +743,8 @@ impl<A: Authorization> fmt::Debug for TransactionData<A> {
             .field(
                 "uninterpreted_auth_bundles",
                 &self.uninterpreted_auth_bundles,
-            );
+            )
+            .field("pq_parts", &self.pq_parts);
         debug.finish()
     }
 }
@@ -765,6 +770,8 @@ impl Clone for TransactionData<Authorized> {
             uninterpreted_effect_bundles: self.uninterpreted_effect_bundles.clone(),
             #[cfg(zcash_unstable = "nu8")]
             uninterpreted_auth_bundles: self.uninterpreted_auth_bundles.clone(),
+            #[cfg(zcash_unstable = "nu8")]
+            pq_parts: self.pq_parts.clone(),
         }
     }
 }
@@ -790,6 +797,8 @@ impl Clone for TransactionData<EffectsOnly> {
             uninterpreted_effect_bundles: self.uninterpreted_effect_bundles.clone(),
             #[cfg(zcash_unstable = "nu8")]
             uninterpreted_auth_bundles: self.uninterpreted_auth_bundles.clone(),
+            #[cfg(zcash_unstable = "nu8")]
+            pq_parts: self.pq_parts.clone(),
         }
     }
 }
@@ -1522,6 +1531,8 @@ impl<A: Authorization> TransactionData<A> {
             uninterpreted_effect_bundles,
             #[cfg(zcash_unstable = "nu8")]
             uninterpreted_auth_bundles,
+            #[cfg(zcash_unstable = "nu8")]
+            pq_parts: pq::PqParts::empty(),
         })
     }
 
@@ -1535,7 +1546,8 @@ impl<A: Authorization> TransactionData<A> {
         self.consensus_branch_id
     }
 
-    /// Returns the transaction's lock time, or zero for v7 without transparent inputs.
+    /// Returns the transaction's lock time, or zero for v7 without transparent inputs,
+    /// legacy or post-quantum.
     pub fn lock_time(&self) -> u32 {
         #[cfg(zcash_unstable = "nu8")]
         if self.version == TxVersion::V7
@@ -1543,6 +1555,7 @@ impl<A: Authorization> TransactionData<A> {
                 .transparent_bundle
                 .as_ref()
                 .is_none_or(|bundle| bundle.vin.is_empty())
+            && self.pq_parts.inputs().is_empty()
         {
             return self
                 .uninterpreted_effect_bundles
@@ -1563,7 +1576,9 @@ impl<A: Authorization> TransactionData<A> {
     /// Returns the interpreted transparent bundle.
     ///
     /// `None` means no interpreted bundle is available; a v7 transaction may still
-    /// contain an uninterpreted entry of this type.
+    /// contain an uninterpreted entry of this type. The post-quantum inputs and
+    /// outputs of a v7 transaction are not part of this bundle, and `None` does not
+    /// mean that there are none; see `pq_parts`.
     pub fn transparent_bundle(&self) -> Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>> {
         self.transparent_bundle.as_ref()
     }
@@ -1636,6 +1651,71 @@ impl<A: Authorization> TransactionData<A> {
     #[cfg(zcash_unstable = "nu8")]
     pub fn uninterpreted_auth_bundles(&self) -> &BTreeMap<BundleType, V7AuthBundleBytes> {
         &self.uninterpreted_auth_bundles
+    }
+
+    /// Returns the post-quantum (PQ) transparent inputs and outputs.
+    ///
+    /// They are entries of the transparent bundle of a version 7 transaction, in lists
+    /// of their own, and [`Self::transparent_bundle`] does not return them. A
+    /// transaction of an earlier version has none.
+    /// [ZIP 248 §Transparent Bundle](https://zips.z.cash/zip-0248#transparent-bundle)
+    #[cfg(zcash_unstable = "nu8")]
+    pub fn pq_parts(&self) -> &pq::PqParts<A::TransparentAuth> {
+        &self.pq_parts
+    }
+
+    /// Replaces the post-quantum (PQ) transparent inputs and outputs.
+    ///
+    /// The lock time that this data was constructed with applies when there is a PQ
+    /// input, as it does when there is a legacy transparent input.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `pq_parts` is not empty and this
+    /// data is not of version 7, retains an uninterpreted transparent effecting or
+    /// authorizing entry, or has a transparent value pool delta of a non-default
+    /// variant.
+    #[cfg(zcash_unstable = "nu8")]
+    pub fn with_pq_parts(mut self, pq_parts: pq::PqParts<A::TransparentAuth>) -> io::Result<Self> {
+        if !pq_parts.is_empty() {
+            if self.version != TxVersion::V7 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "post-quantum transparent inputs and outputs require transaction version 7",
+                ));
+            }
+            // PQ entries are typed entries of the transparent bundle, so the rules of a
+            // typed transparent bundle apply to them.
+            if self
+                .value_pool_deltas
+                .bundle_variant(BundleType::TRANSPARENT)
+                .is_some_and(|variant| variant != BundleVariant::DEFAULT)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "typed bundle conflicts with a non-default value pool delta variant",
+                ));
+            }
+            if let Some(key) = v7_retained_bundle_collision(
+                &[(BundleType::TRANSPARENT, true)],
+                &self.uninterpreted_effect_bundles,
+                &self.uninterpreted_auth_bundles,
+            ) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    alloc::format!("{}", V7DigestError::DuplicateBundleType { key }),
+                ));
+            }
+        }
+        self.pq_parts = pq_parts;
+        Ok(self)
+    }
+
+    /// Returns `true` if this data has post-quantum inputs or outputs that a
+    /// transaction of `version` cannot hold. Only version 7 has them.
+    #[cfg(zcash_unstable = "nu8")]
+    pub(crate) fn has_pq_parts_unsupported_by(&self, version: TxVersion) -> bool {
+        version != TxVersion::V7 && !self.pq_parts.is_empty()
     }
 
     /// Removes and returns the Sapling bundle, if present.
@@ -1778,7 +1858,9 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// Returns an error if a retained bundle needs a digest not supplied by
     /// `provider`, or if retained entries duplicate typed bundle slots.
-    /// Pre-v7 transactions do not consult `provider`.
+    /// Pre-v7 transactions do not consult `provider`. Returns
+    /// [`V7DigestError::EffectsVersionMismatch`] for post-quantum inputs or outputs
+    /// in a transaction of a version before 7, whose digests cannot cover them.
     pub fn digest<D: TransactionDigest<A>>(
         &self,
         digester: D,
@@ -1787,9 +1869,17 @@ impl<A: Authorization> TransactionData<A> {
         #[cfg(not(zcash_unstable = "nu8"))]
         let _ = provider;
         #[cfg(zcash_unstable = "nu8")]
+        if self.has_pq_parts_unsupported_by(self.version) {
+            return Err(V7DigestError::EffectsVersionMismatch);
+        }
+        #[cfg(zcash_unstable = "nu8")]
         if let Some(key) = v7_retained_bundle_collision(
             &[
-                (BundleType::TRANSPARENT, self.transparent_bundle.is_some()),
+                // PQ entries are typed entries of the transparent bundle.
+                (
+                    BundleType::TRANSPARENT,
+                    self.transparent_bundle.is_some() || !self.pq_parts.is_empty(),
+                ),
                 (BundleType::COINBASE, self.coinbase_bundle.is_some()),
                 #[cfg(feature = "sapling")]
                 (BundleType::SAPLING, self.sapling_bundle.is_some()),
@@ -1817,6 +1907,8 @@ impl<A: Authorization> TransactionData<A> {
                 self.version,
                 self.transparent_bundle.as_ref(),
                 self.lock_time(),
+                #[cfg(zcash_unstable = "nu8")]
+                &self.pq_parts,
             ),
             #[cfg(feature = "sapling")]
             digester.digest_sapling(version, self.sapling_bundle.as_deref())?,
@@ -1882,6 +1974,11 @@ impl<A: Authorization> TransactionData<A> {
     /// represented with the Orchard bundle type.
     /// Pre-v7 shielded deltas are derived again from the mapped bundles; v7 deltas
     /// are preserved and must remain consistent with the mapped bundles.
+    ///
+    /// Under `zcash_unstable = "nu8"`, `f_pq` maps the post-quantum inputs and outputs,
+    /// which have the authorization state of the transparent bundle. Only a version 7
+    /// transaction can hold them: if `f_pq` returns any for an earlier version, the
+    /// result cannot be digested, serialized or frozen.
     pub fn map_bundles<B: Authorization>(
         self,
         f_transparent: impl FnOnce(
@@ -1897,6 +1994,9 @@ impl<A: Authorization> TransactionData<A> {
         ) -> Option<
             orchard::Bundle<B::OrchardAuth, ZatBalance>,
         >,
+        #[cfg(zcash_unstable = "nu8")] f_pq: impl FnOnce(
+            pq::PqParts<A::TransparentAuth>,
+        ) -> pq::PqParts<B::TransparentAuth>,
     ) -> TransactionData<B> {
         let mut data = TransactionData {
             version: self.version,
@@ -1917,6 +2017,8 @@ impl<A: Authorization> TransactionData<A> {
             uninterpreted_effect_bundles: self.uninterpreted_effect_bundles,
             #[cfg(zcash_unstable = "nu8")]
             uninterpreted_auth_bundles: self.uninterpreted_auth_bundles,
+            #[cfg(zcash_unstable = "nu8")]
+            pq_parts: f_pq(self.pq_parts),
         };
         data.refresh_legacy_shielded_deltas();
         data
@@ -1931,6 +2033,9 @@ impl<A: Authorization> TransactionData<A> {
     /// represented with the Orchard bundle type.
     /// Pre-v7 shielded deltas are derived again from the mapped bundles; v7 deltas
     /// are preserved and must remain consistent with the mapped bundles.
+    ///
+    /// Under `zcash_unstable = "nu8"`, `f_pq` maps the post-quantum inputs and outputs,
+    /// as in [`Self::map_bundles`].
     pub fn try_map_bundles<B: Authorization, E>(
         self,
         f_transparent: impl FnOnce(
@@ -1951,6 +2056,10 @@ impl<A: Authorization> TransactionData<A> {
             Option<orchard::Bundle<B::OrchardAuth, ZatBalance>>,
             E,
         >,
+        #[cfg(zcash_unstable = "nu8")] f_pq: impl FnOnce(
+            pq::PqParts<A::TransparentAuth>,
+        )
+            -> Result<pq::PqParts<B::TransparentAuth>, E>,
     ) -> Result<TransactionData<B>, E> {
         let mut data = TransactionData {
             version: self.version,
@@ -1971,6 +2080,8 @@ impl<A: Authorization> TransactionData<A> {
             uninterpreted_effect_bundles: self.uninterpreted_effect_bundles,
             #[cfg(zcash_unstable = "nu8")]
             uninterpreted_auth_bundles: self.uninterpreted_auth_bundles,
+            #[cfg(zcash_unstable = "nu8")]
+            pq_parts: f_pq(self.pq_parts)?,
         };
         data.refresh_legacy_shielded_deltas();
         Ok(data)
@@ -2016,6 +2127,8 @@ impl<A: Authorization> TransactionData<A> {
     /// Maps authorization while preserving anchor representations.
     ///
     /// Use [`Self::map_bundles`] to change the anchor representation.
+    /// `f_transparent` also maps the input script of each post-quantum transparent
+    /// input.
     #[cfg(all(feature = "sapling", feature = "orchard"))]
     pub fn map_authorization<B: Authorization>(
         self,
@@ -2062,6 +2175,13 @@ impl<A: Authorization> TransactionData<A> {
             })
         };
 
+        // PQ inputs are authorized with the transparent bundle. Their scripts are mapped
+        // first, because mapping the bundle consumes the mapper.
+        #[cfg(zcash_unstable = "nu8")]
+        let pq_parts = self
+            .pq_parts
+            .map_script_sigs(|script_sig| f_transparent.map_script_sig(script_sig));
+
         TransactionData {
             version: self.version,
             consensus_branch_id: self.consensus_branch_id,
@@ -2083,6 +2203,8 @@ impl<A: Authorization> TransactionData<A> {
             uninterpreted_effect_bundles: self.uninterpreted_effect_bundles,
             #[cfg(zcash_unstable = "nu8")]
             uninterpreted_auth_bundles: self.uninterpreted_auth_bundles,
+            #[cfg(zcash_unstable = "nu8")]
+            pq_parts,
         }
     }
 }
@@ -2109,7 +2231,9 @@ impl TransactionData<EffectsOnly> {
     /// formats that do not encode one. Transparent previous outputs are not in
     /// the transaction encoding; supply them to
     /// [`sighash::PrecomputedSighashData::new_zip244_with_context`]
-    /// before computing signature hashes for a transaction with transparent inputs.
+    /// before computing signature hashes for a transaction with transparent inputs,
+    /// or to [`sighash::PrecomputedSighashData::new_zip244_with_pq_context`] if any
+    /// of them is a post-quantum input.
     ///
     /// # Errors
     ///
@@ -2133,6 +2257,7 @@ impl TransactionData<EffectsOnly> {
         let branch_id = branch_id.expect("version 7 encodes a consensus branch ID");
         let value_pool_deltas = body.to_value_pool_deltas()?;
         let mut transparent_bundle = None;
+        let mut pq_parts = pq::PqParts::empty();
         let mut coinbase_bundle = None;
         #[cfg(feature = "sapling")]
         let mut sapling_bundle = None;
@@ -2143,7 +2268,7 @@ impl TransactionData<EffectsOnly> {
             let bundle_type = effects.bundle_type();
             match effects {
                 V7EffectBundleBytes::Transparent(effects) => {
-                    transparent_bundle = effects.into_effects()?;
+                    (transparent_bundle, pq_parts) = effects.into_effects()?;
                 }
                 V7EffectBundleBytes::Coinbase(effects) => {
                     coinbase_bundle = Some(effects.to_coinbase_bundle()?);
@@ -2199,7 +2324,8 @@ impl TransactionData<EffectsOnly> {
             coinbase_bundle,
             uninterpreted,
             BTreeMap::new(),
-        )
+        )?
+        .with_pq_parts(pq_parts)
     }
 }
 
@@ -2278,6 +2404,8 @@ impl TransactionData<Authorized> {
             uninterpreted_effect_bundles: self.uninterpreted_effect_bundles,
             #[cfg(zcash_unstable = "nu8")]
             uninterpreted_auth_bundles: BTreeMap::new(),
+            #[cfg(zcash_unstable = "nu8")]
+            pq_parts: self.pq_parts.map_script_sigs(|_| ()),
         })
     }
 
@@ -2322,7 +2450,8 @@ impl<A: Authorization> TransactionData<A> {
     /// Checks that the version-dependent fields this data carries can be
     /// represented by `body_version`.
     ///
-    /// A coinbase bundle requires version 7. A value pool delta entry is only
+    /// A coinbase bundle requires version 7, and so do post-quantum transparent
+    /// inputs and outputs. A value pool delta entry is only
     /// accepted for a pre-v7 format when it is the default variant of the
     /// Sapling, Orchard, or Ironwood bundle, that protocol is supported by
     /// `body_version`, the corresponding typed bundle is present, and the delta
@@ -2353,6 +2482,16 @@ impl<A: Authorization> TransactionData<A> {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a bundle is not supported by the transaction body version",
+            ));
+        }
+
+        // An earlier format has no encoding and no digest for PQ entries, so writing
+        // or digesting it would leave them out.
+        #[cfg(zcash_unstable = "nu8")]
+        if self.has_pq_parts_unsupported_by(body_version) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "post-quantum transparent inputs and outputs require the version 7 transaction format",
             ));
         }
 
@@ -2496,8 +2635,14 @@ impl TransactionData<Authorized> {
         let value_pool_deltas = self.value_pool_deltas.to_wire_entries();
         let mut effect_bundles = Vec::new();
         let mut auth_bundles = Vec::new();
-        if let Some(bundle) = &self.transparent_bundle {
-            let bundle = TransparentBundleBytes::from_bundle(bundle, self.lock_time());
+        // The transparent entry also holds the PQ lists, so it is written for them
+        // alone when there is no legacy input or output.
+        if self.transparent_bundle.is_some() || !self.pq_parts.is_empty() {
+            let bundle = TransparentBundleBytes::from_bundle_with_pq(
+                self.transparent_bundle.as_ref(),
+                &self.pq_parts,
+                self.lock_time(),
+            );
             let (effects, auth) = (bundle.effects().clone(), bundle.auth().cloned());
             effect_bundles.push(V7EffectBundleBytes::Transparent(effects));
             if let Some(auth) = auth {
@@ -3007,7 +3152,7 @@ impl TransactionData<Authorized> {
             }
         }
         let value_pool_deltas = body.to_value_pool_deltas()?;
-        let transparent_bundle = (!uninterpreted_effect_bundles
+        let (transparent_bundle, pq_parts) = (!uninterpreted_effect_bundles
             .contains_key(&BundleType::TRANSPARENT))
         .then(|| v7_effect_for_conversion(&mut body, BundleType::TRANSPARENT))
         .flatten()
@@ -3026,7 +3171,7 @@ impl TransactionData<Authorized> {
             TransparentBundleBytes::from_parts(effects, auth)?.into_authorized()
         })
         .transpose()?
-        .flatten();
+        .unwrap_or((None, pq::PqParts::empty()));
         let coinbase_bundle = body
             .coinbase()
             .filter(|_| !uninterpreted_effect_bundles.contains_key(&BundleType::COINBASE))
@@ -3142,7 +3287,8 @@ impl TransactionData<Authorized> {
             coinbase_bundle,
             uninterpreted_effect_bundles,
             uninterpreted_auth_bundles,
-        )
+        )?
+        .with_pq_parts(pq_parts)
     }
 }
 
@@ -3686,11 +3832,17 @@ pub trait TransactionDigest<A: Authorization> {
     ) -> Self::HeaderDigest;
 
     /// Digests the transparent bundle, including `lock_time` for v7 with inputs.
+    ///
+    /// Under `zcash_unstable = "nu8"`, `pq_parts` are the post-quantum inputs and
+    /// outputs of the transaction, which are entries of a version 7 transparent
+    /// bundle also when `transparent_bundle` is `None`. They are empty for earlier
+    /// versions.
     fn digest_transparent(
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         lock_time: u32,
+        #[cfg(zcash_unstable = "nu8")] pq_parts: &pq::PqParts<A::TransparentAuth>,
     ) -> Self::TransparentDigest;
 
     /// Digests a Sapling bundle's effects in `version`.
@@ -4297,7 +4449,9 @@ impl<A: Authorization> TransactionData<A> {
     /// with an absent entry interpreted as zero. Orchard and Ironwood slots require
     /// `orchard_v3` and `ironwood_v3` bundles, respectively. Block- and UTXO-context checks
     /// remain the consumer's responsibility; see [`TransactionBytes::validate_v7`].
-    /// Retained bundles return [`V7ConsensusError::UnsupportedBundles`].
+    /// Retained bundles return [`V7ConsensusError::UnsupportedBundles`]. So do
+    /// post-quantum transparent inputs and outputs: this function does not check
+    /// their rules.
     ///
     /// This does not verify proofs or signatures, detect repeated prevouts or nullifiers,
     /// or enforce shielded spend, output, or action count limits. With transparent
@@ -4309,6 +4463,11 @@ impl<A: Authorization> TransactionData<A> {
         if !self.uninterpreted_effect_bundles.is_empty()
             || !self.uninterpreted_auth_bundles.is_empty()
         {
+            return Err(V7ConsensusError::UnsupportedBundles);
+        }
+        // The checks below read the legacy transparent bundle only. A transaction with
+        // PQ entries is refused, so that none is accepted without its PQ rules.
+        if !self.pq_parts.is_empty() {
             return Err(V7ConsensusError::UnsupportedBundles);
         }
         if !TxVersion::V7.valid_in_branch(self.consensus_branch_id) {
@@ -4705,6 +4864,9 @@ pub mod testing {
     #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     use zcash_protocol::value::{MAX_MONEY, Zatoshis};
 
+    #[cfg(zcash_unstable = "nu8")]
+    use super::pq::testing::arb_pq_parts;
+
     pub fn arb_txid() -> impl Strategy<Value = TxId> {
         prop::array::uniform32(any::<u8>()).prop_map(TxId::from_bytes)
     }
@@ -4797,8 +4959,28 @@ pub mod testing {
         }
     }
 
+    #[cfg(not(zcash_unstable = "nu8"))]
     prop_compose! {
         pub fn arb_tx(branch_id: BranchId)(tx_data in arb_txdata(branch_id)) -> Transaction {
+            Transaction::from_data(tx_data).unwrap()
+        }
+    }
+
+    #[cfg(zcash_unstable = "nu8")]
+    prop_compose! {
+        /// Generates a transaction of the version that `branch_id` selects. A version 7
+        /// transaction also gets post-quantum transparent inputs and outputs.
+        pub fn arb_tx(branch_id: BranchId)(
+            tx_data in arb_txdata(branch_id),
+            pq_parts in arb_pq_parts(),
+        ) -> Transaction {
+            let tx_data = if tx_data.version() == TxVersion::V7 {
+                tx_data
+                    .with_pq_parts(pq_parts)
+                    .expect("generated version 7 data retains no bundle and has default variants")
+            } else {
+                tx_data
+            };
             Transaction::from_data(tx_data).unwrap()
         }
     }

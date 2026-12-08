@@ -1,6 +1,6 @@
 # ZIP 248 digest fixtures
 
-`zip_0248.rs` holds 190 named digest nodes. They are computed by the Python
+`zip_0248.rs` holds 213 named digest nodes. They are computed by the Python
 generator `zcash_test_vectors/zip_0248.py` of `zcash-test-vectors` revision
 `44b26aed0eb2bc06090a7d3b55c17a684d0144e3`:
 
@@ -37,14 +37,17 @@ and `*.auth` node, every signature digest, and the `effects-leaf`,
 `auth-leaf`, `effects-bundles` and `auth-bundles` nodes of the fixtures with a
 transparent bundle. The other 62 are equal.
 
-The other 39 nodes belong to the four fixtures that the script adds:
-`pq-mixed`, `pq-only`, `pq-outputs` and `pq-coinbase`. Their field values are
-those of the `MIXED`, `PQ_ONLY`, `PQ_OUTPUTS` and `COINBASE` transactions of
+The other 62 nodes belong to the four fixtures that the script adds:
+`pq-mixed`, `pq-only`, `pq-outputs` and `pq-coinbase`. Their field values, and
+the coins that their inputs spend, are those of the `MIXED`, `PQ_ONLY`,
+`PQ_OUTPUTS` and `COINBASE` transactions of
 `crates/zcash_primitives/src/transaction/v7/tests/pq_vectors.rs` in
 `zakura-core/common` at revision `704335f4778d4054889c8dba18e9c24c8d1078fa`.
 The values that file pins (four transaction IDs, four authorizing data
-commitments and the four inner transparent digests of `MIXED`) are equal to the
-nodes computed here.
+commitments, the four inner transparent digests of `MIXED`, and the signature
+digests of the two legacy inputs and the four PQ inputs) are equal to the nodes
+computed here. That file pins no signature digest of a shielded signer, so the
+nine `*-binding` nodes of these fixtures have no counterpart in it.
 
 ## Regenerating
 
@@ -176,10 +179,6 @@ fixtures["pq-mixed"] = pq_fixture(
     [(0, 0, 1000), (5, 0, -1000)],
     [LEGACY_INPUT], LEGACY_OUTPUTS, PQ_INPUTS, PQ_OUTPUTS, [LEGACY_SCRIPT_SIG], PQ_SCRIPT_SIGS,
 )
-# S.4b of the coins that the two PQ inputs spend.
-fixtures["pq-mixed"]["pq-spent-outputs"] = h(
-    b"ZTxPqSpentOutHsh", pq_output(700, 0x33) + pq_output(800, 0x44)
-)
 fixtures["pq-only"] = pq_fixture(
     [(0, 0, 500), (5, 0, -500)], [], [], PQ_INPUTS, PQ_OUTPUTS, [], PQ_SCRIPT_SIGS,
 )
@@ -193,6 +192,52 @@ fixtures["pq-coinbase"] = pq_fixture(
     other_effects=[(1, 0, h(b"ZTxIdCoinbasHash", COINBASE_PAYLOAD))],
     expiry_height=COINBASE_HEIGHT,
 )
+
+# Signature digests of the PQ fixtures that have an input. The legacy input spends 1,000
+# zatoshis locked by script 51. The PQ inputs spend the two coins below, in order.
+LEGACY_COIN = (1000, b"\x51")
+PQ_COINS = [pq_output(700, 0x33), pq_output(800, 0x44)]
+
+
+def pq_signature_nodes(txid, inputs, pq_inputs):
+    """S.3, S.4, S.4b and the digest of every signer: each legacy input (S.7), each PQ
+    input (P.1 to P.8), and the binding signature of each shielded pool."""
+    value, script = LEGACY_COIN
+    pq_spent = PQ_COINS[: len(pq_inputs)]
+    contexts = [
+        (
+            f"transparent-{index}",
+            0,
+            prevout + le(value, 8, signed=True) + vector(script) + le(sequence, 4) + le(index, 2),
+        )
+        for index, (prevout, sequence) in enumerate(inputs)
+    ]
+    contexts += [
+        (
+            f"pq-input-{index}",
+            0,
+            b"ZTxPqSigContext_" + prevout + coin + le(sequence, 4) + le(index, 2),
+        )
+        for index, ((prevout, sequence), coin) in enumerate(zip(pq_inputs, pq_spent))
+    ]
+    contexts += [
+        (f"{pool}-binding", kind, b"")
+        for kind, pool in ((2, "sapling"), (3, "orchard"), (4, "ironwood"))
+    ]
+    nodes = signature_vectors(
+        txid, [value] * len(inputs), [script] * len(inputs), contexts, pq_spent
+    )
+    del nodes["txid-input"]
+    nodes["pq-spent-outputs"] = h(b"ZTxPqSpentOutHsh", b"".join(pq_spent))
+    return nodes
+
+
+for name, inputs, pq_inputs in (
+    ("pq-mixed", [LEGACY_INPUT], PQ_INPUTS),
+    ("pq-only", [], PQ_INPUTS),
+    ("pq-outputs", [LEGACY_INPUT], []),
+):
+    fixtures[name].update(pq_signature_nodes(fixtures[name]["txid"], inputs, pq_inputs))
 
 nodes = sorted(
     (
@@ -262,7 +307,7 @@ directly to obtain bundle digests.
 ## Coverage
 
 The Rust consumers read by name the 42 nodes that the generator's frozen tables
-cover, and 23 nodes of the PQ fixtures. The existing preimage tests also remain.
+cover, and 40 nodes of the PQ fixtures. The existing preimage tests also remain.
 
 | Python fixture | Rust test / constants |
 | --- | --- |
@@ -276,6 +321,9 @@ cover, and 23 nodes of the PQ fixtures. The existing preimage tests also remain.
 | `signature-null-prevout` | `sighash.rs`'s `context_tests::v7_null_prevout_commits_input_amounts_and_scripts`: S.2 txid, S.3 amounts, S.4 scripts, and Sapling binding sighash |
 | `pq-mixed`, `pq-only`, `pq-outputs`, `pq-coinbase` | `bytes/pq.rs`'s `pq_fixtures_match_independent_digests`: T.3.0, T.3.0d, A.1.0, A.1.0c, txid, auth; `transparent_digest_preimages_have_the_pq_digests`: the handwritten preimages of `pq-only` and `pq-mixed` |
 | `pq-mixed` | `pq/digest.rs`'s `digests_of_the_mixed_fixture_match_independent_values`: T.3.0d and A.1.0c over typed and byte-layer lists, and S.4b |
+| `pq-mixed`, `pq-only`, `pq-outputs`, `pq-coinbase` | `pq/transaction_tests.rs`'s `fixtures_read_write_and_digest_through_the_typed_layer`: txid and auth through the typed reader |
+| `pq-mixed`, `pq-only`, `pq-outputs` | `pq/transaction_tests.rs`'s `fixture_signature_digests_match_independent_values`: the 15 signature digests, of each legacy input, each PQ input and the three binding signatures |
+| `pq-mixed` | `pq/transaction_tests.rs`'s `pq_signature_context_is_p1_to_p8_under_the_transparent_bundle_type`: the handwritten S.1 to S.7 preimage of the second PQ input, from the S.2, S.3, S.4 and S.4b nodes |
 
 The generator also covers T.1/T.2/T.3/A.1 for the byte-layer
 `multi_bundle_txid_and_auth_match_independent_preimages`,
@@ -308,10 +356,21 @@ two legacy outputs, two PQ inputs and two PQ outputs; `pq-only` has the PQ
 entries alone, so its legacy sub-digests are over empty lists and its lock time
 is committed because of a PQ input; `pq-outputs` has one legacy input and two
 PQ outputs; `pq-coinbase` is a coinbase transaction that pays one PQ output,
-with no lock time and no authorizing data. `pq-mixed.pq-spent-outputs` is S.4b
-of the two coins that the PQ inputs spend, worth 700 and 800 zatoshis with
-commitments of `0x33` and `0x44` bytes. The PQ input scripts are fixed bytes,
+with no lock time and no authorizing data. The PQ input scripts are fixed bytes,
 not valid spends.
+
+The three PQ fixtures with an input also have signature digest nodes. The
+legacy input spends a coin of 1,000 zatoshis locked by the script `51`. The two
+PQ inputs spend coins of 700 and 800 zatoshis, format 0 and scheme 1, with
+commitments of `0x33` and `0x44` bytes. `amounts`, `scriptpubkeys` and
+`pq-spent-outputs` are S.3, S.4 and S.4b of those coins. `transparent-0` is the
+digest of the legacy input, with the S.7 context of a legacy input.
+`pq-input-0` and `pq-input-1` are the digests of the PQ inputs, with the
+context P.1 to P.8 under bundle type 0; the index in P.8 is the position among
+the PQ inputs. `sapling-binding`, `orchard-binding` and `ironwood-binding` are
+the digests that a binding signature of each pool would sign: no fixture has
+such a bundle, and the nodes show that a shielded signer commits to the spent
+PQ coins through S.4b.
 
 ### Seeded signature input provenance
 

@@ -350,6 +350,7 @@ mod v7 {
                 },
                 |bundle| bundle,
                 |bundle| bundle,
+                |pq_parts| pq_parts.map_script_sigs(|script_sig| script_sig),
             ),
             &(),
         )

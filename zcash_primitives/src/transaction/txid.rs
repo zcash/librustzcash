@@ -401,6 +401,39 @@ fn transparent_digests<A: transparent::Authorization>(
     )
 }
 
+/// The sub-digests of the [ZIP 248 §T.3.0] transparent effects digest over typed data,
+/// or `None` if the transaction has no transparent entry: no legacy bundle, no
+/// post-quantum (PQ) input and no PQ output.
+///
+/// Without a legacy bundle the prevouts, sequence and outputs digests are those of
+/// empty lists. T.3.0d is always present. The lock time is committed to exactly when
+/// there is a legacy or a PQ input.
+///
+/// [ZIP 248 §T.3.0]: https://zips.z.cash/zip-0248#t-3-0-transparent_effects_digest
+#[cfg(zcash_unstable = "nu8")]
+fn v7_transparent_digests<A: transparent::Authorization>(
+    transparent_bundle: Option<&transparent::Bundle<A, Zatoshis>>,
+    pq_parts: &PqParts<A>,
+    lock_time: u32,
+) -> Option<TransparentDigests<Blake2bHash>> {
+    if transparent_bundle.is_none() && pq_parts.is_empty() {
+        return None;
+    }
+    let (vin, vout) = transparent_bundle.map_or((&[][..], &[][..]), |bundle| {
+        (&bundle.vin[..], &bundle.vout[..])
+    });
+    let has_inputs = !vin.is_empty() || !pq_parts.inputs().is_empty();
+    Some(
+        TransparentDigests::from_parts(
+            transparent_prevout_hash(vin),
+            transparent_sequence_hash(vin),
+            transparent_outputs_hash(vout),
+        )
+        .with_lock_time(has_inputs.then_some(lock_time))
+        .with_pq_effects_digest(hash_pq_effects(pq_parts)),
+    )
+}
+
 /// Implements [ZIP 244 section T.1](https://zips.z.cash/zip-0244#t-1-header-digest)
 fn hash_header_txid_data(
     version: TxVersion,
@@ -828,8 +861,7 @@ fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardAction
 /// Hashes, for each legacy transparent input, the `TransparentSighashInfo` field
 /// encoding followed by the `scriptSig` field encoding (a `compactSize`-
 /// prefixed byte array), and then, exactly once, the `pq_auth_digest` (A.1.0c) of
-/// the post-quantum inputs. A transparent bundle in this form has no post-quantum
-/// input, so that digest is the hash of no records.
+/// the post-quantum inputs in `pq_parts`.
 ///
 /// The `sighashInfo` prefix (`[0x01, 0x00]`) is
 /// prepended to every input's scriptSig so that the auth digest commits to
@@ -841,6 +873,7 @@ fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardAction
 #[cfg(zcash_unstable = "nu8")]
 pub(crate) fn hash_v7_transparent_auth(
     transparent_bundle: Option<&transparent::Bundle<transparent::Authorized, Zatoshis>>,
+    pq_parts: &PqParts<transparent::Authorized>,
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
     if let Some(bundle) = transparent_bundle {
@@ -851,7 +884,7 @@ pub(crate) fn hash_v7_transparent_auth(
         }
     }
     // A.1.0c, after the records of the legacy inputs.
-    h.write_all(hash_pq_auth(&PqParts::empty()).as_bytes())
+    h.write_all(hash_pq_auth(pq_parts).as_bytes())
         .expect("writing to a hasher is infallible");
     h.finalize()
 }
@@ -1342,21 +1375,13 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         _version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>>,
         _lock_time: u32,
+        #[cfg(zcash_unstable = "nu8")] pq_parts: &PqParts<A::TransparentAuth>,
     ) -> Self::TransparentDigest {
-        transparent_bundle.map(|bundle| {
-            let digests = transparent_digests(bundle);
-            #[cfg(zcash_unstable = "nu8")]
-            if _version == TxVersion::V7 {
-                // A transparent bundle in this form has no PQ input and no PQ output,
-                // so T.3.0d is the digest of two empty lists.
-                return digests
-                    .with_lock_time((!bundle.vin.is_empty()).then_some(_lock_time))
-                    .with_pq_effects_digest(hash_pq_effects(
-                        &PqParts::<A::TransparentAuth>::empty(),
-                    ));
-            }
-            digests
-        })
+        #[cfg(zcash_unstable = "nu8")]
+        if _version == TxVersion::V7 {
+            return v7_transparent_digests(transparent_bundle, pq_parts, _lock_time);
+        }
+        transparent_bundle.map(transparent_digests)
     }
 
     #[cfg(feature = "sapling")]
@@ -1906,16 +1931,15 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<transparent::Authorized, Zatoshis>>,
         _lock_time: u32,
+        pq_parts: &PqParts<transparent::Authorized>,
     ) -> Self::TransparentDigest {
-        // Only inputs are authorized, so an outputs-only bundle has no entry.
+        // Only inputs are authorized, so a bundle without a legacy input and without a
+        // PQ input has no entry.
         if version == TxVersion::V7 {
-            let digest = hash_v7_transparent_auth(transparent_bundle);
-            (
-                digest,
-                transparent_bundle
-                    .filter(|b| !b.vin.is_empty())
-                    .map(|_| digest),
-            )
+            let digest = hash_v7_transparent_auth(transparent_bundle, pq_parts);
+            let has_inputs = transparent_bundle.is_some_and(|b| !b.vin.is_empty())
+                || !pq_parts.inputs().is_empty();
+            (digest, has_inputs.then_some(digest))
         } else {
             (transparent_witness_digest(transparent_bundle), None)
         }
@@ -2237,6 +2261,7 @@ mod digest_path_tests {
             TransparentOutputBytes, TransparentOutputValueBytes, TransparentScriptBytes,
             V7EffectBundleBytes, V7TransactionBodyBytes,
         },
+        pq::PqParts,
         zip248::SuppliedBundleDigests,
     };
 
@@ -2269,22 +2294,33 @@ mod digest_path_tests {
             authorization: ::transparent::bundle::Authorized,
         };
         for version in [TxVersion::V5, TxVersion::V6] {
-            let (legacy, v7) =
-                BlockTxCommitmentDigester.digest_transparent(version, Some(&bundle), 0);
+            let (legacy, v7) = BlockTxCommitmentDigester.digest_transparent(
+                version,
+                Some(&bundle),
+                0,
+                &PqParts::empty(),
+            );
             assert_eq!(legacy, transparent_witness_digest(Some(&bundle)));
             assert!(v7.is_none());
         }
-        let (digest, v7) =
-            BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, Some(&bundle), 0);
-        assert_eq!(digest, hash_v7_transparent_auth(Some(&bundle)));
+        let (digest, v7) = BlockTxCommitmentDigester.digest_transparent(
+            TxVersion::V7,
+            Some(&bundle),
+            0,
+            &PqParts::empty(),
+        );
+        assert_eq!(
+            digest,
+            hash_v7_transparent_auth(Some(&bundle), &PqParts::empty())
+        );
         assert_eq!(v7, Some(digest));
-        let (_, absent) = BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, None, 0);
+        let (_, absent) =
+            BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, None, 0, &PqParts::empty());
         assert!(absent.is_none());
     }
 
     /// The typed digester gives version 7, and only version 7, the digest of the
-    /// post-quantum lists. A transparent bundle in this form has none, so the digest
-    /// is that of two empty lists.
+    /// post-quantum lists. Here both are empty.
     #[test]
     fn typed_transparent_digests_have_the_pq_effects_digest_for_version_7_only() {
         let bundle = Bundle {
@@ -2302,6 +2338,7 @@ mod digest_path_tests {
                 version,
                 Some(&bundle),
                 0,
+                &PqParts::empty(),
             )
             .unwrap()
         };

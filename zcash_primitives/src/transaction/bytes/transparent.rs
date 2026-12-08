@@ -33,10 +33,17 @@ use super::read_vector;
 #[cfg(zcash_unstable = "nu8")]
 use {
     super::{
-        pq::{PqOutputBytes, read_pq_lists, write_pq_lists},
+        pq::{
+            PqOutputBytes, pq_effects_from_bytes, pq_parts_from_bytes, pq_parts_to_bytes,
+            read_pq_lists, write_pq_lists,
+        },
         read_array,
     },
-    crate::encoding::{ReadBytesExt, WriteBytesExt},
+    crate::{
+        encoding::{ReadBytesExt, WriteBytesExt},
+        transaction::pq::PqParts,
+    },
+    ::transparent::bundle::EffectsOnly,
 };
 
 /// The size in bytes of a transparent prevout index.
@@ -540,6 +547,11 @@ impl TransparentInputAuthBytes {
         &self.script_sig
     }
 
+    /// Returns the raw `scriptSig` bytes, discarding the sighash information.
+    pub(super) fn into_script_sig(self) -> TransparentScriptBytes {
+        self.script_sig
+    }
+
     /// Reads an input's authorizing data: a `sighashInfo` value followed by a
     /// CompactSize-prefixed `scriptSig`.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
@@ -575,21 +587,28 @@ pub struct TransparentEffectsBytes {
 
 #[cfg(zcash_unstable = "nu8")]
 impl TransparentEffectsBytes {
-    /// Interprets effects without authorization data or previous-output context.
+    /// Interprets effects without authorization data or previous-output context: the
+    /// legacy inputs and outputs as a bundle, and the PQ inputs and outputs.
     ///
-    /// Returns an error for an empty bundle, a bundle with a PQ input or a PQ output,
-    /// or an output outside the monetary range.
+    /// The bundle is `None` if there is no legacy input and no legacy output.
+    ///
+    /// Returns an error for an empty bundle, or for an output of either kind outside
+    /// the monetary range.
+    #[allow(clippy::type_complexity)]
     pub(crate) fn into_effects(
         self,
-    ) -> io::Result<Option<Bundle<::transparent::bundle::EffectsOnly, Zatoshis>>> {
+    ) -> io::Result<(Option<Bundle<EffectsOnly, Zatoshis>>, PqParts<EffectsOnly>)> {
         if self.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "empty transparent effects",
             ));
         }
-        self.reject_pq_entries()?;
-        Ok(Some(Bundle {
+        let pq_parts = pq_effects_from_bytes(self.pq_inputs, self.pq_outputs)?;
+        if self.inputs.is_empty() && self.outputs.is_empty() {
+            return Ok((None, pq_parts));
+        }
+        let bundle = Bundle {
             vin: self
                 .inputs
                 .into_iter()
@@ -600,23 +619,9 @@ impl TransparentEffectsBytes {
                 .into_iter()
                 .map(TxOut::try_from)
                 .collect::<io::Result<_>>()?,
-            authorization: ::transparent::bundle::EffectsOnly,
-        }))
-    }
-
-    /// Returns an error if there is a PQ input or a PQ output.
-    ///
-    /// The typed transparent bundle has no field for either, and a conversion that
-    /// dropped them would give a transaction whose digests do not cover its data.
-    fn reject_pq_entries(&self) -> io::Result<()> {
-        if self.pq_inputs.is_empty() && self.pq_outputs.is_empty() {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "post-quantum transparent inputs and outputs have no typed representation",
-            ))
-        }
+            authorization: EffectsOnly,
+        };
+        Ok((Some(bundle), pq_parts))
     }
 
     /// Constructs effecting data with a zero lock time and no PQ inputs or outputs.
@@ -972,29 +977,59 @@ impl TransparentBundleBytes {
     /// with no inputs: the domain type has no representation for either map
     /// presence, so accepting them would silently drop information that the
     /// digests commit to. Returns an error for a bundle with a PQ input or a PQ
-    /// output, for the same reason. Returns an error if an input's sighash info is not
+    /// output, for the same reason; use [`Self::to_authorized_with_pq`] for it.
+    /// Returns an error if an input's sighash info is not
     /// version 0 or an output value is outside the monetary range.
     pub fn to_authorized(&self) -> io::Result<Option<Bundle<Authorized, Zatoshis>>> {
+        let (bundle, pq_parts) = self.to_authorized_with_pq()?;
+        if pq_parts.is_empty() {
+            Ok(bundle)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "post-quantum transparent inputs and outputs are not part of the transparent \
+                 domain type",
+            ))
+        }
+    }
+
+    /// Converts this byte representation to the transparent domain type, for the
+    /// legacy inputs and outputs, and to the PQ inputs and outputs.
+    ///
+    /// The bundle is `None` if there is no legacy input and no legacy output.
+    ///
+    /// Returns an error for an empty bundle, and unless the authorizing entry is
+    /// present exactly when there is a legacy or a PQ input: the typed data has no
+    /// representation for either map presence. Returns an error if the sighash info of
+    /// an input of either kind is not version 0, or an output value of either kind is
+    /// outside the monetary range. A PQ output with an undefined (format, scheme) pair
+    /// is converted.
+    #[allow(clippy::type_complexity)]
+    pub fn to_authorized_with_pq(
+        &self,
+    ) -> io::Result<(Option<Bundle<Authorized, Zatoshis>>, PqParts<Authorized>)> {
         self.clone().into_authorized()
     }
 
-    /// Interprets this bundle, moving its script buffers into the domain type.
-    pub(crate) fn into_authorized(self) -> io::Result<Option<Bundle<Authorized, Zatoshis>>> {
+    /// Interprets this bundle, moving its script buffers into the domain types.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn into_authorized(
+        self,
+    ) -> io::Result<(Option<Bundle<Authorized, Zatoshis>>, PqParts<Authorized>)> {
         if self.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "an empty transparent bundle has no typed representation",
             ));
         }
-        self.effects.reject_pq_entries()?;
-        if self.effects.inputs.is_empty() && self.auth.is_some() {
+        if !self.effects.has_inputs() && self.auth.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "a transparent authorizing entry with no inputs has no typed representation",
             ));
         }
 
-        let auth_inputs = match self.auth {
+        let (auth_inputs, pq_records) = match self.auth {
             Some(auth) => {
                 if auth.inputs.len() != self.effects.inputs.len() {
                     return Err(io::Error::new(
@@ -1002,9 +1037,9 @@ impl TransparentBundleBytes {
                         "transparent authorizing data does not have one entry per input",
                     ));
                 }
-                auth.inputs
+                (auth.inputs, auth.pq_inputs)
             }
-            None if self.effects.inputs.is_empty() => Vec::new(),
+            None if !self.effects.has_inputs() => (Vec::new(), Vec::new()),
             None => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -1012,6 +1047,11 @@ impl TransparentBundleBytes {
                 ));
             }
         };
+        let pq_parts =
+            pq_parts_from_bytes(self.effects.pq_inputs, pq_records, self.effects.pq_outputs)?;
+        if self.effects.inputs.is_empty() && self.effects.outputs.is_empty() {
+            return Ok((None, pq_parts));
+        }
 
         let vin = self
             .effects
@@ -1040,11 +1080,14 @@ impl TransparentBundleBytes {
             .map(TxOut::try_from)
             .collect::<io::Result<Vec<_>>>()?;
 
-        Ok(Some(Bundle {
-            vin,
-            vout,
-            authorization: Authorized,
-        }))
+        Ok((
+            Some(Bundle {
+                vin,
+                vout,
+                authorization: Authorized,
+            }),
+            pq_parts,
+        ))
     }
 }
 
@@ -1055,10 +1098,26 @@ impl TransparentBundleBytes {
     ///
     /// The lock time is omitted when the bundle has no inputs.
     pub fn from_bundle(bundle: &Bundle<Authorized, Zatoshis>, lock_time: u32) -> Self {
-        let effects = TransparentEffectsBytes::from_parts(
-            bundle
-                .vin
-                .iter()
+        Self::from_bundle_with_pq(Some(bundle), &PqParts::empty(), lock_time)
+    }
+
+    /// Encodes the legacy inputs and outputs of a typed bundle, if there is one, and
+    /// typed PQ inputs and outputs, with their transaction's lock time.
+    ///
+    /// The lock time is omitted, and there is no authorizing data, when there is no
+    /// input of either kind. The result is empty, and cannot be serialized, if there is
+    /// no input and no output of either kind.
+    pub fn from_bundle_with_pq(
+        bundle: Option<&Bundle<Authorized, Zatoshis>>,
+        pq_parts: &PqParts<Authorized>,
+        lock_time: u32,
+    ) -> Self {
+        let (vin, vout) = bundle.map_or((&[][..], &[][..]), |bundle| {
+            (&bundle.vin[..], &bundle.vout[..])
+        });
+        let ((pq_inputs, pq_outputs), pq_records) = pq_parts_to_bytes(pq_parts);
+        let effects = TransparentEffectsBytes::from_parts_with_pq(
+            vin.iter()
                 .map(|txin| {
                     TransparentInputEffectingBytes::from_parts(
                         TransparentOutPointBytes::from(txin.prevout()),
@@ -1066,21 +1125,15 @@ impl TransparentBundleBytes {
                     )
                 })
                 .collect(),
-            bundle
-                .vout
-                .iter()
-                .map(TransparentOutputBytes::from)
-                .collect(),
+            vout.iter().map(TransparentOutputBytes::from).collect(),
+            pq_inputs,
+            pq_outputs,
         )
         .with_lock_time(lock_time);
 
-        let auth = if bundle.vin.is_empty() {
-            None
-        } else {
-            Some(TransparentAuthBytes::from_parts(
-                bundle
-                    .vin
-                    .iter()
+        let auth = if effects.has_inputs() {
+            Some(TransparentAuthBytes::from_parts_with_pq(
+                vin.iter()
                     .map(|txin| {
                         TransparentInputAuthBytes::from_parts(
                             TransparentSighashInfoBytes::v0(),
@@ -1088,7 +1141,10 @@ impl TransparentBundleBytes {
                         )
                     })
                     .collect(),
+                pq_records,
             ))
+        } else {
+            None
         };
 
         Self { effects, auth }
@@ -1385,7 +1441,7 @@ mod tests {
             .as_bytes()
             .as_ptr();
         let script_pubkey = bytes.effects.outputs[0].script_pubkey.as_bytes().as_ptr();
-        let bundle = bytes.into_authorized().unwrap().unwrap();
+        let bundle = bytes.into_authorized().unwrap().0.unwrap();
         assert_eq!(bundle.vin[0].script_sig().0.0.as_ptr(), script_sig);
         assert_eq!(bundle.vout[0].script_pubkey().0.0.as_ptr(), script_pubkey);
     }

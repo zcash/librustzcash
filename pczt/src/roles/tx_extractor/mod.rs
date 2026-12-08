@@ -228,6 +228,16 @@ impl<'a> TransactionExtractor<'a> {
                 })
                 .transpose()
             },
+            // A PCZT has no post-quantum inputs or outputs.
+            #[cfg(zcash_unstable = "nu8")]
+            |pq_parts| {
+                Ok(pq_parts.map_script_sigs(|script_sig| {
+                    ::transparent::bundle::MapAuth::map_script_sig(
+                        &transparent::RemoveInputInfo,
+                        script_sig,
+                    )
+                }))
+            },
         )?;
 
         let tx = tx_data.freeze().map_err(Error::Transaction)?;

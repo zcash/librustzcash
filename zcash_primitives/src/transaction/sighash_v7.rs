@@ -4,11 +4,10 @@ use zcash_encoding::CompactSize;
 #[cfg(all(test, feature = "sapling", feature = "orchard"))]
 use {::transparent::sighash::TransparentAuthorizingContext, zcash_protocol::value::Zatoshis};
 
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
-use crate::transaction::pq::digest::hash_pq_spent_outputs;
 use crate::transaction::{
     Authorization, TransactionData, TxId,
     components::transparent::{write_outpoint, write_script},
+    pq::digest::PqSpentOutputs,
     sighash::V7SignatureContext,
     sighash_v5::TransparentInputsDigests,
     txid::hasher,
@@ -58,9 +57,9 @@ fn write_compact_size<W: Write>(writer: W, value: u64) -> corez::io::Result<()> 
 /// `inputs_digests` are the [ZIP 248 §S.3] and [§S.4]
 /// digests of every legacy transparent input of the transaction, which every signature
 /// commits to regardless of its bundle, including the personalized empty-list hashes
-/// when the transaction has no legacy transparent inputs. `pq_spent_outputs_digest` is
-/// the [§S.4b] digest of the coins that the post-quantum inputs spend, which every
-/// signature commits to in the same way.
+/// when the transaction has no legacy transparent inputs. `pq_spent_outputs` are the
+/// coins that the post-quantum inputs spend, checked against `tx`; every signature
+/// commits to their [§S.4b] digest in the same way.
 ///
 /// [ZIP 248 variant 0]: https://zips.z.cash/zip-0248#variant-0-signature-digest
 /// [ZIP 248 §S.2]: https://zips.z.cash/zip-0248#s-2-txid_digest
@@ -72,7 +71,7 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
     context: &V7SignatureContext<'_>,
     txid_digest: &TxId,
     inputs_digests: &TransparentInputsDigests,
-    pq_spent_outputs_digest: &Blake2bHash,
+    pq_spent_outputs: &PqSpentOutputs,
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_V7_SIGHASH_PERSONALIZATION);
     h.write_all(&[V7_SIGHASH_VARIANT])
@@ -84,7 +83,7 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
     h.write_all(inputs_digests.scripts().as_bytes())
         .expect("writing to a hasher is infallible");
     // S.4b.
-    h.write_all(pq_spent_outputs_digest.as_bytes())
+    h.write_all(pq_spent_outputs.digest().as_bytes())
         .expect("writing to a hasher is infallible");
 
     // S.5 and S.6.
@@ -144,6 +143,12 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
         h.write_all(&txin.sequence().to_le_bytes())
             .expect("writing to a hasher is infallible");
     }
+    // S.7 for a PQ input: P.1 to P.7. The index written below is P.8.
+    if let V7SignatureContext::PqInput { index } = context {
+        pq_spent_outputs
+            .write_signature_context(&mut h, tx, *index)
+            .expect("writing to a hasher is infallible");
+    }
     if let Some(index) = context.index() {
         write_index(&mut h, index).expect("signature index must fit in two bytes");
     }
@@ -176,7 +181,8 @@ pub(crate) fn v7_signature_hash<
         context,
         &txid,
         inputs_digests,
-        &hash_pq_spent_outputs(&[]),
+        &PqSpentOutputs::for_tx(tx, &[])
+            .expect("the transactions of these tests have no post-quantum input"),
     )
 }
 

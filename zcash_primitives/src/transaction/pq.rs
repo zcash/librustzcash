@@ -24,6 +24,8 @@ use crate::encoding::ReadBytesExt;
 pub(crate) mod digest;
 #[cfg(test)]
 pub(crate) mod fixtures;
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+mod transaction_tests;
 
 /// The size in bytes of the commitment of a PQ output.
 pub const PQ_COMMITMENT_SIZE: usize = 32;

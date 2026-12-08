@@ -10,8 +10,14 @@ use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
     value::Zatoshis,
 };
+use zcash_script::script;
 
-use super::{PQ_FORMAT_0, PQ_SCHEME_BONSAI, PqCommitment, PqTxOut};
+use ::transparent::{
+    address::Script,
+    bundle::{Authorized, OutPoint},
+};
+
+use super::{PQ_FORMAT_0, PQ_SCHEME_BONSAI, PqCommitment, PqTxIn, PqTxOut};
 use crate::transaction::{
     TxId, TxVersion,
     bytes::{
@@ -45,7 +51,7 @@ const COINBASE_DEPOSIT: u64 = 18_750_000;
 const COINBASE_PAYOUT: i64 = 137_500_000;
 
 /// The input script of the legacy input.
-const LEGACY_SCRIPT_SIG: &[u8] = &[0x51];
+pub(crate) const LEGACY_SCRIPT_SIG: &[u8] = &[0x51];
 
 /// The input scripts of the two PQ inputs. They are fixed bytes, not valid spends.
 pub(crate) const PQ_SCRIPT_SIGS: [&[u8]; 2] = [&[0x02, 0xaa, 0xbb, 0x01, 0x51], &[0x01, 0x51]];
@@ -168,14 +174,35 @@ pub(crate) fn pq_records() -> Vec<TransparentInputAuthBytes> {
 
 /// The coins that the two PQ inputs spend, in the order of the inputs.
 pub(crate) fn pq_spent_coins() -> [PqTxOut; 2] {
-    [(700, 0x33), (800, 0x44)].map(|(value, commitment_byte)| {
-        PqTxOut::from_parts(
-            Zatoshis::const_from_u64(value),
-            PQ_FORMAT_0,
-            PQ_SCHEME_BONSAI,
-            PqCommitment::new([commitment_byte; 32]),
-        )
-    })
+    [(700, 0x33), (800, 0x44)]
+        .map(|(value, commitment_byte)| typed_pq_output(value, commitment_byte))
+}
+
+/// The typed form of a PQ output of the fixtures: `value` to a commitment of 32
+/// `commitment_byte` bytes, under format 0 and scheme 1.
+pub(crate) fn typed_pq_output(value: u64, commitment_byte: u8) -> PqTxOut {
+    PqTxOut::from_parts(
+        Zatoshis::const_from_u64(value),
+        PQ_FORMAT_0,
+        PQ_SCHEME_BONSAI,
+        PqCommitment::new([commitment_byte; 32]),
+    )
+}
+
+/// The typed form of the two PQ inputs, written out field by field.
+pub(crate) fn typed_pq_inputs() -> Vec<PqTxIn<Authorized>> {
+    vec![
+        PqTxIn::from_parts(
+            OutPoint::new([0x02; 32], 5),
+            Script(script::Code(PQ_SCRIPT_SIGS[0].to_vec())),
+            0xffff_fffe,
+        ),
+        PqTxIn::from_parts(
+            OutPoint::new([0x03; 32], 1),
+            Script(script::Code(PQ_SCRIPT_SIGS[1].to_vec())),
+            0,
+        ),
+    ]
 }
 
 /// A legacy input, two legacy outputs, two PQ inputs and two PQ outputs.

@@ -10,6 +10,8 @@
 //!
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 
+use alloc::vec::Vec;
+
 use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, Write};
 use zcash_encoding::CompactSize;
@@ -42,6 +44,13 @@ const ZCASH_V7_PQ_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthPqTrnHash";
 ///
 /// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq-spent-outputs-digest
 const ZCASH_V7_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
+
+/// The 16 bytes that the signature context of a PQ input starts with, P.1 of
+/// [ZIP 248 §S.7]. No signature context of a legacy input starts with them in a
+/// valid transaction, so the two kinds of input never sign the same digest.
+///
+/// [ZIP 248 §S.7]: https://zips.z.cash/zip-0248#s-7-transparent-signature-context
+const ZCASH_V7_PQ_SIGNATURE_CONTEXT_TAG: &[u8; 16] = b"ZTxPqSigContext_";
 
 /// Writes the number of entries of a list, or the length of a byte string, as a
 /// `compactSize`.
@@ -160,13 +169,18 @@ pub(crate) fn hash_pq_spent_outputs(coins: &[PqTxOut]) -> Blake2bHash {
 ///
 /// Returns [`V7DigestError::MismatchedPqSpentOutputs`] unless there is exactly one
 /// coin for each PQ input of `tx`: a signature digest must commit to every coin that
-/// the transaction spends.
+/// the transaction spends. Returns [`V7DigestError::EffectsVersionMismatch`] if `tx`
+/// has PQ inputs or outputs and is of a version before 7, whose signature digests
+/// cannot commit to them.
 ///
 /// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq-spent-outputs-digest
 pub(crate) fn pq_spent_outputs_digest<A: transaction::Authorization>(
     tx: &TransactionData<A>,
     coins: &[PqTxOut],
 ) -> Result<Blake2bHash, V7DigestError> {
+    if tx.has_pq_parts_unsupported_by(tx.version()) {
+        return Err(V7DigestError::EffectsVersionMismatch);
+    }
     let expected = pq_input_count(tx);
     if coins.len() != expected {
         return Err(V7DigestError::MismatchedPqSpentOutputs {
@@ -179,15 +193,85 @@ pub(crate) fn pq_spent_outputs_digest<A: transaction::Authorization>(
 
 /// Returns the number of PQ inputs of `tx`.
 ///
-/// Typed transaction data has no PQ list of its own. It can still hold PQ inputs: in
-/// a transparent bundle that it retains as bytes, which the transaction ID covers.
+/// Transaction data built by hand can hold PQ inputs in a second place: in a
+/// transparent bundle that it retains as bytes, which the transaction ID covers.
+/// Data that has both cannot be digested, so at most one of the two counts is not
+/// zero where a signature digest exists.
 fn pq_input_count<A: transaction::Authorization>(tx: &TransactionData<A>) -> usize {
-    match tx
+    let retained = match tx
         .uninterpreted_effect_bundles()
         .get(&BundleType::TRANSPARENT)
     {
         Some(V7EffectBundleBytes::Transparent(effects)) => effects.pq_inputs().len(),
         _ => 0,
+    };
+    tx.pq_parts().inputs().len().saturating_add(retained)
+}
+
+/// The coins that the PQ inputs of a transaction spend, in the order of those inputs,
+/// and their [ZIP 248 §S.4b] digest.
+///
+/// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq-spent-outputs-digest
+#[derive(Clone, Debug)]
+pub(crate) struct PqSpentOutputs {
+    coins: Vec<PqTxOut>,
+    digest: Blake2bHash,
+}
+
+impl PqSpentOutputs {
+    /// Checks `coins` against the PQ inputs of `tx` and computes their digest.
+    ///
+    /// Returns the errors of [`pq_spent_outputs_digest`].
+    pub(crate) fn for_tx<A: transaction::Authorization>(
+        tx: &TransactionData<A>,
+        coins: &[PqTxOut],
+    ) -> Result<Self, V7DigestError> {
+        Ok(Self {
+            digest: pq_spent_outputs_digest(tx, coins)?,
+            coins: coins.to_vec(),
+        })
+    }
+
+    /// Returns the [ZIP 248 §S.4b] digest of the coins.
+    ///
+    /// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq-spent-outputs-digest
+    pub(crate) fn digest(&self) -> &Blake2bHash {
+        &self.digest
+    }
+
+    /// Writes the signature context of the PQ input at `index` of `tx`, without the
+    /// index that ends it: P.1 to P.7 of [ZIP 248 §S.7]. That is the tag, the prevout
+    /// and the sequence number of the input, and between them the value, the format,
+    /// the scheme and the commitment of the coin that the input spends.
+    ///
+    /// `self` must have been made for `tx`. Returns an error only if `writer` fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is not the position of a PQ input of `tx`.
+    ///
+    /// [ZIP 248 §S.7]: https://zips.z.cash/zip-0248#s-7-transparent-signature-context
+    pub(crate) fn write_signature_context<A: transaction::Authorization, W: Write>(
+        &self,
+        mut writer: W,
+        tx: &TransactionData<A>,
+        index: usize,
+    ) -> io::Result<()> {
+        let inputs = tx.pq_parts().inputs();
+        assert!(
+            index < inputs.len(),
+            "PQ input index {index} is out of range for {} PQ input(s)",
+            inputs.len(),
+        );
+        let input = &inputs[index];
+        let coin = self.coins.get(index).expect(
+            "there is one coin for each PQ input of the transaction that these coins were \
+             checked against",
+        );
+        writer.write_all(ZCASH_V7_PQ_SIGNATURE_CONTEXT_TAG)?;
+        write_outpoint(&mut writer, input.prevout())?;
+        coin.write(&mut writer)?;
+        writer.write_all(&input.sequence().to_le_bytes())
     }
 }
 

@@ -18,8 +18,11 @@ use zcash_protocol::value::Zatoshis;
 
 #[cfg(zcash_unstable = "nu8")]
 use super::{
-    TxId, pq::digest::pq_spent_outputs_digest, sighash_v7::v7_signature_hash_precomputed,
-    txid::to_txid_v7, zip248::BundleType,
+    TxId,
+    pq::{PqTxOut, digest::PqSpentOutputs},
+    sighash_v7::v7_signature_hash_precomputed,
+    txid::to_txid_v7,
+    zip248::BundleType,
 };
 
 #[derive(Debug)]
@@ -70,6 +73,14 @@ pub enum V7SignatureContext<'a> {
     IronwoodAction { index: usize },
     /// The Ironwood binding signature.
     IronwoodBinding,
+    /// The post-quantum (PQ) transparent input at `index`, which must be its position
+    /// in the PQ inputs of the transaction, not counting legacy transparent inputs.
+    ///
+    /// The digest commits to the coin that the input spends, which
+    /// [`PrecomputedSighashData::new_zip244_with_pq_context`] takes. It does not
+    /// depend on the hash type byte that ends a PQ signature. That byte must be
+    /// `SIGHASH_ALL`, and verifiers must check it separately.
+    PqInput { index: usize },
 }
 
 #[cfg(zcash_unstable = "nu8")]
@@ -77,7 +88,9 @@ impl V7SignatureContext<'_> {
     /// Returns the bundle type whose signature this context describes.
     pub(crate) fn bundle_type(&self) -> BundleType {
         match self {
-            V7SignatureContext::Transparent(_) => BundleType::TRANSPARENT,
+            V7SignatureContext::Transparent(_) | V7SignatureContext::PqInput { .. } => {
+                BundleType::TRANSPARENT
+            }
             V7SignatureContext::SaplingSpend { .. } | V7SignatureContext::SaplingBinding => {
                 BundleType::SAPLING
             }
@@ -90,14 +103,15 @@ impl V7SignatureContext<'_> {
         }
     }
 
-    /// Returns the local index of the signed Spend or action, or `None` for a binding
-    /// signature.
+    /// Returns the local index of the signed input, Spend or action, or `None` for a
+    /// binding signature.
     pub(crate) fn index(&self) -> Option<usize> {
         match self {
             V7SignatureContext::Transparent(input) => Some(*input.index()),
             V7SignatureContext::SaplingSpend { index }
             | V7SignatureContext::OrchardAction { index }
-            | V7SignatureContext::IronwoodAction { index } => Some(*index),
+            | V7SignatureContext::IronwoodAction { index }
+            | V7SignatureContext::PqInput { index } => Some(*index),
             V7SignatureContext::SaplingBinding
             | V7SignatureContext::OrchardBinding
             | V7SignatureContext::IronwoodBinding => None,
@@ -164,10 +178,10 @@ pub struct PrecomputedSighashData<A: Authorization> {
     /// The shared ZIP 248 S.2 digest, present only for version 7.
     #[cfg(zcash_unstable = "nu8")]
     v7_txid: Option<TxId>,
-    /// The shared ZIP 248 S.4b digest of the coins that the post-quantum inputs spend,
-    /// present only for version 7.
+    /// The coins that the post-quantum inputs spend and their shared ZIP 248 S.4b
+    /// digest, present only for version 7.
     #[cfg(zcash_unstable = "nu8")]
-    v7_pq_spent_outputs_digest: Option<Blake2bHash>,
+    v7_pq_spent_outputs: Option<PqSpentOutputs>,
 }
 
 #[cfg(feature = "sapling")]
@@ -184,7 +198,9 @@ where
     /// Computes the digests for `tx`.
     ///
     /// Returns an error if `provider` cannot resolve an unrecognized bundle's digest,
-    /// or transparent previous-output context is incomplete.
+    /// or transparent previous-output context is incomplete. Under
+    /// `zcash_unstable = "nu8"`, returns `V7DigestError::MismatchedPqSpentOutputs` if
+    /// `tx` has a post-quantum input: use `new_zip244_with_pq_context` for it.
     pub fn new(
         tx: TransactionData<A>,
         provider: &impl BundleDigestProvider,
@@ -196,7 +212,13 @@ where
             _ => TxDigests::Zip244(tx.digest(TxIdDigester, provider)?),
         };
         let inputs = Self::legacy_input_digests(&tx)?;
-        Self::from_tx_digests(tx, tx_digests, inputs)
+        Self::from_tx_digests(
+            tx,
+            tx_digests,
+            inputs,
+            #[cfg(zcash_unstable = "nu8")]
+            &[],
+        )
     }
 }
 
@@ -208,7 +230,9 @@ where
     /// Computes the digests for `tx` without Sapling domain types.
     ///
     /// Returns an error if `provider` cannot resolve an unrecognized bundle's digest,
-    /// or transparent previous-output context is incomplete.
+    /// or transparent previous-output context is incomplete. Under
+    /// `zcash_unstable = "nu8"`, returns `V7DigestError::MismatchedPqSpentOutputs` if
+    /// `tx` has a post-quantum input: use `new_zip244_with_pq_context` for it.
     #[cfg(not(feature = "sapling"))]
     pub fn new(
         tx: TransactionData<A>,
@@ -221,7 +245,13 @@ where
             _ => TxDigests::Zip244(tx.digest(TxIdDigester, provider)?),
         };
         let inputs = Self::legacy_input_digests(&tx)?;
-        Self::from_tx_digests(tx, tx_digests, inputs)
+        Self::from_tx_digests(
+            tx,
+            tx_digests,
+            inputs,
+            #[cfg(zcash_unstable = "nu8")]
+            &[],
+        )
     }
 }
 
@@ -254,8 +284,9 @@ where
     /// not commit to them.
     ///
     /// Returns [`Zip244Error::NotZip244`] if `tx` is of version 4 or earlier.
-    /// Returns [`Zip244Error::Digest`] if a bundle digest cannot be resolved or
-    /// transparent previous-output context is incomplete.
+    /// Returns [`Zip244Error::Digest`] if a bundle digest cannot be resolved,
+    /// transparent previous-output context is incomplete, or `tx` has a post-quantum
+    /// input, whose coin only `new_zip244_with_pq_context` takes.
     ///
     /// [ZIP 244]: https://zips.z.cash/zip-0244
     /// [ZIP 229]: https://zips.z.cash/zip-0229#transactionidentifiersauthdigestsandsignaturedigests
@@ -274,7 +305,14 @@ where
                         .map_err(Zip244Error::Digest)?,
                 );
                 let inputs = Self::legacy_input_digests(&tx).map_err(Zip244Error::Digest)?;
-                Self::from_tx_digests(tx, tx_digests, inputs).map_err(Zip244Error::Digest)
+                Self::from_tx_digests(
+                    tx,
+                    tx_digests,
+                    inputs,
+                    #[cfg(zcash_unstable = "nu8")]
+                    &[],
+                )
+                .map_err(Zip244Error::Digest)
             }
         }
     }
@@ -285,11 +323,57 @@ impl<A: Authorization> PrecomputedSighashData<A> {
     ///
     /// Context entries must follow transaction input order. Returns
     /// [`Zip244Error::NotZip244`] for earlier formats and [`Zip244Error::Digest`]
-    /// for unresolved effects or missing or mismatched previous outputs.
+    /// for unresolved effects or missing or mismatched previous outputs. A
+    /// transaction with a post-quantum input has no previous output for it here, so it
+    /// is a [`Zip244Error::Digest`] too: use `new_zip244_with_pq_context` for it.
     pub fn new_zip244_with_context(
         tx: TransactionData<A>,
         provider: &impl BundleDigestProvider,
         context: &impl TransparentAuthorizingContext<Zatoshis>,
+    ) -> Result<Self, Zip244Error<A>> {
+        Self::zip244_with_previous_outputs(
+            tx,
+            provider,
+            context,
+            #[cfg(zcash_unstable = "nu8")]
+            &[],
+        )
+    }
+
+    /// Computes version 5 and later signature digests with the previous outputs of the
+    /// legacy transparent inputs and the coins that the post-quantum (PQ) transparent
+    /// inputs spend.
+    ///
+    /// `context` has the previous outputs of the legacy inputs only, in the order of
+    /// those inputs. `pq_spent_outputs` has the coin of each PQ input, in the order of
+    /// the PQ inputs. Every signature digest of a version 7 transaction commits to
+    /// both; see [ZIP 248 §S.4b].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::new_zip244_with_context`]. Returns
+    /// [`Zip244Error::Digest`] with [`V7DigestError::MismatchedPqSpentOutputs`] unless
+    /// `pq_spent_outputs` has exactly one coin for each PQ input of `tx`; a
+    /// transaction of a version before 7 has no PQ input.
+    ///
+    /// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq-spent-outputs-digest
+    #[cfg(zcash_unstable = "nu8")]
+    pub fn new_zip244_with_pq_context(
+        tx: TransactionData<A>,
+        provider: &impl BundleDigestProvider,
+        context: &impl TransparentAuthorizingContext<Zatoshis>,
+        pq_spent_outputs: &[PqTxOut],
+    ) -> Result<Self, Zip244Error<A>> {
+        Self::zip244_with_previous_outputs(tx, provider, context, pq_spent_outputs)
+    }
+
+    /// Computes version 5 and later signature digests from the previous outputs of the
+    /// inputs of both kinds.
+    fn zip244_with_previous_outputs(
+        tx: TransactionData<A>,
+        provider: &impl BundleDigestProvider,
+        context: &impl TransparentAuthorizingContext<Zatoshis>,
+        #[cfg(zcash_unstable = "nu8")] pq_spent_outputs: &[PqTxOut],
     ) -> Result<Self, Zip244Error<A>> {
         if matches!(
             tx.version,
@@ -318,17 +402,32 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             tx.digest(TxIdDigester, provider)
                 .map_err(Zip244Error::Digest)?,
         );
-        Self::from_tx_digests(tx, digests, inputs).map_err(Zip244Error::Digest)
+        Self::from_tx_digests(
+            tx,
+            digests,
+            inputs,
+            #[cfg(zcash_unstable = "nu8")]
+            pq_spent_outputs,
+        )
+        .map_err(Zip244Error::Digest)
     }
 
     /// Combines the transaction with its effect and validated input digests.
+    ///
+    /// Under `zcash_unstable = "nu8"`, `pq_spent_outputs` are the coins that the
+    /// post-quantum inputs of `tx` spend, in the order of those inputs.
     fn from_tx_digests(
         tx: TransactionData<A>,
         tx_digests: TxDigests<Blake2bHash>,
         transparent_inputs_digests: Option<TransparentInputsDigests>,
+        #[cfg(zcash_unstable = "nu8")] pq_spent_outputs: &[PqTxOut],
     ) -> Result<Self, V7DigestError> {
+        // S.4b. The coins are checked against the PQ inputs for every version, so
+        // that a coin is never dropped; only version 7 has PQ inputs and the digest.
         #[cfg(zcash_unstable = "nu8")]
-        let (transparent_inputs_digests, v7_txid, v7_pq_spent_outputs_digest) = if tx.version
+        let pq_spent_outputs = PqSpentOutputs::for_tx(&tx, pq_spent_outputs)?;
+        #[cfg(zcash_unstable = "nu8")]
+        let (transparent_inputs_digests, v7_txid, v7_pq_spent_outputs) = if tx.version
             == TxVersion::V7
         {
             let TxDigests::Zip244(parts) = &tx_digests else {
@@ -337,9 +436,7 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             (
                 Some(transparent_inputs_digests.unwrap_or_else(TransparentInputsDigests::empty)),
                 Some(to_txid_v7(tx.consensus_branch_id.into(), parts)),
-                // S.4b. No caller can supply the coins that post-quantum inputs spend
-                // yet, so a transaction that has such an input is refused here.
-                Some(pq_spent_outputs_digest(&tx, &[])?),
+                Some(pq_spent_outputs),
             )
         } else {
             (transparent_inputs_digests, None, None)
@@ -351,7 +448,7 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             #[cfg(zcash_unstable = "nu8")]
             v7_txid,
             #[cfg(zcash_unstable = "nu8")]
-            v7_pq_spent_outputs_digest,
+            v7_pq_spent_outputs,
         })
     }
 
@@ -385,7 +482,7 @@ impl<A: Authorization> PrecomputedSighashData<A> {
     /// Also panics if the transaction is version 7 and `signable_input` is not
     /// `SignableInput::V7`, if a `SignableInput::V7` context is used with any earlier
     /// version, or if a `V7SignatureContext` index is out of range for its bundle
-    /// or exceeds the two-byte index encoding.
+    /// or for the post-quantum inputs, or exceeds the two-byte index encoding.
     pub fn signature_hash(&self, signable_input: &SignableInput) -> SignatureHash {
         #[cfg(zcash_unstable = "nu8")]
         assert!(
@@ -406,9 +503,9 @@ impl<A: Authorization> PrecomputedSighashData<A> {
                     context,
                     self.v7_txid.as_ref().expect("version 7 caches its txid"),
                     inputs_digests.expect("version 7 caches its input digests"),
-                    self.v7_pq_spent_outputs_digest
+                    self.v7_pq_spent_outputs
                         .as_ref()
-                        .expect("version 7 caches its spent PQ outputs digest"),
+                        .expect("version 7 caches the coins that its PQ inputs spend"),
                 )
             }
             TxDigests::Zip244(txid_parts) if self.tx.version.has_ironwood() => {
@@ -813,7 +910,13 @@ mod context_tests {
         assert_eq!(inputs.scripts(), empty.scripts());
         // The value that ZIP 248 gives for S.4b with no post-quantum inputs.
         assert_eq!(
-            hex::encode(data.v7_pq_spent_outputs_digest.unwrap().as_bytes()),
+            hex::encode(
+                data.v7_pq_spent_outputs
+                    .as_ref()
+                    .unwrap()
+                    .digest()
+                    .as_bytes()
+            ),
             "a75ca9c4c29a38765ce37eeae16602daa650c1b1e89c2b08373602761da37aa9",
         );
         let context = SignableInput::V7(V7SignatureContext::SaplingBinding);
@@ -825,7 +928,7 @@ mod context_tests {
             let data = PrecomputedSighashData::new(empty_tx(version), &()).unwrap();
             assert!(data.v7_txid.is_none());
             assert!(data.transparent_inputs_digests.is_none());
-            assert!(data.v7_pq_spent_outputs_digest.is_none());
+            assert!(data.v7_pq_spent_outputs.is_none());
         }
     }
 }

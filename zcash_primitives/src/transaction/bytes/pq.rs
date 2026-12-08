@@ -11,14 +11,23 @@
 use alloc::vec::Vec;
 use corez::io::{self, Read, Write};
 use zcash_encoding::Vector;
+use zcash_protocol::value::Zatoshis;
+
+use ::transparent::{
+    address::Script,
+    bundle::{Authorization, Authorized, EffectsOnly, OutPoint},
+};
 
 use super::{
     read_fixed, read_vector,
-    transparent::{TransparentInputEffectingBytes, TransparentOutputValueBytes},
+    transparent::{
+        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentOutPointBytes,
+        TransparentOutputValueBytes, TransparentScriptBytes, TransparentSighashInfoBytes,
+    },
 };
 use crate::{
     encoding::ReadBytesExt,
-    transaction::pq::{PqCommitment, PqFormat, PqScheme},
+    transaction::pq::{PqCommitment, PqFormat, PqParts, PqScheme, PqTxIn, PqTxOut},
 };
 
 /// A PQ output in its wire representation.
@@ -120,18 +129,154 @@ pub(crate) fn write_pq_lists<W: Write>(
     Vector::write(&mut writer, pq_outputs, |w, output| output.write(w))
 }
 
+impl From<&PqTxOut> for PqOutputBytes {
+    fn from(output: &PqTxOut) -> Self {
+        Self::from_parts(
+            TransparentOutputValueBytes::from_i64(i64::from_le_bytes(
+                output.value().to_i64_le_bytes(),
+            )),
+            output.format(),
+            output.scheme(),
+            *output.commitment(),
+        )
+    }
+}
+
+impl TryFrom<PqOutputBytes> for PqTxOut {
+    type Error = io::Error;
+
+    /// Applies the monetary range check that the byte layer does not make. The
+    /// (format, scheme) pair is kept as it is, defined or not.
+    fn try_from(output: PqOutputBytes) -> io::Result<Self> {
+        let value = Zatoshis::from_nonnegative_i64_le_bytes(output.value.to_i64().to_le_bytes())
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "PQ output value out of range")
+            })?;
+        Ok(PqTxOut::from_parts(
+            value,
+            output.format,
+            output.scheme,
+            output.commitment,
+        ))
+    }
+}
+
+/// Interprets byte-layer PQ lists, giving each PQ input the input script that
+/// `script_sig` returns for its position.
+///
+/// Returns an error if `script_sig` does, or if a PQ output value is outside the
+/// monetary range.
+fn pq_parts_from_lists<A: Authorization>(
+    pq_inputs: Vec<TransparentInputEffectingBytes>,
+    pq_outputs: Vec<PqOutputBytes>,
+    mut script_sig: impl FnMut(usize) -> io::Result<A::ScriptSig>,
+) -> io::Result<PqParts<A>> {
+    let inputs = pq_inputs
+        .into_iter()
+        .enumerate()
+        .map(|(index, input)| {
+            Ok(PqTxIn::from_parts(
+                OutPoint::from(*input.prevout()),
+                script_sig(index)?,
+                input.sequence(),
+            ))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let outputs = pq_outputs
+        .into_iter()
+        .map(PqTxOut::try_from)
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(PqParts::from_parts(inputs, outputs))
+}
+
+/// Interprets byte-layer PQ lists without authorizing data.
+///
+/// Returns an error if a PQ output value is outside the monetary range.
+pub(crate) fn pq_effects_from_bytes(
+    pq_inputs: Vec<TransparentInputEffectingBytes>,
+    pq_outputs: Vec<PqOutputBytes>,
+) -> io::Result<PqParts<EffectsOnly>> {
+    pq_parts_from_lists(pq_inputs, pq_outputs, |_| Ok(()))
+}
+
+/// Interprets byte-layer PQ lists with the authorizing records of the PQ inputs,
+/// moving each input script into the typed input.
+///
+/// Returns an error unless there is exactly one record for each PQ input and every
+/// record has sighash variant 0 with no associated data, as
+/// [ZIP 248 §Transparent Authorizing Data] requires. Returns an error if a PQ output
+/// value is outside the monetary range.
+///
+/// [ZIP 248 §Transparent Authorizing Data]: https://zips.z.cash/zip-0248#transparent-authorizing-data
+pub(crate) fn pq_parts_from_bytes(
+    pq_inputs: Vec<TransparentInputEffectingBytes>,
+    pq_records: Vec<TransparentInputAuthBytes>,
+    pq_outputs: Vec<PqOutputBytes>,
+) -> io::Result<PqParts<Authorized>> {
+    if pq_records.len() != pq_inputs.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "transparent authorizing data does not have one entry per PQ input",
+        ));
+    }
+    let mut pq_records = pq_records.into_iter();
+    pq_parts_from_lists(pq_inputs, pq_outputs, |_| {
+        let record = pq_records
+            .next()
+            .expect("there is one record for each PQ input, as checked above");
+        if !record.sighash_info().is_v0() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported transparent sighash variant of a PQ input",
+            ));
+        }
+        Ok(Script::from(record.into_script_sig()))
+    })
+}
+
+/// Encodes typed PQ parts: the PQ inputs and the PQ outputs of the effecting data,
+/// and one authorizing record with sighash variant 0 for each PQ input.
+pub(crate) fn pq_parts_to_bytes(
+    parts: &PqParts<Authorized>,
+) -> (PqListsBytes, Vec<TransparentInputAuthBytes>) {
+    let pq_inputs = parts
+        .inputs()
+        .iter()
+        .map(|input| {
+            TransparentInputEffectingBytes::from_parts(
+                TransparentOutPointBytes::from(input.prevout()),
+                input.sequence(),
+            )
+        })
+        .collect();
+    let pq_outputs = parts.outputs().iter().map(PqOutputBytes::from).collect();
+    let pq_records = parts
+        .inputs()
+        .iter()
+        .map(|input| {
+            TransparentInputAuthBytes::from_parts(
+                TransparentSighashInfoBytes::v0(),
+                TransparentScriptBytes::from(input.script_sig()),
+            )
+        })
+        .collect();
+    ((pq_inputs, pq_outputs), pq_records)
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::{string::ToString, vec, vec::Vec};
 
     use blake2b_simd::Params;
+    use corez::io;
     use proptest::{collection, prelude::*};
     use zcash_encoding::{CompactSize, Vector};
-    use zcash_protocol::{TxId, consensus::BranchId, value::MAX_MONEY};
+    use zcash_protocol::{TxId, value::MAX_MONEY};
+
+    use ::transparent::bundle::OutPoint;
 
     use super::{PqOutputBytes, read_pq_lists, write_pq_lists};
     use crate::transaction::{
-        EffectsOnly, Transaction, TransactionData,
         bytes::{
             TransactionBytes, TransparentAuthBytes, TransparentBundleBytes,
             TransparentEffectsBytes, TransparentInputAuthBytes, TransparentInputEffectingBytes,
@@ -389,28 +534,6 @@ mod tests {
                 if has_inputs { fixtures::LOCK_TIME } else { 0 }
             );
             assert_eq!(fixture.auth.is_some(), has_inputs, "{name}");
-
-            // Typed transaction data has no PQ lists, so the typed readers refuse the
-            // transaction instead of dropping what its digests commit to.
-            for error in [
-                Transaction::read(&wire[..], BranchId::Nu8).unwrap_err(),
-                TransactionData::<EffectsOnly>::from_effects_bytes(read.clone(), BranchId::Nu8)
-                    .unwrap_err(),
-            ] {
-                assert!(
-                    error.to_string().contains("post-quantum"),
-                    "{name}: {error}"
-                );
-            }
-            #[cfg(all(feature = "sapling", feature = "orchard"))]
-            assert!(
-                matches!(
-                    read.validate_v7(),
-                    Err(crate::transaction::V7ValidationError::InvalidBundle { ref message })
-                        if message.contains("post-quantum")
-                ),
-                "{name}"
-            );
         }
     }
 
@@ -882,7 +1005,90 @@ mod tests {
     }
 
     #[test]
-    fn typed_conversion_refuses_pq_entries() {
+    fn typed_conversion_keeps_pq_entries_beside_the_legacy_bundle() {
+        let bundle_of = |fixture: &fixtures::Fixture| {
+            TransparentBundleBytes::from_parts(fixture.effects.clone(), fixture.auth.clone())
+                .unwrap()
+        };
+
+        // Legacy and PQ entries: a bundle for the legacy ones, and the PQ ones in order.
+        let mixed = bundle_of(&fixtures::mixed());
+        let (bundle, pq_parts) = mixed.to_authorized_with_pq().unwrap();
+        let bundle = bundle.unwrap();
+        assert_eq!(bundle.vin.len(), 1);
+        assert_eq!(bundle.vin[0].prevout(), &OutPoint::new([0x01; 32], 0));
+        assert_eq!(bundle.vin[0].script_sig().0.0, fixtures::LEGACY_SCRIPT_SIG);
+        assert_eq!(bundle.vout.len(), 2);
+        assert_eq!(pq_parts.inputs(), fixtures::typed_pq_inputs());
+        assert_eq!(
+            pq_parts.outputs(),
+            [
+                fixtures::typed_pq_output(400, 0x11),
+                fixtures::typed_pq_output(600, 0x22)
+            ]
+        );
+        let (effects_bundle, effects_parts) = mixed.effects().clone().into_effects().unwrap();
+        assert_eq!(effects_bundle.unwrap().vin.len(), 1);
+        assert_eq!(effects_parts, pq_parts.clone().map_script_sigs(|_| ()));
+
+        // PQ entries only: no bundle.
+        for fixture in [fixtures::pq_only(), fixtures::coinbase()] {
+            let (bundle, pq_parts) = bundle_of(&fixture).to_authorized_with_pq().unwrap();
+            assert!(bundle.is_none(), "{}", fixture.name);
+            assert_eq!(
+                pq_parts.inputs().len(),
+                fixture.effects.pq_inputs().len(),
+                "{}",
+                fixture.name
+            );
+            assert_eq!(
+                pq_parts.outputs().len(),
+                fixture.effects.pq_outputs().len(),
+                "{}",
+                fixture.name
+            );
+            let (effects_bundle, effects_parts) = fixture.effects.clone().into_effects().unwrap();
+            assert!(effects_bundle.is_none(), "{}", fixture.name);
+            assert_eq!(effects_parts, pq_parts.map_script_sigs(|_| ()));
+        }
+        let (_, pq_parts) = bundle_of(&fixtures::pq_only())
+            .to_authorized_with_pq()
+            .unwrap();
+        assert_eq!(pq_parts.inputs(), fixtures::typed_pq_inputs());
+
+        // A legacy input and PQ outputs: a bundle with no output.
+        let (bundle, pq_parts) = bundle_of(&fixtures::pq_outputs_only())
+            .to_authorized_with_pq()
+            .unwrap();
+        assert!(bundle.unwrap().vout.is_empty());
+        assert!(pq_parts.inputs().is_empty());
+        assert_eq!(
+            pq_parts.outputs(),
+            [
+                fixtures::typed_pq_output(400, 0x55),
+                fixtures::typed_pq_output(500, 0x66)
+            ]
+        );
+
+        // The typed parts encode to the bytes that they were read from.
+        for fixture in fixtures::all() {
+            let bytes = bundle_of(&fixture);
+            let (bundle, pq_parts) = bytes.to_authorized_with_pq().unwrap();
+            assert_eq!(
+                TransparentBundleBytes::from_bundle_with_pq(
+                    bundle.as_ref(),
+                    &pq_parts,
+                    fixtures::LOCK_TIME
+                ),
+                bytes,
+                "{}",
+                fixture.name
+            );
+        }
+    }
+
+    #[test]
+    fn the_transparent_domain_type_alone_is_refused_for_a_bundle_with_pq_entries() {
         let legacy = TransparentBundleBytes::from_parts(
             TransparentEffectsBytes::from_parts(
                 fixtures::legacy_inputs(),
@@ -891,38 +1097,140 @@ mod tests {
             Some(TransparentAuthBytes::from_parts(vec![record(&[0x51])])),
         )
         .unwrap();
-        assert!(legacy.to_authorized().unwrap().is_some());
-        assert!(legacy.effects().clone().into_effects().unwrap().is_some());
+        let bundle = legacy.to_authorized().unwrap();
+        assert!(bundle.is_some());
+        let (with_pq, pq_parts) = legacy.to_authorized_with_pq().unwrap();
+        assert_eq!(with_pq, bundle);
+        assert!(pq_parts.is_empty());
+        assert_eq!(
+            TransparentBundleBytes::from_bundle(bundle.as_ref().unwrap(), 0),
+            legacy
+        );
 
-        // The legacy entries of each bundle below convert on their own, so each is
-        // refused for its PQ entries.
-        for (pq_inputs, pq_outputs, pq_records) in [
-            (vec![], fixtures::pq_outputs(), vec![]),
-            (fixtures::pq_inputs(), vec![], fixtures::pq_records()),
-            (
-                fixtures::pq_inputs(),
-                fixtures::pq_outputs(),
-                fixtures::pq_records(),
-            ),
-        ] {
-            let bundle = TransparentBundleBytes::from_parts(
-                TransparentEffectsBytes::from_parts_with_pq(
-                    fixtures::legacy_inputs(),
-                    fixtures::legacy_outputs(),
-                    pq_inputs,
-                    pq_outputs,
-                ),
+        // `to_authorized` returns the bundle only, so it refuses a bundle whose PQ
+        // entries it would drop.
+        for fixture in fixtures::all() {
+            let bundle = TransparentBundleBytes::from_parts(fixture.effects, fixture.auth).unwrap();
+            let error = bundle.to_authorized().unwrap_err();
+            assert!(error.to_string().contains("post-quantum"), "{error}");
+            assert!(bundle.to_authorized_with_pq().is_ok());
+        }
+    }
+
+    #[test]
+    fn typed_conversion_requires_sighash_variant_0_for_each_pq_input() {
+        let fixture = fixtures::mixed();
+        let with_pq_records = |pq_records: Vec<TransparentInputAuthBytes>| {
+            TransparentBundleBytes::from_parts(
+                fixture.effects.clone(),
                 Some(TransparentAuthBytes::from_parts_with_pq(
                     vec![record(&[0x51])],
                     pq_records,
                 )),
             )
-            .unwrap();
-            for error in [
-                bundle.to_authorized().unwrap_err(),
-                bundle.effects().clone().into_effects().unwrap_err(),
+            .unwrap()
+        };
+        assert!(
+            with_pq_records(fixtures::pq_records())
+                .to_authorized_with_pq()
+                .is_ok()
+        );
+
+        // On the wire these are `01 01` (variant 1), `02 00 aa` (variant 0 with
+        // associated data) and `00` (no variant byte).
+        for sighash_info in [vec![0x01], vec![0x00, 0xaa], vec![]] {
+            let bad = TransparentInputAuthBytes::from_parts(
+                TransparentSighashInfoBytes::from_bytes(sighash_info.clone()),
+                TransparentScriptBytes::from_bytes(fixtures::PQ_SCRIPT_SIGS[1].to_vec()),
+            );
+            // In the record of the first PQ input, and of the second.
+            for pq_records in [
+                vec![bad.clone(), fixtures::pq_records().remove(1)],
+                vec![fixtures::pq_records().remove(0), bad.clone()],
             ] {
-                assert!(error.to_string().contains("post-quantum"), "{error}");
+                let bundle = with_pq_records(pq_records);
+                let error = bundle.to_authorized_with_pq().unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{sighash_info:?}");
+                assert!(error.to_string().contains("sighash variant"), "{error}");
+                // The effects alone have no sighash information to refuse.
+                assert!(bundle.effects().clone().into_effects().is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn typed_conversion_requires_the_authorizing_entry_exactly_with_inputs() {
+        // PQ inputs and no authorizing entry: the byte layer holds it, typed data
+        // does not.
+        let pq_only = fixtures::pq_only();
+        let without_auth = TransparentBundleBytes::from_parts(pq_only.effects, None).unwrap();
+        let error = without_auth.to_authorized_with_pq().unwrap_err();
+        assert!(error.to_string().contains("no authorizing data"), "{error}");
+
+        // PQ outputs alone need none.
+        let coinbase = fixtures::coinbase();
+        assert!(coinbase.auth.is_none());
+        assert!(
+            TransparentBundleBytes::from_parts(coinbase.effects, None)
+                .unwrap()
+                .to_authorized_with_pq()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn typed_conversion_checks_the_value_of_a_pq_output_and_keeps_its_pair() {
+        let max_money = i64::try_from(MAX_MONEY).unwrap();
+        let convert = |output: PqOutputBytes| {
+            let effects =
+                TransparentEffectsBytes::from_parts_with_pq(vec![], vec![], vec![], vec![output]);
+            (
+                TransparentBundleBytes::from_parts(effects.clone(), None)
+                    .unwrap()
+                    .to_authorized_with_pq()
+                    .map(|(_, pq_parts)| pq_parts.outputs().to_vec()),
+                effects
+                    .into_effects()
+                    .map(|(_, pq_parts)| pq_parts.outputs().to_vec()),
+            )
+        };
+
+        for value in [0, 1, max_money] {
+            let expected = vec![fixtures::typed_pq_output(
+                u64::try_from(value).unwrap(),
+                0x5a,
+            )];
+            let (authorized, effects) = convert(pq_output(value, 0x5a));
+            assert_eq!(authorized.unwrap(), expected, "{value}");
+            assert_eq!(effects.unwrap(), expected, "{value}");
+            assert_eq!(
+                PqOutputBytes::from(&expected[0]),
+                pq_output(value, 0x5a),
+                "{value}"
+            );
+        }
+        for value in [max_money + 1, -1, i64::MIN, i64::MAX] {
+            let (authorized, effects) = convert(pq_output(value, 0x5a));
+            for error in [authorized.unwrap_err(), effects.unwrap_err()] {
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{value}");
+                assert!(error.to_string().contains("PQ output value"), "{error}");
+            }
+        }
+
+        // An undefined (format, scheme) pair is not a matter for the conversion.
+        for (format, scheme) in [(1, 1), (0, 2), (0, 0), (0xff, 0xff)] {
+            let output = PqOutputBytes::from_parts(
+                TransparentOutputValueBytes::from_i64(1),
+                PqFormat::new(format),
+                PqScheme::new(scheme),
+                PqCommitment::new([0x5a; 32]),
+            );
+            let (authorized, effects) = convert(output);
+            for outputs in [authorized.unwrap(), effects.unwrap()] {
+                assert_eq!(outputs[0].format(), PqFormat::new(format));
+                assert_eq!(outputs[0].scheme(), PqScheme::new(scheme));
+                assert!(outputs[0].parameters().is_none());
+                assert_eq!(PqOutputBytes::from(&outputs[0]), output);
             }
         }
     }
