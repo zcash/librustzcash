@@ -3970,6 +3970,8 @@ pub enum V7ConsensusError {
         /// The repeated outpoint.
         prevout: OutPoint,
     },
+    /// The combined legacy and PQ output value exceeds the monetary range.
+    TransparentOutputTotalOutOfRange,
     /// The transparent delta cannot match any nonnegative input values, or differs
     /// from the negated output total when there are no inputs.
     TransparentDeltaMismatch,
@@ -4154,6 +4156,9 @@ impl core::fmt::Display for V7ConsensusError {
             V7ConsensusError::TransparentDeltaMismatch => {
                 f.write_str("transparent delta is inconsistent with the output total")
             }
+            V7ConsensusError::TransparentOutputTotalOutOfRange => {
+                f.write_str("combined transparent output value exceeds the monetary range")
+            }
             V7ConsensusError::CoinbaseValueDeltaMismatch { expected, actual } => write!(
                 f,
                 "coinbase bundle value pool delta is {}, but blockSubsidy - sum(mLockboxDeposits) - NSMFeeContribution is {}",
@@ -4261,7 +4266,7 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// Checks registration and branch compatibility, balances, coinbase restrictions, expiry heights,
     /// Orchard-family flags, null and repeated transparent prevouts, PQ output protocol assignment,
-    /// and input/output presence.
+    /// the combined transparent output range, and input/output presence.
     /// Returns the first violation found.
     ///
     /// Whether the transaction is a coinbase transaction is determined by the
@@ -4277,7 +4282,7 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// This does not verify proofs or signatures, detect repeated nullifiers,
     /// or enforce shielded spend, output, or action count limits. With transparent
-    /// inputs, the consumer must check their actual values and the total output range.
+    /// inputs, the consumer must check their actual values.
     pub fn check_v7_consensus_rules(&self) -> Result<(), V7ConsensusError> {
         if self.version != TxVersion::V7 {
             return Err(V7ConsensusError::NotV7);
@@ -4583,19 +4588,14 @@ impl<A: Authorization> TransactionData<A> {
                 }
             }
         }
-        let output_total: i128 = self.transparent_bundle.as_ref().map_or(0, |bundle| {
-            bundle
-                .vout()
-                .iter()
-                .map(|output| i128::from(output.value().into_u64()))
-                .chain(
-                    bundle
-                        .pq_outputs()
-                        .iter()
-                        .map(|output| i128::from(output.value().into_u64())),
-                )
-                .sum()
-        });
+        let output_total = self
+            .transparent_bundle
+            .as_ref()
+            .map_or(Some(Zatoshis::ZERO), |bundle| {
+                bundle.output_values().sum::<Option<Zatoshis>>()
+            })
+            .ok_or(V7ConsensusError::TransparentOutputTotalOutOfRange)?;
+        let output_total = i128::from(output_total.into_u64());
         let transparent_delta = i128::from(i64::from(
             self.value_pool_deltas
                 .value_delta(BundleType::TRANSPARENT)

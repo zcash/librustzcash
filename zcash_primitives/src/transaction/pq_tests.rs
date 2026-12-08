@@ -397,6 +397,79 @@ fn transparent_prevouts_must_be_unique_within_and_across_input_lists() {
     );
     check_local_rules(data(distinct), Ok(()));
 }
+#[test]
+fn transparent_output_total_is_bounded_across_both_lists() {
+    for (legacy, pq, valid) in [
+        (vec![0], vec![0], true),
+        (vec![MAX_MONEY], vec![], true),
+        (vec![], vec![MAX_MONEY], true),
+        (vec![MAX_MONEY / 2], vec![MAX_MONEY - MAX_MONEY / 2], true),
+        (vec![MAX_MONEY / 2, MAX_MONEY - MAX_MONEY / 2], vec![], true),
+        (vec![], vec![MAX_MONEY / 2, MAX_MONEY - MAX_MONEY / 2], true),
+        (vec![MAX_MONEY], vec![1], false),
+        (vec![MAX_MONEY, 1], vec![], false),
+        (vec![], vec![MAX_MONEY, 1], false),
+        // The mathematical total exceeds u64::MAX; accumulation must not wrap or panic.
+        (vec![MAX_MONEY; 10_000], vec![], false),
+        (vec![], vec![MAX_MONEY; 10_000], false),
+    ] {
+        let original = bundle();
+        let b = Bundle::from_parts(
+            original.vin().to_vec(),
+            legacy
+                .iter()
+                .map(|&v| TxOut::new(amount(v), auth()))
+                .collect(),
+            original.pq_inputs().to_vec(),
+            pq.iter().map(|&v| coin(v, 0x66)).collect(),
+            TransparentAuthorized,
+        );
+        let expected = if valid {
+            Ok(())
+        } else {
+            Err(super::V7ConsensusError::TransparentOutputTotalOutOfRange)
+        };
+        check_local_rules(data(b.clone()), expected.clone());
+
+        // Coinbase uses the same total-output rule without a spent-coin context.
+        let mut tx = data(Bundle::from_parts(
+            vec![],
+            b.vout().to_vec(),
+            vec![],
+            b.pq_outputs().to_vec(),
+            TransparentAuthorized,
+        ));
+        let subsidy = if valid {
+            amount(legacy.iter().chain(&pq).sum())
+        } else {
+            Zatoshis::ZERO
+        };
+        let mut vp = ValuePoolDeltasBuilder::new();
+        vp.set(
+            BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
+            -super::ZatBalance::from(subsidy),
+        )
+        .unwrap();
+        vp.set(
+            BundleId::new(BundleType::COINBASE, BundleVariant::DEFAULT),
+            subsidy.into(),
+        )
+        .unwrap();
+        tx.value_pool_deltas = vp.build();
+        tx.coinbase_bundle = Some(Box::new(
+            super::zip248::CoinbaseBundle::from_parts(
+                tx.expiry_height,
+                subsidy,
+                vec![],
+                vec![],
+                None,
+            )
+            .unwrap(),
+        ));
+        check_local_rules(tx, expected);
+    }
+}
+
 fn signatures(context: &TransparentSigningContext<Zatoshis>) -> Vec<[u8; 32]> {
     let prepared =
         PrecomputedSighashData::new_zip244_with_context(data(bundle()), &(), context).unwrap();

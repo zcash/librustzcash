@@ -6494,10 +6494,15 @@ mod zip248_tests {
             };
 
             let mut runner = proptest::test_runner::TestRunner::default();
-            let both = sapling_bundle_with_value_balance(
-                &test_sapling_bundle(&mut runner),
+            let spends = test_sapling_bundle(&mut runner);
+            let outputs = test_sapling_output_only_bundle(&mut runner);
+            let both = sapling::Bundle::from_parts(
+                spends.shielded_spends().to_vec(),
+                outputs.shielded_outputs().to_vec(),
                 ZatBalance::from_i64(1).unwrap(),
-            );
+                *spends.authorization(),
+            )
+            .unwrap();
             assert_eq!(
                 tx_with_sapling(both.clone()).check_v7_consensus_rules(),
                 Ok(()),
@@ -6517,10 +6522,8 @@ mod zip248_tests {
             );
 
             // Output-only: spends are absent, so the input side fails.
-            let output_only = sapling_bundle_with_value_balance(
-                &test_sapling_output_only_bundle(&mut runner),
-                ZatBalance::from_i64(1).unwrap(),
-            );
+            let output_only =
+                sapling_bundle_with_value_balance(&outputs, ZatBalance::from_i64(1).unwrap());
             assert_eq!(
                 tx_with_sapling(output_only).check_v7_consensus_rules(),
                 Err(V7ConsensusError::MissingInputSideCondition),
