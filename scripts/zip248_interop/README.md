@@ -19,8 +19,12 @@ implementations unchanged. Both follow ZIP 248 as amended by
 [zcash/zips pull request 1518](https://github.com/zcash/zips/pull/1518), with
 the version group ID `0x8787a320`.
 
-The reference transactions have no post-quantum inputs or outputs. The harness
-does not yet compare transactions that have them.
+The reference transactions that the harness reads have no post-quantum inputs
+or outputs. The harness does not yet compare transactions that have them.
+The offline test `zcash_primitives/src/transaction/zakura_tests.rs` compares
+the five transactions of the reference's `pq_vectors.rs`, from the values that
+the reference pins. Four of the five have post-quantum outputs, and two of
+those four also have post-quantum inputs; the fifth has legacy entries only.
 
 ## Live implementation and interpreter checks
 

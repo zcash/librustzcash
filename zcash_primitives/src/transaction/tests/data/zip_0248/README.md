@@ -48,6 +48,9 @@ commitments, the four inner transparent digests of `MIXED`, and the signature
 digests of the two legacy inputs and the four PQ inputs) are equal to the nodes
 computed here. That file pins no signature digest of a shielded signer, so the
 nine `*-binding` nodes of these fixtures have no counterpart in it.
+`zakura_tests.rs` checks that each of the four fixtures, built from its field
+values, is byte for byte the transaction of that file; see
+[Zakura reference material](#zakura-reference-material).
 
 ## Regenerating
 
@@ -399,19 +402,75 @@ integration fixtures are outside this generator's scope.
 
 ## Zakura reference material
 
-`zakura/vectors.rs` is an unmodified copy of
-`crates/zcash_primitives/src/transaction/v7/tests/vectors.rs` from
-`zakura-core/common` revision `704335f4778d4054889c8dba18e9c24c8d1078fa`
-(SHA-256 `92dd771f40e8407ace5b2021d5ed840f2df2f8cff36a11ebff7c2a004203151b`).
-`zakura/COPYRIGHT` and `zakura/LICENSE-APACHE` cover the Zakura-derived
-material.
+Three files in `zakura/` come from `zakura-core/common` at revision
+`704335f4778d4054889c8dba18e9c24c8d1078fa`, directory
+`crates/zcash_primitives/src/transaction/v7/tests/`:
 
-The file has five version 7 transactions with shielded bundles, the coins that
-their transparent inputs spend, and their transaction IDs, authorizing data
-commitments and 23 signature digests. None has a PQ input or output. No
-adaptation is applied: `zakura_tests.rs` reads each transaction as it is,
-through the byte layer and through the typed layer, and compares every one of
-those values.
+| File here | Source file | SHA-256 of the source file | What is copied |
+| --- | --- | --- | --- |
+| `zakura/vectors.rs` | `vectors.rs` | `92dd771f40e8407ace5b2021d5ed840f2df2f8cff36a11ebff7c2a004203151b` | the whole file, unmodified |
+| `zakura/envelope_vectors.rs` | `envelope_vectors.rs` | `0488268efe995c9e605739aa54cc2262775fd29fcaf3bd40998d2cf52ccabb05` | the whole file, unmodified |
+| `zakura/pq_vectors.rs` | `pq_vectors.rs` | `710b66a2104c3d61899475b5809394433561932b2d125315d41c8d9809d0b65f` | lines 48 to 160, the constants, unchanged |
 
-The live harness in `scripts/zip248_interop/` is pinned to the same revision
-and reads the same file.
+`zakura/COPYRIGHT` is that revision's `crates/zcash_primitives/COPYRIGHT`
+(SHA-256 `66a37c64425c75c46078bc33a55484b48a1477c9b376080184dbac55fb066eb4`).
+It and the Apache-2.0 license in `zakura/LICENSE-APACHE` cover the
+Zakura-derived material. No adaptation is applied to any transaction or
+expected value.
+
+The rest of the source `pq_vectors.rs` is Rust code written against the types
+of `zakura-core/common`, so `zakura/pq_vectors.rs` is not a whole copy. It has
+a header that names the source, and a marker line before and after the copied
+constants. In a checkout of that revision,
+
+```sh
+sed -n 48,160p crates/zcash_primitives/src/transaction/v7/tests/pq_vectors.rs | sha256sum
+```
+
+prints `fed214d8017cc7c839dfc79eb53fabb4534cb835f639d58e43afb2a356caa75d`,
+and so does this, for the lines between the markers:
+
+```sh
+sed -n '/^\/\/ ---- Copied/,/^\/\/ ---- End/p' zakura/pq_vectors.rs | sed '1d;$d' | sha256sum
+```
+
+What follows the second marker was written for this repository: a table that
+names the constants for the tests, and the coins that the inputs spend, which
+the source file has in its code (`transparent_spent` and `pq_spent`). Each
+legacy input spends 1,000 zatoshis locked by the script `51`. The two PQ inputs
+spend coins of 700 and 800 zatoshis, format 0 and scheme 1, with commitments of
+`0x33` and `0x44` bytes.
+
+`zcash_primitives/src/transaction/zakura_tests.rs` reads the three files. Its
+code was written for this repository.
+
+| Test | File | What it compares |
+| --- | --- | --- |
+| `zakura_vectors_match_byte_and_typed_digests_and_all_signatures` | `zakura/vectors.rs` | Five transactions with shielded bundles and no PQ entry. Bytes, transaction ID and authorizing data commitment through the byte layer and through the typed layer, and the 23 signature digests. |
+| `zakura_pq_vectors_match_bytes_digests_and_signature_digests` | `zakura/pq_vectors.rs` | `LEGACY`, `MIXED`, `PQ_ONLY`, `PQ_OUTPUTS` and `COINBASE`. The same values through both layers; every legacy and PQ entry, the lock time and the coinbase bundle of the typed transaction; the 3 digests of legacy inputs and the 4 digests of PQ inputs; T.3.0, A.1.0, T.3.0d and A.1.0c of `MIXED`; the output indices 2 and 3 of the PQ outputs of `MIXED`. `MIXED`, `PQ_ONLY`, `PQ_OUTPUTS` and `COINBASE` are also compared with the `pq-mixed`, `pq-only`, `pq-outputs` and `pq-coinbase` fixtures, byte for byte. |
+| `zakura_envelope_vectors_match_byte_layer_digests_and_are_refused` | `zakura/envelope_vectors.rs` | Six edits of two transactions of `zakura/vectors.rs` that are not valid transactions. The byte layer reads each, writes the same bytes and gives the pinned transaction ID and authorizing data commitment. `validate_v7` and `Transaction::read` refuse each. |
+
+The six envelope vectors and the refusal of `validate_v7` for each:
+
+| Scenario | Refusal |
+| --- | --- |
+| Sapling effects without authorizing data | `MissingShieldedAuth` |
+| transparent inputs and Ironwood without authorizing data | `MissingTransparentAuth` |
+| transparent input with sighash variant 1 | `InvalidBundle` |
+| Ironwood action with sighash variant 2 | `InvalidBundle` |
+| Sapling binding signature with associated data | `InvalidBundle` |
+| unknown consensus branch ID | `UnrecognizedBranchId` |
+
+The byte layer keeps a `sighashInfo` field as it is written and hashes it as
+given, and computes the authorizing data commitment over the authorizing
+bundles that are present. Typed data has sighash variant 0 only, so the
+conversion to it refuses the third, fourth and fifth vectors.
+
+What these vectors do not show: the PQ input scripts are fixed bytes, not valid
+spends, and no signature or proof verifies; every PQ output has format 0 and
+scheme 1; no transaction has a shielded signer beside a PQ input (the
+`*-binding` nodes of the PQ fixtures cover that digest); no list is long enough
+for a count of more than one byte.
+
+The live harness in `scripts/zip248_interop/` is pinned to the same revision.
+It reads `zakura/vectors.rs` only.
