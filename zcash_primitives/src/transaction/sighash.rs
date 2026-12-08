@@ -1,6 +1,10 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
+/// Owned ZIP 248 signature hashing.
+pub mod v7;
+pub use v7::{V7SighashData, V7SignatureSelector};
+
 use ::sapling::bundle::GrothProofBytes;
 use ::transparent::{
     bundle::pq,
@@ -10,13 +14,12 @@ use blake2b_simd::Hash as Blake2bHash;
 use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
 
 use super::{
-    Authorization, TransactionData, TxDigests, TxId, TxVersion,
+    Authorization, TransactionData, TxDigests, TxVersion,
     bytes::V7EffectBundleBytes,
     coinbase::transparent_bundle_is_coinbase,
     sighash_v4::{v4_signature_hash, zip143_digests},
     sighash_v5::{TransparentInputsDigests, v5_signature_hash},
     sighash_v6::v6_signature_hash,
-    sighash_v7::v7_signature_hash_precomputed,
     txid::{TxIdDigester, to_txid_v7},
     zip248::{BundleDigestProvider, BundleId, BundleType, V7DigestError},
 };
@@ -74,41 +77,6 @@ pub enum V7SignatureContext<'a> {
     IronwoodBinding,
 }
 
-impl V7SignatureContext<'_> {
-    /// Returns the bundle type whose signature this context describes.
-    pub(crate) fn bundle_type(&self) -> BundleType {
-        match self {
-            V7SignatureContext::Transparent(_) | V7SignatureContext::Pq { .. } => {
-                BundleType::TRANSPARENT
-            }
-            V7SignatureContext::SaplingSpend { .. } | V7SignatureContext::SaplingBinding => {
-                BundleType::SAPLING
-            }
-            V7SignatureContext::OrchardAction { .. } | V7SignatureContext::OrchardBinding => {
-                BundleType::ORCHARD
-            }
-            V7SignatureContext::IronwoodAction { .. } | V7SignatureContext::IronwoodBinding => {
-                BundleType::IRONWOOD
-            }
-        }
-    }
-
-    /// Returns the local index of the signed Spend or action, or `None` for a binding
-    /// signature.
-    pub(crate) fn index(&self) -> Option<usize> {
-        match self {
-            V7SignatureContext::Transparent(input) => Some(*input.index()),
-            V7SignatureContext::Pq { index }
-            | V7SignatureContext::SaplingSpend { index }
-            | V7SignatureContext::OrchardAction { index }
-            | V7SignatureContext::IronwoodAction { index } => Some(*index),
-            V7SignatureContext::SaplingBinding
-            | V7SignatureContext::OrchardBinding
-            | V7SignatureContext::IronwoodBinding => None,
-        }
-    }
-}
-
 impl<'a> SignableInput<'a> {
     /// Selects the transparent signature context for `version`.
     ///
@@ -159,7 +127,7 @@ pub enum SighashError {
     UnsupportedVersion(TxVersion),
     /// The requested context does not apply to this transaction version.
     ContextVersionMismatch(TxVersion),
-    /// No typed bundle exists for the requested signature.
+    /// No recognized effecting bundle exists for the requested signature.
     MissingBundle(BundleType),
     /// The requested signature index is outside the selected bundle.
     IndexOutOfRange {
@@ -179,6 +147,8 @@ pub enum SighashError {
     },
     /// V7 transparent signatures must use `SIGHASH_ALL`.
     UnsupportedV7SighashType(SighashType),
+    /// The selected signature's authorizing data does not specify variant 0.
+    UnsupportedV7SighashInfo(BundleId),
     /// The transparent hash type is not defined for V5 or V6.
     UndefinedZip244SighashType(SighashType),
     /// `SIGHASH_SINGLE` requires a transparent output at the input's index in V5 and V6.
@@ -195,8 +165,7 @@ pub enum SighashError {
     CoinbaseInput,
     /// Transparent previous-output context required by the signature is unavailable.
     MissingTransparentInputContext,
-    /// The transaction retains a transparent bundle whose inputs cannot be bound
-    /// to previous outputs by the typed signing API.
+    /// Transparent inputs are opaque or cannot be bound to previous outputs.
     RetainedTransparentInputs,
     /// The legacy signature script exceeds the CompactSize length limit.
     LegacyScriptTooLarge,
@@ -226,6 +195,9 @@ impl fmt::Display for SighashError {
             ),
             Self::UnsupportedV7SighashType(hash_type) => {
                 write!(f, "V7 requires SIGHASH_ALL, not {hash_type:?}")
+            }
+            Self::UnsupportedV7SighashInfo(bundle) => {
+                write!(f, "unsupported sighash information for {bundle:?}")
             }
             Self::UndefinedZip244SighashType(hash_type) => {
                 write!(
@@ -276,14 +248,9 @@ impl AsRef<[u8; 32]> for SignatureHash {
 pub struct PrecomputedSighashData<A: Authorization> {
     tx: TransactionData<A>,
     tx_digests: TxDigests<Blake2bHash>,
-    /// The digests of legacy input amounts and `scriptPubKey`s and spent PQ coins. This is `Some`
-    /// for every version 7 transaction (including empty input lists), and for earlier
-    /// ZIP 244 transactions with non-coinbase transparent inputs.
+    /// The transparent input digests for pre-V7 ZIP 244 transactions.
     transparent_inputs_digests: Option<TransparentInputsDigests>,
-    /// A retained transparent bundle with inputs, or one whose input count is unknown.
-    retained_transparent_inputs: bool,
-    /// The shared ZIP 248 S.2 digest, present only for version 7.
-    v7_txid: Option<TxId>,
+    v7: Option<V7SighashData>,
 }
 
 impl<TA, SA, A> PrecomputedSighashData<A>
@@ -377,9 +344,17 @@ where
 impl<A: Authorization> PrecomputedSighashData<A> {
     /// Computes V5 and later signature digests with separate previous-output context.
     ///
-    /// Context entries must follow transaction input order. Returns
-    /// [`Zip244Error::NotZip244`] for earlier formats and [`Zip244Error::Digest`]
-    /// for unresolved effects or missing, mismatched, or unencodable previous outputs.
+    /// V5 and V6 coinbase transactions ignore the context. Opaque V7 transparent
+    /// effects cannot be bound to the supplied context, so signature hashing is
+    /// unavailable even if precomputation succeeds. Otherwise, legacy amounts
+    /// and scriptPubKeys must match the legacy input list in count and order.
+    /// Legacy outpoints are optional but must match if supplied. In V7, PQ coins
+    /// and their required matching outpoints must follow the independent PQ
+    /// input list, with one entry per input.
+    ///
+    /// Returns [`Zip244Error::NotZip244`] for earlier formats and
+    /// [`Zip244Error::Digest`] for unresolved effects or missing, mismatched,
+    /// or unencodable previous outputs.
     pub fn new_zip244_with_context(
         tx: TransactionData<A>,
         provider: &impl BundleDigestProvider,
@@ -393,6 +368,27 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         }
         let inputs = match tx.transparent_bundle() {
             Some(bundle) => TransparentInputsDigests::for_bundle(tx.version, bundle, context),
+            None if tx.version == TxVersion::V7
+                && tx
+                    .uninterpreted_bundles()
+                    .contains_key(&BundleType::TRANSPARENT) =>
+            {
+                match tx.uninterpreted_bundles()[&BundleType::TRANSPARENT].effects() {
+                    V7EffectBundleBytes::Transparent(effects) => {
+                        TransparentInputsDigests::for_outpoints(
+                            effects.inputs().iter().map(|input| {
+                                ::transparent::bundle::OutPoint::from(*input.prevout())
+                            }),
+                            effects.pq_inputs().iter().map(|input| {
+                                ::transparent::bundle::OutPoint::from(*input.prevout())
+                            }),
+                            context,
+                        )
+                        .map(Some)
+                    }
+                    _ => Ok(None),
+                }
+            }
             None => {
                 let pq_coins = context.pq_inputs().len();
                 if pq_coins != 0 {
@@ -433,30 +429,26 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         tx_digests: TxDigests<Blake2bHash>,
         transparent_inputs_digests: Option<TransparentInputsDigests>,
     ) -> Result<Self, V7DigestError> {
-        let (transparent_inputs_digests, v7_txid) = if tx.version == TxVersion::V7 {
+        let (transparent_inputs_digests, v7) = if tx.version == TxVersion::V7 {
             let TxDigests::Zip244(parts) = &tx_digests else {
                 unreachable!("version 7 uses ZIP 248 digests");
             };
             (
-                Some(transparent_inputs_digests.unwrap_or_else(TransparentInputsDigests::empty)),
-                Some(to_txid_v7(tx.consensus_branch_id.into(), parts)),
+                None,
+                Some(V7SighashData::from_typed(
+                    &tx,
+                    to_txid_v7(tx.consensus_branch_id.into(), parts),
+                    transparent_inputs_digests,
+                )),
             )
         } else {
             (transparent_inputs_digests, None)
         };
-        let retained_transparent_inputs = tx
-            .uninterpreted_bundles()
-            .get(&BundleType::TRANSPARENT)
-            .is_some_and(|bundle| match bundle.effects() {
-                V7EffectBundleBytes::Transparent(effects) => effects.has_inputs(),
-                _ => true,
-            });
         Ok(PrecomputedSighashData {
             tx,
             tx_digests,
             transparent_inputs_digests,
-            retained_transparent_inputs,
-            v7_txid,
+            v7,
         })
     }
 
@@ -475,17 +467,32 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         self.tx
     }
 
-    /// Computes the signature hash for an input to the transaction.
+    /// Computes the digest for the requested input or bundle signature.
     ///
     /// This runs in time independent of the number of inputs and outputs of the
-    /// transaction.
+    /// transaction. It does not validate transaction consensus rules or policy.
     ///
-    /// Returns an error if the transaction version is unsupported, the context does
-    /// not identify a signature in this transaction, or previous-output context is
-    /// unavailable or mismatched. V5 and V6 reject undefined transparent hash types
-    /// and `SIGHASH_SINGLE` without a corresponding output. V7 requires `SIGHASH_ALL`.
-    /// A retained V7 transparent bundle also prevents signing if it contains inputs
-    /// or its input count is unknown.
+    /// In V7, legacy and PQ indices are local to their own input lists in the
+    /// transparent bundle. A legacy request must use `SIGHASH_ALL` and match
+    /// the cached outpoint, sequence, amount, and scriptPubKey. A PQ digest
+    /// is not itself the network-separated [`PqSigningMessage`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unsupported versions, contexts incompatible with
+    /// the transaction version, missing bundles, invalid positions, or
+    /// unavailable or mismatched previous-output context. Pre-V7 transparent
+    /// coinbase inputs have no signature. Pre-V5 transparent script codes must
+    /// fit the script length encoding. V5 and V6 reject undefined transparent
+    /// hash types and `SIGHASH_SINGLE` without a corresponding output.
+    ///
+    /// V7 also rejects positions that do not fit in `u16`, non-`SIGHASH_ALL`
+    /// legacy requests, and unsupported `sighashInfo` on the selected signature.
+    /// Every V7 signature commits to all spent transparent outputs. Opaque
+    /// transparent effects or missing previous outputs for retained recognized
+    /// transparent inputs prevent every V7 signature digest, even if
+    /// precomputation succeeded. In either case this returns
+    /// [`SighashError::RetainedTransparentInputs`].
     pub fn signature_hash(
         &self,
         signable_input: &SignableInput,
@@ -500,24 +507,11 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         }
         let inputs_digests = self.transparent_inputs_digests.as_ref();
         if let SignableInput::V7(context) = signable_input {
-            // Every V7 signature commits to the previous outputs of all transparent
-            // inputs, including signatures in other bundles.
-            if self.retained_transparent_inputs {
-                return Err(SighashError::RetainedTransparentInputs);
-            }
-            let (bundle, index) = self.v7_signature_bundle(context)?;
-            // Both caches are populated together when constructing V7 data.
-            let (Some(txid), Some(inputs_digests)) = (self.v7_txid.as_ref(), inputs_digests) else {
-                unreachable!("V7 precomputation populates both caches");
-            };
-            return Ok(SignatureHash(v7_signature_hash_precomputed(
-                &self.tx,
-                bundle,
-                context,
-                index,
-                txid,
-                inputs_digests,
-            )));
+            return self
+                .v7
+                .as_ref()
+                .expect("V7 caches its signing layout")
+                .signature_hash_context(context);
         }
         if let SignableInput::Transparent(input) = signable_input {
             self.check_transparent_input(input)?;
@@ -558,10 +552,10 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         // Signature hashing checked the index against the transaction's PQ list.
         // Precomputation binds one cached coin to each entry of that immutable list.
         let coin = self
-            .transparent_inputs_digests
+            .v7
             .as_ref()
             .ok_or(SighashError::MissingTransparentInputContext)?
-            .pq_coin(index);
+            .pq_coin(index)?;
         /// Domain for signatures spending format-0 PQ outputs.
         const DOMAIN: &[u8] = b"ZCASH/PQ/OUT/";
         /// The format and scheme each occupy one context byte.
@@ -635,46 +629,6 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             return Err(SighashError::LegacyScriptTooLarge);
         }
         Ok(())
-    }
-
-    fn v7_signature_bundle(
-        &self,
-        context: &V7SignatureContext<'_>,
-    ) -> Result<(BundleId, Option<u16>), SighashError> {
-        let bundle_type = context.bundle_type();
-        let (bundle, count) = match context {
-            V7SignatureContext::Transparent(input) => {
-                if *input.hash_type() != SighashType::ALL {
-                    return Err(SighashError::UnsupportedV7SighashType(*input.hash_type()));
-                }
-                self.check_transparent_input(input)?;
-                self.tx
-                    .transparent_bundle()
-                    .map(|b| (V7EffectBundleBytes::TRANSPARENT_ID, b.vin().len()))
-            }
-            V7SignatureContext::Pq { .. } => self
-                .tx
-                .transparent_bundle()
-                .map(|b| (V7EffectBundleBytes::TRANSPARENT_ID, b.pq_inputs().len())),
-            V7SignatureContext::SaplingSpend { .. } | V7SignatureContext::SaplingBinding => self
-                .tx
-                .sapling_bundle()
-                .map(|b| (V7EffectBundleBytes::SAPLING_ID, b.shielded_spends().len())),
-            V7SignatureContext::OrchardAction { .. } | V7SignatureContext::OrchardBinding => self
-                .tx
-                .orchard_bundle()
-                .map(|b| (V7EffectBundleBytes::ORCHARD_ID, b.actions().len())),
-            V7SignatureContext::IronwoodAction { .. } | V7SignatureContext::IronwoodBinding => self
-                .tx
-                .ironwood_bundle()
-                .map(|b| (V7EffectBundleBytes::IRONWOOD_ID, b.actions().len())),
-        }
-        .ok_or(SighashError::MissingBundle(bundle_type))?;
-        let index = context
-            .index()
-            .map(|index| checked_v7_index(bundle_type, index, count))
-            .transpose()?;
-        Ok((bundle, index))
     }
 }
 
@@ -757,7 +711,7 @@ mod context_tests {
             OpaqueAuthBundleBytes, OpaqueEffectBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes,
         },
         sighash_v5::TransparentInputsDigests,
-        sighash_v7::v7_signature_hash_precomputed,
+        sighash_v7::{SignatureContext, v7_signature_hash_core},
         tests::{TestUnauthorized, with_test_transparent_auth},
         zip248::{
             BundleId, BundleType, BundleVariant, SuppliedBundleDigests, V7DigestError,
@@ -846,7 +800,10 @@ mod context_tests {
         let zip244 =
             PrecomputedSighashData::new_zip244(unrecognized_tx::<TestUnauthorized>(), &provider)
                 .unwrap();
-        assert_eq!(first.v7_txid, zip244.v7_txid);
+        assert_eq!(
+            first.v7.as_ref().unwrap().txid(),
+            zip244.v7.as_ref().unwrap().txid()
+        );
         let mut provider = SuppliedBundleDigests::new();
         provider
             .insert_effects(
@@ -858,7 +815,10 @@ mod context_tests {
             .unwrap();
         let second =
             PrecomputedSighashData::new(unrecognized_tx::<TestUnauthorized>(), &provider).unwrap();
-        assert_ne!(first.v7_txid, second.v7_txid);
+        assert_ne!(
+            first.v7.as_ref().unwrap().txid(),
+            second.v7.as_ref().unwrap().txid()
+        );
     }
 
     #[test]
@@ -1411,20 +1371,18 @@ mod context_tests {
                 .is_some()
         );
         assert_eq!(
-            data.v7_txid.unwrap().as_ref().as_slice(),
+            data.v7.as_ref().unwrap().txid().as_ref().as_slice(),
             hex::decode(txid).unwrap()
         );
-        let inputs = data.transparent_inputs_digests.as_ref().unwrap();
+        let inputs = data.v7.as_ref().unwrap().inputs().unwrap();
         assert_eq!(inputs.amounts().as_bytes(), hex::decode(amounts).unwrap());
         assert_eq!(inputs.scripts().as_bytes(), hex::decode(scripts).unwrap());
         // The fixture has no Sapling bundle, so exercise the digest encoder only.
         assert_eq!(
-            v7_signature_hash_precomputed(
-                data.tx(),
+            v7_signature_hash_core(
                 V7EffectBundleBytes::SAPLING_ID,
-                &V7SignatureContext::SaplingBinding,
-                None,
-                data.v7_txid.as_ref().unwrap(),
+                SignatureContext::Binding,
+                data.v7.as_ref().unwrap().txid(),
                 inputs,
             )
             .as_bytes(),
@@ -1435,14 +1393,14 @@ mod context_tests {
     #[test]
     fn v7_without_transparent_inputs_caches_empty_digests() {
         let data = PrecomputedSighashData::new(empty_tx(TxVersion::V7), &()).unwrap();
-        assert!(data.v7_txid.is_some());
-        let inputs = data.transparent_inputs_digests.as_ref().unwrap();
+        assert!(data.v7.is_some());
+        let inputs = data.v7.as_ref().unwrap().inputs().unwrap();
         let empty = TransparentInputsDigests::empty();
         assert_eq!(inputs.amounts(), empty.amounts());
         assert_eq!(inputs.scripts(), empty.scripts());
         for version in [TxVersion::V5, TxVersion::V6] {
             let data = PrecomputedSighashData::new(empty_tx(version), &()).unwrap();
-            assert!(data.v7_txid.is_none());
+            assert!(data.v7.is_none());
             assert!(data.transparent_inputs_digests.is_none());
         }
     }
