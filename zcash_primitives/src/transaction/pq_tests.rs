@@ -330,6 +330,73 @@ fn data(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> TransactionData<Auth
     )
     .unwrap()
 }
+
+fn check_local_rules(
+    tx: TransactionData<Authorized>,
+    expected: Result<(), super::V7ConsensusError>,
+) {
+    assert_eq!(tx.check_v7_consensus_rules(), expected);
+    let mut wire = Vec::new();
+    tx.freeze().unwrap().write(&mut wire).unwrap();
+    let bytes = TransactionBytes::read(&wire[..]).unwrap();
+    match (bytes.validate_v7(), expected) {
+        (Ok(_), Ok(())) => (),
+        (Err(V7ValidationError::Consensus(actual)), Err(expected)) => assert_eq!(actual, expected),
+        (actual, expected) => panic!("byte validation: {actual:?}, expected {expected:?}"),
+    }
+}
+
+#[test]
+fn transparent_prevouts_must_be_unique_within_and_across_input_lists() {
+    let original = bundle();
+    check_local_rules(data(original.clone()), Ok(()));
+    let legacy = original.vin()[0].clone();
+    let pq = original.pq_inputs()[0].clone();
+    for (vin, inputs, duplicate) in [
+        (
+            vec![legacy.clone(), legacy.clone()],
+            vec![pq.clone()],
+            legacy.prevout(),
+        ),
+        (
+            vec![legacy.clone()],
+            vec![pq.clone(), pq.clone()],
+            pq.prevout(),
+        ),
+        (
+            vec![legacy.clone()],
+            vec![pq::Input::new(legacy.prevout().clone(), auth(), 0).unwrap()],
+            legacy.prevout(),
+        ),
+    ] {
+        check_local_rules(
+            data(Bundle::from_parts(
+                vin,
+                original.vout().to_vec(),
+                inputs,
+                original.pq_outputs().to_vec(),
+                TransparentAuthorized,
+            )),
+            Err(super::V7ConsensusError::DuplicateTransparentPrevout {
+                prevout: duplicate.clone(),
+            }),
+        );
+    }
+    // A shared transaction ID is allowed when the output indices differ.
+    let distinct = replace_pq_lists(
+        &original,
+        vec![
+            pq::Input::new(
+                OutPoint::new(*legacy.prevout().hash(), legacy.prevout().n() + 1),
+                auth(),
+                0,
+            )
+            .unwrap(),
+        ],
+        original.pq_outputs().to_vec(),
+    );
+    check_local_rules(data(distinct), Ok(()));
+}
 fn signatures(context: &TransparentSigningContext<Zatoshis>) -> Vec<[u8; 32]> {
     let prepared =
         PrecomputedSighashData::new_zip244_with_context(data(bundle()), &(), context).unwrap();

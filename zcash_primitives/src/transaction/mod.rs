@@ -29,7 +29,12 @@ mod pq_tests;
 #[cfg(test)]
 mod zip248_vectors;
 
-use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{
+    borrow::Cow,
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::{convert::TryFrom, fmt, ops::Deref};
 
 use ::transparent::bundle::OutPoint;
@@ -3960,6 +3965,11 @@ pub enum V7ConsensusError {
     },
     /// A transparent input refers to the null outpoint.
     NullPrevout,
+    /// A transparent outpoint occurs more than once across the legacy and PQ input lists.
+    DuplicateTransparentPrevout {
+        /// The repeated outpoint.
+        prevout: OutPoint,
+    },
     /// The transparent delta cannot match any nonnegative input values, or differs
     /// from the negated output total when there are no inputs.
     TransparentDeltaMismatch,
@@ -4135,6 +4145,12 @@ impl core::fmt::Display for V7ConsensusError {
             V7ConsensusError::NullPrevout => {
                 f.write_str("transparent input refers to the null outpoint")
             }
+            V7ConsensusError::DuplicateTransparentPrevout { prevout } => {
+                write!(
+                    f,
+                    "transparent outpoint {prevout:?} is spent more than once"
+                )
+            }
             V7ConsensusError::TransparentDeltaMismatch => {
                 f.write_str("transparent delta is inconsistent with the output total")
             }
@@ -4244,7 +4260,7 @@ impl<A: Authorization> TransactionData<A> {
     /// [ZIP 248 §Consensus Rules](https://zips.z.cash/zip-0248#consensus-rules).
     ///
     /// Checks registration and branch compatibility, balances, coinbase restrictions, expiry heights,
-    /// Orchard-family flags, null transparent prevouts, PQ output protocol assignment,
+    /// Orchard-family flags, null and repeated transparent prevouts, PQ output protocol assignment,
     /// and input/output presence.
     /// Returns the first violation found.
     ///
@@ -4259,7 +4275,7 @@ impl<A: Authorization> TransactionData<A> {
     /// Network activation is not inferred from the branch ID or expiry height;
     /// use [`Self::check_v7_contextual_rules`] with the inclusion height.
     ///
-    /// This does not verify proofs or signatures, detect repeated prevouts or nullifiers,
+    /// This does not verify proofs or signatures, detect repeated nullifiers,
     /// or enforce shielded spend, output, or action count limits. With transparent
     /// inputs, the consumer must check their actual values and the total output range.
     pub fn check_v7_consensus_rules(&self) -> Result<(), V7ConsensusError> {
@@ -4556,6 +4572,16 @@ impl<A: Authorization> TransactionData<A> {
                 .any(|input| input.prevout() == &OutPoint::NULL)
         }) {
             return Err(V7ConsensusError::NullPrevout);
+        }
+        if let Some(bundle) = &self.transparent_bundle {
+            let mut prevouts = BTreeSet::new();
+            for prevout in bundle.prevouts() {
+                if !prevouts.insert(prevout) {
+                    return Err(V7ConsensusError::DuplicateTransparentPrevout {
+                        prevout: prevout.clone(),
+                    });
+                }
+            }
         }
         let output_total: i128 = self.transparent_bundle.as_ref().map_or(0, |bundle| {
             bundle
