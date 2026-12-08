@@ -24,9 +24,6 @@ pub mod zip248;
 pub mod tests;
 
 #[cfg(test)]
-mod zakura_tests;
-
-#[cfg(test)]
 mod zip248_vectors;
 
 use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, vec::Vec};

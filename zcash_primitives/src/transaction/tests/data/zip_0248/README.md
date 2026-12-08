@@ -16,34 +16,30 @@ import io
 from pathlib import Path
 import subprocess
 import sys
-from zcash_test_vectors import zip_0248 as fixed, zip_0248_zakura as zakura
+from zcash_test_vectors import zip_0248 as fixed
 
 # Check the generator's original frozen answers before changing the branch ID.
 fixed.checked_nodes(fixed.generate())
-fixed.BRANCH_ID = zakura.BRANCH_ID = 0x42E13092
+fixed.BRANCH_ID = 0x42E13092
 sys.argv = ['regenerate', '-t', 'rust']
 out = Path('zcash_primitives/src/transaction/tests/data/zip_0248')
-for name in ['zip_0248', 'zip_0248_zakura']:
-    stream = io.StringIO()
-    with contextlib.redirect_stdout(stream):
-        if name == 'zip_0248':
-            nodes = [
-                {'name': f'{fixture}.{node}', 'digest': digest}
-                for fixture, values in fixed.generate().items()
-                for node, digest in values.items()
-            ]
-            fixed.render_tv(
-                fixed.render_args(), 'zcash_test_vectors/zip_0248',
-                (('name', "&'static str"), ('digest', '[u8; 32]')),
-                sorted(nodes, key=lambda node: node['name']),
-            )
-        else:
-            zakura.main()
-    formatted = subprocess.run(
-        ['rustfmt', '--edition', '2021'], input=stream.getvalue(),
-        text=True, check=True, capture_output=True,
-    ).stdout
-    (out / f'{name}.rs').write_text(formatted)
+stream = io.StringIO()
+with contextlib.redirect_stdout(stream):
+    nodes = [
+        {'name': f'{fixture}.{node}', 'digest': digest}
+        for fixture, values in fixed.generate().items()
+        for node, digest in values.items()
+    ]
+    fixed.render_tv(
+        fixed.render_args(), 'zcash_test_vectors/zip_0248',
+        (('name', "&'static str"), ('digest', '[u8; 32]')),
+        sorted(nodes, key=lambda node: node['name']),
+    )
+formatted = subprocess.run(
+    ['rustfmt', '--edition', '2021'], input=stream.getvalue(),
+    text=True, check=True, capture_output=True,
+).stdout
+(out / 'zip_0248.rs').write_text(formatted)
 PY
 ```
 
@@ -54,11 +50,6 @@ network access. Rust digest bytes are in raw order, not reversed txid display or
 
 `zip_0248.rs` contains 151 named digest nodes. Its frozen expectations include
 the 42 constants and directional/multi-element preimages listed below.
-`zip_0248_zakura.rs` retains five adapted transactions, prevout amounts/scripts
-and all 24 signature contexts/digests. The unmodified original answers and
-Python oracle are retained in the companion's
-`zcash_test_vectors/zip_0248_data/zakura/` directory. The accompanying `COPYRIGHT`
-and Apache-2.0 license cover the Zakura-derived fixture material.
 
 ## Source and scope
 
@@ -69,8 +60,6 @@ transparent effecting data exactly when transparent inputs are present.
 Coinbase effects commit the CompactSize deposit count followed by each
 CompactSize lockbox identifier and little-endian value, under `ZTxIdCoinbasHash`.
 The fixed coinbase inputs deposit 31,250,000 zatoshis into identifier 0.
-The Zakura adaptation converts its scalar deposit to an empty map if zero or
-to a deposit into identifier 0 otherwise. Its original fixtures remain unchanged.
 The version group ID `0x8787A320` follows the assignment in
 [ZIP 248 revision `1432c91`](https://github.com/zcash/zips/blob/1432c91f22958d102e8c7f0ae03d7ebb21520962/zips/zip-0248.rst).
 The branch ID is the assigned NU8 identifier `0x42E13092`.
@@ -157,46 +146,3 @@ digest output.
 
 Pre-v7 constants, property-test-generated inputs, and builder/PCZT signing
 integration fixtures are outside this generator's scope.
-
-## Zakura draft adaptation
-
-The original reference is `zakura-core/common` revision
-`a50463f481bccb8eff0ac2429bb206293f22174d`. The external generator verifies
-SHA-256 `cacc9fea8b74e8e290ace9f78146e40795b18354d555d1bc4792671b3fc96145`
-for the original Rust vectors and
-`d4df29d61743bfbcf10fb8889e453560da2effc3e718ae86081597d59c770fb3`
-for its unmodified Python oracle.
-
-The adaptation substitutes the provisional version group ID and assigned NU8
-branch ID, moves lock time from the
-header into transparent effects iff inputs exist, and uses `ZTxIdHeadersH_v7`
-and `ZTxIdTranspaH_v7`. It translates the scalar coinbase deposit into the
-lockbox deposit map described above. All other payloads, deltas, authorization
-bytes, previous outputs and signature positions are preserved. Frozen
-proofs/signatures are not valid; these fixtures do not establish proof validity
-or network compatibility.
-The live Rust interoperability harness, script-interpreter checks, workflow, and
-unmodified reference corpus are maintained in the `zcash-test-vectors` companion.
-The harness code compatible with these APIs is pinned at revision
-`c7ce22a2cc55f5c166b139cc4f79004e899fc4c6`:
-
-https://github.com/nullcopy/zcash-test-vectors/tree/c7ce22a2cc55f5c166b139cc4f79004e899fc4c6
-
-From a checkout of that revision:
-
-```sh
-python3 scripts/zip248_interop/run.py --librustzcash /path/to/librustzcash
-```
-
-That harness uses the companion's local branch identifier, so it requires the
-same NU8 identifier override before comparing these fixtures or testing this
-checkout. It requires an explicitly selected librustzcash source checkout.
-The workflow's default source pin
-is separate from this harness-code pin; select the intended librustzcash
-repository and full commit SHA explicitly when dispatching it.
-The harness does not change the generated fixtures here. Ordinary Rust
-tests consume only the generated files here and have no Zakura dependency:
-
-```sh
-cargo test -p zcash_primitives --all-features --lib -- zakura_vectors
-```
