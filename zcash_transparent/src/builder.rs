@@ -429,6 +429,10 @@ impl<V: fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
 
 #[cfg(feature = "transparent-inputs")]
 impl<V: Copy + fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
+    fn input_outpoints(&self) -> Option<Vec<OutPoint>> {
+        Some(self.inputs.iter().map(|txin| txin.utxo.clone()).collect())
+    }
+
     fn input_amounts(&self) -> Vec<V> {
         self.inputs.iter().map(|txin| txin.coin.value()).collect()
     }
@@ -446,7 +450,6 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ///
     /// All signatures use [`SighashType::ALL`]. For other sighash types, use the PCZT
     /// signing flow.
-    #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
     pub fn apply_signatures<F>(
         self,
         calculate_sighash: F,
@@ -454,6 +457,23 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ) -> Result<Bundle<Authorized, V>, Error>
     where
         F: Fn(SignableInput<V>) -> [u8; 32],
+    {
+        self.try_apply_signatures(|input| Ok(calculate_sighash(input)), signing_set)
+    }
+
+    /// Applies `SIGHASH_ALL` signatures using a fallible signature-hash callback.
+    ///
+    /// Returns the callback's error or a signing error if a required key is missing
+    /// or a script is unsupported.
+    #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
+    pub fn try_apply_signatures<F, E>(
+        self,
+        calculate_sighash: F,
+        signing_set: &TransparentSigningSet,
+    ) -> Result<Bundle<Authorized, V>, E>
+    where
+        F: Fn(SignableInput<V>) -> Result<[u8; 32], E>,
+        E: From<Error>,
     {
         #[cfg(feature = "transparent-inputs")]
         let script_sigs = self
@@ -477,12 +497,12 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                             script_code: info.coin.script_pubkey(), // for p2pkh, always the same as script_pubkey
                             script_pubkey: info.coin.script_pubkey(),
                             value: info.coin.value(),
-                        });
+                        })?;
 
                         let msg = secp256k1::Message::from_digest(sighash);
                         let sig = secp256k1::ecdsa::sign(msg, sk);
 
-                        Ok(construct_script_sig(&sig, pubkey))
+                        Ok::<_, E>(construct_script_sig(&sig, pubkey))
                     }
                     SpendInfo::P2sh { redeem_script } => {
                         let refined = redeem_script
@@ -497,7 +517,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                                     script_code: &script_code,
                                     script_pubkey: info.coin.script_pubkey(),
                                     value: info.coin.value(),
-                                });
+                                })?;
 
                                 let msg = secp256k1::Message::from_digest(sighash);
 
@@ -530,7 +550,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                                 }
 
                                 if sigs_found < required {
-                                    return Err(Error::MissingSigningKey);
+                                    return Err(Error::MissingSigningKey.into());
                                 }
 
                                 script_sig.push(
@@ -539,14 +559,14 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
 
                                 Ok(script::Component(script_sig))
                             }
-                            _ => Err(Error::UnsupportedScript),
+                            _ => Err(Error::UnsupportedScript.into()),
                         }
                     }
                 }
             });
 
         #[cfg(not(feature = "transparent-inputs"))]
-        let script_sigs = core::iter::empty::<Result<script::Component<Opcode>, Error>>();
+        let script_sigs = core::iter::empty::<Result<script::Component<Opcode>, E>>();
 
         Ok(Bundle {
             vin: self
@@ -560,7 +580,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                         txin.sequence(),
                     ))
                 })
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, E>>()?,
             vout: self.vout,
             authorization: Authorized,
         })

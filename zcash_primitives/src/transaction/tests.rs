@@ -35,9 +35,6 @@ use {
 use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 
 #[cfg(test)]
-use super::sighash_v7::v7_signature_hash;
-
-#[cfg(test)]
 use super::zip248::{BundleType, V7DigestError};
 
 #[cfg(any(test, feature = "test-dependencies"))]
@@ -83,7 +80,9 @@ fn nu7_v6_encoding_and_digests_are_feature_independent() {
         hex::decode(HEADER_DIGEST).unwrap()
     );
     assert_eq!(
-        v6_signature_hash(&data, &SignableInput::Shielded, &digests, None).as_bytes(),
+        v6_signature_hash(&data, &SignableInput::Shielded, &digests, None)
+            .unwrap()
+            .as_bytes(),
         expected_digest,
     );
     assert_eq!(
@@ -94,6 +93,7 @@ fn nu7_v6_encoding_and_digests_are_feature_independent() {
         )
         .unwrap()
         .signature_hash(&SignableInput::Shielded)
+        .unwrap()
         .as_ref()
         .as_slice(),
         expected_digest,
@@ -193,8 +193,14 @@ fn effects_only_v5_preserves_effecting_anchors() {
     )
     .unwrap();
     assert_eq!(
-        actual.signature_hash(&SignableInput::Shielded).as_ref(),
-        expected.signature_hash(&SignableInput::Shielded).as_ref()
+        actual
+            .signature_hash(&SignableInput::Shielded)
+            .unwrap()
+            .as_ref(),
+        expected
+            .signature_hash(&SignableInput::Shielded)
+            .unwrap()
+            .as_ref()
     );
 }
 
@@ -1571,13 +1577,13 @@ fn v6_tx_data_with_ironwood_bundle(
 #[cfg(test)]
 fn v5_shielded_sighash(tx_data: &TransactionData<TestUnauthorized>) -> Blake2bHash {
     let txid_parts = tx_data.digest(TxIdDigester, &()).unwrap();
-    v5_signature_hash(tx_data, &SignableInput::Shielded, &txid_parts, None)
+    v5_signature_hash(tx_data, &SignableInput::Shielded, &txid_parts, None).unwrap()
 }
 
 #[cfg(test)]
 fn v6_shielded_sighash(tx_data: &TransactionData<TestUnauthorized>) -> Blake2bHash {
     let txid_parts = tx_data.digest(TxIdDigester, &()).unwrap();
-    v6_signature_hash(tx_data, &SignableInput::Shielded, &txid_parts, None)
+    v6_signature_hash(tx_data, &SignableInput::Shielded, &txid_parts, None).unwrap()
 }
 
 #[test]
@@ -2036,7 +2042,9 @@ fn zip_0143() {
         };
 
         assert_eq!(
-            v4_signature_hash(tx.deref(), &signable_input, &zip143_digests(tx.deref())).as_ref(),
+            v4_signature_hash(tx.deref(), &signable_input, &zip143_digests(tx.deref()))
+                .unwrap()
+                .as_ref(),
             tv.sighash
         );
         let retained =
@@ -2045,7 +2053,10 @@ fn zip_0143() {
         assert_eq!(retained.txid(), tx.txid());
         let precomputed = PrecomputedSighashData::new_zip143(retained.into_data()).unwrap();
         assert_eq!(
-            precomputed.signature_hash(&signable_input).as_ref(),
+            precomputed
+                .signature_hash(&signable_input)
+                .unwrap()
+                .as_ref(),
             &tv.sighash
         );
 
@@ -2055,7 +2066,10 @@ fn zip_0143() {
         )
         .unwrap();
         assert_eq!(
-            precomputed.signature_hash(&signable_input).as_ref(),
+            precomputed
+                .signature_hash(&signable_input)
+                .unwrap()
+                .as_ref(),
             &tv.sighash
         );
     }
@@ -2088,11 +2102,15 @@ fn zip_0243() {
         };
 
         assert_eq!(
-            v4_signature_hash(tx.deref(), &signable_input, &zip143_digests(tx.deref())).as_ref(),
+            v4_signature_hash(tx.deref(), &signable_input, &zip143_digests(tx.deref()))
+                .unwrap()
+                .as_ref(),
             tv.sighash
         );
         assert_eq!(
-            v4_signature_hash(&retained, &signable_input, &zip143_digests(&retained)).as_ref(),
+            v4_signature_hash(&retained, &signable_input, &zip143_digests(&retained))
+                .unwrap()
+                .as_ref(),
             tv.sighash
         );
         assert!(matches!(
@@ -2106,7 +2124,10 @@ fn zip_0243() {
         )
         .unwrap();
         assert_eq!(
-            precomputed.signature_hash(&signable_input).as_ref(),
+            precomputed
+                .signature_hash(&signable_input)
+                .unwrap()
+                .as_ref(),
             &tv.sighash
         );
     }
@@ -2296,9 +2317,10 @@ fn zip_0244() {
                 )
                 .unwrap()
             });
-            let sighash = v5_signature_hash(txdata, signable_input, &txid_parts, inputs.as_ref());
+            let sighash =
+                v5_signature_hash(txdata, signable_input, &txid_parts, inputs.as_ref()).unwrap();
             assert_eq!(
-                precomputed.signature_hash(signable_input).as_ref(),
+                precomputed.signature_hash(signable_input).unwrap().as_ref(),
                 sighash.as_bytes()
             );
             sighash
@@ -2397,7 +2419,7 @@ fn zip_0244() {
                         )
                         .unwrap(),
                     );
-                    precomputed.signature_hash(&signable_input);
+                    precomputed.signature_hash(&signable_input).unwrap();
                 }
             }
             // One call each to `input_amounts` and `input_scriptpubkeys`.
@@ -2480,13 +2502,15 @@ mod v7_signature_digest_vectors {
 
     use super::{
         super::{
-            sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
+            sighash::{
+                PrecomputedSighashData, SignableInput, SignatureHashError, V7SignatureContext,
+            },
             transparent::OutPoint,
             txid::{TxIdDigester, to_txid_v7},
             zip248,
         },
-        Script, TestUnauthorized, TransactionData, TxIn, TxVersion, transparent, v7_signature_hash,
-        with_test_transparent_auth,
+        Script, TestUnauthorized, TransactionData, TxIn, TxVersion,
+        sapling_bundle_with_value_balance, transparent, with_test_transparent_auth,
     };
     use crate::{
         encoding::StateWrite,
@@ -2564,6 +2588,15 @@ mod v7_signature_digest_vectors {
             (sapling, orchard, ironwood)
         };
         let (sapling, orchard, ironwood) = shielded();
+        // The fixture has no shielded deltas. Keep the seeded effects but set
+        // their native balances to zero to match the v7 envelope.
+        let sapling = sapling_bundle_with_value_balance(&sapling, ZatBalance::zero());
+        let orchard = orchard
+            .try_map_value_balance::<_, (), _>(|_| Ok(ZatBalance::zero()))
+            .unwrap();
+        let ironwood = ironwood
+            .try_map_value_balance::<_, (), _>(|_| Ok(ZatBalance::zero()))
+            .unwrap();
 
         let scripts = scripts();
         let transparent = transparent::Bundle {
@@ -2850,78 +2883,89 @@ mod v7_signature_digest_vectors {
             // The digest is a wrapping signature digest, not the txid.
             assert_ne!(expected, *txid.as_ref(), "{name} must not be the txid");
 
-            let actual = sighash_data.signature_hash(&SignableInput::V7(context));
+            let actual = sighash_data
+                .signature_hash(&SignableInput::V7(context))
+                .unwrap();
             assert_eq!(actual.as_ref(), &expected, "{name}");
         }
     }
 
-    /// A per-input context names a position, so its bundle must exist.
     #[test]
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
-    #[should_panic(expected = "requires its variant-0 bundle")]
-    fn v7_sapling_spend_without_a_bundle_panics() {
+    fn v7_signature_context_requires_its_bundle() {
+        use V7SignatureContext::*;
+
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingSpend {
-            index: 0,
-        }));
+        for (bundle_type, contexts) in [
+            (
+                zip248::BundleType::SAPLING,
+                [SaplingSpend { index: 0 }, SaplingBinding],
+            ),
+            (
+                zip248::BundleType::ORCHARD,
+                [OrchardAction { index: 0 }, OrchardBinding],
+            ),
+            (
+                zip248::BundleType::IRONWOOD,
+                [IronwoodAction { index: 0 }, IronwoodBinding],
+            ),
+        ] {
+            for context in contexts {
+                assert_eq!(
+                    sighash_data
+                        .signature_hash(&SignableInput::V7(context))
+                        .unwrap_err(),
+                    SignatureHashError::MissingBundle(bundle_type),
+                );
+            }
+        }
     }
 
     #[test]
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
-    #[should_panic(expected = "requires its variant-0 bundle")]
-    fn v7_orchard_action_without_a_bundle_panics() {
-        let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::OrchardAction {
-            index: 0,
-        }));
-    }
-
-    #[test]
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
-    #[should_panic(expected = "requires its variant-0 bundle")]
-    fn v7_ironwood_action_without_a_bundle_panics() {
-        let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodAction {
-            index: 0,
-        }));
-    }
-
-    #[test]
-    #[cfg(feature = "sapling")]
-    #[should_panic(expected = "out of range")]
-    fn v7_sapling_spend_index_at_bundle_len_panics() {
+    fn v7_signature_indices_must_exist_and_fit_in_two_bytes() {
         let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
-        let len = sighash_data
-            .tx()
-            .sapling_bundle()
-            .unwrap()
-            .shielded_spends()
-            .len();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingSpend {
-            index: len,
-        }));
-    }
-
-    #[test]
-    #[cfg(feature = "orchard")]
-    #[should_panic(expected = "out of range")]
-    fn v7_orchard_action_index_at_bundle_len_panics() {
-        let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
-        let len = sighash_data.tx().orchard_bundle().unwrap().actions().len();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::OrchardAction {
-            index: len,
-        }));
-    }
-
-    #[test]
-    #[cfg(feature = "orchard")]
-    #[should_panic(expected = "out of range")]
-    fn v7_ironwood_action_index_at_bundle_len_panics() {
-        let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
-        let len = sighash_data.tx().ironwood_bundle().unwrap().actions().len();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodAction {
-            index: len,
-        }));
+        let tx = sighash_data.tx();
+        let sapling_len = tx.sapling_bundle().unwrap().shielded_spends().len();
+        let orchard_len = tx.orchard_bundle().unwrap().actions().len();
+        let ironwood_len = tx.ironwood_bundle().unwrap().actions().len();
+        for (context, index, bundle_type) in [
+            (
+                V7SignatureContext::SaplingSpend { index: sapling_len },
+                sapling_len,
+                zip248::BundleType::SAPLING,
+            ),
+            (
+                V7SignatureContext::OrchardAction { index: orchard_len },
+                orchard_len,
+                zip248::BundleType::ORCHARD,
+            ),
+            (
+                V7SignatureContext::IronwoodAction {
+                    index: ironwood_len,
+                },
+                ironwood_len,
+                zip248::BundleType::IRONWOOD,
+            ),
+        ] {
+            assert_eq!(
+                sighash_data
+                    .signature_hash(&SignableInput::V7(context))
+                    .unwrap_err(),
+                SignatureHashError::IndexOutOfRange { bundle_type, index },
+            );
+        }
+        let index = usize::from(u16::MAX) + 1;
+        for context in [
+            V7SignatureContext::SaplingSpend { index },
+            V7SignatureContext::OrchardAction { index },
+            V7SignatureContext::IronwoodAction { index },
+        ] {
+            assert_eq!(
+                sighash_data
+                    .signature_hash(&SignableInput::V7(context))
+                    .unwrap_err(),
+                SignatureHashError::IndexOverflow { index },
+            );
+        }
     }
 
     /// [ZIP 248 §S.7.i](https://zips.z.cash/zip-0248#s-7-transparent-signature-context):
@@ -2983,6 +3027,7 @@ mod v7_signature_digest_vectors {
             assert_eq!(
                 sighash_data
                     .signature_hash(&SignableInput::V7(V7SignatureContext::Transparent(input)))
+                    .unwrap()
                     .as_ref(),
                 &digest(&preimage),
             );
@@ -3016,7 +3061,8 @@ mod v7_signature_digest_vectors {
 
     #[test]
     fn v7_signature_without_transparent_inputs_uses_empty_input_digests() {
-        let tx = no_input_tx();
+        let mut tx = sighash_tx();
+        tx.transparent_bundle = None;
         let parts = tx.digest(TxIdDigester, &()).unwrap();
         let txid = to_txid_v7(tx.consensus_branch_id.into(), &parts);
 
@@ -3032,43 +3078,34 @@ mod v7_signature_digest_vectors {
         let amounts: [u8; 32] = empty(b"ZTxTrAmountsHash");
         let scripts: [u8; 32] = empty(b"ZTxTrScriptsHash");
 
-        let preimage_bytes = preimage(txid.as_ref(), &amounts, &scripts, 2, &[]);
-        let expected = digest(&preimage_bytes);
-        assert_ne!(expected, *txid.as_ref());
-        assert_eq!(
-            hex::encode(expected),
-            crate::transaction::zip248_vectors::hex("signature-no-inputs.sapling-binding"),
-        );
-
-        let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
-        assert_eq!(
-            sighash_data
-                .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
-                .as_ref(),
-            &expected,
-        );
-
-        // The same empty input digests serve every bundle and context. The
-        // transaction has no shielded bundle either, so use a binding context,
-        // which carries no index.
-        let preimage_bytes = preimage(txid.as_ref(), &amounts, &scripts, 4, &[]);
-        assert_eq!(
-            hex::encode(digest(&preimage_bytes)),
-            crate::transaction::zip248_vectors::hex("signature-no-inputs.ironwood-binding"),
-        );
-        assert_eq!(
-            sighash_data
-                .signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodBinding))
-                .as_ref(),
-            &digest(&preimage_bytes),
-        );
-
-        // The direct entry point with no digests supplied hashes the empty input digests
-        // rather than panicking.
-        assert_eq!(
-            v7_signature_hash(&tx, &V7SignatureContext::IronwoodBinding, &parts, None,).as_ref(),
-            &digest(&preimage_bytes),
-        );
+        let sighash_data = PrecomputedSighashData::new(tx, &()).unwrap();
+        for (bundle_type, context) in [
+            (
+                zip248::BundleType::SAPLING,
+                V7SignatureContext::SaplingBinding,
+            ),
+            (
+                zip248::BundleType::IRONWOOD,
+                V7SignatureContext::IronwoodBinding,
+            ),
+        ] {
+            let preimage_bytes = preimage(
+                txid.as_ref(),
+                &amounts,
+                &scripts,
+                bundle_type.to_u64().try_into().unwrap(),
+                &[],
+            );
+            let expected = digest(&preimage_bytes);
+            assert_ne!(expected, *txid.as_ref());
+            assert_eq!(
+                sighash_data
+                    .signature_hash(&SignableInput::V7(context))
+                    .unwrap()
+                    .as_ref(),
+                &expected,
+            );
+        }
     }
 }
 
@@ -6503,6 +6540,7 @@ mod v7_byte_digests {
                 *PrecomputedSighashData::new_zip244_with_context(project(bytes), &(), &signing)
                     .unwrap()
                     .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+                    .unwrap()
                     .as_ref()
             };
             if has_inputs {
@@ -6966,8 +7004,8 @@ mod v7_byte_digests {
                 for context in contexts {
                     let context = SignableInput::V7(context);
                     assert_eq!(
-                        precomputed.signature_hash(&context).as_ref(),
-                        reference.signature_hash(&context).as_ref()
+                        precomputed.signature_hash(&context).unwrap().as_ref(),
+                        reference.signature_hash(&context).unwrap().as_ref()
                     );
                 }
             }
@@ -7093,8 +7131,8 @@ mod v7_byte_digests {
                 .unwrap(),
             ));
             assert_eq!(
-                projected.signature_hash(&context).as_ref(),
-                reference.signature_hash(&context).as_ref()
+                projected.signature_hash(&context).unwrap().as_ref(),
+                reference.signature_hash(&context).unwrap().as_ref()
             );
         }
     }
@@ -7249,8 +7287,14 @@ mod v7_byte_digests {
             )
             .unwrap();
             assert_eq!(
-                effects.signature_hash(&SignableInput::Shielded).as_ref(),
-                reference.signature_hash(&SignableInput::Shielded).as_ref()
+                effects
+                    .signature_hash(&SignableInput::Shielded)
+                    .unwrap()
+                    .as_ref(),
+                reference
+                    .signature_hash(&SignableInput::Shielded)
+                    .unwrap()
+                    .as_ref()
             );
         }
         let full = typed_v7_tx(&mut runner, true, true, true, false);

@@ -10,7 +10,7 @@ use rand_core::{CryptoRng, Rng};
 use zcash_primitives::transaction::{
     AllTransaction as Transaction, Authorization,
     components::{Bundles, Orchard, Sapling},
-    sighash::{PrecomputedSighashData, SignableInput},
+    sighash::{PrecomputedSighashData, SignableInput, SignatureHashError},
 };
 
 use ::transparent::sighash::TransparentAuthorizingContext;
@@ -182,35 +182,47 @@ impl<'a> TransactionExtractor<'a> {
 
         let sighashes = if is_v7 {
             ExtractorSighashes::V7 {
-                sapling: sighash_data.tx().sapling_bundle().map(|b| {
-                    v7_bundle_sighashes(
-                        &sighash_data,
-                        b.shielded_spends().len(),
-                        |index| V7SignatureContext::SaplingSpend { index },
-                        V7SignatureContext::SaplingBinding,
-                    )
-                }),
-                orchard: sighash_data.tx().orchard_bundle().map(|b| {
-                    v7_bundle_sighashes(
-                        &sighash_data,
-                        b.actions().len(),
-                        |index| V7SignatureContext::OrchardAction { index },
-                        V7SignatureContext::OrchardBinding,
-                    )
-                }),
-                ironwood: sighash_data.tx().ironwood_bundle().map(|b| {
-                    v7_bundle_sighashes(
-                        &sighash_data,
-                        b.actions().len(),
-                        |index| V7SignatureContext::IronwoodAction { index },
-                        V7SignatureContext::IronwoodBinding,
-                    )
-                }),
+                sapling: sighash_data
+                    .tx()
+                    .sapling_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.shielded_spends().len(),
+                            |index| V7SignatureContext::SaplingSpend { index },
+                            V7SignatureContext::SaplingBinding,
+                        )
+                    })
+                    .transpose()?,
+                orchard: sighash_data
+                    .tx()
+                    .orchard_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.actions().len(),
+                            |index| V7SignatureContext::OrchardAction { index },
+                            V7SignatureContext::OrchardBinding,
+                        )
+                    })
+                    .transpose()?,
+                ironwood: sighash_data
+                    .tx()
+                    .ironwood_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.actions().len(),
+                            |index| V7SignatureContext::IronwoodAction { index },
+                            V7SignatureContext::IronwoodBinding,
+                        )
+                    })
+                    .transpose()?,
             }
         } else {
             ExtractorSighashes::Shared(
                 *sighash_data
-                    .signature_hash(&SignableInput::Shielded)
+                    .signature_hash(&SignableInput::Shielded)?
                     .as_ref(),
             )
         };
@@ -308,7 +320,7 @@ fn v7_bundle_sighashes<TA, A>(
     count: usize,
     index_context: impl Fn(usize) -> V7SignatureContext<'static>,
     binding_context: V7SignatureContext<'static>,
-) -> PerItemSighashes
+) -> Result<PerItemSighashes, SignatureHashError>
 where
     TA: TransparentAuthorizingContext<zcash_protocol::value::Zatoshis>,
     A: Authorization<Transparent = zcash_primitives::transaction::parts::Transparent<TA>>,
@@ -316,18 +328,18 @@ where
 {
     let spends = (0..count)
         .map(|index| {
-            *sighash_data
+            sighash_data
                 .signature_hash(&SignableInput::V7(index_context(index)))
-                .as_ref()
+                .map(|hash| *hash.as_ref())
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let binding = *sighash_data
-        .signature_hash(&SignableInput::V7(binding_context))
+        .signature_hash(&SignableInput::V7(binding_context))?
         .as_ref();
-    PerItemSighashes {
+    Ok(PerItemSighashes {
         items: spends,
         binding,
-    }
+    })
 }
 
 struct Unbound;
@@ -352,6 +364,8 @@ pub enum Error {
     Orchard(OrchardError),
     Sapling(SaplingError),
     SaplingRequired,
+    /// A signing context could not be hashed.
+    SignatureHash(SignatureHashError),
     SighashMismatch,
     /// The extracted transaction cannot be serialized.
     Transaction(corez::io::Error),
@@ -361,5 +375,11 @@ pub enum Error {
 impl From<crate::ExtractError> for Error {
     fn from(e: crate::ExtractError) -> Self {
         Error::Extract(e)
+    }
+}
+
+impl From<SignatureHashError> for Error {
+    fn from(error: SignatureHashError) -> Self {
+        Self::SignatureHash(error)
     }
 }

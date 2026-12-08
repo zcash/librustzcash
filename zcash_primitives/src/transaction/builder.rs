@@ -27,6 +27,7 @@ use crate::transaction::{
         FeeRule,
         transparent::{InputView, OutputView},
     },
+    sighash::SignatureHashError,
 };
 
 #[cfg(feature = "std")]
@@ -103,6 +104,17 @@ pub enum Error<FE> {
     Balance(BalanceError),
     /// An error occurred in constructing the transparent parts of a transaction.
     TransparentBuild(transparent::builder::Error),
+    /// An error occurred precomputing the transaction's signature hash data.
+    SighashPrecomputation(zip248::V7DigestError),
+    /// An error occurred computing the digest for a signature.
+    SignatureHash(SignatureHashError),
+    /// A v7 bundle has more signable items than its two-byte signature indices allow.
+    TooManySignatureIndices {
+        /// The bundle whose input, Spend, or action count is too large.
+        bundle_type: zip248::BundleType,
+        /// The number of inputs, Spends, or actions in the bundle.
+        count: usize,
+    },
     /// The data for a transparent null-data output is longer than the maximum length
     /// that is relayed.
     NullDataTooLong {
@@ -189,6 +201,15 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::Fee(e) => write!(f, "An error occurred in fee calculation: {e}"),
             Error::Transaction(err) => write!(f, "Could not serialize transaction: {err}"),
             Error::TransparentBuild(err) => err.fmt(f),
+            Error::SighashPrecomputation(err) => {
+                write!(f, "Could not precompute signature hash data: {err}")
+            }
+            Error::SignatureHash(err) => write!(f, "Could not compute signature hash: {err}"),
+            Error::TooManySignatureIndices { bundle_type, count } => write!(
+                f,
+                "v7 bundle type {} has too many signable items: {count}",
+                bundle_type.to_u64()
+            ),
             Error::NullDataTooLong { actual, limit } => write!(
                 f,
                 "Provided null data is longer than the maximum supported length (actual: {actual}, limit: {limit})"
@@ -274,6 +295,18 @@ impl<FE> From<BalanceError> for Error<FE> {
 impl<FE> From<FeeError<FE>> for Error<FE> {
     fn from(e: FeeError<FE>) -> Self {
         Error::Fee(e)
+    }
+}
+
+impl<FE> From<SignatureHashError> for Error<FE> {
+    fn from(error: SignatureHashError) -> Self {
+        Self::SignatureHash(error)
+    }
+}
+
+impl<FE> From<transparent::builder::Error> for Error<FE> {
+    fn from(error: transparent::builder::Error) -> Self {
+        Self::TransparentBuild(error)
     }
 }
 
@@ -1625,6 +1658,10 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// or `Error::V7Consensus` for a transaction-local v7 rule violation.
     /// Returns [`Error::Transaction`] if serialization fails, including when a V7
     /// bundle payload exceeds the maximum block size.
+    /// Returns [`Error::TooManySignatureIndices`] if a V7 bundle contains more than
+    /// 65,536 transparent inputs, Sapling Spends, or Orchard or Ironwood actions.
+    /// Returns [`Error::SighashPrecomputation`] or [`Error::SignatureHash`] if the
+    /// transaction cannot be signed.
     ///
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
@@ -1705,7 +1742,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             &PrecomputedSighashData<A>,
         ) -> Result<
             transparent::bundle::Bundle<transparent::bundle::Authorized, Zatoshis>,
-            transparent::builder::Error,
+            Error<FE>,
         >,
         sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
         orchard_saks: &[orchard::keys::SpendAuthorizingKey],
@@ -1799,6 +1836,10 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // from the authorized bundle (which records no input values).
         let transparent_value_balance = transparent_value_balance(&self.transparent_builder)?;
         let transparent_bundle = build_transparent(self.transparent_builder)?;
+        let is_v7 = self.tx_version == TxVersion::V7;
+        if is_v7 && let Some(bundle) = &transparent_bundle {
+            check_v7_signature_count(zip248::BundleType::TRANSPARENT, bundle.vin.len())?;
+        }
 
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
@@ -1808,11 +1849,17 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     .map_err(Error::SaplingBuild)
                     .transpose()
                     .map(|res| {
-                        res.map(|(bundle, sapling_meta)| {
+                        res.and_then(|(bundle, sapling_meta)| {
+                            if is_v7 {
+                                check_v7_signature_count(
+                                    zip248::BundleType::SAPLING,
+                                    bundle.shielded_spends().len(),
+                                )?;
+                            }
                             // We need to create proofs before signatures, because we still support
                             // creating V4 transactions, which commit to the Sapling proofs in the
                             // transaction digest.
-                            (
+                            Ok((
                                 bundle.create_proofs(
                                     spend_prover,
                                     output_prover,
@@ -1820,7 +1867,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                                     self._progress_notifier,
                                 ),
                                 sapling_meta,
-                            )
+                            ))
                         })
                     })
             })
@@ -1862,7 +1909,16 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // entries are derived for every version, because a legacy format can
         // only carry the entries its bundles imply. The transparent entry and
         // the fee entry are v7-only: legacy formats encode the fee implicitly.
-        let is_v7 = self.tx_version == TxVersion::V7;
+        if is_v7 {
+            for (bundle_type, bundle) in [
+                (zip248::BundleType::ORCHARD, &orchard_bundle),
+                (zip248::BundleType::IRONWOOD, &ironwood_bundle),
+            ] {
+                if let Some(bundle) = bundle {
+                    check_v7_signature_count(bundle_type, bundle.actions().len())?;
+                }
+            }
+        }
         let coinbase = match &self.build_config {
             BuildConfig::V7Coinbase(config) => Some(config),
             _ => None,
@@ -1936,51 +1992,70 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         //
         // Signatures -- everything but the signatures must already have been added.
         //
-        let sighash_data = PrecomputedSighashData::new(unauthed_tx, &())
-            .expect("builder constructs only recognized bundles");
+        let sighash_data =
+            PrecomputedSighashData::new(unauthed_tx, &()).map_err(Error::SighashPrecomputation)?;
 
         let transparent_bundle = sighash_data
             .tx()
             .transparent_bundle()
             .map(|b| authorize_transparent(b, &sighash_data))
-            .transpose()
-            .map_err(Error::TransparentBuild)?;
+            .transpose()?;
 
         // Version 7 signs a distinct digest per shielded Spend, action and binding
         // signature, so compute them before the transaction is consumed. Earlier versions
         // sign one digest shared by every shielded bundle and input.
-        let v7_shielded_sighashes = is_v7.then(|| V7ShieldedSighashes {
-            sapling: sighash_data.tx().sapling_bundle().map(|b| {
-                per_index_sighashes(
-                    &sighash_data,
-                    b.shielded_spends().len(),
-                    |index| V7SignatureContext::SaplingSpend { index },
-                    V7SignatureContext::SaplingBinding,
-                )
-            }),
-            orchard: sighash_data.tx().orchard_bundle().map(|b| {
-                per_index_sighashes(
-                    &sighash_data,
-                    b.actions().len(),
-                    |index| V7SignatureContext::OrchardAction { index },
-                    V7SignatureContext::OrchardBinding,
-                )
-            }),
-            ironwood: sighash_data.tx().ironwood_bundle().map(|b| {
-                per_index_sighashes(
-                    &sighash_data,
-                    b.actions().len(),
-                    |index| V7SignatureContext::IronwoodAction { index },
-                    V7SignatureContext::IronwoodBinding,
-                )
-            }),
-        });
+        let v7_shielded_sighashes = if is_v7 {
+            Some(V7ShieldedSighashes {
+                sapling: sighash_data
+                    .tx()
+                    .sapling_bundle()
+                    .map(|b| {
+                        per_index_sighashes(
+                            &sighash_data,
+                            b.shielded_spends().len(),
+                            |index| V7SignatureContext::SaplingSpend { index },
+                            V7SignatureContext::SaplingBinding,
+                        )
+                    })
+                    .transpose()?,
+                orchard: sighash_data
+                    .tx()
+                    .orchard_bundle()
+                    .map(|b| {
+                        per_index_sighashes(
+                            &sighash_data,
+                            b.actions().len(),
+                            |index| V7SignatureContext::OrchardAction { index },
+                            V7SignatureContext::OrchardBinding,
+                        )
+                    })
+                    .transpose()?,
+                ironwood: sighash_data
+                    .tx()
+                    .ironwood_bundle()
+                    .map(|b| {
+                        per_index_sighashes(
+                            &sighash_data,
+                            b.actions().len(),
+                            |index| V7SignatureContext::IronwoodAction { index },
+                            V7SignatureContext::IronwoodBinding,
+                        )
+                    })
+                    .transpose()?,
+            })
+        } else {
+            None
+        };
 
-        let shielded_sig_commitment = (!is_v7).then(|| {
-            *sighash_data
-                .signature_hash(&SignableInput::Shielded)
-                .as_ref()
-        });
+        let shielded_sig_commitment = if is_v7 {
+            None
+        } else {
+            Some(
+                *sighash_data
+                    .signature_hash(&SignableInput::Shielded)?
+                    .as_ref(),
+            )
+        };
 
         let mut unauthed_tx = sighash_data.into_tx();
 
@@ -2288,25 +2363,34 @@ pub fn cached_orchard_proving_key(
 }
 
 #[cfg(feature = "circuits")]
-fn authorize_transparent(
+fn authorize_transparent<FE>(
     b: &transparent::bundle::Bundle<transparent::builder::Unauthorized<Zatoshis>, Zatoshis>,
     sighash_data: &PrecomputedSighashData<Unauthorized>,
     transparent_signing_set: &TransparentSigningSet,
-) -> Result<
-    transparent::bundle::Bundle<transparent::bundle::Authorized, Zatoshis>,
-    transparent::builder::Error,
-> {
-    b.clone().apply_signatures(
+) -> Result<transparent::bundle::Bundle<transparent::bundle::Authorized, Zatoshis>, Error<FE>> {
+    b.clone().try_apply_signatures(
         |input| {
-            *sighash_data
+            Ok(*sighash_data
                 .signature_hash(&SignableInput::transparent(
                     sighash_data.tx().version(),
                     input,
-                ))
-                .as_ref()
+                ))?
+                .as_ref())
         },
         transparent_signing_set,
     )
+}
+
+/// The last signable item's index must fit in the ZIP 248 two-byte encoding.
+#[cfg(feature = "circuits")]
+fn check_v7_signature_count<FE>(
+    bundle_type: zip248::BundleType,
+    count: usize,
+) -> Result<(), Error<FE>> {
+    if u16::try_from(count.saturating_sub(1)).is_err() {
+        return Err(Error::TooManySignatureIndices { bundle_type, count });
+    }
+    Ok(())
 }
 
 /// The per-index and binding signature hashes of one shielded bundle of a version 7
@@ -2333,7 +2417,7 @@ fn per_index_sighashes<TA, A>(
     count: usize,
     index_context: impl Fn(usize) -> V7SignatureContext<'static>,
     binding_context: V7SignatureContext<'static>,
-) -> V7BundleSighashes
+) -> Result<V7BundleSighashes, SignatureHashError>
 where
     TA: TransparentAuthorizingContext<Zatoshis>,
     A: Authorization<Transparent = super::parts::Transparent<TA>>,
@@ -2341,15 +2425,15 @@ where
 {
     let per_index = (0..count)
         .map(|index| {
-            *sighash_data
+            sighash_data
                 .signature_hash(&SignableInput::V7(index_context(index)))
-                .as_ref()
+                .map(|hash| *hash.as_ref())
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let binding = *sighash_data
-        .signature_hash(&SignableInput::V7(binding_context))
+        .signature_hash(&SignableInput::V7(binding_context))?
         .as_ref();
-    V7BundleSighashes { per_index, binding }
+    Ok(V7BundleSighashes { per_index, binding })
 }
 
 #[cfg(all(any(test, feature = "test-dependencies"), feature = "circuits"))]
@@ -3386,6 +3470,51 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(all(
+        feature = "circuits",
+        feature = "transparent-inputs",
+        feature = "non-standard-fees"
+    ))]
+    fn v7_builder_rejects_65537_transparent_inputs_before_signing() {
+        let params = nu8_test_network();
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let mut builder = Builder::new(params, height, standard_build_config());
+        builder
+            .propose_version::<Infallible>(TxVersion::V7)
+            .unwrap();
+
+        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let pubkey = sk.public_key();
+        let coin = TxOut::new(
+            Zatoshis::ZERO,
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        let count = usize::from(u16::MAX) + 2;
+        for index in 0..u32::try_from(count).unwrap() {
+            builder
+                .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], index), coin.clone())
+                .unwrap();
+        }
+        // The signing set intentionally does not contain the required key.
+        let result = builder.build(
+            &TransparentSigningSet::new(),
+            &[],
+            &[],
+            UnwrapErr(SysRng),
+            &MockSpendProver,
+            &MockOutputProver,
+            &fixed::FeeRule::non_standard(Zatoshis::ZERO),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::TooManySignatureIndices {
+                bundle_type: crate::transaction::zip248::BundleType::TRANSPARENT,
+                count: actual,
+            }) if actual == count
+        ));
+    }
+
     /// NU8 defaults to V6: ZIP 248 tells wallets to use the oldest valid format
     /// and V7 only when a feature requires it. An ordinary `Builder::new` must
     /// therefore stay V6, and V7 must remain available as a successful explicit
@@ -3704,6 +3833,7 @@ mod tests {
         let mut digests = |context: V7SignatureContext<'static>| {
             let digest = *sighash_data
                 .signature_hash(&SignableInput::V7(context))
+                .unwrap()
                 .as_ref();
             assert!(seen.insert(digest), "every signature digest is distinct");
             digest
@@ -3857,6 +3987,7 @@ mod tests {
         let digest = |context: V7SignatureContext<'_>| {
             *sighash_data
                 .signature_hash(&SignableInput::V7(context))
+                .unwrap()
                 .as_ref()
         };
         let bundle = sighash_data.tx().transparent_bundle().unwrap();
@@ -3876,7 +4007,7 @@ mod tests {
 
         let sapling = tx.sapling_bundle().unwrap();
         let binding_digest = digest(V7SignatureContext::SaplingBinding);
-        let wrong_pool_digest = digest(V7SignatureContext::IronwoodBinding);
+        let transparent_digest = digest(transparent_context(0));
         let bvk = (sapling
             .shielded_spends()
             .iter()
@@ -3902,7 +4033,7 @@ mod tests {
             assert!(
                 spend
                     .rk()
-                    .verify(&wrong_pool_digest, spend.spend_auth_sig())
+                    .verify(&transparent_digest, spend.spend_auth_sig())
                     .is_err()
             );
         }
@@ -3943,7 +4074,7 @@ mod tests {
             );
             assert!(
                 tx_pubkey
-                    .verify(secp256k1::Message::from_digest(wrong_pool_digest), &sig)
+                    .verify(secp256k1::Message::from_digest(binding_digest), &sig)
                     .is_err()
             );
         }

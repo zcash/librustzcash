@@ -12,12 +12,14 @@ use super::components::{Sapling, sapling as sapling_serialization};
 use super::{
     Authorization, TransactionData, Zip143Digests,
     bytes::{SproutBundleBytes, V4SaplingBundleBytes},
+    coinbase::transparent_parts_are_coinbase,
     components::{
         NoSapling, RejectSprout, RetainSprout, SaplingPart, Sprout, SproutPart,
         transparent::{write_outpoint, write_script},
     },
     parts::TransparentPart,
-    sighash::SignableInput,
+    sighash::{SignableInput, SignatureHashError, transparent_input},
+    zip248::BundleType,
 };
 
 const ZCASH_SIGHASH_PERSONALIZATION_PREFIX: &[u8; 12] = b"ZcashSigHash";
@@ -233,16 +235,13 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `tx` is a pre-Overwinter transaction, or if `signable_input` is a transparent
-/// input and `tx` has no transparent bundle.
-///
 /// [ZIP 143]: https://zips.z.cash/zip-0143
 /// [ZIP 243]: https://zips.z.cash/zip-0243
 pub(crate) fn v4_signature_hash<A: Authorization>(
     tx: &TransactionData<A>,
     signable_input: &SignableInput<'_>,
     digests: &Zip143Digests<Blake2bHash>,
-) -> Blake2bHash {
+) -> Result<Blake2bHash, SignatureHashError> {
     let hash_type = signable_input.hash_type();
     if tx.version.has_overwinter() {
         let mut personal = [0; 16];
@@ -279,7 +278,8 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
                     if *input.index() < A::Transparent::output_count(b) =>
                 {
                     let mut output = super::txid::hasher(ZCASH_OUTPUTS_HASH_PERSONALIZATION);
-                    A::Transparent::write_output(b, *input.index(), &mut output).unwrap();
+                    A::Transparent::write_output(b, *input.index(), &mut output)
+                        .map_err(|_| SignatureHashError::TransparentOutputEncoding)?;
                     h.update(output.finalize().as_bytes())
                 }
                 _ => h.update(&[0; 32]),
@@ -318,29 +318,27 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
 
         match signable_input {
             SignableInput::Shielded => (),
-            // A v4 transaction is never v7, so a v7 context signs as a shielded input
-            // here; its transparent variant is unreachable through this path.
-            SignableInput::V7(_) => (),
+            SignableInput::V7(_) => return Err(SignatureHashError::VersionMismatch),
             SignableInput::Transparent(input) => {
-                if let Some(bundle) = tx.transparent_bundle() {
-                    let mut data = vec![];
-                    let (prevout, sequence) = A::Transparent::input(bundle, *input.index())
-                        .expect("input index is in range");
-                    write_outpoint(&mut data, &prevout).unwrap();
-                    write_script(&mut data, input.script_code()).unwrap();
-                    data.extend_from_slice(&input.value().to_i64_le_bytes());
-                    data.extend_from_slice(&sequence.to_le_bytes());
-                    h.update(&data);
-                } else {
-                    panic!(
-                        "A request has been made to sign a transparent input, but none are present."
-                    );
+                let bundle = tx
+                    .transparent_bundle()
+                    .ok_or(SignatureHashError::MissingBundle(BundleType::TRANSPARENT))?;
+                let (prevout, sequence) =
+                    transparent_input::<A::Transparent>(bundle, *input.index())?;
+                if transparent_parts_are_coinbase::<A::Transparent>(bundle) {
+                    return Err(SignatureHashError::CoinbaseInput);
                 }
+                let mut data = vec![];
+                write_outpoint(&mut data, &prevout).unwrap();
+                write_script(&mut data, input.script_code()).unwrap();
+                data.extend_from_slice(&input.value().to_i64_le_bytes());
+                data.extend_from_slice(&sequence.to_le_bytes());
+                h.update(&data);
             }
         }
 
-        h.finalize()
+        Ok(h.finalize())
     } else {
-        panic!("Signature hashing for pre-overwinter transactions is not supported.")
+        Err(SignatureHashError::VersionMismatch)
     }
 }

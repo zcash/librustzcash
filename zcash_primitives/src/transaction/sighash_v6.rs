@@ -2,7 +2,7 @@ use blake2b_simd::Hash as Blake2bHash;
 
 use crate::transaction::{
     Authorization, TransactionData, Zip244Digests,
-    sighash::SignableInput,
+    sighash::{SignableInput, SignatureHashError},
     sighash_v5::{TransparentInputsDigests, transparent_sig_digest},
     txid::to_hash_v6,
 };
@@ -14,7 +14,7 @@ pub(crate) fn v6_signature_hash<A: Authorization>(
     signable_input: &SignableInput<'_>,
     txid_parts: &Zip244Digests<Blake2bHash>,
     inputs_digests: Option<&TransparentInputsDigests>,
-) -> Blake2bHash {
+) -> Result<Blake2bHash, SignatureHashError> {
     // The caller must provide the transparent digests if and only if the
     // transaction has a transparent component.
     assert_eq!(
@@ -22,7 +22,7 @@ pub(crate) fn v6_signature_hash<A: Authorization>(
         txid_parts.transparent_digests.is_some()
     );
 
-    to_hash_v6(
+    Ok(to_hash_v6(
         tx.consensus_branch_id(),
         txid_parts.header_digest,
         transparent_sig_digest::<A::Transparent>(
@@ -30,9 +30,9 @@ pub(crate) fn v6_signature_hash<A: Authorization>(
                 .zip(txid_parts.transparent_digests.as_ref()),
             inputs_digests,
             signable_input,
-        ),
+        )?,
         txid_parts.sapling_digest,
         txid_parts.orchard_digest,
         txid_parts.ironwood_digest,
-    )
+    ))
 }

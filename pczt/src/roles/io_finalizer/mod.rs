@@ -4,7 +4,7 @@
 //! - Updates the various bsk values using the rcv information from spends and outputs.
 
 use rand_core::{CryptoRng, Rng};
-use zcash_primitives::transaction::sighash::SignableInput;
+use zcash_primitives::transaction::sighash::{SignableInput, SignatureHashError};
 
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
@@ -88,7 +88,9 @@ impl IoFinalizer {
         }
         let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
         let is_v7 = is_v7_version(global.tx_version);
-        let shielded_sighash = (!is_v7).then(|| sighash(&sighash_data, &SignableInput::Shielded));
+        let shielded_sighash = (!is_v7)
+            .then(|| sighash(&sighash_data, &SignableInput::Shielded))
+            .transpose()?;
 
         // The Sapling bundle is always finalized: unlike the Orchard-protocol
         // Transaction Extractor, the Sapling one requires `bsk` to be set even when
@@ -104,7 +106,7 @@ impl IoFinalizer {
                             &SignableInput::V7(V7SignatureContext::SaplingSpend { index }),
                         )
                     })
-                    .collect::<alloc::vec::Vec<_>>();
+                    .collect::<Result<alloc::vec::Vec<_>, _>>()?;
                 sapling
                     .bundle
                     .finalize_io_with_sighashes(&spend_sighashes, &mut rng)
@@ -134,7 +136,7 @@ impl IoFinalizer {
                                     &SignableInput::V7(V7SignatureContext::$action { index }),
                                 )
                             })
-                            .collect::<alloc::vec::Vec<_>>();
+                            .collect::<Result<alloc::vec::Vec<_>, _>>()?;
                         bundle
                             .bundle
                             .finalize_io_with_sighashes(&action_sighashes, &mut rng)
@@ -182,10 +184,18 @@ pub enum Error {
     IronwoodFinalize(orchard::pczt::IoFinalizerError),
     OrchardFinalize(orchard::pczt::IoFinalizerError),
     SaplingFinalize(sapling::pczt::IoFinalizerError),
+    /// A signing context could not be hashed.
+    SignatureHash(SignatureHashError),
 }
 
 impl From<crate::ExtractError> for Error {
     fn from(e: crate::ExtractError) -> Self {
         Error::Extract(e)
+    }
+}
+
+impl From<SignatureHashError> for Error {
+    fn from(error: SignatureHashError) -> Self {
+        Self::SignatureHash(error)
     }
 }

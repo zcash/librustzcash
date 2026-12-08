@@ -61,7 +61,9 @@ use orchard::primitives::redpallas;
 use rand_core::{CryptoRng, Rng};
 
 use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
-use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
+use zcash_primitives::transaction::sighash::{
+    PrecomputedSighashData, SignableInput, SignatureHashError,
+};
 
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
@@ -216,7 +218,7 @@ impl Signer {
         let shielded_sighash = if is_v7 {
             [0; 32]
         } else {
-            sighash(&sighash_data, &SignableInput::Shielded)
+            sighash(&sighash_data, &SignableInput::Shielded)?
         };
 
         Ok(Self {
@@ -296,10 +298,11 @@ impl Signer {
             return Err(Error::InvalidIndex);
         }
         if is_v7_version(self.global.tx_version) {
-            return Ok(sighash(
+            return sighash(
                 &self.sighash_data,
                 &SignableInput::V7(V7SignatureContext::SaplingSpend { index }),
-            ));
+            )
+            .map_err(Error::from);
         }
         Ok(self.shielded_sighash)
     }
@@ -318,10 +321,11 @@ impl Signer {
             return Err(Error::InvalidIndex);
         }
         if is_v7_version(self.global.tx_version) {
-            return Ok(sighash(
+            return sighash(
                 &self.sighash_data,
                 &SignableInput::V7(V7SignatureContext::OrchardAction { index }),
-            ));
+            )
+            .map_err(Error::from);
         }
         Ok(self.shielded_sighash)
     }
@@ -340,10 +344,11 @@ impl Signer {
             return Err(Error::InvalidIndex);
         }
         if is_v7_version(self.global.tx_version) {
-            return Ok(sighash(
+            return sighash(
                 &self.sighash_data,
                 &SignableInput::V7(V7SignatureContext::IronwoodAction { index }),
-            ));
+            )
+            .map_err(Error::from);
         }
         Ok(self.shielded_sighash)
     }
@@ -380,7 +385,8 @@ impl Signer {
                 },
                 self.transparent_sighash_policy(),
             )
-            .map_err(Error::TransparentSign)
+            .map_err(Error::TransparentSign)?
+            .map_err(Error::from)
     }
 
     /// Signs the transparent spend at the given index with the given spending key.
@@ -394,18 +400,9 @@ impl Signer {
         sk: &secp256k1::SecretKey,
     ) -> Result<(), Error> {
         let sighash_policy = self.transparent_sighash_policy();
-        self.generate_or_append_transparent_signature(index, |input, sighash_data| {
-            input.sign_with_sighash_policy(
-                index,
-                |input| {
-                    sighash(
-                        sighash_data,
-                        &SignableInput::transparent(sighash_data.tx().version(), input),
-                    )
-                },
-                sk,
-                sighash_policy,
-            )
+        let sighash = self.transparent_sighash(index)?;
+        self.generate_or_append_transparent_signature(index, |input| {
+            input.sign_with_sighash_policy(index, |_| sighash, sk, sighash_policy)
         })
     }
 
@@ -420,15 +417,11 @@ impl Signer {
         signature: secp256k1::ecdsa::Signature,
     ) -> Result<(), Error> {
         let sighash_policy = self.transparent_sighash_policy();
-        self.generate_or_append_transparent_signature(index, |input, sighash_data| {
+        let sighash = self.transparent_sighash(index)?;
+        self.generate_or_append_transparent_signature(index, |input| {
             input.append_signature_with_sighash_policy(
                 index,
-                |input| {
-                    sighash(
-                        sighash_data,
-                        &SignableInput::transparent(sighash_data.tx().version(), input),
-                    )
-                },
+                |_| sighash,
                 signature,
                 sighash_policy,
             )
@@ -443,7 +436,6 @@ impl Signer {
     where
         F: FnOnce(
             &mut transparent::pczt::Input<zcash_protocol::value::Zatoshis>,
-            &PrecomputedSighashData<EffectsOnly>,
         ) -> Result<(), transparent::pczt::SignerError>,
     {
         let input = self
@@ -458,7 +450,7 @@ impl Signer {
         // out the transparent bundle and calls those methods directly.
 
         // Generate or apply the signature.
-        f(input, &self.sighash_data).map_err(Error::TransparentSign)?;
+        f(input).map_err(Error::TransparentSign)?;
 
         // Update transaction modifiability:
         // - If the Signer added a signature that does not use `SIGHASH_ANYONECANPAY`, the
@@ -759,12 +751,20 @@ pub enum Error {
     OrchardVerify(orchard::pczt::VerifyError),
     SaplingSign(sapling::pczt::SignerError),
     SaplingVerify(sapling::pczt::VerifyError),
+    /// The signing context could not be hashed.
+    SignatureHash(SignatureHashError),
     TransparentSign(transparent::pczt::SignerError),
 }
 
 impl From<crate::ExtractError> for Error {
     fn from(e: crate::ExtractError) -> Self {
         Error::Extract(e)
+    }
+}
+
+impl From<SignatureHashError> for Error {
+    fn from(error: SignatureHashError) -> Self {
+        Self::SignatureHash(error)
     }
 }
 

@@ -1,9 +1,12 @@
+use alloc::vec::Vec;
+
 use blake2b_simd::{Hash as Blake2bHash, Params};
 use corez::io::Write;
 
 use ::transparent::sighash::{
     SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE, TransparentAuthorizingContext,
 };
+use ::transparent::{address::Script, sighash::SignableInput as TransparentInput};
 use zcash_encoding::Array;
 use zcash_protocol::value::Zatoshis;
 
@@ -14,12 +17,12 @@ use crate::{
         coinbase::transparent_parts_are_coinbase,
         components::transparent::{write_outpoint, write_script},
         parts::TransparentPart,
-        sighash::SignableInput,
+        sighash::{SignableInput, SignatureHashError, transparent_input},
         txid::{
             TRANSPARENT_TXID_DOMAINS, ZCASH_TRANSPARENT_HASH_PERSONALIZATION,
             hash_transparent_txid_data, to_hash,
         },
-        zip248::V7DigestError,
+        zip248::{BundleType, V7DigestError},
     },
 };
 
@@ -39,6 +42,8 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 pub(crate) struct TransparentInputsDigests {
     amounts: Blake2bHash,
     scripts: Blake2bHash,
+    input_amounts: Vec<Zatoshis>,
+    input_scripts: Vec<Script>,
 }
 
 impl TransparentInputsDigests {
@@ -71,13 +76,13 @@ impl TransparentInputsDigests {
             }
         }
         let mut amounts = hasher(ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION);
-        Array::write(&mut amounts, input_amounts, |w, amount| {
+        Array::write(&mut amounts, &input_amounts, |w, amount| {
             w.write_all(&amount.to_i64_le_bytes())
         })
         .unwrap();
 
         let mut scripts = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
-        Array::write(&mut scripts, input_scripts, |w, script| {
+        Array::write(&mut scripts, &input_scripts, |w, script| {
             write_script(w, script)
         })
         .unwrap();
@@ -85,6 +90,8 @@ impl TransparentInputsDigests {
         Ok(TransparentInputsDigests {
             amounts: amounts.finalize(),
             scripts: scripts.finalize(),
+            input_amounts,
+            input_scripts,
         })
     }
 
@@ -123,6 +130,8 @@ impl TransparentInputsDigests {
         TransparentInputsDigests {
             amounts: hasher(ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION).finalize(),
             scripts: hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION).finalize(),
+            input_amounts: Vec::new(),
+            input_scripts: Vec::new(),
         }
     }
 
@@ -139,6 +148,21 @@ impl TransparentInputsDigests {
     pub(crate) fn scripts(&self) -> &Blake2bHash {
         &self.scripts
     }
+
+    /// Checks that the per-input data matches the data committed to by the shared digests.
+    pub(super) fn check_prevout(
+        &self,
+        input: &TransparentInput<'_, Zatoshis>,
+    ) -> Result<(), SignatureHashError> {
+        let index = *input.index();
+        if self.input_amounts.get(index) == Some(input.value())
+            && self.input_scripts.get(index) == Some(input.script_pubkey())
+        {
+            Ok(())
+        } else {
+            Err(SignatureHashError::PrevoutMismatch { index })
+        }
+    }
 }
 
 /// Implements [ZIP 244 section S.2](https://zips.z.cash/zip-0244#s-2-transparent-sig-digest).
@@ -150,8 +174,24 @@ pub(super) fn transparent_sig_digest<P: TransparentPart>(
     tx_data: Option<(&P::Bundle, &TransparentDigests<Blake2bHash>)>,
     inputs_digests: Option<&TransparentInputsDigests>,
     input: &SignableInput<'_>,
-) -> Blake2bHash {
-    match tx_data {
+) -> Result<Blake2bHash, SignatureHashError> {
+    let signing_position = if let SignableInput::Transparent(input) = input {
+        let (bundle, _) =
+            tx_data.ok_or(SignatureHashError::MissingBundle(BundleType::TRANSPARENT))?;
+        let (prevout, sequence) = transparent_input::<P>(bundle, *input.index())?;
+        if transparent_parts_are_coinbase::<P>(bundle) {
+            return Err(SignatureHashError::CoinbaseInput);
+        }
+        // Every non-coinbase bundle with inputs caches its previous outputs,
+        // including when this particular signature uses ANYONECANPAY.
+        inputs_digests
+            .expect("non-coinbase transparent inputs have precomputed previous outputs")
+            .check_prevout(input)?;
+        Some((input, prevout, sequence))
+    } else {
+        None
+    };
+    Ok(match tx_data {
         // No transparent inputs or outputs.
         None => hash_transparent_txid_data(None),
         // No transparent inputs, or coinbase.
@@ -179,12 +219,11 @@ pub(super) fn transparent_sig_digest<P: TransparentPart>(
                     hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION).finalize(),
                 )
             } else {
-                match inputs_digests {
-                    Some(digests) => (digests.amounts, digests.scripts),
-                    None => {
-                        panic!("signature hashing requires precomputed previous-output context")
-                    }
-                }
+                // Empty and pre-v7 coinbase bundles returned above. Precomputation
+                // requires a complete context for every other transparent bundle.
+                let digests = inputs_digests
+                    .expect("non-coinbase transparent inputs have precomputed previous outputs");
+                (digests.amounts, digests.scripts)
             };
 
             let sequence_digest = if flag_anyonecanpay {
@@ -197,7 +236,8 @@ pub(super) fn transparent_sig_digest<P: TransparentPart>(
                 if flag_single {
                     let mut h = hasher(TRANSPARENT_TXID_DOMAINS[2]);
                     if *input.index() < P::output_count(bundle) {
-                        P::write_output(bundle, *input.index(), &mut h).unwrap();
+                        P::write_output(bundle, *input.index(), &mut h)
+                            .map_err(|_| SignatureHashError::TransparentOutputEncoding)?;
                     }
                     h.finalize()
                 } else if flag_none {
@@ -214,9 +254,7 @@ pub(super) fn transparent_sig_digest<P: TransparentPart>(
             //S.2g.iii: scriptPubKey (field encoding)
             //S.2g.iv:  nSequence    (4-byte unsigned little-endian)
             let mut ch = hasher(ZCASH_TRANSPARENT_INPUT_HASH_PERSONALIZATION);
-            if let SignableInput::Transparent(input) = input {
-                let (prevout, sequence) =
-                    P::input(bundle, *input.index()).expect("input index is in range");
+            if let Some((input, prevout, sequence)) = signing_position {
                 write_outpoint(&mut ch, &prevout).unwrap();
                 ch.write_all(&input.value().to_i64_le_bytes()).unwrap();
                 write_script(&mut ch, input.script_pubkey()).unwrap();
@@ -234,7 +272,7 @@ pub(super) fn transparent_sig_digest<P: TransparentPart>(
             h.write_all(txin_sig_digest.as_bytes()).unwrap();
             h.finalize()
         }
-    }
+    })
 }
 
 /// Implements the [Signature Digest section of ZIP 244](https://zips.z.cash/zip-0244#signature-digest),
@@ -244,7 +282,7 @@ pub(crate) fn v5_signature_hash<A: Authorization>(
     signable_input: &SignableInput<'_>,
     txid_parts: &Zip244Digests<Blake2bHash>,
     inputs_digests: Option<&TransparentInputsDigests>,
-) -> Blake2bHash {
+) -> Result<Blake2bHash, SignatureHashError> {
     // The caller must provide the transparent digests if and only if the transaction has a
     // transparent component.
     assert_eq!(
@@ -252,7 +290,7 @@ pub(crate) fn v5_signature_hash<A: Authorization>(
         txid_parts.transparent_digests.is_some()
     );
 
-    to_hash(
+    Ok(to_hash(
         tx.version,
         tx.consensus_branch_id,
         txid_parts.header_digest,
@@ -261,8 +299,8 @@ pub(crate) fn v5_signature_hash<A: Authorization>(
                 .zip(txid_parts.transparent_digests.as_ref()),
             inputs_digests,
             signable_input,
-        ),
+        )?,
         txid_parts.sapling_digest,
         txid_parts.orchard_digest,
-    )
+    ))
 }

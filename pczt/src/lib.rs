@@ -51,7 +51,9 @@ use {
 };
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
-use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput, Zip244Error};
+use zcash_primitives::transaction::sighash::{
+    PrecomputedSighashData, SignableInput, SignatureHashError, Zip244Error,
+};
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub use zcash_primitives::transaction::AllEffectsOnly as EffectsOnly;
@@ -873,8 +875,10 @@ pub(crate) fn extract_orchard_effects(
 pub(crate) fn sighash(
     sighash_data: &PrecomputedSighashData<EffectsOnly>,
     signable_input: &SignableInput,
-) -> [u8; 32] {
-    *sighash_data.signature_hash(signable_input).as_ref()
+) -> Result<[u8; 32], SignatureHashError> {
+    sighash_data
+        .signature_hash(signable_input)
+        .map(|hash| *hash.as_ref())
 }
 
 /// Errors that can occur while parsing PCZT bundles and extracting transaction data.
@@ -1062,6 +1066,7 @@ mod extraction_tests {
             )
             .unwrap()
             .signature_hash(&SignableInput::Shielded)
+            .unwrap()
             .as_ref()
             .as_slice(),
             expected
