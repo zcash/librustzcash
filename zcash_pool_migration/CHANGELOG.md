@@ -25,7 +25,6 @@ and this library adheres to Rust's notion of
   `test-dependencies` and `orchard` features)
 - `zcash_pool_migration::engine::MigrationCrypto::destination_key`
 - `zcash_pool_migration::engine::CommitError::NoDestinationViewingKey`
-- `zcash_pool_migration::engine::CommitError::UnboundSpend`
 - `zcash_pool_migration::engine::RebuildError::NoDestinationViewingKey`
 - `zcash_pool_migration::engine::BuiltTransaction`
 - `zcash_pool_migration::engine::ArtifactStateMismatch`
