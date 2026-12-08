@@ -74,6 +74,69 @@ impl<A: Authorization, V> Bundle<A, V> {
             authorization: f.map_authorization(self.authorization),
         }
     }
+
+    /// Returns each output of this bundle with its outpoint index, in index order.
+    ///
+    /// The output at position `i` of [`Bundle::vout`] has index `i`: an [`OutPoint`] that
+    /// refers to it has [`OutPoint::n`] equal to `i`.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: each output with its index.
+    ///
+    /// Side effects: None.
+    ///
+    /// # Panics
+    ///
+    /// The iterator panics when it reaches an output at position `2^32` or above. No
+    /// [`OutPoint`] can refer to such an output, and a bundle parsed from a transaction holds
+    /// fewer than `2^25` outputs.
+    pub fn outputs_with_index(&self) -> impl Iterator<Item = (u32, &TxOut<V>)> {
+        self.vout.iter().enumerate().map(|(index, txout)| {
+            // See the `# Panics` section: no `OutPoint` can refer to an output at position
+            // 2^32 or above.
+            let index = u32::try_from(index)
+                .expect("no OutPoint can refer to an output at position 2^32 or above");
+            (index, txout)
+        })
+    }
+
+    /// Returns the output that an [`OutPoint`] with [`OutPoint::n`] equal to `index`
+    /// refers to, or `None` if this bundle has no such output.
+    ///
+    /// This is the inverse of [`Bundle::outputs_with_index`].
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `index`: the outpoint index of the output.
+    ///
+    /// Outputs: the output, or `None` if `index` is not less than the number of outputs.
+    ///
+    /// Side effects: None.
+    pub fn output(&self, index: u32) -> Option<&TxOut<V>> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.vout.get(index))
+    }
+
+    /// Returns the outpoints that the inputs of this bundle spend, in input order.
+    ///
+    /// The prevout of the single input of a coinbase transaction is [`OutPoint::NULL`], which
+    /// refers to no output; this function returns it as well.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the outpoint that each input spends.
+    ///
+    /// Side effects: None.
+    pub fn spent_outpoints(&self) -> impl Iterator<Item = &OutPoint> {
+        self.vin.iter().map(|txin| txin.prevout())
+    }
 }
 
 /// A pointer to a transparent Zcash transaction output.
@@ -305,7 +368,14 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::OutPoint;
+    use alloc::vec::Vec;
+
+    use proptest::{collection::vec, prelude::*};
+
+    use super::{
+        Authorized, Bundle, OutPoint, TxIn,
+        testing::{arb_bundle, arb_outpoint, arb_script_sig},
+    };
     use crate::{address::TransparentAddress, builder::TransparentBuilder};
 
     /// A value type that implements nothing but `Debug`.
@@ -354,5 +424,46 @@ mod tests {
                 "00".repeat(MIDDLE_TXID_BYTES)
             )
         );
+    }
+
+    proptest! {
+        #[test]
+        fn outputs_with_index_numbers_outputs_from_zero_in_order(
+            bundle in arb_bundle(any::<u64>()).prop_filter_map("non-empty", |b| b),
+        ) {
+            let indices: Vec<u32> = bundle.outputs_with_index().map(|(i, _)| i).collect();
+            let expected: Vec<u32> =
+                (0..u32::try_from(bundle.vout.len()).unwrap()).collect();
+            prop_assert_eq!(indices, expected);
+        }
+
+        #[test]
+        fn output_is_the_inverse_of_outputs_with_index(
+            bundle in arb_bundle(any::<u64>()).prop_filter_map("non-empty", |b| b),
+        ) {
+            for (index, txout) in bundle.outputs_with_index() {
+                prop_assert_eq!(bundle.output(index), Some(txout));
+            }
+            let past_end = u32::try_from(bundle.vout.len()).unwrap();
+            prop_assert_eq!(bundle.output(past_end), None);
+        }
+
+        #[test]
+        fn spent_outpoints_lists_input_prevouts_in_order(
+            inputs in vec((arb_outpoint(), arb_script_sig(), any::<u32>()), 0..10),
+        ) {
+            let prevouts: Vec<OutPoint> = inputs.iter().map(|(p, _, _)| p.clone()).collect();
+            let bundle = Bundle::<Authorized, u64> {
+                vin: inputs
+                    .into_iter()
+                    .map(|(prevout, script_sig, sequence)| {
+                        TxIn::from_parts(prevout, script_sig, sequence)
+                    })
+                    .collect(),
+                vout: Vec::new(),
+                authorization: Authorized,
+            };
+            prop_assert_eq!(bundle.spent_outpoints().cloned().collect::<Vec<_>>(), prevouts);
+        }
     }
 }

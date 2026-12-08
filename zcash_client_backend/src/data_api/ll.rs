@@ -92,7 +92,7 @@ impl TxMeta for Transaction {
     fn transparent_spends(&self) -> impl Iterator<Item = &OutPoint> {
         self.transparent_bundle()
             .into_iter()
-            .flat_map(|bundle| bundle.vin.iter().map(|txin| txin.prevout()))
+            .flat_map(|bundle| bundle.spent_outpoints())
     }
 
     fn sapling_spent_note_nullifiers(&self) -> impl Iterator<Item = &::sapling::Nullifier> {

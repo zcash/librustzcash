@@ -2229,13 +2229,13 @@ where
                 .remove(input_ref)
                 .ok_or(Error::Proposal(ProposalError::ReferenceError(*input_ref)))?;
 
-            let txout = &prior_step_results[input_ref.step_index()]
+            let txout = prior_step_results[input_ref.step_index()]
                 .1
                 .build_result
                 .transaction()
                 .transparent_bundle()
-                .ok_or(ProposalError::ReferenceError(*input_ref))?
-                .vout[outpoint.n() as usize];
+                .and_then(|bundle| bundle.output(outpoint.n()))
+                .ok_or(ProposalError::ReferenceError(*input_ref))?;
 
             add_transparent_input(
                 &mut builder,
@@ -2976,30 +2976,41 @@ where
             .map_or(0, |b| b.vout.len()),
     );
 
+    let transparent_output_indices: Vec<u32> = build_result
+        .transaction()
+        .transparent_bundle()
+        .into_iter()
+        .flat_map(|bundle| bundle.outputs_with_index().map(|(index, _)| index))
+        .collect();
+
     #[allow(unused_variables)]
     let transparent_outputs = build_state
         .transparent_output_meta
         .into_iter()
         .enumerate()
-        .map(|(n, (recipient, address, value, step_output_index))| {
-            // This assumes that transparent outputs are pushed onto `transparent_output_meta`
-            // with the same indices they have in the transaction's transparent outputs.
-            // We do not reorder transparent outputs; there is no reason to do so because it
-            // would not usefully improve privacy.
-            let outpoint = OutPoint::new(txid, n as u32);
+        .zip(transparent_output_indices)
+        .map(
+            |((n, (recipient, address, value, step_output_index)), output_index)| {
+                // This assumes that transparent outputs are pushed onto `transparent_output_meta`
+                // with the same indices they have in the transaction's transparent outputs, as
+                // the assertion above checks for their count. We do not reorder transparent
+                // outputs; there is no reason to do so because it would not usefully improve
+                // privacy.
+                let outpoint = OutPoint::new(txid, output_index);
 
-            let recipient = recipient.into_recipient(
+                let recipient = recipient.into_recipient(
+                    #[cfg(feature = "transparent-inputs")]
+                    outpoint.clone(),
+                );
+
                 #[cfg(feature = "transparent-inputs")]
-                outpoint.clone(),
-            );
-
-            #[cfg(feature = "transparent-inputs")]
-            unused_transparent_outputs.insert(
-                StepOutput::new(build_state.step_index, step_output_index),
-                (address, outpoint),
-            );
-            SentTransactionOutput::from_parts(n, recipient, value, None)
-        });
+                unused_transparent_outputs.insert(
+                    StepOutput::new(build_state.step_index, step_output_index),
+                    (address, outpoint),
+                );
+                SentTransactionOutput::from_parts(n, recipient, value, None)
+            },
+        );
 
     let mut outputs: Vec<SentTransactionOutput<_>> = vec![];
     #[cfg(feature = "orchard")]
@@ -4459,17 +4470,15 @@ where
         .map(|bundle| {
             assert_eq!(bundle.vout.len(), transparent_output_info.len());
             bundle
-                .vout
-                .iter()
+                .outputs_with_index()
                 .zip(transparent_output_info)
-                .enumerate()
-                .filter_map(|(output_index, (output, output_info))| {
+                .filter_map(|((output_index, output), output_info)| {
                     output_info.map(|(pczt_recipient, external_address)| {
                         // This assumes that transparent outputs are pushed onto `transparent_output_meta`
                         // with the same indices they have in the transaction's transparent outputs.
                         // We do not reorder transparent outputs; there is no reason to do so because it
                         // would not usefully improve privacy.
-                        let outpoint = OutPoint::new(txid.into(), output_index as u32);
+                        let outpoint = OutPoint::new(txid.into(), output_index);
 
                         let recipient = match (pczt_recipient, external_address) {
                             (PcztRecipient::External, Some(addr)) => {
@@ -4513,6 +4522,12 @@ where
                                 "Transparent output cannot be InternalShielded".into(),
                             )),
                         }?;
+
+                        // `outputs_with_index` derived `output_index` from a `usize` position,
+                        // so this conversion cannot fail.
+                        let output_index = usize::try_from(output_index).map_err(|_| {
+                            PcztError::Invalid("Output index does not fit in a usize".into())
+                        })?;
 
                         Ok(SentTransactionOutput::from_parts(
                             output_index,
