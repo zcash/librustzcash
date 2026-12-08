@@ -54,7 +54,6 @@ zcash_proofs = { version = "0.31", path = "zcash_proofs", default-features = fal
 pczt = { version = "0.10", path = "pczt", default-features = false }
 
 # Shielded protocols
-bellman = { version = "0.15", default-features = false }
 groth16 = { version = "0.2", default-features = false }
 ff = { version = "0.14", default-features = false }
 group = "0.14"
