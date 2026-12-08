@@ -258,7 +258,8 @@ impl<'a> TransactionExtractor<'a> {
                 // the Ironwood bundle, which have distinct digests. The bundle's own pool
                 // selects which set applies.
                 o.map(|o| {
-                    let sighashes = match o.bundle_version().value_pool() {
+                    let value_pool = o.bundle_version().value_pool();
+                    let sighashes = match value_pool {
                         ::orchard::ValuePool::Orchard => orchard_sighashes,
                         ::orchard::ValuePool::Ironwood => ironwood_sighashes,
                     }
@@ -273,7 +274,14 @@ impl<'a> TransactionExtractor<'a> {
                                 *binding,
                                 &mut **binding_rng.borrow_mut(),
                             )
-                            .ok_or(Error::SighashMismatch),
+                            .map_err(|e| match value_pool {
+                                ::orchard::ValuePool::Orchard => {
+                                    Error::Orchard(OrchardError::Extract(e))
+                                }
+                                ::orchard::ValuePool::Ironwood => {
+                                    Error::Ironwood(IronwoodError::Extract(e))
+                                }
+                            }),
                     }
                 })
                 .transpose()
