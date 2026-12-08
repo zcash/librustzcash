@@ -27,7 +27,9 @@ use super::{
 };
 use crate::{
     encoding::ReadBytesExt,
-    transaction::pq::{PqCommitment, PqFormat, PqParts, PqScheme, PqTxIn, PqTxOut},
+    transaction::pq::{
+        PqCommitment, PqFormat, PqParts, PqScheme, PqTxIn, PqTxOut, require_defined_pair,
+    },
 };
 
 /// A PQ output in its wire representation.
@@ -145,13 +147,14 @@ impl From<&PqTxOut> for PqOutputBytes {
 impl TryFrom<PqOutputBytes> for PqTxOut {
     type Error = io::Error;
 
-    /// Applies the monetary range check that the byte layer does not make. The
-    /// (format, scheme) pair is kept as it is, defined or not.
+    /// Applies the two checks that the byte layer does not make: the value must be
+    /// in the monetary range, and the (format, scheme) pair must be defined.
     fn try_from(output: PqOutputBytes) -> io::Result<Self> {
         let value = Zatoshis::from_nonnegative_i64_le_bytes(output.value.to_i64().to_le_bytes())
             .map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, "PQ output value out of range")
             })?;
+        require_defined_pair(output.format, output.scheme)?;
         Ok(PqTxOut::from_parts(
             value,
             output.format,
@@ -164,8 +167,8 @@ impl TryFrom<PqOutputBytes> for PqTxOut {
 /// Interprets byte-layer PQ lists, giving each PQ input the input script that
 /// `script_sig` returns for its position.
 ///
-/// Returns an error if `script_sig` does, or if a PQ output value is outside the
-/// monetary range.
+/// Returns an error if `script_sig` does, or if a PQ output has a value outside the
+/// monetary range or an undefined (format, scheme) pair.
 fn pq_parts_from_lists<A: Authorization>(
     pq_inputs: Vec<TransparentInputEffectingBytes>,
     pq_outputs: Vec<PqOutputBytes>,
@@ -191,7 +194,8 @@ fn pq_parts_from_lists<A: Authorization>(
 
 /// Interprets byte-layer PQ lists without authorizing data.
 ///
-/// Returns an error if a PQ output value is outside the monetary range.
+/// Returns an error if a PQ output has a value outside the monetary range or an
+/// undefined (format, scheme) pair.
 pub(crate) fn pq_effects_from_bytes(
     pq_inputs: Vec<TransparentInputEffectingBytes>,
     pq_outputs: Vec<PqOutputBytes>,
@@ -205,7 +209,7 @@ pub(crate) fn pq_effects_from_bytes(
 /// Returns an error unless there is exactly one record for each PQ input and every
 /// record has sighash variant 0 with no associated data, as
 /// [ZIP 248 §Transparent Authorizing Data] requires. Returns an error if a PQ output
-/// value is outside the monetary range.
+/// has a value outside the monetary range or an undefined (format, scheme) pair.
 ///
 /// [ZIP 248 §Transparent Authorizing Data]: https://zips.z.cash/zip-0248#transparent-authorizing-data
 pub(crate) fn pq_parts_from_bytes(
@@ -265,13 +269,16 @@ pub(crate) fn pq_parts_to_bytes(
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::ToString, vec, vec::Vec};
+    use alloc::{format, string::ToString, vec, vec::Vec};
 
     use blake2b_simd::Params;
     use corez::io;
     use proptest::{collection, prelude::*};
     use zcash_encoding::{CompactSize, Vector};
-    use zcash_protocol::{TxId, value::MAX_MONEY};
+    use zcash_protocol::{
+        TxId,
+        value::{MAX_MONEY, Zatoshis},
+    };
 
     use ::transparent::bundle::OutPoint;
 
@@ -1179,7 +1186,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_conversion_checks_the_value_of_a_pq_output_and_keeps_its_pair() {
+    fn typed_conversion_checks_the_value_and_the_pair_of_a_pq_output() {
         let max_money = i64::try_from(MAX_MONEY).unwrap();
         let convert = |output: PqOutputBytes| {
             let effects =
@@ -1217,22 +1224,47 @@ mod tests {
             }
         }
 
-        // An undefined (format, scheme) pair is not a matter for the conversion.
-        for (format, scheme) in [(1, 1), (0, 2), (0, 0), (0xff, 0xff)] {
+        // "PQ outputs" of the draft ZIP: every pair other than format 0 with scheme 1
+        // is undefined, and a transaction with such an output is invalid. The byte
+        // layer holds the pair; the conversion refuses it and names it.
+        for (format, scheme) in [(1, 1), (0, 2), (0, 0), (1, 0), (0xff, 0xff)] {
             let output = PqOutputBytes::from_parts(
                 TransparentOutputValueBytes::from_i64(1),
                 PqFormat::new(format),
                 PqScheme::new(scheme),
                 PqCommitment::new([0x5a; 32]),
             );
+            let expected =
+                format!("PQ output format {format} and scheme {scheme} are not a defined pair");
             let (authorized, effects) = convert(output);
-            for outputs in [authorized.unwrap(), effects.unwrap()] {
-                assert_eq!(outputs[0].format(), PqFormat::new(format));
-                assert_eq!(outputs[0].scheme(), PqScheme::new(scheme));
-                assert!(outputs[0].parameters().is_none());
-                assert_eq!(PqOutputBytes::from(&outputs[0]), output);
+            for error in [
+                authorized.unwrap_err(),
+                effects.unwrap_err(),
+                PqTxOut::try_from(output).unwrap_err(),
+            ] {
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(error.to_string(), expected);
             }
+
+            // Typed data that is built in memory can hold the pair, and encodes it.
+            let typed = PqTxOut::from_parts(
+                Zatoshis::const_from_u64(1),
+                PqFormat::new(format),
+                PqScheme::new(scheme),
+                PqCommitment::new([0x5a; 32]),
+            );
+            assert_eq!(PqOutputBytes::from(&typed), output);
         }
+
+        // An output with both faults is refused; the value is checked first.
+        let both = PqOutputBytes::from_parts(
+            TransparentOutputValueBytes::from_i64(-1),
+            PqFormat::new(1),
+            PqScheme::new(1),
+            PqCommitment::new([0x5a; 32]),
+        );
+        let error = PqTxOut::try_from(both).unwrap_err();
+        assert!(error.to_string().contains("PQ output value"), "{error}");
     }
 
     #[test]

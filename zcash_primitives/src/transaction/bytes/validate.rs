@@ -15,6 +15,7 @@ use zcash_protocol::consensus::BranchId;
 use crate::transaction::{
     Transaction, TxVersion, V7BundleMap, V7ValidationError,
     bytes::{TransactionBytes, V7TransactionBodyBytes},
+    pq,
     zip248::{self, BundleType, BundleVariant},
 };
 
@@ -109,6 +110,7 @@ impl TransactionBytes {
         check_required_auth(body)?;
         check_coinbase_restrictions(body)?;
         check_orchard_cross_address(body)?;
+        check_pq_output_pairs(body)?;
 
         let transaction =
             Transaction::from_v7_body_ref(body, branch_id, self.lock_time(), self.expiry_height())
@@ -331,6 +333,24 @@ fn check_coinbase_restrictions(body: &V7TransactionBodyBytes) -> Result<(), V7Va
     }
 
     Ok(())
+}
+
+/// Checks at the byte layer that every post-quantum transparent output has a
+/// defined (format, scheme) pair.
+///
+/// Typed conversion refuses an undefined pair; checking it here gives a
+/// rule-specific error before conversion.
+fn check_pq_output_pairs(body: &V7TransactionBodyBytes) -> Result<(), V7ValidationError> {
+    let Some(transparent) = body.transparent() else {
+        return Ok(());
+    };
+    pq::rules::check_output_pairs(
+        transparent
+            .pq_outputs()
+            .iter()
+            .map(|output| (output.format(), output.scheme())),
+    )
+    .map_err(V7ValidationError::Consensus)
 }
 
 /// Checks the Orchard `enableCrossAddress` restriction at the byte layer.

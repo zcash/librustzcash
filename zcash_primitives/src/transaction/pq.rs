@@ -12,7 +12,7 @@
 //!
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 
-use alloc::vec::Vec;
+use alloc::{format, vec::Vec};
 use core::fmt;
 
 use ::transparent::bundle::{Authorization, OutPoint};
@@ -205,12 +205,35 @@ pub const fn pq_parameters(format: PqFormat, scheme: PqScheme) -> Option<PqParam
     }
 }
 
+/// Checks that an encoded PQ output with `format` and `scheme` can be read as a
+/// [`PqTxOut`].
+///
+/// "PQ outputs" of the draft ZIP "Post-Quantum Transparent Protocol": a transaction
+/// that contains a PQ output with an undefined pair is invalid. Every reader of typed
+/// data applies that here, so that such a transaction is refused when it is read.
+///
+/// Returns [`io::ErrorKind::InvalidData`] if the pair is not defined.
+pub(crate) fn require_defined_pair(format: PqFormat, scheme: PqScheme) -> io::Result<()> {
+    match pq_parameters(format, scheme) {
+        Some(_) => Ok(()),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "PQ output format {} and scheme {} are not a defined pair",
+                format.to_u8(),
+                scheme.to_u8()
+            ),
+        )),
+    }
+}
+
 /// A PQ output: a value locked to a commitment, under a format and a scheme.
 ///
 /// This is also the form of the coin that a PQ input spends.
 ///
-/// The format and the scheme are held as they appear on the wire, so an output with an
-/// undefined pair can be held; [`PqTxOut::parameters`] tells whether the pair is defined.
+/// The format and the scheme are held as they appear on the wire.
+/// [`PqTxOut::from_parts`] takes any pair, and [`PqTxOut::parameters`] tells whether
+/// the pair is defined. An output that is read from its encoding has a defined pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PqTxOut {
     value: Zatoshis,
@@ -224,6 +247,9 @@ impl PqTxOut {
     pub const SERIALIZED_SIZE: usize = COMMITMENT_OFFSET + PQ_COMMITMENT_SIZE;
 
     /// Constructs a PQ output from its parts.
+    ///
+    /// The (format, scheme) pair is not checked. A transaction with an output of an
+    /// undefined pair is invalid, and no reader returns such an output.
     pub const fn from_parts(
         value: Zatoshis,
         format: PqFormat,
@@ -277,10 +303,9 @@ impl PqTxOut {
 
     /// Reads an output from its encoding; see [`PqTxOut::to_bytes`].
     ///
-    /// Every format and scheme is accepted, defined or not.
-    ///
     /// Returns [`io::ErrorKind::InvalidData`] if the value is negative or exceeds the
-    /// maximum money supply. Returns an error if the reader fails or the input is
+    /// maximum money supply, or if the (format, scheme) pair is not defined; see
+    /// [`pq_parameters`]. Returns an error if the reader fails or the input is
     /// truncated.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let mut value = [0u8; VALUE_SIZE];
@@ -290,6 +315,7 @@ impl PqTxOut {
         })?;
         let format = PqFormat::new(reader.read_u8()?);
         let scheme = PqScheme::new(reader.read_u8()?);
+        require_defined_pair(format, scheme)?;
         let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
         reader.read_exact(&mut commitment)?;
         Ok(Self::from_parts(
@@ -537,8 +563,7 @@ pub mod testing {
     use zcash_script::script;
 
     use super::{
-        PQ_COMMITMENT_SIZE, PQ_FORMAT_0, PQ_SCHEME_BONSAI, PqCommitment, PqFormat, PqParts,
-        PqScheme, PqTxIn, PqTxOut,
+        PQ_COMMITMENT_SIZE, PQ_FORMAT_0, PQ_SCHEME_BONSAI, PqCommitment, PqParts, PqTxIn, PqTxOut,
     };
 
     /// The longest input script that [`arb_pq_tx_in`] generates. It is above 252 bytes,
@@ -550,19 +575,19 @@ pub mod testing {
     const PQ_LIST_LEN_END: usize = 4;
 
     prop_compose! {
-        /// Generates a PQ output. Three in four have the defined (format, scheme) pair;
-        /// the others have any pair.
+        /// Generates a PQ output with the defined (format, scheme) pair, so that a
+        /// transaction with it can be read back.
         pub fn arb_pq_tx_out()(
             value in arb_zatoshis(),
-            (format, scheme) in prop_oneof![
-                3 => Just((PQ_FORMAT_0, PQ_SCHEME_BONSAI)),
-                1 => (any::<u8>(), any::<u8>())
-                    .prop_map(|(format, scheme)| (PqFormat::new(format), PqScheme::new(scheme))),
-            ],
             commitment in prop::array::uniform32(any::<u8>()),
         ) -> PqTxOut {
             let commitment: [u8; PQ_COMMITMENT_SIZE] = commitment;
-            PqTxOut::from_parts(value, format, scheme, PqCommitment::new(commitment))
+            PqTxOut::from_parts(
+                value,
+                PQ_FORMAT_0,
+                PQ_SCHEME_BONSAI,
+                PqCommitment::new(commitment),
+            )
         }
     }
 
@@ -591,7 +616,7 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{format, vec, vec::Vec};
+    use alloc::{format, string::ToString, vec, vec::Vec};
     use core::fmt;
 
     use ::transparent::{
@@ -790,16 +815,57 @@ mod tests {
         assert_eq!(PqCommitment::from([3; 32]), PqCommitment::new([3; 32]));
     }
 
+    /// An output with an undefined pair can be built from parts and encoded, so that
+    /// the rules can name it. It has no parameters.
     #[test]
-    fn an_output_with_an_undefined_pair_is_read_and_has_no_parameters() {
+    fn an_output_built_with_an_undefined_pair_keeps_it_and_has_no_parameters() {
         for (format, scheme) in [(1, 1), (0, 2), (0, 0), (1, 0), (0xff, 0xff)] {
             let undefined = output(5, format, scheme, [0x11; 32]);
-            let read = PqTxOut::read(&undefined.to_bytes()[..]).unwrap();
-            assert_eq!(read, undefined);
-            assert_eq!(read.format().to_u8(), format);
-            assert_eq!(read.scheme().to_u8(), scheme);
-            assert_eq!(read.parameters(), None, "format {format}, scheme {scheme}");
+            assert_eq!(undefined.format().to_u8(), format);
+            assert_eq!(undefined.scheme().to_u8(), scheme);
+            assert_eq!(
+                undefined.parameters(),
+                None,
+                "format {format}, scheme {scheme}"
+            );
+            assert_eq!(undefined.to_bytes()[8..10], [format, scheme]);
         }
+    }
+
+    /// "PQ outputs" of the draft ZIP: only format 0 with scheme 1 is defined, and an
+    /// output with any other pair is invalid.
+    #[test]
+    fn reading_an_output_refuses_every_undefined_pair() {
+        for format in 0..=u8::MAX {
+            for scheme in 0..=u8::MAX {
+                let bytes = output(5, format, scheme, [0x11; 32]).to_bytes();
+                let read = PqTxOut::read(&bytes[..]);
+                if (format, scheme) == (0, 1) {
+                    assert_eq!(read.unwrap().to_bytes(), bytes);
+                } else {
+                    let error = read.unwrap_err();
+                    assert_eq!(
+                        error.kind(),
+                        io::ErrorKind::InvalidData,
+                        "format {format}, scheme {scheme}"
+                    );
+                    assert_eq!(
+                        error.to_string(),
+                        format!(
+                            "PQ output format {format} and scheme {scheme} are not a defined pair"
+                        )
+                    );
+                }
+            }
+        }
+    }
+
+    /// The pair is refused where it is read: the commitment after it is not needed.
+    #[test]
+    fn reading_an_output_refuses_an_undefined_pair_before_its_commitment() {
+        let bytes = output(5, 0, 2, [0x11; 32]).to_bytes();
+        let error = PqTxOut::read(&bytes[..10]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

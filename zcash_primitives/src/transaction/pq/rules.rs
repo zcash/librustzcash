@@ -14,7 +14,7 @@ use alloc::collections::BTreeSet;
 use ::transparent::bundle::{Authorization, Bundle, OutPoint};
 use zcash_protocol::value::Zatoshis;
 
-use super::{MAX_V7_TRANSPARENT_INPUTS_PER_LIST, PqParts};
+use super::{MAX_V7_TRANSPARENT_INPUTS_PER_LIST, PqFormat, PqParts, PqScheme, pq_parameters};
 use crate::transaction::V7ConsensusError;
 
 /// Checks that a coinbase transaction has no PQ input.
@@ -54,24 +54,40 @@ pub(crate) fn output_total<A: Authorization>(pq_parts: &PqParts<A>) -> i128 {
         .sum()
 }
 
-/// Checks that every PQ output has a defined (format, scheme) pair.
+/// Checks that each of `pairs`, the (format, scheme) pairs of the PQ outputs of a
+/// transaction in order, is defined.
 ///
 /// "PQ outputs" of the draft ZIP "Post-Quantum Transparent Protocol": a transaction
-/// that contains a PQ output with an undefined pair is invalid. Reading a transaction
-/// accepts any pair, so the rule is applied here.
-pub(crate) fn check_output_parameters<A: Authorization>(
-    pq_parts: &PqParts<A>,
+/// that contains a PQ output with an undefined pair is invalid.
+pub(crate) fn check_output_pairs(
+    pairs: impl IntoIterator<Item = (PqFormat, PqScheme)>,
 ) -> Result<(), V7ConsensusError> {
-    for (index, output) in pq_parts.outputs().iter().enumerate() {
-        if output.parameters().is_none() {
+    for (index, (format, scheme)) in pairs.into_iter().enumerate() {
+        if pq_parameters(format, scheme).is_none() {
             return Err(V7ConsensusError::UndefinedPqParameters {
                 index,
-                format: output.format(),
-                scheme: output.scheme(),
+                format,
+                scheme,
             });
         }
     }
     Ok(())
+}
+
+/// Checks that every PQ output has a defined (format, scheme) pair; see
+/// [`check_output_pairs`].
+///
+/// A transaction that is read from bytes has only defined pairs. Typed data that is
+/// built in memory can have any pair, so the rule is also applied here.
+pub(crate) fn check_output_parameters<A: Authorization>(
+    pq_parts: &PqParts<A>,
+) -> Result<(), V7ConsensusError> {
+    check_output_pairs(
+        pq_parts
+            .outputs()
+            .iter()
+            .map(|output| (output.format(), output.scheme())),
+    )
 }
 
 /// Checks three rules for the transparent inputs and outputs of a version 7
@@ -142,8 +158,9 @@ pub(crate) fn check_v7_transparent_draft_rules<A: Authorization>(
 
 #[cfg(test)]
 mod tests {
-    use alloc::{collections::BTreeMap, vec, vec::Vec};
+    use alloc::{collections::BTreeMap, format, string::ToString, vec, vec::Vec};
 
+    use corez::io;
     use orchard::bundle::{BundleVersion, Flags};
     use proptest::{
         prelude::*,
@@ -196,6 +213,15 @@ mod tests {
     /// The encoded size of the effecting data of one input: a 36-byte outpoint and a
     /// 4-byte sequence number.
     const INPUT_EFFECTING_SIZE: usize = 40;
+
+    /// The position of the format byte of the second PQ output in the encoding of the
+    /// `pq-outputs` fixture, by ZIP 248 "Transaction Format" and "Transparent Effecting
+    /// Data": a 16-byte header; a count and two 10-byte value pool deltas; the count of
+    /// the effecting map and the type, variant and length of its entry; `tx_in_count`
+    /// and one input; `tx_out_count`, `pq_in_count` and `pq_out_count`; the first
+    /// 42-byte PQ output; the 8-byte value of the second.
+    const PQ_OUTPUTS_SECOND_PAIR_OFFSET: usize =
+        16 + (1 + 2 * 10) + 4 + (1 + INPUT_EFFECTING_SIZE) + 3 + 42 + 8;
 
     type LegacyBundle = Bundle<TransparentAuthorized, Zatoshis>;
 
@@ -597,6 +623,10 @@ mod tests {
                 format: PqFormat::new(format),
                 scheme: PqScheme::new(scheme),
             };
+            // A reader of typed data names the first undefined pair, which is
+            // (`format`, `scheme`) in each case below.
+            let reader_error =
+                format!("PQ output format {format} and scheme {scheme} are not a defined pair");
 
             // The error names the first such output.
             for (outputs, index) in [
@@ -605,18 +635,37 @@ mod tests {
                 (vec![defined, undefined, pq_output(1, 7, 7)], 1),
             ] {
                 let tx = spending(legacy(&[a()], &[500]), PqParts::from_parts(vec![], outputs));
-                // Reading accepts the pair; only the rules refuse it.
+                // The typed data was built in memory. Its encoding is not read back as
+                // typed data, so the pair cannot come from the wire; the byte layer
+                // reads the encoding and writes the same bytes.
                 let mut encoded = Vec::new();
                 tx.clone().freeze().unwrap().write(&mut encoded).unwrap();
-                let read = Transaction::read(&encoded[..], BranchId::Nu8).unwrap();
-                assert_eq!(read.pq_parts(), tx.pq_parts());
+                let read_error = Transaction::read(&encoded[..], BranchId::Nu8).unwrap_err();
+                assert_eq!(read_error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(read_error.to_string(), reader_error);
+                let bytes = TransactionBytes::read(&encoded[..]).unwrap();
+                let mut rewritten = Vec::new();
+                bytes.write(&mut rewritten).unwrap();
+                assert_eq!(rewritten, encoded);
+                assert_eq!(
+                    TransactionData::from_bytes(bytes.clone(), BranchId::Nu8)
+                        .unwrap_err()
+                        .to_string(),
+                    reader_error
+                );
+                assert_eq!(
+                    TransactionData::from_effects_bytes(bytes, BranchId::Nu8)
+                        .unwrap_err()
+                        .to_string(),
+                    reader_error
+                );
                 refused(tx, error(index));
             }
         }
     }
 
     #[test]
-    fn the_byte_layer_takes_an_undefined_pair_from_the_wire_to_the_rules() {
+    fn an_undefined_pair_on_the_wire_is_held_as_bytes_and_refused_as_typed_data() {
         // The `pq-outputs` fixture with the pair of its second output replaced in the
         // byte layer, so that the typed layer is not what puts it there.
         for (format, scheme) in UNDEFINED_PAIRS {
@@ -635,11 +684,22 @@ mod tests {
                 vec![outputs[0], replaced],
             )
             .with_lock_time(fixtures::LOCK_TIME);
+            let bytes = fixture.transaction();
+
+            // The byte layer reads the transaction, writes the same bytes and has a
+            // transaction ID for it.
+            let mut encoded = Vec::new();
+            bytes.write(&mut encoded).unwrap();
+            assert_eq!(TransactionBytes::read(&encoded[..]).unwrap(), bytes);
             assert_eq!(
-                fixture
-                    .transaction()
-                    .validate_v7()
-                    .map(|valid| valid.txid()),
+                encoded[PQ_OUTPUTS_SECOND_PAIR_OFFSET..][..2],
+                [format, scheme]
+            );
+            assert!(bytes.v7_txid(&()).is_ok());
+
+            // The validator names the rule and the output.
+            assert_eq!(
+                bytes.validate_v7().map(|valid| valid.txid()),
                 Err(V7ValidationError::Consensus(
                     V7ConsensusError::UndefinedPqParameters {
                         index: 1,
@@ -648,6 +708,18 @@ mod tests {
                     }
                 ))
             );
+
+            // Every reader of typed data refuses the transaction.
+            let expected =
+                format!("PQ output format {format} and scheme {scheme} are not a defined pair");
+            for error in [
+                Transaction::read(&encoded[..], BranchId::Nu8).unwrap_err(),
+                TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap_err(),
+                TransactionData::from_effects_bytes(bytes, BranchId::Nu8).unwrap_err(),
+            ] {
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(error.to_string(), expected);
+            }
         }
     }
 

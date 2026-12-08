@@ -592,8 +592,8 @@ impl TransparentEffectsBytes {
     ///
     /// The bundle is `None` if there is no legacy input and no legacy output.
     ///
-    /// Returns an error for an empty bundle, or for an output of either kind outside
-    /// the monetary range.
+    /// Returns an error for an empty bundle, for an output of either kind outside the
+    /// monetary range, or for a PQ output with an undefined (format, scheme) pair.
     #[allow(clippy::type_complexity)]
     pub(crate) fn into_effects(
         self,
@@ -1001,9 +1001,9 @@ impl TransparentBundleBytes {
     /// Returns an error for an empty bundle, and unless the authorizing entry is
     /// present exactly when there is a legacy or a PQ input: the typed data has no
     /// representation for either map presence. Returns an error if the sighash info of
-    /// an input of either kind is not version 0, or an output value of either kind is
-    /// outside the monetary range. A PQ output with an undefined (format, scheme) pair
-    /// is converted.
+    /// an input of either kind is not version 0, an output value of either kind is
+    /// outside the monetary range, or a PQ output has an undefined (format, scheme)
+    /// pair.
     #[allow(clippy::type_complexity)]
     pub fn to_authorized_with_pq(
         &self,
