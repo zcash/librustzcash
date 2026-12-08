@@ -305,6 +305,7 @@ fn stores_loads_and_updates_a_migration() {
         Some(BuiltTransaction::from_parts(
             STAND_IN_PCZT.to_vec(),
             TxId::from_bytes([0; 32]),
+            Vec::new(),
         )),
         Vec::new(),
         TargetHeight::from(2_000_100),

@@ -488,13 +488,23 @@ pub struct BuiltTransaction {
     /// The id of the transaction the PCZT describes.
     #[getset(get_copy = "pub")]
     pub(crate) txid: TxId,
+    /// The output position of each note that a preparation transaction mints for a later
+    /// transaction of the migration to spend (its funding and intermediate outputs, not its
+    /// change), in the order the preparation plan lists them. Empty for a transfer.
+    #[getset(get = "pub")]
+    pub(crate) minted_outputs: Vec<u32>,
 }
 
 impl BuiltTransaction {
-    /// Pair a serialized PCZT with the id of the transaction it describes, as a store reads them
-    /// back. The caller is responsible for `txid` being the PCZT's own id.
-    pub fn from_parts(pczt: Vec<u8>, txid: TxId) -> Self {
-        Self { pczt, txid }
+    /// Assemble a built artifact from its stored parts. The caller is responsible for `txid`
+    /// being the PCZT's own id, and for `minted_outputs` being the positions recorded when the
+    /// transaction was built.
+    pub fn from_parts(pczt: Vec<u8>, txid: TxId, minted_outputs: Vec<u32>) -> Self {
+        Self {
+            pczt,
+            txid,
+            minted_outputs,
+        }
     }
 }
 
@@ -737,6 +747,15 @@ impl MigrationTransaction {
     )]
     pub fn txid(&self) -> Option<TxId> {
         self.built.as_ref().map(|b| b.txid)
+    }
+
+    /// The positions of the notes this transaction mints for later transactions of the migration
+    /// ([`BuiltTransaction::minted_outputs`]), empty while it is
+    /// [`Planned`](MigrationTxState::Planned).
+    pub fn minted_outputs(&self) -> &[u32] {
+        self.built
+            .as_ref()
+            .map_or(&[], |built| built.minted_outputs.as_slice())
     }
 
     /// Reassemble a stored migration transaction from its persisted parts, exactly as a store read
@@ -3910,7 +3929,11 @@ where
     tx.anchor_boundary = Some(anchor_boundary);
     // A rebuild is a genuinely DIFFERENT transaction — fresh anchor, fresh expiry, signed anew —
     // so the stored id is replaced rather than carried over. This is the only place it changes.
-    tx.built = Some(BuiltTransaction { pczt: bytes, txid });
+    tx.built = Some(BuiltTransaction {
+        pczt: bytes,
+        txid,
+        minted_outputs: Vec::new(),
+    });
     tx.state = new_state;
     tx.spend_nullifiers = spend_nullifiers;
     tx.orchard_change = orchard_change;
@@ -4643,9 +4666,11 @@ where
             // which crossing each note funds. Change outputs are excluded: they stay in the source
             // pool and must never be matched to a feeder or funding request of a coincidentally
             // equal value.
-            for (_action_index, output, note) in placed {
+            let mut minted_outputs = Vec::new();
+            for (position, output, note) in placed {
                 match output {
                     PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => {
+                        minted_outputs.push(position);
                         self.minted.push(MintedNote {
                             value,
                             note,
@@ -4675,7 +4700,11 @@ where
             self.transactions.push(MigrationTransaction {
                 id,
                 kind: planned_tx.kind(),
-                built: Some(BuiltTransaction { pczt: bytes, txid }),
+                built: Some(BuiltTransaction {
+                    pczt: bytes,
+                    txid,
+                    minted_outputs,
+                }),
                 depends_on,
                 scheduled_height,
                 expiry_height,
@@ -4878,7 +4907,11 @@ where
             self.transactions.push(MigrationTransaction {
                 id,
                 kind: planned_tx.kind(),
-                built: Some(BuiltTransaction { pczt: bytes, txid }),
+                built: Some(BuiltTransaction {
+                    pczt: bytes,
+                    txid,
+                    minted_outputs: Vec::new(),
+                }),
                 depends_on,
                 scheduled_height,
                 expiry_height,
@@ -5154,6 +5187,7 @@ pub(crate) mod tests {
             Some(BuiltTransaction::from_parts(
                 vec![1],
                 TxId::from_bytes([7; 32]),
+                Vec::new(),
             ))
         };
         let parts = |built: Option<BuiltTransaction>, state: MigrationTxState| {
@@ -7533,6 +7567,7 @@ mod commit_tests {
                 Some(BuiltTransaction::from_parts(
                     Vec::new(),
                     TxId::from_bytes([7; 32]),
+                    Vec::new(),
                 )),
                 Vec::new(),
                 TargetHeight::from(0),
@@ -7684,6 +7719,30 @@ mod commit_tests {
         for tx in &state.transactions {
             assert_eq!(tx.state, MigrationTxState::Signed, "signed at commit");
             assert!(!tx.pczt().expect("the transaction is built").is_empty());
+        }
+        // Each preparation transaction records where it placed every note it mints for a later
+        // transaction: one position per planned funding or intermediate output, in plan order,
+        // and the output at that position carries the planned value.
+        for tx in &state.transactions {
+            let MigrationTxKind::Preparation { layer, index } = tx.kind else {
+                assert!(tx.minted_outputs().is_empty(), "a transfer mints nothing");
+                continue;
+            };
+            let planned: Vec<Zatoshis> = plan.preparation().layers()[layer][index]
+                .outputs()
+                .iter()
+                .filter_map(|output| match output {
+                    PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => Some(*value),
+                    PrepOutput::Change(_) => None,
+                })
+                .collect();
+            assert_eq!(tx.minted_outputs().len(), planned.len());
+            let pczt = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                .expect("the stored PCZT parses");
+            for (position, value) in tx.minted_outputs().iter().zip(&planned) {
+                let action = &pczt.orchard().actions()[*position as usize];
+                assert_eq!(action.output().value(), &Some(u64::from(*value)));
+            }
         }
         let layer0_ids: Vec<MigrationTransferId> = state
             .transactions

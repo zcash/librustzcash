@@ -241,9 +241,13 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
         arb_state_and_spend_nullifiers(),
         arb_lock_owner(),
         arb_unsatisfiability_mark(),
-        // Paired only because `proptest` implements `Strategy` for tuples of at most twelve
-        // elements; the two are drawn independently.
-        (arb_broadcast_failure(), prop::option::of(arb_zatoshis())),
+        // Grouped only because `proptest` implements `Strategy` for tuples of at most twelve
+        // elements; the three are drawn independently.
+        (
+            arb_broadcast_failure(),
+            prop::option::of(arb_zatoshis()),
+            prop::collection::vec(any::<u32>(), 0..4),
+        ),
     )
         .prop_map(
             |(
@@ -258,7 +262,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                 (drawn_state, spend_nullifiers),
                 lock_owner,
                 unsatisfiable,
-                (broadcast_failure_at, orchard_change),
+                (broadcast_failure_at, orchard_change, minted_outputs),
             )| {
                 // A lifecycle state that carries a txid carries THIS transaction's: the row's id
                 // and the copy the state holds are one value, written to one column, so a store is
@@ -274,7 +278,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                 // Only a built state carries the artifact, so the pair is consistent by construction.
                 let built = state
                     .is_built()
-                    .then(|| BuiltTransaction::from_parts(pczt, txid));
+                    .then(|| BuiltTransaction::from_parts(pczt, txid, minted_outputs));
                 MigrationTransaction::from_parts(
                     id,
                     kind,

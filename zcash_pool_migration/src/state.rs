@@ -1812,6 +1812,7 @@ mod tests {
             built: state.is_built().then(|| BuiltTransaction {
                 pczt: Vec::new(),
                 txid,
+                minted_outputs: Vec::new(),
             }),
             depends_on: Vec::new(),
             scheduled_height: TargetHeight::from(0),

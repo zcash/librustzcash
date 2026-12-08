@@ -59,6 +59,7 @@ static TABLES: Tables = Tables {
     transactions: "orchard_ironwood_migration_transactions",
     transaction_deps: "orchard_ironwood_migration_transaction_deps",
     spend_nullifiers: "orchard_ironwood_migration_spend_nullifiers",
+    minted_outputs: "orchard_ironwood_migration_minted_outputs",
     tx_due_index: "idx_orchard_ironwood_migration_tx_due",
     account_index: "idx_orchard_ironwood_migrations_account",
     source_notes: "orchard_received_notes",
@@ -967,6 +968,7 @@ mod check_step_satisfiability {
             Some(BuiltTransaction::from_parts(
                 vec![0xAB],
                 TxId::from_bytes([0; 32]),
+                Vec::new(),
             )),
             Vec::new(),
             TargetHeight::from(0),
@@ -997,6 +999,7 @@ mod check_step_satisfiability {
             Some(BuiltTransaction::from_parts(
                 vec![0xAB],
                 TxId::from_bytes([9; 32]),
+                Vec::new(),
             )),
             Vec::new(),
             TargetHeight::from(0),
@@ -1063,7 +1066,11 @@ mod check_step_satisfiability {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             kind,
-            Some(BuiltTransaction::from_parts(pczt_anchored_at(anchor), txid)),
+            Some(BuiltTransaction::from_parts(
+                pczt_anchored_at(anchor),
+                txid,
+                Vec::new(),
+            )),
             Vec::new(),
             TargetHeight::from(0),
             BlockHeight::from_u32(0),
@@ -2131,7 +2138,7 @@ mod truncation_follows_the_wallet {
             MigrationTxKind::Transfer {
                 crossing: id as usize,
             },
-            Some(BuiltTransaction::from_parts(vec![0xAB], txid)),
+            Some(BuiltTransaction::from_parts(vec![0xAB], txid, Vec::new())),
             Vec::new(),
             TargetHeight::from(0),
             BlockHeight::from_u32(0),
@@ -2538,7 +2545,11 @@ mod tests {
                 MigrationTransaction::from_parts(
                     MigrationTransferId::new(0),
                     MigrationTxKind::Transfer { crossing: 0 },
-                    Some(BuiltTransaction::from_parts(vec![0xAB; 4], txid)),
+                    Some(BuiltTransaction::from_parts(
+                        vec![0xAB; 4],
+                        txid,
+                        Vec::new(),
+                    )),
                     Vec::new(),
                     TargetHeight::from(10),
                     BlockHeight::from_u32(0),
@@ -2759,6 +2770,7 @@ mod tests {
                 Some(BuiltTransaction::from_parts(
                     vec![1],
                     TxId::from_bytes([0xB0; 32]),
+                    Vec::new(),
                 )),
                 Vec::new(),
                 TargetHeight::from(5),
@@ -2782,6 +2794,7 @@ mod tests {
                 Some(BuiltTransaction::from_parts(
                     vec![2],
                     TxId::from_bytes([0xC0; 32]),
+                    Vec::new(),
                 )),
                 Vec::new(),
                 TargetHeight::from(5),
@@ -3130,6 +3143,7 @@ mod tests {
             Some(BuiltTransaction::from_parts(
                 vec![1, 2, 3],
                 TxId::from_bytes([0; 32]),
+                Vec::new(),
             )),
             depends_on.clone(),
             TargetHeight::from(100),
@@ -3149,6 +3163,7 @@ mod tests {
             Some(BuiltTransaction::from_parts(
                 vec![4, 5, 6],
                 TxId::from_bytes([1; 32]),
+                Vec::new(),
             )),
             depends_on,
             TargetHeight::from(100),
@@ -3226,6 +3241,7 @@ mod tests {
                 Some(BuiltTransaction::from_parts(
                     vec![id as u8],
                     TxId::from_bytes([0; 32]),
+                    Vec::new(),
                 )),
                 Vec::new(),
                 TargetHeight::from(100),
@@ -3325,6 +3341,7 @@ mod tests {
                     Some(BuiltTransaction::from_parts(
                         vec![1, 2, 3],
                         TxId::from_bytes([0; 32]),
+                        Vec::new(),
                     )),
                     Vec::new(),
                     TargetHeight::from(100),
@@ -3421,6 +3438,7 @@ mod tests {
                 Some(BuiltTransaction::from_parts(
                     vec![1, 2, 3],
                     TxId::from_bytes([0; 32]),
+                    Vec::new(),
                 )),
                 depends_on,
                 TargetHeight::from(100),

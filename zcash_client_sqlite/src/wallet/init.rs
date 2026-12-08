@@ -899,6 +899,7 @@ mod tests {
             db::TABLE_IRONWOOD_TREE_SHARDS,
             db::TABLE_NULLIFIER_MAP,
             db::TABLE_ORCHARD_IRONWOOD_MIGRATION_CROSSING_VALUES,
+            db::TABLE_ORCHARD_IRONWOOD_MIGRATION_MINTED_OUTPUTS,
             db::TABLE_ORCHARD_IRONWOOD_MIGRATION_PREP_DIRECT_FUNDING,
             db::TABLE_ORCHARD_IRONWOOD_MIGRATION_PREP_INPUTS,
             db::TABLE_ORCHARD_IRONWOOD_MIGRATION_PREP_OUTPUTS,
@@ -1093,6 +1094,10 @@ mod tests {
             (
                 "orchard_ironwood_migration_spend_nullifiers",
                 db::TABLE_ORCHARD_IRONWOOD_MIGRATION_SPEND_NULLIFIERS,
+            ),
+            (
+                "orchard_ironwood_migration_minted_outputs",
+                db::TABLE_ORCHARD_IRONWOOD_MIGRATION_MINTED_OUTPUTS,
             ),
             (
                 "idx_orchard_ironwood_migration_tx_due",
