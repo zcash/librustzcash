@@ -622,10 +622,10 @@ pub fn transparent_address_observations(
         return observations;
     };
 
-    for (output_index, txout) in bundle.vout.iter().enumerate() {
+    for (output_index, txout) in bundle.outputs_with_index() {
         if let Some(address) = txout.recipient_address() {
             observations.push(TransparentAddressObservation::output(
-                u32::try_from(output_index).expect("a transaction has fewer than 2^32 outputs"),
+                output_index,
                 address,
                 txout.value(),
             ));

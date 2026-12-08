@@ -474,11 +474,7 @@ fn reconcile_input<P: consensus::Parameters>(
         Some(prevout_tx) => {
             let txout = prevout_tx
                 .transparent_bundle()
-                .and_then(|bundle| {
-                    bundle
-                        .vout
-                        .get(usize::try_from(prevout.n()).expect("an output index fits in a usize"))
-                })
+                .and_then(|bundle| bundle.output(prevout.n()))
                 .cloned();
 
             match txout {

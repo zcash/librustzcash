@@ -1271,8 +1271,7 @@ where
     for (output_index, txout) in tx
         .transparent_bundle()
         .iter()
-        .flat_map(|b| b.vout.iter())
-        .enumerate()
+        .flat_map(|b| b.outputs_with_index())
     {
         let script_kind = txout.script_kind();
         if let Some(address) = script_kind
@@ -1300,7 +1299,7 @@ where
                 );
                 result.push(
                     WalletTransparentOutput::from_parts(
-                        OutPoint::new(tx.txid().into(), u32::try_from(output_index).unwrap()),
+                        OutPoint::new(tx.txid().into(), output_index),
                         txout.clone(),
                         mined_height,
                         Some(account_uuid),
@@ -1324,7 +1323,7 @@ where
                 if let Some(account_id) = funding_account {
                     result.push(
                         WalletTransparentOutput::from_parts(
-                            OutPoint::new(tx.txid().into(), u32::try_from(output_index).unwrap()),
+                            OutPoint::new(tx.txid().into(), output_index),
                             txout.clone(),
                             mined_height,
                             None,
