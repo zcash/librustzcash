@@ -50,7 +50,6 @@ pub enum Error<DataSourceError, CommitmentTreeError, SelectionError, FeeError, C
     /// * pay to an output pool for which the corresponding feature is not enabled;
     /// * pay to a TEX address if the "transparent-inputs" feature is not enabled.
     /// * a proposal step has no inputs
-    /// * spend an output received at a ZIP 48 multisig address.
     ProposalNotSupported,
 
     /// No account could be found corresponding to a provided ID.
@@ -227,6 +226,28 @@ pub enum PcztError {
 
     /// PCZT parsing resulted in an invalid condition.
     Invalid(String),
+
+    /// The PCZT has no transparent inputs, but the operation requires at least one.
+    #[cfg(feature = "zip-48")]
+    NoTransparentInputs,
+
+    /// The transparent input at the given index does not spend from a P2PKH or P2SH address.
+    #[cfg(feature = "zip-48")]
+    UnrecognizedTransparentInput(usize),
+
+    /// The BIP 32 derivation of a key of a ZIP 48 cosigner cannot be computed for an input or
+    /// output of the PCZT.
+    #[cfg(feature = "zip-48")]
+    Zip48CosignerDerivation(zcash_keys::keys::transparent::zip48::CosignerDerivationError),
+
+    /// The transparent output at the given index is not to an address of the account, but
+    /// carries a BIP 32 derivation from the seed of the participant that verifies it. A Signer
+    /// that holds that seed might then treat the output as an output of the account.
+    #[cfg(feature = "zip-48")]
+    ForeignOutputDerivation {
+        /// The index of the transparent output.
+        output_index: usize,
+    },
 }
 
 /// The ways in which a ZIP 316 Revision 2 recipient address's expiry metadata can
@@ -333,8 +354,8 @@ where
             Error::ProposalNotSupported => write!(
                 f,
                 "The proposal was valid but tried to do something that is not supported \
-                 (spend shielded outputs of prior transaction steps, spend multisig outputs, \
-                 or use a feature that is not enabled).",
+                 (spend shielded outputs of prior transaction steps or use a feature that \
+                 is not enabled).",
             ),
             Error::KeyNotRecognized => {
                 write!(
@@ -467,6 +488,23 @@ impl fmt::Display for PcztError {
             PcztError::Invalid(e) => {
                 write!(f, "PCZT parsing resulted in an invalid condition: {e}.")
             }
+            #[cfg(feature = "zip-48")]
+            PcztError::NoTransparentInputs => write!(f, "The PCZT has no transparent inputs."),
+            #[cfg(feature = "zip-48")]
+            PcztError::UnrecognizedTransparentInput(index) => write!(
+                f,
+                "Transparent input {index} does not spend from a P2PKH or P2SH address."
+            ),
+            #[cfg(feature = "zip-48")]
+            PcztError::Zip48CosignerDerivation(e) => write!(
+                f,
+                "The derivation of a key of the ZIP 48 cosigner cannot be computed: {e}."
+            ),
+            #[cfg(feature = "zip-48")]
+            PcztError::ForeignOutputDerivation { output_index } => write!(
+                f,
+                "Transparent output {output_index} is not to an address of the account, but carries a derivation from the seed of this participant."
+            ),
         }
     }
 }

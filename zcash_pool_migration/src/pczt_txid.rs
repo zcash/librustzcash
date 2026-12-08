@@ -23,7 +23,6 @@
 use core::fmt;
 
 use pczt::Pczt;
-use zcash_primitives::transaction::txid::{TxIdDigester, to_txid};
 use zcash_protocol::TxId;
 
 /// A stored PCZT whose transaction id cannot be derived.
@@ -56,17 +55,7 @@ impl core::error::Error for TxIdError {}
 /// unsigned PCZT, the signed PCZT it becomes, and the proven PCZT after that all yield the same
 /// answer — the id the transaction carries once broadcast and mined.
 pub fn pczt_txid(pczt: &Pczt) -> Result<TxId, TxIdError> {
-    // `into_effects` consumes the PCZT, and callers hold stored bytes they may still need; the
-    // clone is one parse's worth of owned data, not a proof-sized copy.
-    let tx_data = pczt
-        .clone()
-        .into_effects()
-        .map_err(|_| TxIdError::Effects)?;
-    let digests = tx_data.digest(TxIdDigester);
-    Ok(
-        to_txid(tx_data.version(), tx_data.consensus_branch_id(), &digests)
-            .expect("version compatibility checked by Pczt::into_effects"),
-    )
+    pczt.txid().map_err(|_| TxIdError::Effects)
 }
 
 /// [`pczt_txid`] over stored PCZT bytes, parsing them first.

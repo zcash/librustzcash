@@ -119,11 +119,10 @@ impl<R, I> SingleOutputChangeStrategy<R, I> {
     }
 
     /// Sets the [`TransparentChangePolicy`] to be used by this change strategy, determining
-    /// whether change may be returned to the transparent pool when the flows of the transaction
-    /// under construction are fully transparent.
+    /// whether change may be returned to the transparent pool. Each variant of
+    /// [`TransparentChangePolicy`] states the transactions to which it applies.
     ///
-    /// The default is [`TransparentChangePolicy::ShieldChange`]. This policy has no effect on
-    /// transactions that involve any shielded flows.
+    /// The default is [`TransparentChangePolicy::ShieldChange`].
     #[cfg(feature = "transparent-inputs")]
     pub fn with_transparent_change_policy(
         mut self,
@@ -259,13 +258,12 @@ impl<R, I> MultiOutputChangeStrategy<R, I> {
     }
 
     /// Sets the [`TransparentChangePolicy`] to be used by this change strategy, determining
-    /// whether change may be returned to the transparent pool when the flows of the transaction
-    /// under construction are fully transparent.
+    /// whether change may be returned to the transparent pool. Each variant of
+    /// [`TransparentChangePolicy`] states the transactions to which it applies.
     ///
-    /// The default is [`TransparentChangePolicy::ShieldChange`]. This policy has no effect on
-    /// transactions that involve any shielded flows. When transparent change is produced, it is
-    /// always emitted as a single output; the [`SplitPolicy`] configured for this strategy applies
-    /// only to shielded change.
+    /// The default is [`TransparentChangePolicy::ShieldChange`]. When transparent change is
+    /// produced, it is always emitted as a single output; the [`SplitPolicy`] configured for
+    /// this strategy applies only to shielded change.
     #[cfg(feature = "transparent-inputs")]
     pub fn with_transparent_change_policy(
         mut self,
@@ -388,6 +386,7 @@ mod tests {
         },
         ::transparent::{address::TransparentAddress, bundle::OutPoint},
         zcash_primitives::transaction::fees::zip317::MINIMUM_FEE,
+        zcash_protocol::memo::MemoBytes,
     };
 
     #[cfg(feature = "orchard")]
@@ -1443,6 +1442,85 @@ mod tests {
             Ok(balance) if
                 balance.proposed_change() == [ChangeValue::sapling(Zatoshis::const_from_u64(1000), None)] &&
                 balance.fee_required() == Zatoshis::const_from_u64(15000)
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn transparent_change_from_transparent_inputs() {
+        let input_value = Zatoshis::const_from_u64(63000);
+        let payment_value = Zatoshis::const_from_u64(40000);
+        let compute_balance = |change_memo: Option<MemoBytes>,
+                               sapling_inputs: &[TestSaplingInput]| {
+            SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+                Zip317FeeRule::standard(),
+                change_memo,
+                ShieldedPool::Sapling,
+                DustOutputPolicy::default(),
+            )
+            .with_transparent_change_policy(
+                TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+            )
+            .compute_balance(
+                &Network::TestNetwork,
+                Network::TestNetwork
+                    .activation_height(NetworkUpgrade::Nu5)
+                    .unwrap()
+                    .into(),
+                BlockHeight::from_u32(1),
+                &PoolMigrationParams::new(
+                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                    AnchorRetentionInterval::ZIP_318,
+                ),
+                &[TestTransparentInput {
+                    outpoint: OutPoint::fake(),
+                    coin: TxOut::new(
+                        input_value,
+                        TransparentAddress::PublicKeyHash([0u8; 20]).script().into(),
+                    ),
+                }],
+                &[] as &[TxOut<Zatoshis>],
+                &(
+                    sapling::builder::BundleType::DEFAULT,
+                    sapling_inputs,
+                    &[SaplingPayment::new(payment_value)][..],
+                ),
+                #[cfg(feature = "orchard")]
+                &orchard_fees::EmptyBundleView,
+                #[cfg(feature = "orchard")]
+                &orchard_fees::EmptyBundleView,
+                None,
+                &all_change_receivers(),
+            )
+        };
+
+        // Paying a shielded recipient from transparent inputs returns the change to the
+        // transparent pool.
+        assert_matches!(
+            compute_balance(None, &[]),
+            Ok(balance) if balance.proposed_change() == [ChangeValue::transparent(
+                ((input_value - payment_value).unwrap() - balance.fee_required()).unwrap()
+            )]
+        );
+
+        // A shielded input, or a change memo, requires shielded change.
+        let sapling_input = TestSaplingInput {
+            note_id: 0,
+            value: Zatoshis::const_from_u64(55000),
+        };
+        assert_matches!(
+            compute_balance(None, &[sapling_input]),
+            Ok(balance) if matches!(
+                balance.proposed_change(),
+                [change] if change.output_pool() == PoolType::SAPLING
+            )
+        );
+        assert_matches!(
+            compute_balance(Some(MemoBytes::empty()), &[]),
+            Ok(balance) if matches!(
+                balance.proposed_change(),
+                [change] if change.output_pool() == PoolType::SAPLING
+            )
         );
     }
 

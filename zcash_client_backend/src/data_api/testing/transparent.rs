@@ -46,6 +46,9 @@ use {
     secp256k1::SecretKey,
     secrecy::Secret,
     std::collections::HashMap,
+    zcash_primitives::transaction::fees::transparent::{
+        InputSize, InputView as _, p2sh_input_serialized_len,
+    },
     zcash_script::{descriptor::sh, pattern::check_multisig, script},
 };
 
@@ -2228,6 +2231,27 @@ where
         .unwrap();
     assert_eq!(utxos.len(), 1);
     assert_eq!(utxos[0].value(), value);
+
+    // Account-wide transparent input selection reports the size of an input spending it.
+    let selected = st
+        .wallet()
+        .select_spendable_transparent_outputs(
+            account_id,
+            target_height,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            None,
+            TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+            usize::MAX,
+            &StandardFeeRule::Zip317,
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )
+        .unwrap();
+    let expected_size = p2sh_input_serialized_len(&redeem_script.weaken()).unwrap();
+    assert_matches!(
+        &selected[..],
+        [utxo] if utxo.serialized_size() == InputSize::Known(expected_size)
+    );
 }
 
 /// Tests spending from a standalone P2SH (multisig) address by shielding its balance.

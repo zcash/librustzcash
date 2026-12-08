@@ -1640,6 +1640,38 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
     }
 
     #[cfg(feature = "transparent-inputs")]
+    fn get_transparent_addresses_metadata(
+        &self,
+        account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error> {
+        wallet::transparent::get_transparent_addresses_metadata(
+            self.conn.borrow(),
+            &self.params,
+            &self.gap_limits,
+            account,
+            addresses,
+        )
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn recognize_internal_addresses(
+        &self,
+        account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, Self::Error> {
+        let account_ref = wallet::get_account_ref(self.conn.borrow(), account)?;
+        Ok(wallet::transparent::recognize_internal_addresses(
+            self.conn.borrow(),
+            &self.params,
+            &self.gap_limits,
+            account_ref,
+            addresses,
+        )?
+        .into_indices())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
     fn utxo_query_height(&self, account: Self::AccountId) -> Result<BlockHeight, Self::Error> {
         let account_ref = wallet::get_account_ref(self.conn.borrow(), account)?;
         wallet::transparent::utxo_query_height(self.conn.borrow(), account_ref, &self.gap_limits)
@@ -2171,6 +2203,15 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n))
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn expose_internal_addresses(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| wdb.expose_internal_addresses(account_id, addresses))
     }
 
     fn set_transaction_status(
@@ -2780,6 +2821,22 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         )?;
 
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn expose_internal_addresses(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
+        let account_id = wallet::get_account_ref(self.conn.0, account_id)?;
+        wallet::transparent::expose_internal_addresses(
+            self.conn.0,
+            &self.params,
+            &self.gap_limits,
+            account_id,
+            addresses,
+        )
     }
 
     fn set_transaction_status(

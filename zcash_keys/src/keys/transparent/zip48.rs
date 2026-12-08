@@ -16,8 +16,11 @@ use zcash_protocol::consensus::{self, NetworkConstants};
 use zcash_script::{
     descriptor::{self, KeyExpression, KeyOrigin, sh, sortedmulti},
     script,
+    script::Evaluable as _,
 };
-use zip32::AccountId;
+use zip32::{AccountId, fingerprint::SeedFingerprint};
+
+use ::transparent::pczt::Bip32Derivation;
 
 use super::{NonHardenedChildIndex, TransparentKeyScope, ZIP_48_P2SH_SCRIPT_TYPE, ZIP_48_PURPOSE};
 
@@ -208,6 +211,45 @@ impl AccountPubKey {
                 address_index.into(),
             ],
         )
+    }
+
+    /// Derives the public key of this participant for the scoped address at the given
+    /// index. It is one of the keys of the redeem script of that address.
+    pub fn derive_address_pubkey(
+        &self,
+        scope: zip32::Scope,
+        address_index: NonHardenedChildIndex,
+    ) -> PublicKey {
+        *self
+            .key
+            .derive_child(TransparentKeyScope::from(scope).into())
+            .expect("chance of failure is around 2^-127")
+            .derive_child(address_index.into())
+            .expect("chance of failure is around 2^-127")
+            .public_key()
+    }
+
+    /// Returns the BIP 32 derivation of [`Self::derive_address_pubkey`] at the same scope
+    /// and index, from the seed with the ZIP 32 fingerprint `seed_fingerprint`.
+    fn address_bip32_derivation(
+        &self,
+        seed_fingerprint: &SeedFingerprint,
+        scope: zip32::Scope,
+        address_index: NonHardenedChildIndex,
+    ) -> Bip32Derivation {
+        let derivation_path = self
+            .origin
+            .derivation()
+            .iter()
+            .copied()
+            .chain([
+                TransparentKeyScope::from(scope).into(),
+                address_index.into(),
+            ])
+            .map(u32::from)
+            .collect();
+        Bip32Derivation::parse(seed_fingerprint.to_bytes(), derivation_path)
+            .expect("a derivation path is always valid")
     }
 
     fn key_expression_inner(
@@ -457,6 +499,51 @@ impl FullViewingKey {
 
         // Nothing matched.
         Ok(None)
+    }
+
+    /// Returns the key that `participant` derives for the address at `scope` and
+    /// `address_index`, with the BIP 32 derivation of that key from the seed with the ZIP 32
+    /// fingerprint `seed_fingerprint`.
+    ///
+    /// The derivation path is the full [ZIP 48] path
+    /// `m/48'/<coin_type>'/<account>'/133000'/<scope>/<address_index>`. A PCZT carries it so
+    /// that the signer of `participant` can find its key.
+    ///
+    /// Returns [`CosignerDerivationError::NotParticipant`] if the chain code and public key of
+    /// `participant` are not those of a key of this account, and
+    /// [`CosignerDerivationError::NotDerivedAddress`] if `address` and `redeem_script` are not
+    /// the address and redeem script that this account derives at `scope` and `address_index`.
+    /// The second check rejects a script that contains the key of `participant` but has
+    /// another policy, such as a 1-of-2 with a key of someone else.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    pub fn cosigner_bip32_derivation(
+        &self,
+        participant: &AccountPubKey,
+        seed_fingerprint: &SeedFingerprint,
+        scope: zip32::Scope,
+        address_index: NonHardenedChildIndex,
+        address: &TransparentAddress,
+        redeem_script: &script::FromChain,
+    ) -> Result<(PublicKey, Bip32Derivation), CosignerDerivationError> {
+        let participant_key = participant.to_p2sh_key();
+        if !self
+            .key_info
+            .iter()
+            .any(|key| key.to_p2sh_key() == participant_key)
+        {
+            return Err(CosignerDerivationError::NotParticipant);
+        }
+        let (expected_address, expected_redeem_script) = self.derive_address(scope, address_index);
+        if &expected_address != address
+            || expected_redeem_script.to_bytes() != redeem_script.to_bytes()
+        {
+            return Err(CosignerDerivationError::NotDerivedAddress);
+        }
+        Ok((
+            participant.derive_address_pubkey(scope, address_index),
+            participant.address_bip32_derivation(seed_fingerprint, scope, address_index),
+        ))
     }
 
     /// Derives the scoped P2SH address for this account at the given index, along with
@@ -1004,6 +1091,33 @@ pub enum FullViewingKeyError {
     DuplicatePubKeys,
 }
 
+/// Errors of [`FullViewingKey::cosigner_bip32_derivation`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CosignerDerivationError {
+    /// The participant is not a key of the account.
+    NotParticipant,
+    /// The address or redeem script is not the one that the account derives at the given
+    /// scope and index.
+    NotDerivedAddress,
+}
+
+impl core::fmt::Display for CosignerDerivationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            CosignerDerivationError::NotParticipant => {
+                write!(f, "the participant is not a key of the ZIP 48 account")
+            }
+            CosignerDerivationError::NotDerivedAddress => write!(
+                f,
+                "the address is not the one the ZIP 48 account derives at the given scope and index"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for CosignerDerivationError {}
+
 /// Errors that can occur while parsing a multipath descriptor with
 /// [`FullViewingKey::parse_multipath_descriptor`].
 #[derive(Clone, Debug)]
@@ -1075,18 +1189,25 @@ mod tests {
     use nonempty::NonEmpty;
     use proptest::prelude::*;
     use zcash_protocol::consensus::{
-        BlockHeight, MainNetwork, Network, NetworkType, NetworkUpgrade, Parameters, TestNetwork,
+        BlockHeight, MainNetwork, Network, NetworkConstants as _, NetworkType, NetworkUpgrade,
+        Parameters, TestNetwork,
     };
     use zip32::AccountId;
 
+    use zcash_script::{
+        descriptor::{sh, sortedmulti},
+        script::{self, Evaluable as _},
+    };
+    use zip32::fingerprint::SeedFingerprint;
+
     use super::{
-        AccountPrivKey, AccountPubKey, FVK_MULTIPATH, FullViewingKey, FullViewingKeyError,
-        IVK_MULTIPATH, MultipathDescriptorError, P2shFullViewingKey, P2shIncomingViewingKey,
-        P2shKey, P2shViewingKeyError,
+        AccountPrivKey, AccountPubKey, CosignerDerivationError, FVK_MULTIPATH, FullViewingKey,
+        FullViewingKeyError, IVK_MULTIPATH, MultipathDescriptorError, P2shFullViewingKey,
+        P2shIncomingViewingKey, P2shKey, P2shViewingKeyError,
         test_vectors::{TEST_VECTORS, TestVector},
         write_item,
     };
-    use crate::keys::transparent::NonHardenedChildIndex;
+    use crate::keys::transparent::{NonHardenedChildIndex, extract_zip_48_fields};
 
     /// The length of the version prefix of a Base58Check-encoded transparent address.
     const B58_ADDRESS_PREFIX_LEN: usize = 2;
@@ -1158,6 +1279,137 @@ mod tests {
         fn activation_height(&self, _nu: NetworkUpgrade) -> Option<BlockHeight> {
             None
         }
+    }
+
+    /// The seeds of the participants of the account in the cosigner derivation tests.
+    const COSIGNER_SEEDS: [[u8; 32]; 3] = [[1; 32], [2; 32], [3; 32]];
+
+    /// The seed of a key outside the account in the cosigner derivation tests.
+    const OUTSIDER_SEED: [u8; 32] = [4; 32];
+
+    fn cosigner_pubkey(seed: &[u8; 32]) -> AccountPubKey {
+        AccountPrivKey::from_seed(&TestNetwork, seed, AccountId::ZERO)
+            .unwrap()
+            .to_account_pubkey()
+    }
+
+    /// The 2-of-3 testnet account of [`COSIGNER_SEEDS`].
+    fn cosigner_account() -> FullViewingKey {
+        FullViewingKey::standard(
+            NonZeroU8::new(2).unwrap(),
+            COSIGNER_SEEDS.iter().map(cosigner_pubkey).collect(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn cosigner_bip32_derivation_has_the_full_path() {
+        let fvk = cosigner_account();
+        let address_index = NonHardenedChildIndex::from_index(5).unwrap();
+        let coin_type = ChildNumber::new(TestNetwork.coin_type(), true).unwrap();
+        for seed in &COSIGNER_SEEDS {
+            let participant = cosigner_pubkey(seed);
+            let seed_fp = SeedFingerprint::from_seed(seed).unwrap();
+            for scope in [zip32::Scope::External, zip32::Scope::Internal] {
+                let (address, redeem_script) = fvk.derive_address(scope, address_index);
+                let (pubkey, derivation) = fvk
+                    .cosigner_bip32_derivation(
+                        &participant,
+                        &seed_fp,
+                        scope,
+                        address_index,
+                        &address,
+                        &redeem_script.weaken(),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    pubkey,
+                    participant.derive_address_pubkey(scope, address_index)
+                );
+                assert_eq!(
+                    extract_zip_48_fields(&derivation, &seed_fp, coin_type),
+                    Some((AccountId::ZERO, scope, address_index))
+                );
+                // The key signs for the address: it is a key of the redeem script.
+                let redeem_script_bytes = redeem_script.to_bytes();
+                assert!(
+                    redeem_script_bytes
+                        .windows(33)
+                        .any(|w| w == pubkey.serialize())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cosigner_bip32_derivation_rejects_an_outsider() {
+        let fvk = cosigner_account();
+        let address_index = NonHardenedChildIndex::ZERO;
+        let (address, redeem_script) = fvk.derive_address(zip32::Scope::External, address_index);
+        assert_eq!(
+            fvk.cosigner_bip32_derivation(
+                &cosigner_pubkey(&OUTSIDER_SEED),
+                &SeedFingerprint::from_seed(&OUTSIDER_SEED).unwrap(),
+                zip32::Scope::External,
+                address_index,
+                &address,
+                &redeem_script.weaken(),
+            ),
+            Err(CosignerDerivationError::NotParticipant)
+        );
+    }
+
+    #[test]
+    fn cosigner_bip32_derivation_rejects_another_script() {
+        let fvk = cosigner_account();
+        let participant = cosigner_pubkey(&COSIGNER_SEEDS[0]);
+        let seed_fp = SeedFingerprint::from_seed(&COSIGNER_SEEDS[0]).unwrap();
+        let address_index = NonHardenedChildIndex::ZERO;
+        let derive = |scope, address: &TransparentAddress, redeem_script: &script::FromChain| {
+            fvk.cosigner_bip32_derivation(
+                &participant,
+                &seed_fp,
+                scope,
+                address_index,
+                address,
+                redeem_script,
+            )
+        };
+        let (address, redeem_script) = fvk.derive_address(zip32::Scope::External, address_index);
+
+        // A 1-of-2 script of the participant's key and an outsider's key.
+        let crafted = sortedmulti(
+            1,
+            &[&participant, &cosigner_pubkey(&OUTSIDER_SEED)].map(|key| {
+                key.key_expression_for_address(Prefix::TPUB, zip32::Scope::External, address_index)
+            }),
+        )
+        .unwrap();
+        let crafted_address = TransparentAddress::from_script_pubkey(&sh(&crafted)).unwrap();
+        assert_eq!(
+            derive(zip32::Scope::External, &crafted_address, &crafted.weaken()),
+            Err(CosignerDerivationError::NotDerivedAddress)
+        );
+
+        // The account's address with the crafted redeem script, and conversely.
+        assert_eq!(
+            derive(zip32::Scope::External, &address, &crafted.weaken()),
+            Err(CosignerDerivationError::NotDerivedAddress)
+        );
+        assert_eq!(
+            derive(
+                zip32::Scope::External,
+                &crafted_address,
+                &redeem_script.weaken()
+            ),
+            Err(CosignerDerivationError::NotDerivedAddress)
+        );
+
+        // The account's address, described at another scope.
+        assert_eq!(
+            derive(zip32::Scope::Internal, &address, &redeem_script.weaken()),
+            Err(CosignerDerivationError::NotDerivedAddress)
+        );
     }
 
     #[test]

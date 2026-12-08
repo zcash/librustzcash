@@ -394,9 +394,8 @@ impl<V: Copy> TransparentBuilder<V> {
                     value: o.value(),
                     script_pubkey: script::PubKey::parse(&o.script_pubkey().0)
                         .expect("builder doesn't produce output scripts with unknown opcodes"),
-                    // We don't currently support providing the redeem script for
-                    // user-controlled P2SH addresses, so we only ever see external P2SH
-                    // recipients here, for which we never know the redeem script.
+                    // The builder is not given the redeem scripts of P2SH outputs; an
+                    // Updater sets those of the outputs that it controls.
                     redeem_script: None,
                     bip32_derivation: BTreeMap::new(),
                     user_address: None,

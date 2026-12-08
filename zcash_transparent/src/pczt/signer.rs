@@ -7,7 +7,7 @@ use crate::{
     sighash::{SighashPolicy, SighashType, SignableInput},
 };
 
-use super::{Input, VerifyError};
+use super::{Input, SpendFinalizerError, VerifyError};
 
 impl<V: Copy> Input<V> {
     /// Helper to prepare a [`SignableInput`] for this input.
@@ -294,7 +294,122 @@ impl<V: Copy> Input<V> {
 
         Err(SignerError::InvalidExternalSignature)
     }
+
+    /// Counts the partial signatures that the Spend Finalizer would use for this input,
+    /// verifying each of them, against the number its script requires.
+    ///
+    /// The signatures counted are those that [`Bundle::finalize_spends`] places into the
+    /// `script_sig`: at most as many as the script requires, and none by pubkeys that the
+    /// script does not use. Each must end in this input's `sighash_type` and be a valid
+    /// strict-DER ECDSA signature by its pubkey over the sighash that `calculate_sighash`
+    /// computes; as in consensus, a high-S signature is valid. The sighash is prepared as
+    /// by [`Input::with_signable_input_with_sighash_policy`]. The status is complete
+    /// exactly when [`Bundle::finalize_spends_with_sighash_policy`] under `sighash_policy`
+    /// would finalize this input with valid signatures.
+    /// A complete status does not imply that nodes relay the transaction: the Spend
+    /// Finalizer places each signature unchanged, and node relay policy may accept only the
+    /// low-S form.
+    ///
+    /// Returns an error if the input cannot be signed under `sighash_policy`, if the Spend
+    /// Finalizer cannot finalize it, or if a signature it would use is not valid. A PCZT
+    /// for which the latter occurs must be discarded, since whoever produced it can place
+    /// such a signature under the pubkey of an honest participant.
+    ///
+    /// [`Bundle::finalize_spends`]: super::Bundle::finalize_spends
+    /// [`Bundle::finalize_spends_with_sighash_policy`]: super::Bundle::finalize_spends_with_sighash_policy
+    pub fn signature_status<F>(
+        &self,
+        index: usize,
+        calculate_sighash: F,
+        sighash_policy: SighashPolicy,
+    ) -> Result<SignatureStatus, SignatureStatusError>
+    where
+        F: FnOnce(SignableInput<V>) -> [u8; 32],
+    {
+        let sighash = self
+            .with_signable_input_with_sighash_policy(index, calculate_sighash, sighash_policy)
+            .map_err(SignatureStatusError::Unsignable)?;
+        let msg = secp256k1::Message::from_digest(sighash);
+        let selected = self
+            .finalizer_signatures()
+            .map_err(SignatureStatusError::Unfinalizable)?;
+
+        for (pubkey, sig_bytes) in &selected.signatures {
+            let invalid = || SignatureStatusError::InvalidSignature(**pubkey);
+            let (hash_type, der) = sig_bytes.split_last().ok_or_else(invalid)?;
+            if *hash_type != self.sighash_type.encode() {
+                return Err(invalid());
+            }
+            let mut sig = secp256k1::ecdsa::Signature::from_der(der).map_err(|_| invalid())?;
+            sig.normalize_s();
+            let pk = secp256k1::PublicKey::from_slice(&pubkey[..]).map_err(|_| invalid())?;
+            secp256k1::ecdsa::verify(&sig, msg, &pk).map_err(|_| invalid())?;
+        }
+
+        Ok(SignatureStatus {
+            // `finalizer_signatures` selects at most `required` signatures, and `required`
+            // is a `u8`, so the count fits in a `u8`.
+            signatures: u8::try_from(selected.signatures.len())
+                .expect("at most the required number of signatures, a `u8`, is selected"),
+            required: selected.required,
+        })
+    }
 }
+
+/// The number of valid partial signatures of a transparent input, and the number that its
+/// script requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignatureStatus {
+    signatures: u8,
+    required: u8,
+}
+
+impl SignatureStatus {
+    /// Returns the number of valid partial signatures by pubkeys of the input's script.
+    pub fn signatures(&self) -> u8 {
+        self.signatures
+    }
+
+    /// Returns the number of signatures that the input's script requires.
+    pub fn required(&self) -> u8 {
+        self.required
+    }
+
+    /// Returns whether the input has at least as many valid signatures as it requires.
+    pub fn is_complete(&self) -> bool {
+        self.signatures >= self.required
+    }
+}
+
+/// Errors that can occur while determining the [`SignatureStatus`] of a transparent input.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SignatureStatusError {
+    /// The partial signature by this pubkey, which the Spend Finalizer would use, is not
+    /// valid.
+    InvalidSignature([u8; 33]),
+    /// The input cannot be signed.
+    Unsignable(SignerError),
+    /// The Spend Finalizer cannot finalize the input.
+    Unfinalizable(SpendFinalizerError),
+}
+
+impl core::fmt::Display for SignatureStatusError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            SignatureStatusError::InvalidSignature(pubkey) => write!(
+                f,
+                "the partial signature by pubkey {pubkey:?} that the Spend Finalizer would use is not valid"
+            ),
+            SignatureStatusError::Unsignable(e) => write!(f, "the input cannot be signed: {e:?}"),
+            SignatureStatusError::Unfinalizable(e) => {
+                write!(f, "the Spend Finalizer cannot finalize the input: {e:?}")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SignatureStatusError {}
 
 /// Errors that can occur while signing a transparent input in a PCZT.
 #[derive(Debug)]
@@ -317,10 +432,18 @@ pub enum SignerError {
 
 #[cfg(test)]
 mod tests {
-    use super::{SighashPolicy, SighashType, SignerError, VerifyError};
+    use alloc::vec::Vec;
+
+    use secp256k1::{constants::CURVE_ORDER, ecdsa::Signature};
+
+    use super::{
+        SighashPolicy, SighashType, SignatureStatus, SignatureStatusError, SignerError,
+        SpendFinalizerError, VerifyError,
+    };
     use crate::{
         pczt::{
-            Input,
+            Bundle, Input,
+            spend_finalizer::SINGLE_SIGNATURE,
             testing::{input, p2ms, p2pk, p2pkh, p2sh},
         },
         util::hash160,
@@ -581,6 +704,177 @@ mod tests {
 
             assert!(append(&mut input, &sk, SighashPolicy::ANY).is_ok());
             assert!(input.partial_signatures.contains_key(&pubkey(&sk)));
+        }
+    }
+
+    /// The number of signatures that the multisig of the signature status tests requires.
+    const THRESHOLD: u8 = 2;
+
+    /// A sighash other than [`SIGHASH`].
+    const OTHER_SIGHASH: [u8; 32] = [1; 32];
+
+    fn signature_status(input: &Input<u64>) -> Result<SignatureStatus, SignatureStatusError> {
+        input.signature_status(0, |_| SIGHASH, SighashPolicy::ALL_ONLY)
+    }
+
+    /// Returns the signatures and required signatures of the status of `input`, having
+    /// checked that it is complete exactly when the Spend Finalizer finalizes `input`.
+    fn status_counts(input: Input<u64>) -> (u8, u8) {
+        let status = signature_status(&input).unwrap();
+        let mut bundle = Bundle {
+            inputs: vec![input],
+            outputs: vec![],
+        };
+        assert!(matches!(
+            (status.is_complete(), bundle.finalize_spends()),
+            (true, Ok(_)) | (false, Err(_))
+        ));
+        (status.signatures(), status.required())
+    }
+
+    /// Checks that neither the status nor the Spend Finalizer accepts `input`, for `reason`.
+    fn assert_unfinalizable(input: Input<u64>, reason: fn(&SpendFinalizerError) -> bool) {
+        assert!(matches!(
+            signature_status(&input),
+            Err(SignatureStatusError::Unfinalizable(e)) if reason(&e)
+        ));
+        let mut bundle = Bundle {
+            inputs: vec![input],
+            outputs: vec![],
+        };
+        assert!(matches!(bundle.finalize_spends(), Err(e) if reason(&e)));
+    }
+
+    /// A `THRESHOLD`-of-n P2SH-P2MS input of the keys `secret_key(i)` for `i` in `keys`.
+    fn p2ms_input(keys: &[u8]) -> Input<u64> {
+        let pubkeys = keys
+            .iter()
+            .map(|i| pubkey(&secret_key(*i)))
+            .collect::<Vec<_>>();
+        let redeem_script = p2ms(THRESHOLD, &pubkeys.iter().collect::<Vec<_>>());
+        input(p2sh(&redeem_script), Some(redeem_script), SighashType::ALL)
+    }
+
+    /// Inserts `sig` by `sk`, bypassing the checks of the signing paths.
+    fn insert_signature(input: &mut Input<u64>, sk: &secp256k1::SecretKey, sig: Signature) {
+        let mut sig_bytes = sig.serialize_der().to_vec();
+        sig_bytes.push(SighashType::ALL.encode());
+        input.partial_signatures.insert(pubkey(sk), sig_bytes);
+    }
+
+    /// The signature by `sk` over `sighash`.
+    fn signature(sk: &secp256k1::SecretKey, sighash: [u8; 32]) -> Signature {
+        secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), sk)
+    }
+
+    #[test]
+    fn signature_status_counts_multisig_signatures() {
+        // Signed by the first `signers` keys, the status counts at most `THRESHOLD`.
+        for (signers, signatures) in [(0, 0), (1, 1), (2, THRESHOLD), (3, THRESHOLD)] {
+            let mut input = p2ms_input(&[1, 2, 3]);
+            for i in 1..=signers {
+                sign(&mut input, &secret_key(i), SighashPolicy::ALL_ONLY).unwrap();
+            }
+            assert_eq!(status_counts(input), (signatures, THRESHOLD));
+        }
+    }
+
+    #[test]
+    fn signature_status_counts_repeated_pubkeys_as_the_finalizer_does() {
+        let mut input = p2ms_input(&[1, 1, 2]);
+        sign(&mut input, &secret_key(1), SighashPolicy::ALL_ONLY).unwrap();
+        assert_eq!(status_counts(input), (THRESHOLD, THRESHOLD));
+    }
+
+    #[test]
+    fn signature_status_ignores_keys_outside_the_script() {
+        let mut input = p2ms_input(&[1, 2, 3]);
+        sign(&mut input, &secret_key(1), SighashPolicy::ALL_ONLY).unwrap();
+        insert_signature(
+            &mut input,
+            &secret_key(4),
+            signature(&secret_key(4), SIGHASH),
+        );
+        assert_eq!(status_counts(input), (1, THRESHOLD));
+    }
+
+    #[test]
+    fn signature_status_rejects_invalid_signatures() {
+        let mut input = p2ms_input(&[1, 2, 3]);
+        insert_signature(
+            &mut input,
+            &secret_key(1),
+            signature(&secret_key(1), OTHER_SIGHASH),
+        );
+        assert!(matches!(
+            signature_status(&input),
+            Err(SignatureStatusError::InvalidSignature(signer)) if signer == pubkey(&secret_key(1))
+        ));
+    }
+
+    /// Consensus accepts the high-S form of a signature.
+    #[test]
+    fn signature_status_accepts_high_s_signatures() {
+        let sk = secret_key(1);
+        let compact = signature(&sk, SIGHASH).serialize_compact();
+        let (r, s) = compact.split_at(compact.len() / 2);
+        // The high-S form replaces `s` with `n - s`, where `n` is the order of the curve.
+        let mut high_s = [0; 32];
+        let mut borrow = 0;
+        for i in (0..high_s.len()).rev() {
+            let difference = i16::from(CURVE_ORDER[i]) - i16::from(s[i]) - borrow;
+            borrow = i16::from(difference < 0);
+            high_s[i] = difference.rem_euclid(256) as u8;
+        }
+        let sig = Signature::from_compact(&[r, &high_s[..]].concat()).unwrap();
+        assert_ne!(sig, signature(&sk, SIGHASH));
+
+        let mut input = p2ms_input(&[1, 2, 3]);
+        insert_signature(&mut input, &sk, sig);
+        assert!(matches!(signature_status(&input), Ok(status) if status.signatures() == 1));
+    }
+
+    #[test]
+    fn signature_status_of_p2pkh() {
+        let sk = secret_key(1);
+        let p2pkh_input = || input(p2pkh(&pubkey(&sk)), None, SighashType::ALL);
+        assert_eq!(status_counts(p2pkh_input()), (0, SINGLE_SIGNATURE));
+
+        let mut signed = p2pkh_input();
+        sign(&mut signed, &sk, SighashPolicy::ALL_ONLY).unwrap();
+        let signatures = signed.partial_signatures.clone();
+        assert_eq!(status_counts(signed), (SINGLE_SIGNATURE, SINGLE_SIGNATURE));
+
+        // The Spend Finalizer accepts no other signature on a P2PKH input.
+        for extra in [false, true] {
+            let mut input = p2pkh_input();
+            if extra {
+                input.partial_signatures = signatures.clone();
+            }
+            insert_signature(
+                &mut input,
+                &secret_key(2),
+                signature(&secret_key(2), SIGHASH),
+            );
+            assert_unfinalizable(input, |e| {
+                matches!(e, SpendFinalizerError::UnexpectedSignatures)
+            });
+        }
+    }
+
+    #[test]
+    fn signature_status_rejects_scripts_that_the_finalizer_rejects() {
+        let sk = secret_key(1);
+        let wrapped_p2pkh = p2pkh(&pubkey(&sk));
+        for mut input in [
+            input(p2pk(&pubkey(&sk)), None, SighashType::ALL),
+            input(p2ms(1, &[&pubkey(&sk)]), None, SighashType::ALL),
+            input(p2sh(&wrapped_p2pkh), Some(wrapped_p2pkh), SighashType::ALL),
+        ] {
+            sign(&mut input, &sk, SighashPolicy::ALL_ONLY).unwrap();
+            assert_unfinalizable(input, |e| {
+                matches!(e, SpendFinalizerError::UnsupportedScriptPubkey)
+            });
         }
     }
 }

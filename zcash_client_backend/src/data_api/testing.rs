@@ -138,7 +138,7 @@ use crate::{
 };
 
 #[cfg(feature = "zip-48")]
-use zcash_keys::keys::transparent::zip48;
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48};
 
 pub mod pool;
 pub mod sapling;
@@ -3555,6 +3555,24 @@ impl WalletRead for MockWalletDb {
     }
 
     #[cfg(feature = "transparent-inputs")]
+    fn get_transparent_addresses_metadata(
+        &self,
+        _account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error> {
+        Ok(vec![None; addresses.len()])
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn recognize_internal_addresses(
+        &self,
+        _account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, Self::Error> {
+        Ok(vec![None; addresses.len()])
+    }
+
+    #[cfg(feature = "transparent-inputs")]
     fn utxo_query_height(&self, _account: Self::AccountId) -> Result<BlockHeight, Self::Error> {
         Ok(BlockHeight::from(0u32))
     }
@@ -3805,6 +3823,15 @@ impl WalletWrite for MockWalletDb {
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Err(())
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn expose_internal_addresses(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
+        Ok(vec![None; addresses.len()])
     }
 
     fn set_transaction_status(

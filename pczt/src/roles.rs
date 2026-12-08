@@ -117,7 +117,7 @@ mod tests {
         use ::transparent::{
             address::TransparentAddress,
             bundle::{OutPoint, TxOut},
-            pczt::{SignerError, SpendFinalizerError, VerifyError},
+            pczt::{SignatureStatusError, SignerError, SpendFinalizerError, VerifyError},
             sighash::{
                 SIGHASH_ALL, SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy,
             },
@@ -133,7 +133,7 @@ mod tests {
         };
 
         use crate::{
-            Pczt,
+            Pczt, TransparentSignatureStatusError,
             roles::{
                 creator::Creator, io_finalizer::IoFinalizer, signer, signer::Signer,
                 spend_finalizer, spend_finalizer::SpendFinalizer,
@@ -401,6 +401,41 @@ mod tests {
         fn finalizer_accepts_all_sighash_type() {
             let pczt = signed(|_| (), SighashPolicy::ALL_ONLY);
             assert!(SpendFinalizer::new(pczt).finalize_spends().is_ok());
+        }
+
+        #[test]
+        fn signature_status_identifies_the_input_of_an_invalid_signature() {
+            let pczt = transparent_pczt();
+            assert!(matches!(
+                pczt.transparent_signature_status(SighashPolicy::ALL_ONLY)
+                    .unwrap()[..],
+                [status] if (status.signatures(), status.is_complete()) == (0, false)
+            ));
+
+            let mut pczt = signed(|_| (), SighashPolicy::ALL_ONLY);
+            assert!(matches!(
+                pczt.transparent_signature_status(SighashPolicy::ALL_ONLY)
+                    .unwrap()[..],
+                [status] if status.is_complete()
+            ));
+
+            // A signature under the signer's pubkey, over another message.
+            let pubkey = public_key(&secret_key()).serialize();
+            let mut sig =
+                secp256k1::ecdsa::sign(secp256k1::Message::from_digest([0; 32]), &secret_key())
+                    .serialize_der()
+                    .to_vec();
+            sig.push(SIGHASH_ALL);
+            pczt.transparent.inputs[0]
+                .partial_signatures
+                .insert(pubkey, sig);
+            assert!(matches!(
+                pczt.transparent_signature_status(SighashPolicy::ALL_ONLY),
+                Err(TransparentSignatureStatusError::Input {
+                    index: 0,
+                    error: SignatureStatusError::InvalidSignature(signer),
+                }) if signer == pubkey
+            ));
         }
 
         /// The attacker's own coin, which they contribute to their own transaction.

@@ -47,7 +47,14 @@ use {
 };
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
-use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
+use {
+    ::transparent::{pczt::SignatureStatus, sighash::SighashPolicy},
+    zcash_primitives::transaction::{
+        sighash::{PrecomputedSighashData, SignableInput},
+        txid::{TxIdDigester, to_txid},
+    },
+    zcash_protocol::TxId,
+};
 
 pub mod roles;
 
@@ -668,6 +675,34 @@ impl Pczt {
     /// Gets the effects of this transaction.
     #[cfg(any(feature = "io-finalizer", feature = "signer"))]
     pub fn into_effects(self) -> Result<TransactionData<EffectsOnly>, ExtractError> {
+        self.into_parsed_effects().map(|parsed| parsed.tx_data)
+    }
+
+    /// The [`TxId`] of the transaction this PCZT describes.
+    ///
+    /// The txid commits only to the transaction's effects, so it is the same for this PCZT
+    /// and for every PCZT derived from it by signing, updating, combining, proving or
+    /// finalizing, and it is the id of the extracted transaction. It changes if the effects
+    /// change.
+    ///
+    /// Returns an error if the transaction's effects cannot be extracted from this PCZT, and
+    /// [`ExtractError::UnsupportedTxVersion`] if its transaction version has no txid that
+    /// commits only to the effects.
+    #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+    pub fn txid(&self) -> Result<TxId, ExtractError> {
+        let tx_data = self.clone().into_effects()?;
+        let digests = tx_data.digest(TxIdDigester);
+        to_txid(tx_data.version(), tx_data.consensus_branch_id(), &digests).ok_or(
+            ExtractError::UnsupportedTxVersion {
+                version: self.global.tx_version,
+                version_group_id: self.global.version_group_id,
+            },
+        )
+    }
+
+    /// Parses this PCZT's bundles, and constructs the effects of its transaction.
+    #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+    fn into_parsed_effects(self) -> Result<ParsedPczt<EffectsOnly>, ExtractError> {
         let anchor_requirement =
             common::AnchorRequirement::for_pre_authorization(self.global.tx_version);
 
@@ -681,7 +716,87 @@ impl Pczt {
             |o| o.extract_effects().map_err(ExtractError::OrchardExtract),
             |i| i.extract_effects().map_err(ExtractError::IronwoodExtract),
         )
-        .map(|parsed| parsed.tx_data)
+    }
+
+    /// Returns the [`SignatureStatus`] of each transparent spend of this PCZT, in order, as
+    /// determined by [`Input::signature_status`] under `sighash_policy`.
+    ///
+    /// The transparent spends can be finalized once every status is complete. A PCZT without
+    /// transparent spends has no statuses.
+    ///
+    /// Returns an error if the transaction's effects cannot be extracted from this PCZT, or
+    /// if the status of a transparent spend cannot be determined; see
+    /// [`Input::signature_status`] for when a PCZT must then be discarded.
+    ///
+    /// [`Input::signature_status`]: ::transparent::pczt::Input::signature_status
+    #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+    pub fn transparent_signature_status(
+        &self,
+        sighash_policy: SighashPolicy,
+    ) -> Result<Vec<SignatureStatus>, TransparentSignatureStatusError> {
+        let parsed = self.clone().into_parsed_effects()?;
+        let sighash_data = precompute_sighash_data(&parsed.global, parsed.tx_data)?;
+        let mut statuses = vec![];
+        for (index, input) in parsed.transparent.inputs().iter().enumerate() {
+            let status = input
+                .signature_status(
+                    index,
+                    |input| sighash(&sighash_data, &SignableInput::Transparent(input)),
+                    sighash_policy,
+                )
+                .map_err(|error| TransparentSignatureStatusError::Input { index, error })?;
+            statuses.push(status);
+        }
+        Ok(statuses)
+    }
+}
+
+/// Errors that can occur while determining the signature status of a PCZT's transparent
+/// spends.
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum TransparentSignatureStatusError {
+    /// The transaction's effects cannot be extracted from the PCZT.
+    Extract(ExtractError),
+    /// The status of a transparent spend cannot be determined.
+    Input {
+        /// The index of the transparent spend.
+        index: usize,
+        /// The reason why its status cannot be determined.
+        error: ::transparent::pczt::SignatureStatusError,
+    },
+}
+
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
+impl core::fmt::Display for TransparentSignatureStatusError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            TransparentSignatureStatusError::Extract(e) => {
+                write!(f, "the effects of the transaction cannot be extracted: {e}")
+            }
+            TransparentSignatureStatusError::Input { index, error } => write!(
+                f,
+                "the signature status of transparent spend {index} cannot be determined: {error}"
+            ),
+        }
+    }
+}
+
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
+impl core::error::Error for TransparentSignatureStatusError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            TransparentSignatureStatusError::Extract(e) => Some(e),
+            TransparentSignatureStatusError::Input { error, .. } => Some(error),
+        }
+    }
+}
+
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
+impl From<ExtractError> for TransparentSignatureStatusError {
+    fn from(e: ExtractError) -> Self {
+        TransparentSignatureStatusError::Extract(e)
     }
 }
 

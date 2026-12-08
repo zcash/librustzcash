@@ -119,9 +119,12 @@ use {
     zcash_primitives::transaction::fees::transparent::OutputView as _,
 };
 
-#[cfg(all(
-    feature = "transparent-inputs",
-    any(test, feature = "test-dependencies")
+#[cfg(any(
+    feature = "zip-48",
+    all(
+        feature = "transparent-inputs",
+        any(test, feature = "test-dependencies")
+    )
 ))]
 use zcash_keys::keys::transparent::NonHardenedChildIndex;
 
@@ -2653,6 +2656,40 @@ pub trait WalletRead {
         )
     }
 
+    /// Returns, for each of the given transparent receivers in order, what
+    /// [`Self::get_transparent_address_metadata`] returns for it.
+    ///
+    /// The default implementation calls [`Self::get_transparent_address_metadata`] once for each
+    /// address; a backend that can look the addresses up together may override it.
+    #[cfg(feature = "transparent-inputs")]
+    fn get_transparent_addresses_metadata(
+        &self,
+        account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error> {
+        addresses
+            .iter()
+            .map(|address| self.get_transparent_address_metadata(account, address))
+            .collect()
+    }
+
+    /// Recognizes each of `addresses` as an internal-scope (change) transparent address of the
+    /// given account, without writing to the wallet.
+    ///
+    /// An address is recognized if the wallet tracks it as an internal address of the account,
+    /// or if the account derives it within one gap limit of internal addresses after the last
+    /// one that the wallet tracks. An address further away is not recognized.
+    ///
+    /// Returns, for each address in order, its address index if it was recognized, and `None`
+    /// otherwise. Returns an error if more than one address is recognized, as a transaction has
+    /// at most one change output.
+    #[cfg(feature = "zip-48")]
+    fn recognize_internal_addresses(
+        &self,
+        account: Self::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, Self::Error>;
+
     /// Returns the maximum block height at which a transparent output belonging to the wallet has
     /// been observed.
     ///
@@ -4425,9 +4462,12 @@ pub trait WalletWrite:
     /// cannot be undone, so as far as possible, errors associated with transaction
     /// construction should have been reported before calling this method.
     ///
-    /// Internal-scope transparent addresses are used to receive change for transactions
-    /// having fully-transparent value flows, when the change strategy in use is configured
-    /// with [`TransparentChangePolicy::TransparentChangeAllowed`].
+    /// Internal-scope transparent addresses are used to receive transparent change, when the
+    /// change strategy in use is configured with a [`TransparentChangePolicy`] that allows it:
+    /// [`TransparentChangePolicy::TransparentChangeAllowed`] for transactions having
+    /// fully-transparent value flows, or
+    /// [`TransparentChangePolicy::TransparentChangeFromTransparentInputs`] for transactions
+    /// having no shielded inputs.
     ///
     /// To ensure that funds sent to internal-scope addresses are recoverable, implementations
     /// of this method should observe a gap limit as described in [BIP 44]; change addresses
@@ -4439,7 +4479,9 @@ pub trait WalletWrite:
     /// to a known account.
     ///
     /// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
+    /// [`TransparentChangePolicy`]: crate::fees::TransparentChangePolicy
     /// [`TransparentChangePolicy::TransparentChangeAllowed`]: crate::fees::TransparentChangePolicy::TransparentChangeAllowed
+    /// [`TransparentChangePolicy::TransparentChangeFromTransparentInputs`]: crate::fees::TransparentChangePolicy::TransparentChangeFromTransparentInputs
     #[cfg(feature = "transparent-inputs")]
     fn reserve_next_n_internal_addresses(
         &mut self,
@@ -4452,6 +4494,29 @@ pub trait WalletWrite:
              create transactions that produce transparent change"
         )
     }
+
+    /// Recognizes each of `addresses` as an internal-scope (change) transparent address of the
+    /// given account, and marks the recognized address as exposed at the current chain tip
+    /// height, so that it is not reserved for other change.
+    ///
+    /// An address is recognized if the wallet tracks it as an internal address of the account,
+    /// or if the account derives it within one gap limit of internal addresses after the last
+    /// one that the wallet tracks. In the second case, the wallet starts to track it and the
+    /// addresses before it. An address further away is not recognized, and nothing is recorded
+    /// for it.
+    ///
+    /// Returns, for each address in order, its address index if it was recognized, and `None`
+    /// otherwise. Returns an error if more than one address is recognized, as a transaction has
+    /// at most one change output.
+    ///
+    /// Implementations must apply the update atomically: if an error is returned, the wallet
+    /// is left unchanged.
+    #[cfg(feature = "zip-48")]
+    fn expose_internal_addresses(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        addresses: &[TransparentAddress],
+    ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error>;
 
     /// Updates the wallet backend with respect to the status of a specific transaction, from the
     /// perspective of the main chain.
