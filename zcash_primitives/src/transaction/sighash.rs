@@ -1,23 +1,19 @@
 use alloc::boxed::Box;
 use core::fmt;
 
-use blake2b_simd::Hash as Blake2bHash;
-
-use super::{
-    Authorization, TransactionData, TxDigests, TxVersion,
-    sighash_v4::{v4_signature_hash, zip143_digests},
-    sighash_v5::{TransparentInputsDigests, v5_signature_hash},
-    sighash_v6::v6_signature_hash,
-    txid::TxIdDigester,
-    zip248::{BundleDigestProvider, V7DigestError},
-};
-#[cfg(feature = "sapling")]
 use ::sapling::bundle::GrothProofBytes;
 use ::transparent::sighash::TransparentAuthorizingContext;
+use blake2b_simd::Hash as Blake2bHash;
 use zcash_protocol::value::Zatoshis;
 
 use super::{
-    TxId, sighash_v7::v7_signature_hash_precomputed, txid::to_txid_v7, zip248::BundleType,
+    Authorization, TransactionData, TxDigests, TxId, TxVersion,
+    sighash_v4::{v4_signature_hash, zip143_digests},
+    sighash_v5::{TransparentInputsDigests, v5_signature_hash},
+    sighash_v6::v6_signature_hash,
+    sighash_v7::v7_signature_hash_precomputed,
+    txid::{TxIdDigester, to_txid_v7},
+    zip248::{BundleDigestProvider, BundleType, V7DigestError},
 };
 
 #[derive(Debug)]
@@ -156,7 +152,6 @@ pub struct PrecomputedSighashData<A: Authorization> {
     v7_txid: Option<TxId>,
 }
 
-#[cfg(feature = "sapling")]
 impl<TA, SA, A> PrecomputedSighashData<A>
 where
     TA: transparent::bundle::Authorization + TransparentAuthorizingContext<Zatoshis>,
@@ -171,31 +166,6 @@ where
     ///
     /// Returns an error if `provider` cannot resolve an unrecognized bundle's digest,
     /// or transparent previous-output context is incomplete.
-    pub fn new(
-        tx: TransactionData<A>,
-        provider: &impl BundleDigestProvider,
-    ) -> Result<Self, V7DigestError> {
-        let tx_digests = match tx.version {
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
-                TxDigests::Zip143(zip143_digests(&tx))
-            }
-            _ => TxDigests::Zip244(tx.digest(TxIdDigester, provider)?),
-        };
-        let inputs = Self::legacy_input_digests(&tx)?;
-        Self::from_tx_digests(tx, tx_digests, inputs)
-    }
-}
-
-impl<TA, A> PrecomputedSighashData<A>
-where
-    TA: transparent::bundle::Authorization + TransparentAuthorizingContext<Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
-{
-    /// Computes the digests for `tx` without Sapling domain types.
-    ///
-    /// Returns an error if `provider` cannot resolve an unrecognized bundle's digest,
-    /// or transparent previous-output context is incomplete.
-    #[cfg(not(feature = "sapling"))]
     pub fn new(
         tx: TransactionData<A>,
         provider: &impl BundleDigestProvider,
@@ -437,7 +407,7 @@ impl<A: Authorization> fmt::Display for Zip244Error<A> {
 
 impl<A: Authorization> core::error::Error for Zip244Error<A> {}
 
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+#[cfg(test)]
 mod context_tests {
     use alloc::{vec, vec::Vec};
     use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -1,8 +1,7 @@
 //! Structs for building transactions.
 //!
-//! Requires the `sapling` and `orchard` features. PCZT construction, including
-//! [`DeferredPcztBuilder`], does not require `circuits`; `Builder::build`
-//! additionally requires that feature.
+//! PCZT construction, including [`DeferredPcztBuilder`], does not require
+//! `circuits`; `Builder::build` requires it.
 
 use core::{cmp::Ordering, fmt};
 

@@ -41,20 +41,17 @@
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 
 use alloc::vec::Vec;
+
+use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, Read, Write};
 use zcash_encoding::{Array, Vector};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
-use super::TxVersion;
-
-use {
-    super::{
-        TxId, Zip244Digests,
-        zip248::{BundleDigestProvider, BundleId, V7DigestError},
-    },
-    blake2b_simd::Hash as Blake2bHash,
+use super::{
+    TxId, TxVersion, Zip244Digests,
+    zip248::{BundleDigestProvider, BundleId, V7DigestError},
 };
 
 mod coinbase;
@@ -63,7 +60,6 @@ mod sapling;
 mod sprout;
 pub mod transparent;
 mod v7;
-#[cfg(all(feature = "sapling", feature = "orchard"))]
 mod validate;
 
 pub(super) use self::v7::has_recognized_effect_codec;

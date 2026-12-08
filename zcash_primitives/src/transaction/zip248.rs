@@ -7,21 +7,20 @@
 //! in [`ValuePoolDeltas`] under their open identifiers, subject only to the
 //! typed monetary range.
 
-use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 use core::fmt;
 
-use crate::transaction::bytes::ValuePoolDeltaBytes;
-#[cfg(test)]
-use alloc::vec;
 use corez::io;
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
-use corez::io::Read;
-#[cfg(test)]
-use zcash_encoding::CompactSize;
 use zcash_encoding::MAX_COMPACT_SIZE;
-use zcash_protocol::consensus::BlockHeight;
-use zcash_protocol::value::{ZatBalance, Zatoshis};
+use zcash_protocol::{
+    consensus::BlockHeight,
+    value::{ZatBalance, Zatoshis},
+};
+
+use crate::transaction::bytes::ValuePoolDeltaBytes;
+
+#[cfg(test)]
+use {alloc::vec, corez::io::Read, zcash_encoding::CompactSize};
 
 // ---------------------------------------------------------------------------
 // Bundle type and variant identifiers
@@ -797,7 +796,6 @@ impl MinerSignals {
 }
 
 /// The largest permitted non-coinbase `nExpiryHeight` value.
-#[cfg(all(feature = "sapling", feature = "orchard"))]
 pub(crate) const MAX_EXPIRY_HEIGHT: u32 = 499_999_999;
 
 /// The numerator of the fraction of transaction fees that ZIP 235 removes from
@@ -1287,7 +1285,7 @@ pub(crate) const V7_SIGHASH_V0_INFO_WIRE: &[u8; 2] = &[0x01, 0x00];
 ///
 /// Sighash variant 0 encodes as `[0x01, 0x00]` on the wire: compactSize(1) for the
 /// info length, then `0x00` for the variant byte. This is the only defined variant.
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+#[cfg(test)]
 pub(crate) fn consume_v7_sighash_v0_info<R: Read>(
     reader: &mut R,
     _context: &'static str,

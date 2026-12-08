@@ -37,11 +37,11 @@ sha2.workspace = true
 memuse.workspace = true
 
 # - Shielded protocols
-ff = { workspace = true, optional = true }
-jubjub = { workspace = true, optional = true }
-nonempty = { workspace = true, optional = true }
-orchard = { workspace = true, optional = true }
-sapling = { workspace = true, optional = true }
+ff.workspace = true
+jubjub.workspace = true
+nonempty.workspace = true
+orchard.workspace = true
+sapling.workspace = true
 
 # - Note Commitment Trees
 incrementalmerkletree = { workspace = true, features = ["legacy-api"] }
@@ -65,7 +65,7 @@ document-features = { workspace = true, optional = true }
 hex.workspace = true
 
 # - Shielded protocols
-redjubjub = { workspace = true, optional = true }
+redjubjub.workspace = true
 
 # No-std support
 corez.workspace = true
@@ -73,7 +73,6 @@ corez.workspace = true
 [dependencies.zcash_note_encryption]
 workspace = true
 features = ["pre-zip-212"]
-optional = true
 
 [dev-dependencies]
 bls12_381.workspace = true
@@ -93,12 +92,12 @@ zip32.workspace = true
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
-default = ["sapling", "orchard", "multicore", "std", "circuits"]
+default = ["multicore", "std", "circuits"]
 std = [
     "document-features",
-    "redjubjub?/std",
-    "sapling?/std",
-    "orchard?/std",
+    "redjubjub/std",
+    "sapling/std",
+    "orchard/std",
     "transparent/std",
 ]
 
@@ -106,41 +105,13 @@ std = [
 ## `--cfg zcash_unstable="zip233"`.
 zip-233 = []
 
-## Enables the Sapling shielded protocol domain types and conversions.
-##
-## Without this feature, Sapling bundles are still parsed, retained, and
-## re-serialized by the byte layer, but no typed Sapling values are constructed.
-sapling = [
-    "dep:sapling",
-    "dep:redjubjub",
-    "dep:jubjub",
-    "dep:ff",
-    "dep:zcash_note_encryption",
-]
-
-## Enables the Orchard and Ironwood shielded protocol domain types and
-## conversions.
-##
-## Without this feature, Orchard and Ironwood bundles are still parsed,
-## retained, and re-serialized by the byte layer, but no typed Orchard values
-## are constructed.
-orchard = [
-    "dep:orchard",
-    "dep:nonempty",
-    "dep:zcash_note_encryption",
-]
-
-## Enables creating proofs. This affects only the shielded protocols that are
-## enabled: `sapling` and `orchard` are not enabled by this feature.
-circuits = ["orchard?/circuit", "sapling?/circuit"]
+## Enables creating shielded proofs.
+circuits = ["orchard/circuit", "sapling/circuit"]
 
 ## Enables multithreading support for creating proofs.
-multicore = ["orchard?/multicore", "sapling?/multicore"]
+multicore = ["orchard/multicore", "sapling/multicore"]
 
 ## Enables spending transparent notes.
-##
-## Using the transaction builder also requires `sapling` and `orchard`.
-## PCZT construction does not require `circuits`.
 transparent-inputs = [
     "transparent/transparent-inputs",
     "dep:secp256k1",
@@ -154,8 +125,8 @@ temporary-zcashd = []
 test-dependencies = [
     "dep:proptest",
     "incrementalmerkletree/test-dependencies",
-    "orchard?/test-dependencies",
-    "sapling?/test-dependencies",
+    "orchard/test-dependencies",
+    "sapling/test-dependencies",
     "transparent/test-dependencies",
     "zcash_protocol/test-dependencies",
 ]
@@ -177,12 +148,12 @@ bench = false
 name = "note_decryption"
 harness = false
 # Needs `sapling::prover::mock`, which sapling gates behind its `circuit` feature.
-required-features = ["circuits", "sapling"]
+required-features = ["circuits"]
 
 [[bench]]
 name = "transaction_codec"
 harness = false
-required-features = ["sapling", "orchard", "test-dependencies"]
+required-features = ["test-dependencies"]
 
 [badges]
 maintenance = { status = "actively-developed" }

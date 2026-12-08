@@ -1,9 +1,7 @@
 use alloc::vec::Vec;
 use blake2b_simd::{Hash as Blake2bHash, Params as Blake2bParams};
-#[cfg(feature = "sapling")]
 use ff::PrimeField;
 
-#[cfg(feature = "sapling")]
 use ::sapling::bundle::{GrothProofBytes, OutputDescription, SpendDescription};
 use ::transparent::{
     bundle::{self as transparent, TxIn, TxOut},
@@ -11,7 +9,6 @@ use ::transparent::{
 };
 use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
-#[cfg(feature = "sapling")]
 use super::components::sapling as sapling_serialization;
 use super::{
     Authorization, TransactionData, TransparentDigests, Zip143Digests,
@@ -27,9 +24,7 @@ const ZCASH_PREVOUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashPrevoutHash";
 const ZCASH_SEQUENCE_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashSequencHash";
 const ZCASH_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashOutputsHash";
 const ZCASH_JOINSPLITS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashJSplitsHash";
-#[cfg(feature = "sapling")]
 const ZCASH_SHIELDED_SPENDS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashSSpendsHash";
-#[cfg(feature = "sapling")]
 const ZCASH_SHIELDED_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashSOutputHash";
 
 macro_rules! update_hash {
@@ -107,7 +102,6 @@ fn joinsplits_hash(
         .hash(&data)
 }
 
-#[cfg(feature = "sapling")]
 fn sapling_spends_hash<
     A: sapling::bundle::Authorization<
             Anchor = jubjub::Base,
@@ -131,7 +125,6 @@ fn sapling_spends_hash<
         .hash(&data)
 }
 
-#[cfg(feature = "sapling")]
 fn sapling_outputs_hash(outputs: &[OutputDescription<GrothProofBytes>]) -> Blake2bHash {
     let mut data = Vec::with_capacity(outputs.len() * 948);
     for s_out in outputs {
@@ -148,7 +141,6 @@ fn sapling_outputs_hash(outputs: &[OutputDescription<GrothProofBytes>]) -> Blake
 ///
 /// [ZIP 143]: https://zips.z.cash/zip-0143
 /// [ZIP 243]: https://zips.z.cash/zip-0243
-#[cfg(feature = "sapling")]
 pub(crate) fn zip143_digests<
     SA: sapling::bundle::Authorization<
             Anchor = jubjub::Base,
@@ -184,33 +176,6 @@ pub(crate) fn zip143_digests<
             .sapling_bundle()
             .filter(|b| !b.shielded_outputs().is_empty())
             .map(|b| sapling_outputs_hash(b.shielded_outputs())),
-    }
-}
-
-/// Computes ZIP 143 digests without constructing Sapling domain values.
-#[cfg(not(feature = "sapling"))]
-pub(crate) fn zip143_digests<A: Authorization>(
-    tx: &TransactionData<A>,
-) -> Zip143Digests<Blake2bHash> {
-    let vin = tx
-        .transparent_bundle()
-        .map_or(&[][..], |b| b.vin.as_slice());
-    let vout = tx
-        .transparent_bundle()
-        .map_or(&[][..], |b| b.vout.as_slice());
-
-    Zip143Digests {
-        transparent: TransparentDigests::from_parts(
-            prevout_hash(vin),
-            sequence_hash(vin),
-            outputs_hash(vout),
-        ),
-        joinsplits: tx
-            .sprout_bundle()
-            .filter(|b| !b.joinsplits.is_empty())
-            .map(|b| joinsplits_hash(tx.consensus_branch_id, &b.joinsplits, &b.joinsplit_pubkey)),
-        sapling_spends: None,
-        sapling_outputs: None,
     }
 }
 
@@ -293,10 +258,7 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
         h.update(&tx.lock_time.to_le_bytes());
         h.update(&u32::from(tx.expiry_height).to_le_bytes());
         if tx.version.has_sapling() {
-            #[cfg(feature = "sapling")]
             h.update(&tx.sapling_value_balance().to_i64_le_bytes());
-            #[cfg(not(feature = "sapling"))]
-            h.update(&0i64.to_le_bytes());
         }
         h.update(&u32::from(hash_type).to_le_bytes());
 

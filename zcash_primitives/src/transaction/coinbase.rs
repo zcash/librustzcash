@@ -18,11 +18,9 @@ use zcash_script::{
     script::{self, Evaluable as _},
 };
 
-use crate::transaction::{Authorization, TransactionData};
+use crate::transaction::{Authorization, TransactionData, TxVersion};
 
-use crate::transaction::TxVersion;
-
-#[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
+#[cfg(feature = "circuits")]
 use ::transparent::builder::TransparentBuilder;
 
 /// The minimum length of the coinbase transaction script.
@@ -242,7 +240,7 @@ pub(crate) fn transparent_bundle_is_coinbase<A: TransparentAuthorization>(
 ///
 /// Returns [`Error::UnexpectedInputs`] if any inputs were added to `builder`, and
 /// otherwise any error of [`coinbase_input`].
-#[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
+#[cfg(feature = "circuits")]
 pub(crate) fn build_transparent_bundle(
     builder: TransparentBuilder<Zatoshis>,
     height: BlockHeight,
@@ -441,9 +439,7 @@ mod tests {
             BlockHeight::from_u32(NO_EXPIRY_HEIGHT),
             transparent_bundle,
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
         )
     }
@@ -483,11 +479,8 @@ mod tests {
             crate::transaction::zip248::ValuePoolDeltas::empty(),
             transparent_bundle,
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
-            #[cfg(feature = "orchard")]
             None,
             coinbase_bundle,
             Default::default(),

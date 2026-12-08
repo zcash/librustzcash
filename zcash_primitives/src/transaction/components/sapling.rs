@@ -720,7 +720,7 @@ pub(crate) fn write_v4_components<W: Write>(
 }
 
 /// Reads a [`Bundle`] from a v5 transaction format.
-#[cfg(all(feature = "sapling", feature = "temporary-zcashd"))]
+#[cfg(feature = "temporary-zcashd")]
 #[allow(clippy::redundant_closure)]
 pub(crate) fn read_v5_bundle<R: Read>(
     mut reader: R,

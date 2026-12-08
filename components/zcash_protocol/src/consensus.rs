@@ -1143,9 +1143,9 @@ mod tests {
                 nu6_2: Some(BlockHeight(5)),
                 nu6_3,
                 nu7: Some(BlockHeight(20)),
-                nu8: Some(BlockHeight(15)),
+                nu8: Some(BlockHeight(25)),
                 #[cfg(zcash_unstable = "nutachyon")]
-                nu_tachyon: Some(BlockHeight(15)),
+                nu_tachyon: Some(BlockHeight(35)),
             };
             for branch in core::iter::once(BranchId::Sprout)
                 .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))

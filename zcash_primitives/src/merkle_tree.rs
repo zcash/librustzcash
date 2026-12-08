@@ -1,19 +1,17 @@
 //! Parsers and serializers for Zcash Merkle trees.
 
 use alloc::vec::Vec;
-use corez::io::{self, Read, Write};
 
-use crate::encoding::{ReadBytesExt, WriteBytesExt};
-#[cfg(feature = "sapling")]
-use incrementalmerkletree::Hashable;
+use corez::io::{self, Read, Write};
 use incrementalmerkletree::{
-    Address, Level, MerklePath, Position,
+    Address, Hashable, Level, MerklePath, Position,
     frontier::{CommitmentTree, Frontier, NonEmptyFrontier},
     witness::IncrementalWitness,
 };
-#[cfg(feature = "orchard")]
 use orchard::tree::MerkleHashOrchard;
 use zcash_encoding::{Optional, Vector};
+
+use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
 /// A hashable node within a Merkle tree.
 pub trait HashSer {
@@ -26,7 +24,6 @@ pub trait HashSer {
     fn write<W: Write>(&self, writer: W) -> io::Result<()>;
 }
 
-#[cfg(feature = "sapling")]
 impl HashSer for sapling::Node {
     fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let mut repr = [0u8; 32];
@@ -44,7 +41,6 @@ impl HashSer for sapling::Node {
     }
 }
 
-#[cfg(feature = "orchard")]
 impl HashSer for MerkleHashOrchard {
     fn read<R: Read>(mut reader: R) -> io::Result<Self>
     where
@@ -110,7 +106,6 @@ pub fn read_address<R: Read>(mut reader: R) -> io::Result<Address> {
     Ok(Address::from_parts(level, index))
 }
 
-#[cfg(feature = "sapling")]
 pub fn read_frontier_v0<H: Hashable + HashSer + Clone, R: Read>(
     mut reader: R,
 ) -> io::Result<Frontier<H, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>> {
@@ -341,7 +336,7 @@ pub mod testing {
     }
 }
 
-#[cfg(all(test, feature = "sapling"))]
+#[cfg(test)]
 mod tests {
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;

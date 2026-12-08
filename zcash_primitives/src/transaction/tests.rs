@@ -499,13 +499,13 @@ fn v7_data_with_deltas(
             zcash_protocol::value::Zatoshis,
         >,
     >,
-    #[cfg(feature = "sapling")] sapling_bundle: Option<
+    sapling_bundle: Option<
         ::sapling::Bundle<::sapling::bundle::Authorized, zcash_protocol::value::ZatBalance>,
     >,
-    #[cfg(feature = "orchard")] orchard_bundle: Option<
+    orchard_bundle: Option<
         ::orchard::Bundle<::orchard::bundle::Authorized, zcash_protocol::value::ZatBalance>,
     >,
-    #[cfg(feature = "orchard")] ironwood_bundle: Option<
+    ironwood_bundle: Option<
         ::orchard::Bundle<::orchard::bundle::Authorized, zcash_protocol::value::ZatBalance>,
     >,
 ) -> crate::transaction::TransactionData<crate::transaction::Authorized> {
@@ -517,11 +517,8 @@ fn v7_data_with_deltas(
         value_pool_deltas,
         transparent_bundle,
         None,
-        #[cfg(feature = "sapling")]
         sapling_bundle,
-        #[cfg(feature = "orchard")]
         orchard_bundle,
-        #[cfg(feature = "orchard")]
         ironwood_bundle,
         None,
         Default::default(),
@@ -550,7 +547,6 @@ fn balanced_vp(
 /// A typed bundle uses the default variant, including when no retained maps
 /// are supplied.
 #[test]
-#[cfg(feature = "sapling")]
 fn retained_v7_constructor_rejects_nondefault_value_pool_delta_for_typed_slot() {
     use crate::transaction::zip248::{BundleType, BundleVariant, ValuePoolDeltasBuilder};
 
@@ -589,7 +585,6 @@ fn retained_v7_constructor_rejects_nondefault_value_pool_delta_for_typed_slot() 
 /// ZIP 248 has one bundle-wide Sapling anchor, so spends with different anchors
 /// are unrepresentable.
 #[test]
-#[cfg(feature = "sapling")]
 fn v7_freeze_rejects_mixed_sapling_spend_anchors() {
     let mut runner = proptest::test_runner::TestRunner::default();
     let bundle = sapling_bundle_with_value_balance(
@@ -626,11 +621,8 @@ fn v7_freeze_rejects_empty_typed_transparent_bundle() {
     let error = v7_data_with_deltas(
         crate::transaction::zip248::ValuePoolDeltas::empty(),
         Some(empty),
-        #[cfg(feature = "sapling")]
         None,
-        #[cfg(feature = "orchard")]
         None,
-        #[cfg(feature = "orchard")]
         None,
     )
     .freeze()
@@ -643,7 +635,6 @@ fn v7_freeze_rejects_empty_typed_transparent_bundle() {
 /// so there is no typed value to freeze. The byte layer's present-empty
 /// full-validation cases cover them.
 #[test]
-#[cfg(all(feature = "sapling", feature = "orchard"))]
 fn empty_shielded_typed_bundles_are_unrepresentable() {
     let sapling_empty = sapling::Bundle::from_parts(
         vec![],
@@ -670,18 +661,9 @@ fn v7_freeze_preserves_zip233_without_network_context() {
         )
         .unwrap();
 
-        let tx = v7_data_with_deltas(
-            vp.build(),
-            None,
-            #[cfg(feature = "sapling")]
-            None,
-            #[cfg(feature = "orchard")]
-            None,
-            #[cfg(feature = "orchard")]
-            None,
-        )
-        .freeze()
-        .unwrap();
+        let tx = v7_data_with_deltas(vp.build(), None, None, None, None)
+            .freeze()
+            .unwrap();
         let mut encoded = Vec::new();
         tx.write(&mut encoded).unwrap();
         let parsed = Transaction::read(&encoded[..], BranchId::Nu8).unwrap();
@@ -2369,7 +2351,7 @@ fn zip_0233() {
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 /// [ZIP 248 §Signature Digest]: https://zips.z.cash/zip-0248#variant-0-signature-digest
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+#[cfg(test)]
 mod v7_signature_digest_vectors {
     use alloc::vec;
     use alloc::vec::Vec;
@@ -2756,7 +2738,6 @@ mod v7_signature_digest_vectors {
 
     /// A per-input context names a position, so its bundle must exist.
     #[test]
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     #[should_panic(expected = "requires a Sapling bundle")]
     fn v7_sapling_spend_without_a_bundle_panics() {
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
@@ -2766,7 +2747,6 @@ mod v7_signature_digest_vectors {
     }
 
     #[test]
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     #[should_panic(expected = "requires an Orchard bundle")]
     fn v7_orchard_action_without_a_bundle_panics() {
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
@@ -2776,7 +2756,6 @@ mod v7_signature_digest_vectors {
     }
 
     #[test]
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     #[should_panic(expected = "requires an Ironwood bundle")]
     fn v7_ironwood_action_without_a_bundle_panics() {
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
@@ -2786,7 +2765,6 @@ mod v7_signature_digest_vectors {
     }
 
     #[test]
-    #[cfg(feature = "sapling")]
     #[should_panic(expected = "out of range")]
     fn v7_sapling_spend_index_at_bundle_len_panics() {
         let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
@@ -2802,7 +2780,6 @@ mod v7_signature_digest_vectors {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     #[should_panic(expected = "out of range")]
     fn v7_orchard_action_index_at_bundle_len_panics() {
         let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
@@ -2813,7 +2790,6 @@ mod v7_signature_digest_vectors {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     #[should_panic(expected = "out of range")]
     fn v7_ironwood_action_index_at_bundle_len_panics() {
         let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
@@ -5942,7 +5918,6 @@ mod zip248_tests {
 
         // -- Input/output-side isolation -------------------------------------
 
-        #[cfg(feature = "sapling")]
         fn tx_with_sapling(
             bundle: sapling::Bundle<sapling::bundle::Authorized, ZatBalance>,
         ) -> super::super::super::TransactionData<super::super::super::Authorized> {
@@ -5955,9 +5930,7 @@ mod zip248_tests {
                 None,
                 None,
                 Some(bundle),
-                #[cfg(feature = "orchard")]
                 None,
-                #[cfg(feature = "orchard")]
                 None,
                 None,
                 Default::default(),
@@ -5965,7 +5938,6 @@ mod zip248_tests {
             .unwrap()
         }
 
-        #[cfg(feature = "orchard")]
         fn tx_with_orchard_protocol_bundle(
             bundle_type: zip248::BundleType,
             bundle: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
@@ -5986,7 +5958,6 @@ mod zip248_tests {
                 vp,
                 None,
                 None,
-                #[cfg(feature = "sapling")]
                 None,
                 orchard,
                 ironwood,
@@ -5999,7 +5970,6 @@ mod zip248_tests {
         /// The input- and output-side conditions are satisfied by each shielded
         /// pool independently: no transparent bundle is present to mask them.
         #[test]
-        #[cfg(feature = "sapling")]
         fn sapling_alone_satisfies_each_side_condition() {
             use super::super::{
                 sapling_bundle_with_value_balance, test_sapling_bundle,
@@ -6043,7 +6013,6 @@ mod zip248_tests {
         /// An Orchard-protocol bundle satisfies a side only when its actions are
         /// nonempty and the corresponding flag is set.
         #[test]
-        #[cfg(feature = "orchard")]
         fn orchard_protocol_flags_decide_each_side_condition() {
             use super::super::{bundle_with_flags, test_ironwood_bundle, test_orchard_bundle};
 
@@ -6135,11 +6104,8 @@ mod zip248_tests {
                     super::super::balanced_vp(zip248::BundleType::new(bundle_type).expect("bundle type is in range")),
                     None,
                     None,
-                    #[cfg(feature = "sapling")]
                     None,
-                    #[cfg(feature = "orchard")]
                     None,
-                    #[cfg(feature = "orchard")]
                     None,
                     None,
                     Default::default(),
@@ -9010,7 +8976,7 @@ mod conversions {
 /// Version-consistency checks shared by `freeze` and serialization: fields that
 /// only some formats carry must not survive into a format that cannot represent
 /// them.
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+#[cfg(test)]
 mod version_consistency {
     use super::*;
     use crate::transaction::zip248;
@@ -9365,7 +9331,7 @@ mod version_consistency {
 
 /// v7 supports exactly one bundle version per Orchard-protocol slot. An earlier
 /// version would be written with the wrong cross-address (bit 2) semantics.
-#[cfg(all(test, feature = "orchard"))]
+#[cfg(test)]
 mod v7_bundle_versions {
     use super::*;
     use crate::transaction::components::orchard::{

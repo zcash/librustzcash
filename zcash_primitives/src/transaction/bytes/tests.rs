@@ -649,9 +649,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
             1.into(),
             Some(transparent),
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
         );
         let expected = crate::transaction::txid::to_txid(
@@ -696,9 +694,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
             1.into(),
             None,
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
         );
         assert!(matches!(
@@ -711,9 +707,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
     struct NoTraits;
     impl Authorization for NoTraits {
         type TransparentAuth = ::transparent::bundle::Authorized;
-        #[cfg(feature = "sapling")]
         type SaplingAuth = ::sapling::bundle::Authorized;
-        #[cfg(feature = "orchard")]
         type OrchardAuth = ::orchard::bundle::Authorized;
     }
     let data = TransactionData::<NoTraits>::from_parts(
@@ -723,9 +717,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         1.into(),
         None,
         None,
-        #[cfg(feature = "sapling")]
         None,
-        #[cfg(feature = "orchard")]
         None,
     );
     let cached = Transaction {
@@ -742,9 +734,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         1.into(),
         None,
         None,
-        #[cfg(feature = "sapling")]
         None,
-        #[cfg(feature = "orchard")]
         None,
     )
     .freeze()
@@ -774,9 +764,7 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
             1.into(),
             Some(transparent.clone()),
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
         );
         let data = original.clone().into_effects().unwrap();
@@ -803,9 +791,7 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
             0.into(),
             None,
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
         );
         assert!(matches!(
@@ -826,9 +812,7 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
         0.into(),
         None,
         Some(sprout),
-        #[cfg(feature = "sapling")]
         None,
-        #[cfg(feature = "orchard")]
         None,
     );
     assert!(matches!(
@@ -837,57 +821,10 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
     ));
 }
 
-#[cfg(not(feature = "sapling"))]
-#[test]
-fn typed_read_rejects_disabled_sapling_bundle() {
-    let body = V5TransactionBodyBytes::from_parts(
-        LegacyTransparentBundleBytes::default(),
-        Some(sapling_bundle()),
-        None,
-    );
-    let tx = TransactionBytes::from_parts(
-        TxVersion::V5,
-        Some(u32::from(BranchId::Nu5)),
-        0,
-        BlockHeight::from(100u32),
-        TransactionBodyBytes::V5(body),
-    )
-    .unwrap();
-    let mut wire = Vec::new();
-    tx.write(&mut wire).unwrap();
-
-    let error = crate::transaction::Transaction::read(&wire[..], BranchId::Nu5).unwrap_err();
-    assert!(alloc::format!("{error:?}").contains("Sapling support is disabled"));
-}
-
-#[cfg(not(feature = "orchard"))]
-#[test]
-fn typed_read_rejects_disabled_orchard_bundle() {
-    let body = V5TransactionBodyBytes::from_parts(
-        LegacyTransparentBundleBytes::default(),
-        None,
-        Some(orchard_bundle()),
-    );
-    let tx = TransactionBytes::from_parts(
-        TxVersion::V5,
-        Some(u32::from(BranchId::Nu5)),
-        0,
-        BlockHeight::from(100u32),
-        TransactionBodyBytes::V5(body),
-    )
-    .unwrap();
-    let mut wire = Vec::new();
-    tx.write(&mut wire).unwrap();
-
-    let error = crate::transaction::Transaction::read(&wire[..], BranchId::Nu5).unwrap_err();
-    assert!(alloc::format!("{error:?}").contains("Orchard support is disabled"));
-}
-
 mod v7 {
     use alloc::collections::BTreeMap;
 
     use proptest::prelude::*;
-    #[cfg(any(feature = "sapling", feature = "orchard"))]
     use proptest::strategy::ValueTree;
 
     use super::*;
@@ -1445,11 +1382,8 @@ mod v7 {
             zip248::ValuePoolDeltas::empty(),
             None,
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
-            #[cfg(feature = "orchard")]
             None,
             None,
             crate::transaction::uninterpreted::from_maps(effects, auth)?,
@@ -1495,7 +1429,6 @@ mod v7 {
         assert!(crate::transaction::coinbase::is_coinbase(&projected));
         let cached = Transaction::from_effects(projected, &()).unwrap();
         assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
-        #[cfg(all(feature = "sapling", feature = "orchard"))]
         assert!(matches!(
             bytes.validate_v7(),
             Err(crate::transaction::V7ValidationError::ProhibitedBundleEntry {
@@ -1681,80 +1614,6 @@ mod v7 {
                 .payload(),
             &[0xBB],
         );
-    }
-
-    #[cfg(any(not(feature = "sapling"), not(feature = "orchard")))]
-    #[test]
-    fn retained_v7_disabled_protocol_entries_preserve_exact_bytes() {
-        let fixtures = [
-            #[cfg(not(feature = "sapling"))]
-            (
-                V7EffectBundleBytes::Sapling(v7_sapling()),
-                V7AuthBundleBytes::Sapling(v7_sapling_auth()),
-            ),
-            #[cfg(not(feature = "orchard"))]
-            (
-                V7EffectBundleBytes::Orchard(v7_orchard()),
-                V7AuthBundleBytes::Orchard(v7_orchard_auth()),
-            ),
-            #[cfg(not(feature = "orchard"))]
-            (
-                V7EffectBundleBytes::Ironwood(v7_orchard()),
-                V7AuthBundleBytes::Ironwood(v7_orchard_auth()),
-            ),
-        ];
-        for (effect, auth) in fixtures {
-            let bundle_type = effect.bundle_type();
-            let bytes = v7_tx(v7_body_with_auth(
-                vec![],
-                vec![effect.clone()],
-                vec![auth.clone()],
-            ));
-            for bytes in [bytes.clone(), v7_tx(v7_body(vec![], vec![effect.clone()]))] {
-                let projected =
-                    TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                        bytes.clone(),
-                        BranchId::Sprout,
-                    )
-                    .unwrap();
-                let retained = &projected.uninterpreted_bundles()[&bundle_type];
-                assert!(retained.auth().is_none());
-                assert_eq!(retained.effects(), &effect);
-                assert_eq!(
-                    crate::transaction::txid::to_txid_v7(
-                        BranchId::Nu8.into(),
-                        &projected.txid_digests(&()).unwrap()
-                    ),
-                    bytes.v7_txid(&()).unwrap(),
-                );
-                let cached = Transaction::from_effects(projected, &()).unwrap();
-                assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
-                assert_eq!(
-                    cached.uninterpreted_bundles()[&bundle_type].effects(),
-                    &effect
-                );
-            }
-            let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
-            assert_eq!(
-                data.uninterpreted_bundles()[&bundle_type].effects(),
-                &effect,
-            );
-            assert_eq!(
-                data.uninterpreted_bundles()[&bundle_type].auth(),
-                Some(&auth),
-            );
-            assert_eq!(
-                data.freeze().unwrap_err().kind(),
-                io::ErrorKind::InvalidInput,
-            );
-            let mut wire = Vec::new();
-            bytes.write(&mut wire).unwrap();
-            assert_eq!(TransactionBytes::read(&wire[..]).unwrap(), bytes);
-            let tx = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
-            assert_eq!(tx.txid(), bytes.v7_txid(&()).unwrap());
-            assert_eq!(tx.uninterpreted_bundles()[&bundle_type].effects(), &effect);
-            assert_eq!(tx.uninterpreted_bundles()[&bundle_type].auth(), Some(&auth));
-        }
     }
 
     #[test]
@@ -1946,7 +1805,6 @@ mod v7 {
             )
             .is_err()
         );
-        #[cfg(feature = "sapling")]
         assert!(
             TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
                 v7_tx(v7_body(
@@ -1957,7 +1815,6 @@ mod v7 {
             )
             .is_err()
         );
-        #[cfg(feature = "orchard")]
         for effect in [
             V7EffectBundleBytes::Orchard(v7_orchard()),
             V7EffectBundleBytes::Ironwood(v7_orchard()),
@@ -2023,7 +1880,6 @@ mod v7 {
     }
 
     #[test]
-    #[cfg(feature = "sapling")]
     fn v7_effects_projection_enabled_sapling_without_auth() {
         let mut runner = proptest::test_runner::TestRunner::default();
         let strategy =
@@ -2089,7 +1945,6 @@ mod v7 {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn v7_effects_projection_enabled_orchard_and_ironwood_without_auth() {
         let mut runner = proptest::test_runner::TestRunner::default();
         let bundle = crate::transaction::components::orchard::testing::arb_bundle(1)
@@ -2622,7 +2477,6 @@ mod v7 {
                     },
                 );
                 assert!(V7TransactionBodyBytes::read(&body[..]).is_err());
-                #[cfg(all(feature = "sapling", feature = "orchard"))]
                 {
                     let mut tx = Vec::new();
                     TxVersion::V7.write(&mut tx).unwrap();
@@ -4892,7 +4746,6 @@ mod v7 {
 /// Orchard domain. The bundle is generated by the Sapling crate's testing
 /// strategy, serialized in the v5 wire format, parsed back as bytes, and
 /// converted to a typed bundle.
-#[cfg(feature = "sapling")]
 mod sapling_typed_conversion {
     use alloc::vec::Vec;
 
@@ -5060,7 +4913,6 @@ mod sapling_typed_conversion {
 /// Sapling domain. The bundle is generated by the Orchard crate's testing
 /// strategy, serialized in the v5 wire format, parsed back as bytes, and
 /// converted to a typed bundle.
-#[cfg(feature = "orchard")]
 mod orchard_typed_conversion {
     use alloc::vec::Vec;
 
@@ -5253,7 +5105,6 @@ mod orchard_typed_conversion {
 mod raw_branch_id {
     use alloc::vec::Vec;
 
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     use corez::io;
     use zcash_protocol::consensus::{BlockHeight, BranchId};
 
@@ -5390,7 +5241,6 @@ mod raw_branch_id {
         );
     }
 
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     #[test]
     fn unknown_branch_id_fails_typed_conversion() {
         use alloc::string::ToString;
@@ -5418,7 +5268,6 @@ mod raw_branch_id {
         );
     }
 
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     #[test]
     fn unknown_branch_id_v7_digests_use_raw_branch_and_validation_rejects() {
         use crate::transaction::{

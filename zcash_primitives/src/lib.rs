@@ -8,20 +8,14 @@
 //!
 //! ## Protocol domains and the byte layer
 //!
-//! The `sapling` and `orchard` features select which shielded protocol domain
-//! types this crate constructs. The byte layer
+//! Typed Sapling, Orchard, and Ironwood bundles, block parsing, and ZIP 248
+//! validation are available without default features. The byte layer
 //! ([`transaction::bytes`], [`transaction::zip248`], and the byte-level
-//! [`transaction::txid`] digest functions) is always available and does not
-//! depend on either protocol crate, so a wallet that handles only one shielded
-//! protocol can parse every wire format without linking the other.
+//! [`transaction::txid`] digest functions) can parse, preserve, and digest
+//! transactions without converting them to typed bundles.
 //!
-//! The typed transaction API exposes each shielded protocol's fields,
-//! accessors, conversions, and digests under its corresponding feature. Typed
-//! reading rejects a bundle whose protocol is disabled instead of discarding
-//! it. The builder, `block::Block`, and full ZIP 248 validation require both
-//! protocol features. PCZT construction does not require `circuits`; proof
-//! creation does. Block hashes and headers are available independently of the
-//! protocol features.
+//! PCZT construction does not require the `circuits` feature; shielded proof
+//! creation does.
 //!
 
 #![cfg_attr(docsrs, feature(doc_cfg))]

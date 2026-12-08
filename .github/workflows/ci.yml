@@ -474,7 +474,7 @@ jobs:
         run: cargo add --no-default-features --features signer,io-finalizer --path ../crates/pczt
       - name: Add zcash_primitives as a dependency of the synthetic crate
         working-directory: ./ci-build
-        run: cargo add --no-default-features --features sapling,orchard --path ../crates/zcash_primitives
+        run: cargo add --no-default-features --path ../crates/zcash_primitives
       - name: Add zcash_pool_migration as a dependency of the synthetic crate
         working-directory: ./ci-build
         run: cargo add --no-default-features --path ../crates/zcash_pool_migration
@@ -504,24 +504,23 @@ jobs:
         shell: bash
         run: |
           cargo check -p zcash_primitives --lib --no-default-features
-          for feature in sapling orchard sapling,orchard circuits circuits,sapling circuits,orchard transparent-inputs; do
+          for feature in circuits test-dependencies transparent-inputs; do
             cargo check \
               -p zcash_primitives \
               --lib \
               --no-default-features \
               --features "$feature"
           done
-      - name: Test zcash_primitives protocol subsets
+      - name: Test zcash_primitives typed and byte APIs without default features
         shell: bash
         run: |
-          for features in '' sapling orchard sapling,orchard; do
-            cargo test \
-              -p zcash_primitives \
-              --lib \
-              --no-default-features \
-              --features "$features" \
-              -- transaction::bytes::tests:: transaction::zip248::tests::
-          done
+          cargo test -p zcash_primitives --lib --no-default-features -- \
+            transaction::bytes::tests:: \
+            transaction::zip248::tests:: \
+            transaction::tests::tx_serialization_roundtrip_canopy \
+            transaction::tests::tx_serialization_roundtrip_nu5 \
+            transaction::tests::tx_serialization_roundtrip_nu7 \
+            transaction::v4_sapling_tests::
       - name: Check standalone pczt roles
         shell: bash
         run: |
@@ -543,10 +542,8 @@ jobs:
               roles::signer::tests::io_finalizer_and_signer_succeed_with_absent_ironwood_anchor \
               extraction_tests::
           done
-      # `circuits` enables proof creation only for a protocol that is already
-      # enabled. Probe that from outside the workspace so that dev-dependencies
-      # and workspace feature unification cannot restore the other protocol, and
-      # without `std` and default features.
+      # The `circuits` feature adds proof creation to both shielded protocols.
+      # Probe it outside the workspace to avoid feature unification.
       - name: Check standalone proving feature boundaries from a downstream crate
         shell: bash
         env:
@@ -564,36 +561,22 @@ jobs:
           cargo add --path "$CRATES/zcash_primitives" --no-default-features
           cargo add --path "$CRATES/components/zcash_protocol" --no-default-features
           cargo add rand_core@0.10 --no-default-features
-          cargo add sapling-crypto --git https://github.com/zcash/sapling-crypto \
-            --rev c870a25ab3323d4c113105f48be959dd7d142995 \
-            --no-default-features --optional --rename sapling \
+          cargo add sapling-crypto@0.9 \
+            --no-default-features --rename sapling \
             --features test-dependencies
-          cargo add orchard --git https://github.com/zcash/orchard \
-            --rev 413c112358751f77439410d5ecd69d665d48e777 \
-            --no-default-features --optional
+          cargo add orchard@0.16 \
+            --no-default-features
           cat >> Cargo.toml <<'TOML'
 
-          sapling-proving = ["sapling", "zcash_primitives/sapling", "zcash_primitives/circuits"]
-          orchard-proving = ["orchard", "zcash_primitives/orchard", "zcash_primitives/circuits"]
-          circuits-only = ["zcash_primitives/circuits"]
+          [features]
+          circuits = ["zcash_primitives/circuits"]
           TOML
           cat > src/lib.rs <<'RS'
-          //! Probes `zcash_primitives` proof creation for a single shielded protocol or none.
+          //! Probes `zcash_primitives` proof creation for Sapling and Orchard.
 
           #![no_std]
 
-          #[cfg(feature = "circuits-only")]
-          use zcash_primitives::transaction::Transaction;
-          #[cfg(feature = "circuits-only")]
-          use zcash_protocol::consensus::BranchId;
-
-          /// Requires transparent transaction parsing with proof creation and no shielded protocol.
-          #[cfg(feature = "circuits-only")]
-          pub fn probe_circuits_only() {
-              let _ = Transaction::read(&[][..], BranchId::Nu5);
-          }
-
-          #[cfg(feature = "sapling-proving")]
+          #[cfg(feature = "circuits")]
           pub mod sapling_proving {
               use rand_core::Rng;
               use sapling::{
@@ -616,7 +599,7 @@ jobs:
               }
           }
 
-          #[cfg(feature = "orchard-proving")]
+          #[cfg(feature = "circuits")]
           pub mod orchard_proving {
               use orchard::{
                   Anchor,
@@ -638,41 +621,14 @@ jobs:
               }
           }
           RS
-          assert_absent() {
-            if cargo tree --no-default-features --features "$1" -e normal \
-              | grep -q " $2 v"; then
-              echo "--features $1 activates $2"
+          cargo check --lib --no-default-features --features circuits
+          for protocol in sapling-crypto orchard; do
+            tree=$(cargo tree --no-default-features --features circuits -e features -i "$protocol")
+            if ! grep -Fq "$protocol feature \"circuit\"" <<< "$tree"; then
+              echo "zcash_primitives/circuits does not activate $protocol/circuit"
               exit 1
             fi
-          }
-          assert_forwarded() {
-            if ! cargo tree --no-default-features --features "$1" -e features -i zcash_primitives \
-              | grep -q "zcash_primitives feature \"$2\""; then
-              echo "--features $1 does not activate zcash_primitives/$2"
-              exit 1
-            fi
-          }
-          assert_protocol_circuit() {
-            if ! cargo tree --no-default-features --features "$1" -e features -i "$2" \
-              | grep -q "$2 feature \"circuit\""; then
-              echo "--features $1 does not activate $2/circuit"
-              exit 1
-            fi
-          }
-          cargo check --lib --no-default-features --features circuits-only
-          assert_forwarded circuits-only circuits
-          assert_absent circuits-only sapling-crypto
-          assert_absent circuits-only orchard
-
-          cargo check --lib --no-default-features --features sapling-proving
-          assert_forwarded sapling-proving sapling
-          assert_protocol_circuit sapling-proving sapling-crypto
-          assert_absent sapling-proving orchard
-
-          cargo check --lib --no-default-features --features orchard-proving
-          assert_forwarded orchard-proving orchard
-          assert_protocol_circuit orchard-proving orchard
-          assert_absent orchard-proving sapling-crypto
+          done
       # Resolve the proof-free builder API from outside the workspace so that
       # dev-dependencies cannot restore it by enabling `circuits`.
       - name: Check proof-free PCZT construction from a downstream crate
@@ -689,14 +645,22 @@ jobs:
             sed -n '/^\[patch.crates-io\]/,$p' "$CRATES/Cargo.toml" | tail -n +2
           } >> "$FIXTURE/Cargo.toml"
           cd "$FIXTURE"
-          cargo add --path "$CRATES/zcash_primitives" --no-default-features --features sapling,orchard
+          cargo add --path "$CRATES/zcash_primitives" --no-default-features
           cargo add --path "$CRATES/components/zcash_protocol" --no-default-features
           cargo add rand_core@0.10 --no-default-features
+          cat >> Cargo.toml <<'TOML'
+
+          [features]
+          test-dependencies = ["zcash_primitives/test-dependencies"]
+          TOML
           cat > src/lib.rs <<'RS'
           //! Requires PCZT construction without proof creation.
 
+          #![no_std]
+
           use rand_core::{CryptoRng, Rng};
           use zcash_primitives::transaction::{
+              Authorized, TransactionData,
               builder::{BuildConfig, Builder, BundlePadding},
               fees::zip317,
           };
@@ -717,13 +681,32 @@ jobs:
               );
               let _ = builder.build_for_pczt(rng, &zip317::FeeRule::standard());
           }
+
+          /// Resolves all typed bundle slots and transaction-local validation.
+          pub fn probe_typed_v7(tx: &TransactionData<Authorized>) {
+              let _ = (
+                  tx.sapling_bundle(),
+                  tx.orchard_bundle(),
+                  tx.ironwood_bundle(),
+                  tx.check_v7_consensus_rules(),
+              );
+          }
+
+          /// Resolves the TxId strategy with only `test-dependencies` enabled.
+          #[cfg(feature = "test-dependencies")]
+          pub fn probe_txid_strategy() {
+              let _ = zcash_primitives::transaction::testing::arb_txid();
+          }
           RS
-          if cargo tree -e features -i zcash_primitives \
-            | grep -q 'zcash_primitives feature "circuits"'; then
-            echo "The proof-free builder fixture activates circuits"
-            exit 1
-          fi
+          for protocol in sapling-crypto orchard; do
+            tree=$(cargo tree -e features -i "$protocol")
+            if grep -Fq "$protocol feature \"circuit\"" <<< "$tree"; then
+              echo "The proof-free builder fixture activates $protocol/circuit"
+              exit 1
+            fi
+          done
           cargo check --lib
+          cargo check --lib --features test-dependencies
       # Non-role PCZT handling must not pull in `zcash_primitives` and its
       # transparent dependency.
       - name: Check standalone pczt protocol features stay lightweight

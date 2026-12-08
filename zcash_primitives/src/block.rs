@@ -1,32 +1,25 @@
-//! Structs and methods for handling Zcash block headers.
+//! Structs and methods for handling Zcash blocks and block headers.
 
 // MSRV lints do not recognize the `clippy::io_other_error` lint
 #![allow(unknown_lints)]
 // beta lints attempt to rewrite `corez::io::Error::new` calls to `std::io::Error::other`
 #![allow(clippy::io_other_error)]
 
-use alloc::string::ToString;
-use alloc::vec::Vec;
-use core::fmt;
-use core::ops::Deref;
-use corez::io::{self, Read, Write};
+use alloc::{string::ToString, vec::Vec};
+use core::{fmt, ops::Deref};
 
+use corez::io::{self, ErrorKind, Read, Write};
 use memuse::DynamicUsage;
+use nonempty::NonEmpty;
 use sha2::{Digest, Sha256};
+use transparent::bundle::OutPoint;
+use zcash_encoding::{Array, CompactSize, ReverseHex, ReverseHexError, Vector};
+use zcash_protocol::consensus::{self, BlockHeight};
+use zcash_script::{Opcode, opcode::PossiblyBad};
 
-use zcash_encoding::{ReverseHex, ReverseHexError, Vector};
-
-use crate::encoding::{ReadBytesExt, WriteBytesExt};
-
-#[cfg(all(feature = "sapling", feature = "orchard"))]
-use {
-    crate::transaction::{Transaction, TxVersion, coinbase::is_coinbase},
-    corez::io::ErrorKind,
-    nonempty::NonEmpty,
-    transparent::bundle::OutPoint,
-    zcash_encoding::{Array, CompactSize},
-    zcash_protocol::consensus::{self, BlockHeight},
-    zcash_script::{Opcode, opcode::PossiblyBad},
+use crate::{
+    encoding::{ReadBytesExt, WriteBytesExt},
+    transaction::{Transaction, TxVersion, coinbase::is_coinbase},
 };
 
 pub use equihash;
@@ -189,7 +182,6 @@ impl BlockHeader {
 }
 
 /// A Zcash block.
-#[cfg(all(feature = "sapling", feature = "orchard"))]
 #[derive(Debug)]
 pub struct Block {
     header: BlockHeader,
@@ -197,7 +189,6 @@ pub struct Block {
     claimed_height: BlockHeight,
 }
 
-#[cfg(all(feature = "sapling", feature = "orchard"))]
 impl Block {
     /// Parses a block from bytes.
     ///
@@ -416,7 +407,6 @@ mod tests {
 
     use super::{BlockHash, BlockHeader, testing::arb_block_hash};
 
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     use {super::Block, zcash_protocol::consensus::MAIN_NETWORK};
 
     const BLOCK_MAINNET_415000: [u8; 1640] = [
@@ -547,7 +537,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn block_read_write() {
         let block = Block::read(&BLOCK_MAINNET_415000[..], &MAIN_NETWORK).unwrap();
         assert_eq!(
@@ -588,7 +577,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
     mod nu8 {
         use alloc::vec::Vec;
 
@@ -689,11 +677,8 @@ mod tests {
                 vp.build(),
                 Some(transparent_outputs_only()),
                 None,
-                #[cfg(feature = "sapling")]
                 None,
-                #[cfg(feature = "orchard")]
                 None,
-                #[cfg(feature = "orchard")]
                 None,
                 Some(coinbase),
                 Default::default(),
@@ -725,9 +710,7 @@ mod tests {
                     ..transparent_outputs_only()
                 }),
                 None,
-                #[cfg(feature = "sapling")]
                 None,
-                #[cfg(feature = "orchard")]
                 None,
             )
             .freeze()
@@ -775,11 +758,8 @@ mod tests {
                 0,
                 TEST_HEIGHT,
                 Some(transparent_outputs_only()),
-                #[cfg(feature = "sapling")]
                 None,
-                #[cfg(feature = "orchard")]
                 None,
-                #[cfg(feature = "orchard")]
                 None,
             )
             .freeze()

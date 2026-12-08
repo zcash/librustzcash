@@ -1,7 +1,7 @@
 use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, Write};
 use zcash_encoding::CompactSize;
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+#[cfg(test)]
 use {::transparent::sighash::TransparentAuthorizingContext, zcash_protocol::value::Zatoshis};
 
 use crate::transaction::{
@@ -85,7 +85,6 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
 
     // A per-input context must name a position that exists, so that its index
     // is the index the signer actually used. Binding contexts have no position.
-    #[cfg(feature = "sapling")]
     if let V7SignatureContext::SaplingSpend { index } = context {
         let bundle = tx
             .sapling_bundle()
@@ -96,7 +95,6 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
             bundle.shielded_spends().len(),
         );
     }
-    #[cfg(feature = "orchard")]
     match context {
         V7SignatureContext::OrchardAction { index } => {
             let bundle = tx
@@ -142,7 +140,7 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
 }
 
 /// Computes uncached digests for direct digest-vector tests.
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+#[cfg(test)]
 pub(crate) fn v7_signature_hash<
     TA: TransparentAuthorizingContext<Zatoshis>,
     A: Authorization<TransparentAuth = TA>,
