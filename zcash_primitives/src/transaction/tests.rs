@@ -489,7 +489,7 @@ fn v7_fee_delta_matches_zip248_digests() {
 
     let mut deltas = zip248::ValuePoolDeltasBuilder::new();
     deltas.set_fee(Zatoshis::const_from_u64(10_000)).unwrap();
-    let tx = TransactionData::<super::Authorized>::from_parts_with_value_pool_deltas(
+    let data = TransactionData::<super::Authorized>::from_parts_with_value_pool_deltas(
         TxVersion::V7,
         BranchId::Nu8,
         0,
@@ -503,9 +503,8 @@ fn v7_fee_delta_matches_zip248_digests() {
         None,
         Default::default(),
     )
-    .unwrap()
-    .freeze()
     .unwrap();
+    let tx = parse_v7_fixture(data);
 
     assert_eq!(
         hex::encode(tx.txid().as_ref()),
@@ -563,6 +562,18 @@ fn v7_data_with_deltas(
         Default::default(),
     )
     .unwrap()
+}
+
+/// Parses a structurally encodable V7 digest fixture without requiring balanced
+/// accounting. The wire writer and parser, rather than `freeze`, validate it.
+#[cfg(test)]
+fn parse_v7_fixture(data: TransactionData<Authorized>) -> Transaction {
+    assert_eq!(data.version(), TxVersion::V7);
+    let bytes = tx_bytes(&Transaction {
+        txid: crate::transaction::TxId::from_bytes([0; 32]),
+        data,
+    });
+    Transaction::read(bytes.as_slice(), BranchId::Nu8).unwrap()
 }
 
 /// A value pool delta map holding one entry for `bundle_type` plus an equally
@@ -707,6 +718,12 @@ fn v7_freeze_preserves_zip233_without_network_context() {
             BundleType::ZIP233_NSM,
             BundleVariant::DEFAULT,
             ZatBalance::from_i64(value).unwrap(),
+        )
+        .unwrap();
+        vp.insert(
+            BundleType::FEE,
+            BundleVariant::DEFAULT,
+            ZatBalance::from_i64(-value).unwrap(),
         )
         .unwrap();
 
@@ -3436,7 +3453,7 @@ fn v7_txid_digester_builds_the_complete_tree() {
     assert!(conventional.value_pool_deltas_digest.is_some());
 
     let txid = super::txid::to_txid(TxVersion::V7, BranchId::Nu8, &conventional).unwrap();
-    assert_eq!(txid, tx.freeze().unwrap().txid());
+    assert_eq!(txid, parse_v7_fixture(tx).txid());
 }
 
 #[cfg(test)]
@@ -5835,9 +5852,14 @@ mod zip248_tests {
                         Err(V7ValidationError::Consensus(actual)) if actual == expected
                     )),
                 }
-                let frozen = tx.into_data().freeze().unwrap();
+                let frozen = tx.clone().into_data().freeze();
+                if value > 0 {
+                    assert!(frozen.is_err());
+                } else {
+                    assert!(frozen.is_ok());
+                }
                 let mut serialized = Vec::new();
-                frozen.write(&mut serialized).unwrap();
+                tx.write(&mut serialized).unwrap();
                 assert_eq!(serialized, bytes);
                 let parsed = TransactionBytes::read(&bytes[..]).unwrap();
                 let mut retained = Vec::new();
@@ -6756,7 +6778,7 @@ mod v7_byte_digests {
     }
 
     fn byte_tx(tx: &TransactionData<Authorized>) -> TransactionBytes {
-        let tx = tx.clone().freeze().unwrap();
+        let tx = super::parse_v7_fixture(tx.clone());
         let mut encoded = Vec::new();
         tx.write(&mut encoded).unwrap();
         TransactionBytes::read(&encoded[..]).unwrap()
@@ -6830,7 +6852,9 @@ mod v7_byte_digests {
                     .unwrap();
             assert_eq!(full.lock_time(), locked.lock_time());
             let mut header = Vec::new();
-            full.freeze().unwrap().write_v7_header(&mut header).unwrap();
+            super::parse_v7_fixture(full)
+                .write_v7_header(&mut header)
+                .unwrap();
             let mut wire = Vec::new();
             locked_bytes.write(&mut wire).unwrap();
             assert_eq!(&wire[..header.len()], header.as_slice());
@@ -7074,7 +7098,7 @@ mod v7_byte_digests {
                 full.ironwood_bundle();
             let bytes = byte_tx(&full);
             let expected_txid = bytes.v7_txid(&()).unwrap();
-            let authorized: Transaction = full.clone().freeze().unwrap();
+            let authorized: Transaction = super::parse_v7_fixture(full.clone());
             let _: &Transaction<Authorized> = &authorized;
             assert_eq!(authorized.txid(), expected_txid);
             assert_eq!(authorized.clone(), authorized);
@@ -7578,7 +7602,7 @@ mod v7_byte_digests {
             typed_digests.unknown_effect_digests
         );
 
-        let typed_tx = typed.clone().freeze().unwrap();
+        let typed_tx = super::parse_v7_fixture(typed.clone());
         assert_eq!(bytes.v7_txid(&empty).unwrap(), typed_tx.txid());
         assert_eq!(
             bytes.v7_auth_commitment(&empty).unwrap(),
@@ -7776,10 +7800,11 @@ mod v7_byte_digests {
             bytes.expiry_height(),
         )
         .unwrap();
-        let owned = TransactionData::from_bytes(bytes, BranchId::Nu8)
-            .unwrap()
-            .freeze()
-            .unwrap();
+        // Cache the parsed, unbalanced digest fixture without reserializing
+        // its owned proofs or imposing construction-time balance checks.
+        let owned =
+            Transaction::from_data(TransactionData::from_bytes(bytes, BranchId::Nu8).unwrap())
+                .unwrap();
         assert_eq!(
             owned
                 .orchard_bundle()
@@ -7905,7 +7930,7 @@ mod v7_byte_digests {
 
         let digests = typed.digest(BlockTxCommitmentDigester, &()).unwrap();
 
-        let tx = typed.clone().freeze().unwrap();
+        let tx = super::parse_v7_fixture(typed.clone());
         assert_eq!(tx.auth_commitment(&()).unwrap(), digests);
 
         let bytes = byte_tx(&typed);
@@ -9703,6 +9728,92 @@ mod version_consistency {
 
     fn assert_invalid(result: io::Result<()>) {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn v7_freeze_rejects_unbalanced_deltas_but_read_preserves_them() {
+        for is_coinbase in [false, true] {
+            for delta in [-100_000, 100_000] {
+                let mut vp = zip248::ValuePoolDeltasBuilder::new();
+                vp.set(
+                    zip248::BundleId::new(
+                        zip248::BundleType::TRANSPARENT,
+                        zip248::BundleVariant::DEFAULT,
+                    ),
+                    ZatBalance::const_from_i64(delta),
+                )
+                .unwrap();
+                if is_coinbase {
+                    vp.set(
+                        zip248::BundleId::new(
+                            zip248::BundleType::COINBASE,
+                            zip248::BundleVariant::DEFAULT,
+                        ),
+                        ZatBalance::const_from_i64(10),
+                    )
+                    .unwrap();
+                }
+                let mut data = data(
+                    TxVersion::V7,
+                    vp.build(),
+                    None,
+                    None,
+                    None,
+                    is_coinbase.then(coinbase),
+                );
+                data.consensus_branch_id = BranchId::Nu8;
+                data.transparent_bundle = Some(transparent::Bundle {
+                    vin: vec![],
+                    vout: vec![transparent::TxOut::new(Zatoshis::ZERO, Script::default())],
+                    authorization: transparent::Authorized,
+                });
+                assert_invalid(data.clone().freeze().map(|_| ()));
+
+                // Parsing remains an inspection path for invalid accounting.
+                let mut encoded = vec![];
+                unfrozen(data).write(&mut encoded).unwrap();
+                let parsed = Transaction::read(encoded.as_slice(), BranchId::Nu8).unwrap();
+                let sum = i128::from(delta) + if is_coinbase { 10 } else { 0 };
+                assert!(matches!(
+                    parsed.check_v7_consensus_rules(),
+                    Err(crate::transaction::V7ConsensusError::ValueImbalance { sum: actual })
+                        if actual == sum
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn v7_freeze_sums_all_deltas_with_wide_intermediate_totals() {
+        let max = ZatBalance::const_from_i64(zcash_protocol::value::MAX_BALANCE);
+        let entries = [
+            (zip248::BundleType::TRANSPARENT, max),
+            (zip248::BundleType::FEE, max),
+            (zip248::BundleType::ZIP233_NSM, -max),
+            (zip248::BundleType::new(1000).unwrap(), -max),
+        ];
+        let vp = zip248::ValuePoolDeltas::from_entries(entries.map(|(ty, value)| {
+            (
+                zip248::BundleId::new(ty, zip248::BundleVariant::DEFAULT),
+                value,
+            )
+        }))
+        .unwrap();
+        let balanced = data(TxVersion::V7, vp, None, None, None, None);
+        // Freeze checks balance, not registry membership or fee-delta sign.
+        assert!(balanced.freeze().is_ok());
+        let vp = zip248::ValuePoolDeltas::from_entries(entries[..3].iter().map(|&(ty, value)| {
+            (
+                zip248::BundleId::new(ty, zip248::BundleVariant::DEFAULT),
+                value,
+            )
+        }))
+        .unwrap();
+        assert_invalid(
+            data(TxVersion::V7, vp, None, None, None, None)
+                .freeze()
+                .map(|_| ()),
+        );
     }
 
     #[test]

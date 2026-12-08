@@ -1231,6 +1231,8 @@ impl<A: Authorization> TransactionData<A> {
     /// Use this to preserve an existing delta map or construct a coinbase
     /// transaction. Use [`Self::from_parts_v7`] to derive and balance the map
     /// for a non-coinbase V7 transaction.
+    /// This constructor preserves unbalanced maps for inspection;
+    /// [`Self::freeze`] requires V7 deltas to sum to zero.
     ///
     /// # Errors
     ///
@@ -2230,8 +2232,8 @@ impl TransactionData<Authorized> {
     /// under a pre-V7 format, a bundle unsupported by the body version, or a value pool delta
     /// entry that a pre-v7 format cannot derive from its bundles. For v7, each
     /// present shielded bundle's balance must equal its map entry (absent means
-    /// zero), the consensus branch ID must be nonzero, and empty effecting
-    /// bundles must be omitted.
+    /// zero), all value pool deltas must sum to zero, the consensus branch ID
+    /// must be nonzero, and empty effecting bundles must be omitted.
     /// Retained effecting or authorizing byte entries are rejected.
     /// This does not check network activation or other contextual consensus
     /// rules; `check_v7_contextual_rules` requires an inclusion height.
@@ -2245,6 +2247,13 @@ impl TransactionData<Authorized> {
         // frozen transaction is always serializable as it stands.
         if self.version == TxVersion::V7 {
             self.v7_body()?;
+            let sum = self.value_pool_deltas.sum();
+            if sum != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    V7ConsensusError::ValueImbalance { sum },
+                ));
+            }
         }
 
         Transaction::from_data(self)
@@ -4387,10 +4396,7 @@ impl<A: Authorization> TransactionData<A> {
         // are bounded by `ZatBalance`; the accumulation is widened so that an
         // intermediate sum outside that range does not fail a transaction
         // whose mathematical total is zero.
-        let mut sum: i128 = 0;
-        for (_, &(_, value)) in self.value_pool_deltas.iter() {
-            sum += i128::from(i64::from(value));
-        }
+        let sum = self.value_pool_deltas.sum();
         if sum != 0 {
             return Err(V7ConsensusError::ValueImbalance { sum });
         }

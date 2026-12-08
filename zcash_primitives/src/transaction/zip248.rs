@@ -1226,6 +1226,15 @@ impl ValuePoolDeltas {
         self.entries.iter()
     }
 
+    /// Sums all deltas, including unknown bundle types, without monetary-range
+    /// bounds on intermediate totals.
+    pub(crate) fn sum(&self) -> i128 {
+        self.entries
+            .values()
+            .map(|&(_, value)| i128::from(i64::from(value)))
+            .sum()
+    }
+
     /// Returns the bundle variant for a given bundle type, if present.
     pub fn bundle_variant(&self, bundle_type: BundleType) -> Option<BundleVariant> {
         self.entries.get(&bundle_type).map(|&(variant, _)| variant)
