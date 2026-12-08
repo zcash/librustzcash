@@ -1408,7 +1408,6 @@ struct TxRow {
     kind_layer: Option<u64>,
     kind_index: Option<u64>,
     kind_crossing: Option<u64>,
-    /// The serialized PCZT; `NULL` exactly while the transaction is planned (not yet built).
     pczt: Option<Vec<u8>>,
     scheduled_height: u32,
     expiry_height: u32,
