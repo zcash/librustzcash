@@ -2398,6 +2398,57 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(feature = "pczt-tests")]
+    fn zip48_proposal_cannot_be_created_with_a_spending_key() {
+        let (mut st, account) = funded_zip48_account(&testnet_2_of_3_fvk());
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            Address::Transparent(PAYMENT_RECIPIENT).to_zcash_address(st.network()),
+            TRANSPARENT_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+
+        // No unified spending key corresponds to a ZIP 48 account, so a key that the wallet
+        // does not know is not recognized.
+        let seed = Secret::new(vec![0u8; 32]);
+        let usk = UnifiedSpendingKey::from_seed(st.network(), &[0u8; 32], zip32::AccountId::ZERO)
+            .unwrap();
+        assert_matches!(
+            st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+                &usk,
+                OvkPolicy::Sender,
+                &proposal,
+            ),
+            Err(Error::KeyNotRecognized)
+        );
+
+        // The key of another account of the wallet does not own the ZIP 48 inputs.
+        let birthday_height = st.wallet().get_account_birthday(account).unwrap();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(birthday_height - 1, BlockHash([0; 32])),
+            None,
+        );
+        let (_, usk) = st
+            .wallet_mut()
+            .import_account_hd("hd", &seed, zip32::AccountId::ZERO, &birthday, None)
+            .unwrap();
+        assert_matches!(
+            st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+                &usk,
+                OvkPolicy::Sender,
+                &proposal,
+            ),
+            Err(Error::AddressNotRecognized(_))
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
     fn zip48_pczt_requires_an_outgoing_viewing_key_policy() {
         let (mut st, account) = funded_zip48_account(&testnet_2_of_3_fvk());
         let request = transparent_and_shielded_request(&st);

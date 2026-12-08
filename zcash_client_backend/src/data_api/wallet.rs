@@ -113,7 +113,9 @@ use zcash_script::script::Evaluable;
 
 #[cfg(all(feature = "pczt", feature = "zip-48"))]
 use {
-    crate::wallet::Exposure, secp256k1::PublicKey, zcash_keys::keys::transparent::zip48,
+    crate::wallet::Exposure,
+    secp256k1::PublicKey,
+    zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48},
     zip32::fingerprint::SeedFingerprint,
 };
 
@@ -130,7 +132,6 @@ use {
     serde::{Deserialize, Serialize},
     std::collections::BTreeMap,
     transparent::pczt::Bip32Derivation,
-    zcash_keys::keys::transparent::NonHardenedChildIndex,
     zcash_note_encryption::{Domain, ShieldedOutput, try_output_recovery_with_pkd_esk},
     zcash_protocol::{consensus::NetworkConstants, value::BalanceError},
 };
@@ -359,7 +360,7 @@ pub type ExtractErrT<DbT, N> = Error<
 
 /// Errors that may be generated when the wallet reads or updates the state that a PCZT refers
 /// to, without building or extracting a transaction.
-#[cfg(feature = "pczt")]
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
 pub type PcztWalletErrT<DbT> =
     Error<<DbT as WalletRead>::Error, Infallible, Infallible, Infallible, Infallible, Infallible>;
 
@@ -3802,7 +3803,7 @@ where
 /// Returns [`Error::DataSource`] if more than one transparent output pays an internal address
 /// of the account, from [`WalletWrite::expose_internal_addresses`]. The wallet is then left
 /// unchanged.
-#[cfg(feature = "pczt")]
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
 pub fn expose_pczt_change<DbT>(
     wallet_db: &mut DbT,
     account_id: <DbT as WalletRead>::AccountId,

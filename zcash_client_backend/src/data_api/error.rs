@@ -228,9 +228,11 @@ pub enum PcztError {
     Invalid(String),
 
     /// The PCZT has no transparent inputs, but the operation requires at least one.
+    #[cfg(feature = "zip-48")]
     NoTransparentInputs,
 
     /// The transparent input at the given index does not spend from a P2PKH or P2SH address.
+    #[cfg(feature = "zip-48")]
     UnrecognizedTransparentInput(usize),
 
     /// The BIP 32 derivation of a key of a ZIP 48 cosigner cannot be computed for an input or
@@ -241,6 +243,7 @@ pub enum PcztError {
     /// The transparent output at the given index is not to an address of the account, but
     /// carries a BIP 32 derivation from the seed of the participant that verifies it. A Signer
     /// that holds that seed might then treat the output as an output of the account.
+    #[cfg(feature = "zip-48")]
     ForeignOutputDerivation {
         /// The index of the transparent output.
         output_index: usize,
@@ -485,7 +488,9 @@ impl fmt::Display for PcztError {
             PcztError::Invalid(e) => {
                 write!(f, "PCZT parsing resulted in an invalid condition: {e}.")
             }
+            #[cfg(feature = "zip-48")]
             PcztError::NoTransparentInputs => write!(f, "The PCZT has no transparent inputs."),
+            #[cfg(feature = "zip-48")]
             PcztError::UnrecognizedTransparentInput(index) => write!(
                 f,
                 "Transparent input {index} does not spend from a P2PKH or P2SH address."
@@ -495,6 +500,7 @@ impl fmt::Display for PcztError {
                 f,
                 "The derivation of a key of the ZIP 48 cosigner cannot be computed: {e}."
             ),
+            #[cfg(feature = "zip-48")]
             PcztError::ForeignOutputDerivation { output_index } => write!(
                 f,
                 "Transparent output {output_index} is not to an address of the account, but carries a derivation from the seed of this participant."

@@ -40,9 +40,7 @@ use {
         address::{Script, TransparentAddress},
         bundle::OutPoint,
     },
-    zcash_keys::keys::transparent::{
-        NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits,
-    },
+    zcash_keys::keys::transparent::{TransparentKeyScope, gap_limits::GapLimits},
 };
 
 use ::sapling::{
@@ -140,7 +138,7 @@ use crate::{
 };
 
 #[cfg(feature = "zip-48")]
-use zcash_keys::keys::transparent::zip48;
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48};
 
 pub mod pool;
 pub mod sapling;
@@ -3565,7 +3563,7 @@ impl WalletRead for MockWalletDb {
         Ok(vec![None; addresses.len()])
     }
 
-    #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip-48")]
     fn recognize_internal_addresses(
         &self,
         _account: Self::AccountId,
@@ -3827,7 +3825,7 @@ impl WalletWrite for MockWalletDb {
         Err(())
     }
 
-    #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip-48")]
     fn expose_internal_addresses(
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,

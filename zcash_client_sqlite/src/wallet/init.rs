@@ -276,7 +276,7 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         SqliteClientError::ReachedGapLimit(..) => {
             unreachable!("we don't do ephemeral address tracking")
         }
-        #[cfg(feature = "transparent-inputs")]
+        #[cfg(feature = "zip-48")]
         e @ SqliteClientError::MultipleChangeAddresses => WalletMigrationError::Other(Box::new(e)),
         SqliteClientError::DiversifierIndexReuse(i, _) => {
             WalletMigrationError::CorruptedData(format!(

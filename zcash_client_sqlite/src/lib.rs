@@ -1654,7 +1654,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         )
     }
 
-    #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip-48")]
     fn recognize_internal_addresses(
         &self,
         account: Self::AccountId,
@@ -2205,7 +2205,7 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n))
     }
 
-    #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip-48")]
     fn expose_internal_addresses(
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
@@ -2823,7 +2823,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
     }
 
-    #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip-48")]
     fn expose_internal_addresses(
         &mut self,
         account_id: <Self as WalletRead>::AccountId,

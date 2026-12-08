@@ -241,7 +241,7 @@ pub enum SqliteClientError {
     /// whereas a transaction has at most one change output.
     ///
     /// [`WalletWrite::expose_internal_addresses`]: zcash_client_backend::data_api::WalletWrite::expose_internal_addresses
-    #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip-48")]
     MultipleChangeAddresses,
 
     /// The backend encountered an attempt to reuse a diversifier index to generate an address
@@ -648,7 +648,7 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::NoteFilterInvalid(s) => {
                 write!(f, "Could not evaluate filter query: {s:?}")
             }
-            #[cfg(feature = "transparent-inputs")]
+            #[cfg(feature = "zip-48")]
             SqliteClientError::MultipleChangeAddresses => write!(
                 f,
                 "More than one of the given addresses is an internal address of the account."

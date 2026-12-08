@@ -714,6 +714,7 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
 }
 
 /// The internal-scope addresses of an account that [`recognize_internal_addresses`] finds.
+#[cfg(feature = "zip-48")]
 pub(crate) struct RecognizedInternalAddresses {
     /// For each address in order, its address index if it was recognized.
     indices: Vec<Option<NonHardenedChildIndex>>,
@@ -721,6 +722,7 @@ pub(crate) struct RecognizedInternalAddresses {
     untracked: Vec<(Address, TransparentAddress, NonHardenedChildIndex)>,
 }
 
+#[cfg(feature = "zip-48")]
 impl RecognizedInternalAddresses {
     /// Returns, for each address in order, its address index if it was recognized.
     pub(crate) fn into_indices(self) -> Vec<Option<NonHardenedChildIndex>> {
@@ -741,6 +743,7 @@ impl RecognizedInternalAddresses {
 /// * [`SqliteClientError::MultipleChangeAddresses`], if more than one of `addresses` is
 ///   recognized.
 /// * [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
+#[cfg(feature = "zip-48")]
 pub(crate) fn recognize_internal_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -862,6 +865,7 @@ pub(crate) fn recognize_internal_addresses<P: consensus::Parameters>(
 ///   `addresses` is recognized.
 /// * [`SqliteClientError::ChainHeightUnknown`], if the chain tip height is not known.
 /// * [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
+#[cfg(feature = "zip-48")]
 pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
@@ -1731,7 +1735,8 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
                 u.transaction_id AS creating_tx_id,
                 addresses.imported_transparent_receiver_script,
                 addresses.transparent_child_index,
-                accounts.ufvk AS account_ufvk,
+                CASE WHEN accounts.p2sh_ivk_item_cache IS NOT NULL THEN accounts.ufvk END
+                    AS account_ufvk,
                 accounts.p2sh_ivk_item_cache IS NOT NULL AS has_p2sh_item,
                 t.mined_height AS received_height
          FROM transparent_received_outputs u
@@ -3011,8 +3016,16 @@ pub(crate) fn get_transparent_addresses_metadata<P: consensus::Parameters>(
         )?
         .collect::<Result<HashMap<_, _>, _>>()?;
 
-    // The legacy transparent address of the account, which the wallet may not track.
-    let legacy_address = get_legacy_transparent_address(params, conn, account_uuid)?;
+    // The legacy transparent address of the account, which the wallet may not track; it is
+    // needed only for an address that the wallet does not track.
+    let legacy_address = if encoded_addresses
+        .iter()
+        .any(|encoded| !tracked.contains_key(encoded))
+    {
+        get_legacy_transparent_address(params, conn, account_uuid)?
+    } else {
+        None
+    };
     Ok(addresses
         .iter()
         .zip(&encoded_addresses)
