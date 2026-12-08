@@ -3644,8 +3644,7 @@ mod zip248_tests {
 
     mod consensus_rules {
         use super::super::super::{
-            Authorized, Transaction, TransactionData, TxVersion, V7ConsensusError, ZatBalance,
-            sprout, zip248,
+            Authorized, TransactionData, TxVersion, V7ConsensusError, ZatBalance, sprout, zip248,
         };
         use alloc::vec::Vec;
         use zcash_encoding::CompactSize;
