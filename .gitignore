@@ -1,4 +1,5 @@
 target
+__pycache__/
 .plans/
 # Local Claude Code state, except the link that shares the repository's skills.
 .claude/*

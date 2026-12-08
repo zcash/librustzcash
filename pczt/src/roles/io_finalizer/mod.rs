@@ -5,6 +5,7 @@
 
 use rand_core::{CryptoRng, Rng};
 use zcash_primitives::transaction::sighash::SignableInput;
+use zcash_protocol::constants::V7_TX_VERSION;
 
 use crate::{
     ExtractError, ParsedPczt, Pczt,
@@ -30,6 +31,14 @@ impl IoFinalizer {
     /// `rng` provides the randomness for the signatures of any dummy shielded spends.
     pub fn finalize_io<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Pczt, Error> {
         let Self { pczt } = self;
+
+        if pczt.global.tx_version == V7_TX_VERSION {
+            return Err(ExtractError::UnsupportedTxVersion {
+                version: pczt.global.tx_version,
+                version_group_id: pczt.global.version_group_id,
+            }
+            .into());
+        }
 
         let has_orchard_actions = !pczt.orchard.actions.is_empty();
         let has_ironwood_actions = !pczt.ironwood.actions.is_empty();
@@ -63,9 +72,18 @@ impl IoFinalizer {
                 t.extract_effects()
                     .map_err(ExtractError::TransparentExtract)
             },
-            |s| s.extract_effects().map_err(ExtractError::SaplingExtract),
-            |o| o.extract_effects().map_err(ExtractError::OrchardExtract),
-            |i| i.extract_effects().map_err(ExtractError::IronwoodExtract),
+            |s| {
+                crate::extract_sapling_effects(s, anchor_requirement)
+                    .map_err(ExtractError::SaplingExtract)
+            },
+            |o| {
+                crate::extract_orchard_effects(o, anchor_requirement)
+                    .map_err(ExtractError::OrchardExtract)
+            },
+            |i| {
+                crate::extract_orchard_effects(i, anchor_requirement)
+                    .map_err(ExtractError::IronwoodExtract)
+            },
         )?;
 
         // After shielded IO finalization, the transaction effects cannot be modified
@@ -75,7 +93,7 @@ impl IoFinalizer {
                 | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
                 | FLAG_SHIELDED_MODIFIABLE);
         }
-        let sighash_data = precompute_sighash_data(&global, tx_data)?;
+        let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
         let shielded_sighash = sighash(&sighash_data, &SignableInput::Shielded);
 
         // The Sapling bundle is always finalized: unlike the Orchard-protocol

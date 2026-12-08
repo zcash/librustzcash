@@ -1495,8 +1495,12 @@ pub(crate) mod tests {
     /// the script of the coin it spends.
     #[cfg(feature = "pczt-tests")]
     fn check_transparent_scripts(pczt: &pczt::Pczt, tx: &Transaction) {
-        let sighash_data =
-            PrecomputedSighashData::new_zip244(pczt.clone().into_effects().unwrap()).unwrap();
+        let sighash_data = PrecomputedSighashData::new_zip244_with_context(
+            pczt.clone().into_effects().unwrap(),
+            &(),
+            &pczt.transparent_signing_context().unwrap(),
+        )
+        .unwrap();
         let bundle = tx.transparent_bundle().unwrap();
         for (index, (txin, input)) in bundle
             .vin

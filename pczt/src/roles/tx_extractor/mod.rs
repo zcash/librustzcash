@@ -8,6 +8,7 @@ use rand_core::{CryptoRng, Rng};
 use zcash_primitives::transaction::{
     Authorization, Transaction,
     sighash::{PrecomputedSighashData, SignableInput},
+    zip248::V7DigestError,
 };
 
 use crate::Pczt;
@@ -100,7 +101,7 @@ impl<'a> TransactionExtractor<'a> {
         )?;
 
         // The commitment being signed is shared across all shielded inputs.
-        let sighash_data = PrecomputedSighashData::new(tx_data);
+        let sighash_data = PrecomputedSighashData::new(tx_data, &()).map_err(Error::Digest)?;
         let shielded_sighash = sighash_data.signature_hash(&SignableInput::Shielded);
         let tx_data = sighash_data.into_tx();
 
@@ -131,7 +132,7 @@ impl<'a> TransactionExtractor<'a> {
             },
         )?;
 
-        let tx = tx_data.freeze().expect("txid construction can't fail here");
+        let tx = tx_data.freeze().map_err(Error::Transaction)?;
 
         // Now that we have a supposedly fully-authorized transaction, verify it.
         if let Some(bundle) = tx.sapling_bundle() {
@@ -170,12 +171,16 @@ impl Authorization for Unbound {
 /// Errors that can occur while extracting a transaction from a PCZT.
 #[derive(Debug)]
 pub enum Error {
+    /// A transaction bundle digest could not be computed.
+    Digest(V7DigestError),
     Extract(crate::ExtractError),
     Ironwood(IronwoodError),
     Orchard(OrchardError),
     Sapling(SaplingError),
     SaplingRequired,
     SighashMismatch,
+    /// The transaction could not be finalized.
+    Transaction(corez::io::Error),
     Transparent(TransparentError),
 }
 

@@ -3,6 +3,7 @@
 //! - Combines partial transparent signatures into `script_sig`s.
 
 use ::transparent::sighash::SighashPolicy;
+use zcash_protocol::constants::V7_TX_VERSION;
 
 use crate::Pczt;
 
@@ -51,6 +52,10 @@ impl SpendFinalizer {
             ironwood,
         } = pczt;
 
+        if global.tx_version == V7_TX_VERSION {
+            return Err(Error::UnsupportedTxVersion);
+        }
+
         let mut transparent = transparent.into_parsed().map_err(Error::TransparentParse)?;
 
         transparent
@@ -70,6 +75,8 @@ impl SpendFinalizer {
 /// Errors that can occur while finalizing the spends of a PCZT.
 #[derive(Debug)]
 pub enum Error {
+    /// V7 PCZT spends cannot be finalized.
+    UnsupportedTxVersion,
     TransparentFinalize(transparent::pczt::SpendFinalizerError),
     TransparentParse(transparent::pczt::ParseError),
 }

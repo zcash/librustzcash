@@ -105,13 +105,13 @@ std = [
 ## `--cfg zcash_unstable="zip233"`.
 zip-233 = []
 
-## Enables creating proofs
+## Enables creating shielded proofs.
 circuits = ["orchard/circuit", "sapling/circuit"]
 
 ## Enables multithreading support for creating proofs.
 multicore = ["orchard/multicore", "sapling/multicore"]
 
-## Enables spending transparent notes with the transaction builder.
+## Enables spending transparent notes.
 transparent-inputs = [
     "transparent/transparent-inputs",
     "dep:secp256k1",
@@ -149,6 +149,11 @@ name = "note_decryption"
 harness = false
 # Needs `sapling::prover::mock`, which sapling gates behind its `circuit` feature.
 required-features = ["circuits"]
+
+[[bench]]
+name = "transaction_codec"
+harness = false
+required-features = ["test-dependencies"]
 
 [badges]
 maintenance = { status = "actively-developed" }

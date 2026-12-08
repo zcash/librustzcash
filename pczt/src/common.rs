@@ -72,8 +72,6 @@ impl AnchorRequirement {
     pub(crate) fn for_pre_authorization(tx_version: u32) -> Self {
         match tx_version {
             zcash_protocol::constants::V6_TX_VERSION => AnchorRequirement::NotRequired,
-            #[cfg(zcash_unstable = "nutachyon")]
-            zcash_protocol::constants::V7_TX_VERSION => AnchorRequirement::NotRequired,
             _ => AnchorRequirement::Required,
         }
     }

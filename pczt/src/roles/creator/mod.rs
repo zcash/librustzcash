@@ -23,8 +23,6 @@ use {
 #[cfg(feature = "orchard")]
 use crate::orchard::bundle_version_for_revision;
 
-#[cfg(zcash_unstable = "nutachyon")]
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 use zcash_protocol::{
     consensus::BranchId,
     constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
@@ -120,11 +118,9 @@ impl Creator {
             | BranchId::Nu6
             | BranchId::Nu6_1
             | BranchId::Nu6_2 => (V5_TX_VERSION, V5_VERSION_GROUP_ID),
-            BranchId::Nu6_3 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
-            BranchId::Nu7 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
-            BranchId::Nu8 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
+            BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
             #[cfg(zcash_unstable = "nutachyon")]
-            BranchId::NuTachyon => (V7_TX_VERSION, V7_VERSION_GROUP_ID),
+            BranchId::NuTachyon => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
         };
 
         Ok(Self {
@@ -191,13 +187,7 @@ impl Creator {
     /// the consensus branch ID passed to [`Creator::new`] does not carry an Ironwood
     /// bundle.
     pub fn with_ironwood_anchor(mut self, ironwood_anchor: [u8; 32]) -> Result<Self, Error> {
-        let supports_ironwood = match self.tx_version {
-            V6_TX_VERSION => true,
-            #[cfg(zcash_unstable = "nutachyon")]
-            V7_TX_VERSION => true,
-            _ => false,
-        };
-        if !supports_ironwood {
+        if self.tx_version != V6_TX_VERSION {
             return Err(Error::IronwoodNotSupported);
         }
         self.ironwood_anchor = Some(ironwood_anchor);
@@ -292,7 +282,7 @@ impl Creator {
 
     /// Builds a PCZT from the output of a [`Builder`].
     ///
-    /// Returns `None` if the `TxVersion` is incompatible with PCZTs.
+    /// Returns `None` if the transaction format is unsupported, including V7.
     ///
     /// [`Builder`]: zcash_primitives::transaction::builder::Builder
     #[cfg(feature = "zcp-builder")]
@@ -301,12 +291,11 @@ impl Creator {
     ) -> Option<Pczt> {
         let tx_version = match parts.version {
             zcash_primitives::transaction::TxVersion::Sprout(_)
-            | zcash_primitives::transaction::TxVersion::V3 => None,
+            | zcash_primitives::transaction::TxVersion::V3
+            | zcash_primitives::transaction::TxVersion::V7 => None,
             zcash_primitives::transaction::TxVersion::V4 => Some(V4_TX_VERSION),
             zcash_primitives::transaction::TxVersion::V5 => Some(V5_TX_VERSION),
             zcash_primitives::transaction::TxVersion::V6 => Some(V6_TX_VERSION),
-            #[cfg(zcash_unstable = "nutachyon")]
-            zcash_primitives::transaction::TxVersion::V7 => Some(V7_TX_VERSION),
         }?;
 
         // Spends and outputs not modifiable.
@@ -353,8 +342,6 @@ impl Creator {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(zcash_unstable = "nutachyon")]
-    use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
     use zcash_protocol::{
         consensus::BranchId,
         constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
@@ -390,21 +377,38 @@ mod tests {
         assert_eq!(pczt.global.tx_version, V6_TX_VERSION);
         assert_eq!(pczt.global.version_group_id, V6_VERSION_GROUP_ID);
 
-        #[cfg(zcash_unstable = "nutachyon")]
-        {
-            let pczt = Creator::new(
-                BranchId::NuTachyon.into(),
-                10_000_000,
-                133,
-                Some([0; 32]),
-                Some([0; 32]),
-            )
-            .unwrap()
-            .build()
-            .unwrap();
-            assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
-            assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
+        let v6_branches = [
+            BranchId::Nu8,
+            #[cfg(zcash_unstable = "nutachyon")]
+            BranchId::NuTachyon,
+        ];
+        for branch in v6_branches {
+            let pczt = Creator::new(branch.into(), 10_000_000, 133, Some([0; 32]), Some([0; 32]))
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(pczt.global.tx_version, V6_TX_VERSION);
+            assert_eq!(pczt.global.version_group_id, V6_VERSION_GROUP_ID);
         }
+    }
+
+    #[cfg(feature = "zcp-builder")]
+    #[test]
+    fn v7_parts_are_rejected() {
+        assert!(
+            Creator::build_from_parts(zcash_primitives::transaction::builder::PcztParts {
+                params: zcash_protocol::consensus::MainNetwork,
+                version: zcash_primitives::transaction::TxVersion::V7,
+                consensus_branch_id: BranchId::Nu8,
+                lock_time: 0,
+                expiry_height: 1.into(),
+                transparent: None,
+                sapling: None,
+                orchard: None,
+                ironwood: None,
+            })
+            .is_none()
+        );
     }
 
     #[test]
