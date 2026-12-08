@@ -596,4 +596,12 @@ impl MigrationCrypto for CommitMock {
     fn resolve_wallet_note(&self, index: usize) -> Result<Note, Self::Error> {
         Ok(self.wallet_notes[index])
     }
+
+    /// The note as the stored migration's producer built it: this wallet scans every transaction
+    /// of the migration once its state records it mined.
+    fn resolve_minted_note(&self, txid: TxId, position: u32) -> Result<Option<Note>, Self::Error> {
+        Ok(self.stored.as_ref().and_then(|state| {
+            zcash_pool_migration::testing::minted_orchard_note(state, txid, position)
+        }))
+    }
 }

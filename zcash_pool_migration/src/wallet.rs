@@ -35,6 +35,7 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use ::orchard::Anchor;
+use ::orchard::ValuePool;
 use ::orchard::circuit::OrchardCircuitVersion;
 use ::orchard::keys::FullViewingKey;
 use ::orchard::note::{Note as OrchardNote, Nullifier};
@@ -53,7 +54,7 @@ use zcash_client_backend::data_api::{
         input_selection::{LockFilter, LockedInputPolicy},
     },
 };
-use zcash_client_backend::wallet::OutputRef;
+use zcash_client_backend::wallet::{Note, OutputRef};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_primitives::transaction::builder::cached_orchard_proving_key;
@@ -356,6 +357,37 @@ where
         let notes = self.spendable_orchard()?;
         let &(note, _, _) = notes.get(index).ok_or(Error::NoteNotFound(index))?;
         Ok(note)
+    }
+
+    /// The wallet's spendable Orchard note at action `position` of `txid`, selected as the
+    /// spendable set is ([`LockedInputPolicy::Exclude`]), and only when it pays this account's
+    /// Orchard key.
+    fn resolve_minted_note(
+        &self,
+        txid: TxId,
+        position: u32,
+    ) -> Result<Option<OrchardNote>, Self::Error> {
+        let target = self.selection_target()?;
+        let received = self
+            .wallet
+            .get_spendable_note(
+                &txid,
+                ShieldedPool::Orchard,
+                position,
+                target,
+                LockFilter::Policy(&LockedInputPolicy::Exclude),
+            )
+            .map_err(Error::InputSource)?;
+        let fvk = self.ufvk.orchard();
+        Ok(received.and_then(|received| match received.note() {
+            Note::Orchard {
+                note,
+                pool: ValuePool::Orchard,
+            } if fvk.is_some_and(|fvk| fvk.scope_for_address(&note.recipient()).is_some()) => {
+                Some(*note)
+            }
+            _ => None,
+        }))
     }
 }
 

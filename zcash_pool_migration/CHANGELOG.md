@@ -30,6 +30,10 @@ and this library adheres to Rust's notion of
 - `zcash_pool_migration::engine::ArtifactStateMismatch`
 - `zcash_pool_migration::engine::MigrationTxState::{Planned, is_built}`
 - `zcash_pool_migration::engine::MigrationTransaction::{built, minted_outputs}`
+- `zcash_pool_migration::engine::{build_planned_transactions,
+  build_planned_transactions_unsigned}`
+- `zcash_pool_migration::testing::minted_orchard_note` (under the `test-dependencies` and
+  `orchard` features)
 
 ### Changed
 - `zcash_pool_migration::engine::MigrationBackend` has an associated type `Crossing`;
@@ -106,6 +110,17 @@ and this library adheres to Rust's notion of
 - `zcash_pool_migration::testing::arb_migration_transaction` (and through it
   `arb_migration_state`) draws `MigrationTransaction::orchard_change` as an arbitrary
   `Option<Zatoshis>`; previously every generated transaction carried `None`.
+- `zcash_pool_migration::engine::MigrationCrypto` has a new required method
+  `resolve_minted_note`, the wallet's spendable source-pool note at an output position of a
+  mined transaction.
+- `zcash_pool_migration::engine::CommitError` has a new variant `MintedNoteUnavailable`.
+- `zcash_pool_migration::state::{AdvanceStep, StepKind, NextAction}` have a new variant
+  `Build`: `zcash_pool_migration::satisfiability::advance_migration` returns
+  `AdvanceStep::Build` for `MigrationTxState::Planned` transactions whose dependencies are
+  mined, ahead of `AdvanceStep::Prove`, and `MigrationState::transaction_statuses` reports
+  each of them ready with `NextAction::Build`. Act on it with
+  `engine::build_planned_transactions` (or its unsigned variant) and persist the state.
+  `AdvanceStep::Rebuild` is never offered for a `Planned` transaction.
 
 ## [0.2.0] - 2026-10-21
 
