@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import os
 import re
 import secrets
@@ -410,12 +411,43 @@ def command_assemble(projects: dict[str, Project]) -> int:
     return 0
 
 
-def command_check(projects: dict[str, Project], base: str | None) -> int:
+def unmaintained_crates(projects: dict[str, Project], metadata: dict) -> list[str]:
+    """Describes each publishable package in `metadata` whose changelog this tool does not maintain.
+
+    `metadata` is the output of `cargo metadata --no-deps --format-version 1`. A package is
+    publishable unless its manifest sets `publish = false`. Its changelog must be the project of
+    the same name, at `CHANGELOG.md` in the package's directory.
+    """
+    root = Path(metadata["workspace_root"])
+    problems = []
+    for package in sorted(metadata["packages"], key=lambda package: package["name"]):
+        if package.get("publish") == []:
+            continue
+        name = package["name"]
+        changelog = Path(os.path.relpath(Path(package["manifest_path"]).parent, root)) / "CHANGELOG.md"
+        project = projects.get(name)
+        if project is None:
+            problems.append(
+                f"{name} is published but not listed in {PROJECTS_FILE}; "
+                f"add it and run `scripts/changelog.py migrate {name}`"
+            )
+        elif Path(project.changelog) != changelog:
+            problems.append(f"{PROJECTS_FILE} gives {name} the changelog {project.changelog}, not {changelog}")
+    return problems
+
+
+def command_check(projects: dict[str, Project], base: str | None, cargo_metadata: str | None = None) -> int:
     """Checks fragments and release sections, and that each `CHANGELOG.md` is up to date.
 
-    With `base`, also checks that no fragment present at `base` was changed or removed.
+    With `base`, also checks that no fragment present at `base` was changed or removed. With
+    `cargo_metadata`, the path of the output of `cargo metadata --no-deps --format-version 1`
+    (`-` for standard input), also checks that the tool maintains the changelog of every
+    publishable package in the workspace.
     """
     problems = []
+    if cargo_metadata is not None:
+        with open(sys.stdin.fileno() if cargo_metadata == "-" else cargo_metadata, closefd=cargo_metadata != "-") as file:
+            problems.extend(unmaintained_crates(projects, json.load(file)))
     for path in sorted(Path(LOG_DIR).rglob("*")):
         if path.is_file():
             try:
@@ -486,6 +518,12 @@ def main(argv: list[str]) -> int:
 
     check = commands.add_parser("check", help="check fragments, release sections, and each CHANGELOG.md")
     check.add_argument("--base", help="also fail if a fragment present at this revision changed or was removed")
+    check.add_argument(
+        "--cargo-metadata",
+        metavar="FILE",
+        help="the output of `cargo metadata --no-deps --format-version 1` (`-` for standard input); "
+        "also fail if a publishable workspace package's changelog is not maintained by this tool",
+    )
 
     predecessor_parser = commands.add_parser("predecessor", help="print the tag that a release is drafted from")
     predecessor_parser.add_argument("project")
@@ -501,7 +539,7 @@ def main(argv: list[str]) -> int:
         if args.command == "assemble":
             return command_assemble(projects)
         if args.command == "check":
-            return command_check(projects, args.base)
+            return command_check(projects, args.base, args.cargo_metadata)
         project = project_named(projects, args.project)
         if args.command == "new":
             return command_new(project, args.kind, args.message)

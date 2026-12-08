@@ -3,8 +3,9 @@
 The `CHANGELOG.md` of each crate listed in [`projects.toml`](projects.toml) is
 generated from the files in this directory by
 [`scripts/changelog.py`](../scripts/changelog.py). Don't edit those
-`CHANGELOG.md` files by hand. Crates not listed in `projects.toml` keep a
-hand-edited `CHANGELOG.md`.
+`CHANGELOG.md` files by hand. Every crate in the workspace that is published,
+that is, whose manifest does not set `publish = false`, must be listed there;
+CI enforces this.
 
 The tool needs Python 3.11 or later, and no other packages.
 
@@ -94,6 +95,11 @@ and run `assemble`.
 
 `scripts/changelog.py check` checks the fragments and release sections, and
 that each `CHANGELOG.md` matches them. `check --base <revision>` also rejects
-changes to fragments that exist at `<revision>`. To move another crate to this
-layout, add it to `projects.toml` and run `scripts/changelog.py migrate <crate>`,
-which converts its `## [Unreleased]` entries into fragments.
+changes to fragments that exist at `<revision>`. `check --cargo-metadata <file>`,
+given the output of `cargo metadata --no-deps --format-version 1` (or `-` to
+read it from standard input), also rejects a published workspace crate that is
+not listed in `projects.toml`, or whose changelog is not `CHANGELOG.md` in its
+directory. To add a crate, give it a hand-written `CHANGELOG.md`, add it to
+`projects.toml`, and run `scripts/changelog.py migrate <crate>`, which splits
+that file into release sections and converts its `## [Unreleased]` entries into
+fragments.

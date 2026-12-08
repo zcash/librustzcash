@@ -13,6 +13,7 @@ license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 categories.workspace = true
+publish = false
 
 [dependencies]
 # The engine traits and types these mocks implement. The crypto mocks and the witness helpers need
