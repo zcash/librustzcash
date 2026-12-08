@@ -3,7 +3,7 @@
 //! PCZT construction, including [`DeferredPcztBuilder`], does not require
 //! `circuits`; `Builder::build` requires it.
 
-use core::{cmp::Ordering, fmt};
+use core::{cmp::Ordering, convert::Infallible, fmt};
 
 use corez::io;
 use rand_core::{CryptoRng, Rng};
@@ -18,14 +18,14 @@ use zcash_protocol::{
 };
 use zcash_script::{op, opcode::PushValue, script};
 
-use crate::transaction::zip248;
 use crate::transaction::{
-    Transaction, TxVersion, coinbase,
+    EffectsOnly, Transaction, TransactionData, TxVersion, coinbase,
     components::orchard::bundle_version_for_branch,
     fees::{
         FeeRule,
         transparent::{InputView, OutputView},
     },
+    zip248::{self, BundleType},
 };
 
 #[cfg(feature = "std")]
@@ -34,8 +34,8 @@ use std::sync::mpsc::Sender;
 #[cfg(feature = "circuits")]
 use {
     crate::transaction::{
-        Authorization, Coinbase, TransactionData, Unauthorized,
-        sighash::{PrecomputedSighashData, SignableInput, V7SighashData},
+        Authorization, Coinbase, Unauthorized,
+        sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
     },
     ::sapling::prover::{OutputProver, SpendProver},
     ::transparent::{
@@ -46,14 +46,8 @@ use {
     alloc::vec::Vec,
 };
 
-#[cfg(feature = "circuits")]
-use crate::transaction::{sighash::V7SignatureContext, zip248::BundleType};
-
 #[cfg(feature = "transparent-inputs")]
 use ::transparent::builder::TransparentInputInfo;
-
-#[cfg(not(feature = "transparent-inputs"))]
-use core::convert::Infallible;
 
 use super::components::sapling::zip212_enforcement;
 use super::sighash::SighashError;
@@ -127,6 +121,16 @@ pub enum Error<FE> {
     OrchardBuild(orchard::builder::BuildError),
     /// An error occurred in constructing the Ironwood parts of a transaction.
     IronwoodBuild(orchard::builder::BuildError),
+    /// The transparent PCZT effects could not be extracted for V7 validation.
+    TransparentPczt(transparent::pczt::TxExtractorError),
+    /// The Sapling PCZT effects could not be extracted for V7 validation.
+    SaplingPczt(sapling::pczt::TxExtractorError),
+    /// The Orchard PCZT effects could not be extracted for V7 validation.
+    OrchardPczt(orchard::pczt::TxExtractorError),
+    /// The Ironwood PCZT effects could not be extracted for V7 validation.
+    IronwoodPczt(orchard::pczt::TxExtractorError),
+    /// The V7 PCZT effects do not balance with the supplied fee.
+    PcztBalance(super::TransactionBalanceError),
     /// An error occurred in adding an Orchard Spend to a transaction.
     OrchardSpend(orchard::builder::SpendError),
     /// An error occurred in adding an Orchard Output to a transaction.
@@ -204,6 +208,11 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 "The transaction requires an additional change output of {amount:?} zatoshis"
             ),
             Error::Balance(e) => write!(f, "Invalid amount {e:?}"),
+            Error::TransparentPczt(e) => write!(f, "Invalid transparent PCZT effects: {e:?}"),
+            Error::SaplingPczt(e) => write!(f, "Invalid Sapling PCZT effects: {e}"),
+            Error::OrchardPczt(e) => write!(f, "Invalid Orchard PCZT effects: {e}"),
+            Error::IronwoodPczt(e) => write!(f, "Invalid Ironwood PCZT effects: {e}"),
+            Error::PcztBalance(e) => write!(f, "Invalid PCZT balance: {e}"),
             Error::Fee(e) => write!(f, "An error occurred in fee calculation: {e}"),
             Error::Transaction(err) => write!(f, "Could not serialize transaction: {err}"),
             Error::Digest(err) => write!(f, "Could not compute transaction digests: {err}"),
@@ -666,6 +675,9 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// Creates a builder targeting the block at `target_height`, with the given
     /// transactional bundle padding for each Orchard-family pool.
     ///
+    /// Uses the branch's suggested transaction version (V6 at NU8); override it
+    /// with [`Self::propose_version`].
+    ///
     /// The expiry height defaults to `target_height` plus the
     /// [`default_tx_expiry_delta`] for the consensus branch in effect at `target_height`;
     /// override it with [`Self::with_expiry_height`].
@@ -723,6 +735,31 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     pub fn with_expiry_height(mut self, expiry_height: BlockHeight) -> Self {
         self.expiry_height = expiry_height;
         self
+    }
+
+    /// Selects V6 or V7 for the transaction under construction.
+    ///
+    /// Returns [`Error::AnchorDeferralUnsupported`] for earlier formats,
+    /// [`Error::TargetIncompatible`] if the version is unavailable at the target
+    /// height, or [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds
+    /// the ZIP 248 limit. On error, the selected version is unchanged.
+    pub fn propose_version<FE>(&mut self, version: TxVersion) -> Result<(), Error<FE>> {
+        if !version.has_ironwood() {
+            return Err(Error::AnchorDeferralUnsupported(version));
+        }
+        if !version.valid_in_branch(self.consensus_branch_id)
+            || (version == TxVersion::V7
+                && !BundleType::ORCHARD.is_available(&self.params, self.target_height))
+        {
+            return Err(Error::TargetIncompatible(
+                self.consensus_branch_id,
+                version,
+                None,
+            ));
+        }
+        check_non_coinbase_expiry_height(version, self.expiry_height)?;
+        self.tx_version = version;
+        Ok(())
     }
 
     /// Adds an Orchard note to be spent in this bundle, WITHOUT a witness: the witness,
@@ -844,6 +881,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// role before proving.
     ///
     /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit.
+    /// V7 parts satisfy the validation contract of [`Builder::build_for_pczt`],
+    /// without requiring the deferred anchors, witnesses, proofs, or signatures.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
@@ -900,18 +939,23 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             (None, orchard::builder::BundleMetadata::empty())
         };
 
+        let pczt_parts = PcztParts {
+            params: self.params,
+            version: self.tx_version,
+            consensus_branch_id: self.consensus_branch_id,
+            lock_time: 0,
+            expiry_height: self.expiry_height,
+            transparent: None,
+            sapling: None,
+            orchard: orchard_bundle,
+            ironwood: ironwood_bundle,
+        };
+        if pczt_parts.version == TxVersion::V7 {
+            pczt_parts.check_v7_builder_rules_inner(self.target_height, fee)?;
+        }
+
         Ok(PcztResult {
-            pczt_parts: PcztParts {
-                params: self.params,
-                version: self.tx_version,
-                consensus_branch_id: self.consensus_branch_id,
-                lock_time: 0,
-                expiry_height: self.expiry_height,
-                transparent: None,
-                sapling: None,
-                orchard: orchard_bundle,
-                ironwood: ironwood_bundle,
-            },
+            pczt_parts,
             sapling_meta: SaplingMetadata::empty(),
             orchard_meta,
             ironwood_meta,
@@ -980,6 +1024,85 @@ pub struct PcztParts<P: Parameters> {
     pub sapling: Option<sapling::pczt::Bundle>,
     pub orchard: Option<orchard::pczt::Bundle>,
     pub ironwood: Option<orchard::pczt::Bundle>,
+}
+
+impl<P: Parameters> PcztParts<P> {
+    /// Checks V7 effects against the supplied fee and target inclusion height.
+    ///
+    /// Checks ZIP 248 signature index bounds, the balance implied by the recorded
+    /// transparent amounts, shielded bundle value sums, and `fee`, and
+    /// [`TransactionData::check_v7_contextual_rules`].
+    /// Deferred anchors and witnesses may remain absent. This does not authenticate
+    /// the recorded prevout amounts or validate anchors, finality, expiry at the
+    /// inclusion height, proofs, or signatures.
+    ///
+    /// # Errors
+    ///
+    /// Non-V7 parts return [`V7ConsensusError::NotV7`] via [`Error::V7Consensus`].
+    /// Other errors identify invalid bundle effects, amounts, signature counts,
+    /// or violations reported by the contextual rules.
+    pub fn check_v7_builder_rules(
+        &self,
+        target_height: BlockHeight,
+        fee: Zatoshis,
+    ) -> Result<(), Error<Infallible>> {
+        if self.version != TxVersion::V7 {
+            return Err(Error::V7Consensus(super::V7ConsensusError::NotV7));
+        }
+        self.check_v7_builder_rules_inner(target_height, fee)
+    }
+
+    fn check_v7_builder_rules_inner<FE>(
+        &self,
+        target_height: BlockHeight,
+        fee: Zatoshis,
+    ) -> Result<(), Error<FE>> {
+        let mut prevouts = self.transparent.iter().flat_map(|b| b.inputs());
+        let transparent_value_balance = transparent_balance_from_values(
+            prevouts.clone().map(|input| *input.value()),
+            self.transparent
+                .iter()
+                .flat_map(|b| b.outputs())
+                .map(|output| *output.value()),
+        )?;
+        let tx = TransactionData::<EffectsOnly>::from_parts_v7(
+            self.consensus_branch_id,
+            self.lock_time,
+            self.expiry_height,
+            transparent_value_balance,
+            |prevout| {
+                let input = prevouts.next()?;
+                (input.prevout_txid() == prevout.hash() && *input.prevout_index() == prevout.n())
+                    .then_some(*input.value())
+            },
+            Zatoshis::ZERO,
+            fee,
+            self.transparent
+                .as_ref()
+                .map(|b| b.extract_effects().map_err(Error::TransparentPczt))
+                .transpose()?
+                .flatten(),
+            self.sapling
+                .as_ref()
+                .map(|b| b.extract_effects().map_err(Error::SaplingPczt))
+                .transpose()?
+                .flatten(),
+            self.orchard
+                .as_ref()
+                .map(|b| b.extract_effects().map_err(Error::OrchardPczt))
+                .transpose()?
+                .flatten(),
+            self.ironwood
+                .as_ref()
+                .map(|b| b.extract_effects().map_err(Error::IronwoodPczt))
+                .transpose()?
+                .flatten(),
+        )
+        .map_err(Error::PcztBalance)?;
+        check_v7_signature_counts(&tx)?;
+        tx.check_v7_contextual_rules(&self.params, target_height)
+            .map_err(Error::V7Consensus)
+    }
 }
 
 /// Generates a [`Transaction`] from its inputs and outputs.
@@ -1687,20 +1810,25 @@ fn transparent_value_balance(
     builder: &TransparentBuilder<Zatoshis>,
 ) -> Result<ZatBalance, BalanceError> {
     #[cfg(feature = "transparent-inputs")]
-    let input_sum = builder
-        .inputs()
-        .iter()
-        .map(|input| input.coin().value())
-        .sum::<Option<Zatoshis>>()
-        .ok_or(BalanceError::Overflow)?;
+    let inputs = builder.inputs().iter().map(|input| input.coin().value());
 
     #[cfg(not(feature = "transparent-inputs"))]
-    let input_sum = Zatoshis::ZERO;
+    let inputs = core::iter::empty();
 
-    let output_sum = builder
-        .outputs()
-        .iter()
-        .map(|vo| vo.value())
+    transparent_balance_from_values(
+        inputs,
+        builder.outputs().iter().map(|output| output.value()),
+    )
+}
+
+fn transparent_balance_from_values(
+    inputs: impl Iterator<Item = Zatoshis>,
+    outputs: impl Iterator<Item = Zatoshis>,
+) -> Result<ZatBalance, BalanceError> {
+    let input_sum = inputs
+        .sum::<Option<Zatoshis>>()
+        .ok_or(BalanceError::Overflow)?;
+    let output_sum = outputs
         .sum::<Option<Zatoshis>>()
         .ok_or(BalanceError::Overflow)?;
 
@@ -2261,7 +2389,23 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Experimental ZIP 233 builds reject nonzero ZIP 233 amounts because PCZT cannot
     /// preserve them through extraction.
-    /// V7 additionally rejects expiry heights above 499,999,999.
+    /// V7 additionally rejects expiry heights above 499,999,999, unaddressable
+    /// signature indices, and violations of
+    /// [`TransactionData::check_v7_contextual_rules`] at the target height.
+    /// These checks include input/output-side conditions and Orchard balance
+    /// restrictions, and do not require proofs or signatures.
+    ///
+    /// This is not full consensus validation. The caller must verify proofs and
+    /// signatures, reject repeated nullifiers, enforce transaction
+    /// size and shielded count limits, and check UTXO values, anchor validity,
+    /// finality, expiry, and other chain-context rules at the actual inclusion
+    /// height. Public [`PcztParts`] fields can be modified or constructed without
+    /// these builder checks. Use [`PcztParts::check_v7_builder_rules`] to repeat
+    /// the effects checks after modifying V7 parts.
+    ///
+    /// V7 validation failures return [`Error::V7Consensus`],
+    /// [`Error::TooManySignatureIndices`], [`Error::PcztBalance`], or the
+    /// pool-specific `Error::*Pczt` effects-extraction error.
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
     /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
     /// if the Sapling outputs are worth more than the Sapling spends.
@@ -2343,18 +2487,23 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             (None, orchard::builder::BundleMetadata::empty())
         };
 
+        let pczt_parts = PcztParts {
+            params: self.params,
+            version: self.tx_version,
+            consensus_branch_id: self.consensus_branch_id,
+            lock_time: 0,
+            expiry_height: self.expiry_height,
+            transparent: transparent_bundle,
+            sapling: sapling_bundle,
+            orchard: orchard_bundle,
+            ironwood: ironwood_bundle,
+        };
+        if pczt_parts.version == TxVersion::V7 {
+            pczt_parts.check_v7_builder_rules_inner(self.target_height, fee)?;
+        }
+
         Ok(PcztResult {
-            pczt_parts: PcztParts {
-                params: self.params,
-                version: self.tx_version,
-                consensus_branch_id: self.consensus_branch_id,
-                lock_time: 0,
-                expiry_height: self.expiry_height,
-                transparent: transparent_bundle,
-                sapling: sapling_bundle,
-                orchard: orchard_bundle,
-                ironwood: ironwood_bundle,
-            },
+            pczt_parts,
             sapling_meta,
             orchard_meta,
             ironwood_meta,
@@ -2435,11 +2584,9 @@ fn authorize_transparent<FE>(
 }
 
 /// ZIP 248 encodes zero-based signature indices as two-byte unsigned integers.
-#[cfg(feature = "circuits")]
 const MAX_V7_SIGNATURE_COUNT: usize = u16::MAX as usize + 1;
 
-#[cfg(feature = "circuits")]
-fn check_v7_signature_counts<A: Authorization, FE>(
+fn check_v7_signature_counts<A: super::Authorization, FE>(
     tx: &TransactionData<A>,
 ) -> Result<(), Error<FE>> {
     for (bundle_type, count) in [
@@ -2562,6 +2709,9 @@ mod testing {
 #[cfg(all(test, feature = "circuits"))]
 mod coinbase_tests;
 
+#[cfg(all(test, feature = "non-standard-fees"))]
+mod pczt_tests;
+
 #[cfg(all(
     test,
     zcash_unstable = "nutachyon",
@@ -2630,15 +2780,26 @@ mod nutachyon_tests {
     fn deferred_pczt_builder_enforces_v7_expiry_height_limit() {
         let (params, height) = nutachyon_test_network();
         let build = |expiry| {
-            DeferredPcztBuilder::new::<Infallible>(
+            let mut builder = DeferredPcztBuilder::new::<Infallible>(
                 params,
                 height,
                 BundlePadding::DEFAULT,
                 BundlePadding::DEFAULT,
             )
             .unwrap()
-            .with_expiry_height(expiry)
-            .build_for_pczt(
+            .with_expiry_height(expiry);
+            let fvk = orchard::keys::FullViewingKey::from(
+                &orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap(),
+            );
+            builder
+                .add_ironwood_output::<Infallible>(
+                    None,
+                    fvk.address_at(0u32, orchard::keys::Scope::External),
+                    Zatoshis::ZERO,
+                    zcash_protocol::memo::MemoBytes::empty(),
+                )
+                .unwrap();
+            builder.build_for_pczt(
                 UnwrapErr(SysRng),
                 &fixed::FeeRule::non_standard(Zatoshis::ZERO),
             )
@@ -3380,12 +3541,12 @@ mod tests {
         );
     }
 
-    /// Test helper: returns a full viewing key, an Orchard note carrying the given
-    /// note plaintext `version`, and a dummy Merkle path, for exercising the
-    /// Ironwood builder's note-version handling.
-    #[cfg(feature = "circuits")]
-    fn ironwood_note_with_version(
+    /// Returns a full viewing key, a note with the given plaintext version and value,
+    /// and a dummy Merkle path.
+    #[cfg(any(feature = "circuits", feature = "non-standard-fees"))]
+    pub(super) fn orchard_note_with_version(
         version: orchard::note::NoteVersion,
+        value: Zatoshis,
     ) -> (
         orchard::keys::FullViewingKey,
         orchard::Note,
@@ -3394,7 +3555,7 @@ mod tests {
         let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
         let fvk = orchard::keys::FullViewingKey::from(&sk);
         let recipient = fvk.address_at(0u32, orchard::keys::Scope::External);
-        let value = orchard::value::NoteValue::from_raw(99);
+        let value = orchard::value::NoteValue::from_raw(value.into_u64());
         let rho = orchard::note::Rho::from_bytes(&[1; 32]).unwrap();
         let rseed = (0u8..=255)
             .find_map(|b| orchard::note::RandomSeed::from_bytes([b; 32], &rho).into_option())
@@ -3409,8 +3570,10 @@ mod tests {
     #[test]
     #[cfg(feature = "circuits")]
     fn note_commitment_and_nullifier_depend_on_note_version() {
-        let (fvk, v2_note, _) = ironwood_note_with_version(orchard::note::NoteVersion::V2);
-        let (_, v3_note, _) = ironwood_note_with_version(orchard::note::NoteVersion::V3);
+        const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(99);
+        let (fvk, v2_note, _) =
+            orchard_note_with_version(orchard::note::NoteVersion::V2, NOTE_VALUE);
+        let (_, v3_note, _) = orchard_note_with_version(orchard::note::NoteVersion::V3, NOTE_VALUE);
 
         // The notes share every field except the note plaintext version (lead byte
         // 0x02 vs 0x03), which must domain-separate both the commitment and the
@@ -3439,7 +3602,8 @@ mod tests {
                 ironwood_padding: BundlePadding::DEFAULT,
             },
         );
-        let (fvk, note, merkle_path) = ironwood_note_with_version(orchard::note::NoteVersion::V2);
+        let (fvk, note, merkle_path) =
+            orchard_note_with_version(orchard::note::NoteVersion::V2, Zatoshis::const_from_u64(99));
 
         assert_matches!(
             builder.add_ironwood_spend::<Infallible>(fvk, note, merkle_path),
