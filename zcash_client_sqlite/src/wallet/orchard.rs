@@ -793,6 +793,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn transparent_payment_to_pq_p2sh_receiver_is_an_error() {
+        testing::pool::transparent_payment_to_pq_p2sh_receiver_is_an_error()
+    }
+
+    #[test]
     fn create_to_address_respects_recipient_expiry() {
         testing::pool::create_to_address_respects_recipient_expiry::<OrchardPoolTester>()
     }
