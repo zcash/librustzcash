@@ -165,6 +165,7 @@ fn legacy_versions_keep_their_wire_txid_and_sighash() {
                 hex::encode(
                     precomputed
                         .signature_hash(&SignableInput::Shielded)
+                        .unwrap()
                         .as_ref()
                 ),
                 expected
@@ -286,6 +287,7 @@ fn builder_signs_v4_with_the_shared_shielded_sighash() {
     .unwrap();
     let sighash = *sighash_data
         .signature_hash(&SignableInput::Shielded)
+        .unwrap()
         .as_ref();
     for spend in tx.sapling_bundle().unwrap().shielded_spends() {
         spend.rk().verify(&sighash, spend.spend_auth_sig()).unwrap();

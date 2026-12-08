@@ -122,6 +122,10 @@ impl<V: Debug> Authorization for Unbound<V> {
 }
 
 impl<V: Copy + Debug> TransparentAuthorizingContext<V> for Unbound<V> {
+    fn input_outpoints(&self) -> Option<Vec<OutPoint>> {
+        self.0.input_outpoints()
+    }
+
     fn input_amounts(&self) -> Vec<V> {
         self.0.input_amounts()
     }

@@ -181,35 +181,48 @@ impl<'a> TransactionExtractor<'a> {
 
         let sighashes = if is_v7 {
             ExtractorSighashes::V7 {
-                sapling: sighash_data.tx().sapling_bundle().map(|b| {
-                    v7_bundle_sighashes(
-                        &sighash_data,
-                        b.shielded_spends().len(),
-                        |index| V7SignatureContext::SaplingSpend { index },
-                        V7SignatureContext::SaplingBinding,
-                    )
-                }),
-                orchard: sighash_data.tx().orchard_bundle().map(|b| {
-                    v7_bundle_sighashes(
-                        &sighash_data,
-                        b.actions().len(),
-                        |index| V7SignatureContext::OrchardAction { index },
-                        V7SignatureContext::OrchardBinding,
-                    )
-                }),
-                ironwood: sighash_data.tx().ironwood_bundle().map(|b| {
-                    v7_bundle_sighashes(
-                        &sighash_data,
-                        b.actions().len(),
-                        |index| V7SignatureContext::IronwoodAction { index },
-                        V7SignatureContext::IronwoodBinding,
-                    )
-                }),
+                sapling: sighash_data
+                    .tx()
+                    .sapling_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.shielded_spends().len(),
+                            |index| V7SignatureContext::SaplingSpend { index },
+                            V7SignatureContext::SaplingBinding,
+                        )
+                    })
+                    .transpose()?,
+                orchard: sighash_data
+                    .tx()
+                    .orchard_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.actions().len(),
+                            |index| V7SignatureContext::OrchardAction { index },
+                            V7SignatureContext::OrchardBinding,
+                        )
+                    })
+                    .transpose()?,
+                ironwood: sighash_data
+                    .tx()
+                    .ironwood_bundle()
+                    .map(|b| {
+                        v7_bundle_sighashes(
+                            &sighash_data,
+                            b.actions().len(),
+                            |index| V7SignatureContext::IronwoodAction { index },
+                            V7SignatureContext::IronwoodBinding,
+                        )
+                    })
+                    .transpose()?,
             }
         } else {
             ExtractorSighashes::Shared(
                 *sighash_data
                     .signature_hash(&SignableInput::Shielded)
+                    .map_err(crate::ExtractError::Sighash)?
                     .as_ref(),
             )
         };
@@ -312,25 +325,27 @@ fn v7_bundle_sighashes<TA, A>(
     count: usize,
     index_context: impl Fn(usize) -> V7SignatureContext<'static>,
     binding_context: V7SignatureContext<'static>,
-) -> PerItemSighashes
+) -> Result<PerItemSighashes, crate::ExtractError>
 where
     TA: TransparentAuthorizingContext<zcash_protocol::value::Zatoshis>,
     A: Authorization<TransparentAuth = TA>,
 {
     let spends = (0..count)
         .map(|index| {
-            *sighash_data
+            sighash_data
                 .signature_hash(&SignableInput::V7(index_context(index)))
-                .as_ref()
+                .map(|hash| *hash.as_ref())
+                .map_err(crate::ExtractError::Sighash)
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let binding = *sighash_data
         .signature_hash(&SignableInput::V7(binding_context))
+        .map_err(crate::ExtractError::Sighash)?
         .as_ref();
-    PerItemSighashes {
+    Ok(PerItemSighashes {
         items: spends,
         binding,
-    }
+    })
 }
 
 struct Unbound;

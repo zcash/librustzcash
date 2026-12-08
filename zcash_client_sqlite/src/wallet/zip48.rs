@@ -1524,9 +1524,10 @@ pub(crate) mod tests {
                     Zatoshis::from_u64(*input.value()).unwrap(),
                 )
                 .unwrap();
-                let sighash =
-                    sighash_data.signature_hash(&SignableInput::Transparent(signable_input));
-                Some(*sighash.as_ref())
+                sighash_data
+                    .signature_hash(&SignableInput::Transparent(signable_input))
+                    .ok()
+                    .map(|sighash| *sighash.as_ref())
             };
             let checker = CallbackTransactionSignatureChecker {
                 sighash: &sighasher,

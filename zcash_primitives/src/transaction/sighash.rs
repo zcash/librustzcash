@@ -2,29 +2,34 @@ use alloc::boxed::Box;
 use core::fmt;
 
 use ::sapling::bundle::GrothProofBytes;
-use ::transparent::sighash::TransparentAuthorizingContext;
+use ::transparent::sighash::{
+    SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext,
+};
 use blake2b_simd::Hash as Blake2bHash;
 use zcash_protocol::value::Zatoshis;
 
 use super::{
     Authorization, TransactionData, TxDigests, TxId, TxVersion,
+    bytes::V7EffectBundleBytes,
+    coinbase::transparent_bundle_is_coinbase,
     sighash_v4::{v4_signature_hash, zip143_digests},
     sighash_v5::{TransparentInputsDigests, v5_signature_hash},
     sighash_v6::v6_signature_hash,
     sighash_v7::v7_signature_hash_precomputed,
     txid::{TxIdDigester, to_txid_v7},
-    zip248::{BundleDigestProvider, BundleType, V7DigestError},
+    zip248::{BundleDigestProvider, BundleId, BundleType, V7DigestError},
 };
 
+/// The input or bundle signature for which to compute a transaction digest.
 #[derive(Debug)]
 pub enum SignableInput<'a> {
     /// A shielded input of a pre-version 7 transaction, which signs a single digest shared
     /// by every shielded bundle and input. This includes the legacy version 4 path.
     ///
     /// Version 7 transactions sign a distinct digest per Spend, action and binding
-    /// signature; use `SignableInput::V7` for them. `PrecomputedSighashData::signature_hash`
-    /// panics if this is used with a version 7 transaction.
+    /// signature; use `SignableInput::V7` for them.
     Shielded,
+    /// A transparent input of a transaction before version 7.
     Transparent(transparent::sighash::SignableInput<'a, Zatoshis>),
     /// A signature of a version 7 transaction.
     V7(V7SignatureContext<'a>),
@@ -42,9 +47,8 @@ pub enum V7SignatureContext<'a> {
     /// The transparent input at the wrapped [`transparent::sighash::SignableInput`]'s
     /// index.
     ///
-    /// Variant 0 requires every nonempty signature checked by the script interpreter
-    /// to carry `SIGHASH_ALL`. Verifiers must enforce this separately: the digest
-    /// does not commit to the hash-type byte and does not validate it.
+    /// Digest computation requires `SIGHASH_ALL`. The digest does not commit to
+    /// the hash-type byte, so verifiers must also check the byte on each signature.
     Transparent(transparent::sighash::SignableInput<'a, Zatoshis>),
     /// The Sapling Spend at `index`, which must be its position in the bundle's Spend
     /// vector.
@@ -99,9 +103,7 @@ impl<'a> SignableInput<'a> {
     /// Selects the transparent signature context for `version`.
     ///
     /// Version 7 uses the [ZIP 248] variant-0 context; earlier versions use the
-    /// legacy transparent context. The caller must ensure `input` belongs to the
-    /// transaction being signed. For version 7, script verifiers must separately
-    /// enforce `SIGHASH_ALL` on every nonempty signature.
+    /// legacy transparent context. The signing context is validated when hashed.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248#variant-0-signature-digest
     pub fn transparent(
@@ -111,7 +113,6 @@ impl<'a> SignableInput<'a> {
         if version == TxVersion::V7 {
             return Self::V7(V7SignatureContext::Transparent(input));
         }
-        let _ = version;
         Self::Transparent(input)
     }
 
@@ -125,7 +126,117 @@ impl<'a> SignableInput<'a> {
     }
 }
 
+/// A transaction signature digest.
+#[derive(Debug)]
 pub struct SignatureHash(Blake2bHash);
+
+/// An error validating a signature request against a precomputed transaction.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SighashError {
+    /// The transaction predates Overwinter, whose signature hashes are the earliest supported.
+    UnsupportedVersion(TxVersion),
+    /// The requested context does not apply to this transaction version.
+    ContextVersionMismatch(TxVersion),
+    /// No typed bundle exists for the requested signature.
+    MissingBundle(BundleType),
+    /// The requested signature index is outside the selected bundle.
+    IndexOutOfRange {
+        /// The requested bundle.
+        bundle_type: BundleType,
+        /// The requested index.
+        index: usize,
+        /// The number of indexed signatures in the bundle.
+        count: usize,
+    },
+    /// The requested V7 signature index cannot be encoded as a two-byte unsigned integer.
+    V7IndexOverflow {
+        /// The requested bundle.
+        bundle_type: BundleType,
+        /// The requested index.
+        index: usize,
+    },
+    /// V7 transparent signatures must use `SIGHASH_ALL`.
+    UnsupportedV7SighashType(SighashType),
+    /// The transparent hash type is not defined for V5 or V6.
+    UndefinedZip244SighashType(SighashType),
+    /// `SIGHASH_SINGLE` requires a transparent output at the input's index in V5 and V6.
+    MissingSighashSingleOutput {
+        /// The transparent input index.
+        index: usize,
+    },
+    /// The transparent input's outpoint, sequence or previous output did not match.
+    TransparentInputMismatch {
+        /// The index of the input.
+        index: usize,
+    },
+    /// A pre-V7 coinbase transparent input does not have a signature.
+    CoinbaseInput,
+    /// Transparent previous-output context required by the signature is unavailable.
+    MissingTransparentInputContext,
+    /// The transaction retains a transparent bundle whose inputs cannot be bound
+    /// to previous outputs by the typed signing API.
+    RetainedTransparentInputs,
+    /// The legacy signature script exceeds the CompactSize length limit.
+    LegacyScriptTooLarge,
+}
+
+impl fmt::Display for SighashError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedVersion(version) => {
+                write!(f, "signature hashing does not support {version:?}")
+            }
+            Self::ContextVersionMismatch(version) => {
+                write!(f, "signature context does not apply to {version:?}")
+            }
+            Self::MissingBundle(bundle) => write!(f, "no signable {bundle:?} bundle"),
+            Self::IndexOutOfRange {
+                bundle_type,
+                index,
+                count,
+            } => write!(
+                f,
+                "{bundle_type:?} signature index {index} is out of range for {count} entries"
+            ),
+            Self::V7IndexOverflow { bundle_type, index } => write!(
+                f,
+                "{bundle_type:?} signature index {index} exceeds the V7 index encoding"
+            ),
+            Self::UnsupportedV7SighashType(hash_type) => {
+                write!(f, "V7 requires SIGHASH_ALL, not {hash_type:?}")
+            }
+            Self::UndefinedZip244SighashType(hash_type) => {
+                write!(
+                    f,
+                    "undefined V5/V6 signature hash type {:#04x}",
+                    hash_type.encode()
+                )
+            }
+            Self::MissingSighashSingleOutput { index } => {
+                write!(
+                    f,
+                    "SIGHASH_SINGLE input {index} has no corresponding output"
+                )
+            }
+            Self::TransparentInputMismatch { index } => {
+                write!(f, "transparent context does not match input {index}")
+            }
+            Self::CoinbaseInput => f.write_str("a coinbase input has no signature"),
+            Self::MissingTransparentInputContext => {
+                f.write_str("missing transparent previous-output context")
+            }
+            Self::RetainedTransparentInputs => {
+                f.write_str("cannot sign with unresolved inputs in a retained transparent bundle")
+            }
+            Self::LegacyScriptTooLarge => {
+                f.write_str("legacy signature script exceeds the encoding limit")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SighashError {}
 
 impl AsRef<[u8; 32]> for SignatureHash {
     fn as_ref(&self) -> &[u8; 32] {
@@ -148,6 +259,8 @@ pub struct PrecomputedSighashData<A: Authorization> {
     /// for every version 7 transaction (including empty input lists), and for earlier
     /// ZIP 244 transactions with non-coinbase transparent inputs.
     transparent_inputs_digests: Option<TransparentInputsDigests>,
+    /// A retained transparent bundle with inputs, or one whose input count is unknown.
+    retained_transparent_inputs: bool,
     /// The shared ZIP 248 S.2 digest, present only for version 7.
     v7_txid: Option<TxId>,
 }
@@ -165,7 +278,7 @@ where
     /// Computes the digests for `tx`.
     ///
     /// Returns an error if `provider` cannot resolve an unrecognized bundle's digest,
-    /// or transparent previous-output context is incomplete.
+    /// or transparent previous-output context is incomplete, mismatched, or unencodable.
     pub fn new(
         tx: TransactionData<A>,
         provider: &impl BundleDigestProvider,
@@ -211,7 +324,7 @@ where
     ///
     /// Returns [`Zip244Error::NotZip244`] if `tx` is of version 4 or earlier.
     /// Returns [`Zip244Error::Digest`] if a bundle digest cannot be resolved or
-    /// transparent previous-output context is incomplete.
+    /// transparent previous-output context is incomplete, mismatched, or unencodable.
     ///
     /// [ZIP 244]: https://zips.z.cash/zip-0244
     /// [ZIP 229]: https://zips.z.cash/zip-0229#transactionidentifiersauthdigestsandsignaturedigests
@@ -241,7 +354,7 @@ impl<A: Authorization> PrecomputedSighashData<A> {
     ///
     /// Context entries must follow transaction input order. Returns
     /// [`Zip244Error::NotZip244`] for earlier formats and [`Zip244Error::Digest`]
-    /// for unresolved effects or missing or mismatched previous outputs.
+    /// for unresolved effects or missing, mismatched, or unencodable previous outputs.
     pub fn new_zip244_with_context(
         tx: TransactionData<A>,
         provider: &impl BundleDigestProvider,
@@ -264,6 +377,11 @@ impl<A: Authorization> PrecomputedSighashData<A> {
                         amounts,
                         scripts,
                     })
+                } else if context
+                    .input_outpoints()
+                    .is_some_and(|outpoints| !outpoints.is_empty())
+                {
+                    Err(V7DigestError::MismatchedTransparentInputContext { index: 0 })
                 } else {
                     Ok(None)
                 }
@@ -294,10 +412,18 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         } else {
             (transparent_inputs_digests, None)
         };
+        let retained_transparent_inputs = tx
+            .uninterpreted_bundles()
+            .get(&BundleType::TRANSPARENT)
+            .is_some_and(|bundle| match bundle.effects() {
+                V7EffectBundleBytes::Transparent(effects) => !effects.inputs().is_empty(),
+                _ => true,
+            });
         Ok(PrecomputedSighashData {
             tx,
             tx_digests,
             transparent_inputs_digests,
+            retained_transparent_inputs,
             v7_txid,
         })
     }
@@ -322,45 +448,167 @@ impl<A: Authorization> PrecomputedSighashData<A> {
     /// This runs in time independent of the number of inputs and outputs of the
     /// transaction.
     ///
-    /// # Panics
-    ///
-    /// Panics if the transaction is a pre-Overwinter transaction, or if it is version 4
-    /// or earlier and `signable_input` is a transparent input but the transaction has
-    /// no transparent bundle. (In the latter case for v5 and later, the result is the
-    /// same as if `SignableInput::Shielded` were provided.)
-    ///
-    /// Also panics if the transaction is version 7 and `signable_input` is not
-    /// `SignableInput::V7`, if a `SignableInput::V7` context is used with any earlier
-    /// version, or if a `V7SignatureContext` index is out of range for its bundle
-    /// or exceeds the two-byte index encoding.
-    pub fn signature_hash(&self, signable_input: &SignableInput) -> SignatureHash {
-        assert!(
-            self.tx.version == TxVersion::V7 || !matches!(signable_input, SignableInput::V7(_)),
-            "SignableInput::V7 requires a version 7 transaction",
-        );
+    /// Returns an error if the transaction version is unsupported, the context does
+    /// not identify a signature in this transaction, or previous-output context is
+    /// unavailable or mismatched. V5 and V6 reject undefined transparent hash types
+    /// and `SIGHASH_SINGLE` without a corresponding output. V7 requires `SIGHASH_ALL`.
+    /// A retained V7 transparent bundle also prevents signing if it contains inputs
+    /// or its input count is unknown.
+    pub fn signature_hash(
+        &self,
+        signable_input: &SignableInput,
+    ) -> Result<SignatureHash, SighashError> {
+        let version = self.tx.version;
+        let is_v7 = version == TxVersion::V7;
+        if is_v7 != matches!(signable_input, SignableInput::V7(_)) {
+            return Err(SighashError::ContextVersionMismatch(version));
+        }
+        if !version.has_overwinter() {
+            return Err(SighashError::UnsupportedVersion(version));
+        }
         let inputs_digests = self.transparent_inputs_digests.as_ref();
-        SignatureHash(match &self.tx_digests {
-            TxDigests::Zip143(digests) => v4_signature_hash(&self.tx, signable_input, digests),
-            // v7 signs under ZIP 248, not the v6 sighash.
-            TxDigests::Zip244(_) if matches!(self.tx.version, TxVersion::V7) => {
-                let SignableInput::V7(context) = signable_input else {
-                    panic!("version 7 signature hashes require SignableInput::V7");
-                };
-                v7_signature_hash_precomputed(
-                    &self.tx,
-                    context,
-                    self.v7_txid.as_ref().expect("version 7 caches its txid"),
-                    inputs_digests.expect("version 7 caches its input digests"),
-                )
+        if let SignableInput::V7(context) = signable_input {
+            // Every V7 signature commits to the previous outputs of all transparent
+            // inputs, including signatures in other bundles.
+            if self.retained_transparent_inputs {
+                return Err(SighashError::RetainedTransparentInputs);
             }
-            TxDigests::Zip244(txid_parts) if self.tx.version.has_ironwood() => {
+            let (bundle, index) = self.v7_signature_bundle(context)?;
+            // Both caches are populated together when constructing V7 data.
+            let (Some(txid), Some(inputs_digests)) = (self.v7_txid.as_ref(), inputs_digests) else {
+                unreachable!("V7 precomputation populates both caches");
+            };
+            return Ok(SignatureHash(v7_signature_hash_precomputed(
+                bundle,
+                context,
+                index,
+                txid,
+                inputs_digests,
+            )));
+        }
+        if let SignableInput::Transparent(input) = signable_input {
+            self.check_transparent_input(input)?;
+        }
+        if matches!(&self.tx_digests, TxDigests::Zip244(_))
+            && self.tx.transparent_bundle().is_some_and(|bundle| {
+                !bundle.vin.is_empty() && !transparent_bundle_is_coinbase(bundle)
+            })
+            && inputs_digests.is_none()
+        {
+            return Err(SighashError::MissingTransparentInputContext);
+        }
+        Ok(SignatureHash(match &self.tx_digests {
+            TxDigests::Zip143(digests) => v4_signature_hash(&self.tx, signable_input, digests),
+            TxDigests::Zip244(txid_parts) if version.has_ironwood() => {
                 v6_signature_hash(&self.tx, signable_input, txid_parts, inputs_digests)
             }
             TxDigests::Zip244(txid_parts) => {
                 v5_signature_hash(&self.tx, signable_input, txid_parts, inputs_digests)
             }
-        })
+        }))
     }
+
+    fn check_transparent_input(
+        &self,
+        input: &TransparentInput<'_, Zatoshis>,
+    ) -> Result<(), SighashError> {
+        let bundle_type = BundleType::TRANSPARENT;
+        let bundle = self
+            .tx
+            .transparent_bundle()
+            .ok_or(SighashError::MissingBundle(bundle_type))?;
+        let index = *input.index();
+        let txin = bundle.vin.get(index).ok_or(SighashError::IndexOutOfRange {
+            bundle_type,
+            index,
+            count: bundle.vin.len(),
+        })?;
+        if self.tx.version != TxVersion::V7 && transparent_bundle_is_coinbase(bundle) {
+            return Err(SighashError::CoinbaseInput);
+        }
+        if input.prevout() != txin.prevout() || *input.sequence() != txin.sequence() {
+            return Err(SighashError::TransparentInputMismatch { index });
+        }
+        if matches!(self.tx.version, TxVersion::V5 | TxVersion::V6) {
+            let hash_type = *input.hash_type();
+            if SighashType::parse(hash_type.encode()).is_none() {
+                return Err(SighashError::UndefinedZip244SighashType(hash_type));
+            }
+            if matches!(
+                hash_type,
+                SighashType::SINGLE | SighashType::SINGLE_ANYONECANPAY
+            ) && index >= bundle.vout.len()
+            {
+                return Err(SighashError::MissingSighashSingleOutput { index });
+            }
+        }
+        if matches!(&self.tx_digests, TxDigests::Zip244(_)) {
+            let prevout = self
+                .transparent_inputs_digests
+                .as_ref()
+                .and_then(|digests| digests.prevout(index))
+                .ok_or(SighashError::MissingTransparentInputContext)?;
+            if *input.value() != prevout.value()
+                || *input.script_pubkey() != prevout.script_pubkey()
+            {
+                return Err(SighashError::TransparentInputMismatch { index });
+            }
+        } else if input.script_code().0.0.len() > zcash_encoding::MAX_COMPACT_SIZE as usize {
+            return Err(SighashError::LegacyScriptTooLarge);
+        }
+        Ok(())
+    }
+
+    fn v7_signature_bundle(
+        &self,
+        context: &V7SignatureContext<'_>,
+    ) -> Result<(BundleId, Option<u16>), SighashError> {
+        let bundle_type = context.bundle_type();
+        let (bundle, count) = match context {
+            V7SignatureContext::Transparent(input) => {
+                if *input.hash_type() != SighashType::ALL {
+                    return Err(SighashError::UnsupportedV7SighashType(*input.hash_type()));
+                }
+                self.check_transparent_input(input)?;
+                self.tx
+                    .transparent_bundle()
+                    .map(|b| (V7EffectBundleBytes::TRANSPARENT_ID, b.vin.len()))
+            }
+            V7SignatureContext::SaplingSpend { .. } | V7SignatureContext::SaplingBinding => self
+                .tx
+                .sapling_bundle()
+                .map(|b| (V7EffectBundleBytes::SAPLING_ID, b.shielded_spends().len())),
+            V7SignatureContext::OrchardAction { .. } | V7SignatureContext::OrchardBinding => self
+                .tx
+                .orchard_bundle()
+                .map(|b| (V7EffectBundleBytes::ORCHARD_ID, b.actions().len())),
+            V7SignatureContext::IronwoodAction { .. } | V7SignatureContext::IronwoodBinding => self
+                .tx
+                .ironwood_bundle()
+                .map(|b| (V7EffectBundleBytes::IRONWOOD_ID, b.actions().len())),
+        }
+        .ok_or(SighashError::MissingBundle(bundle_type))?;
+        let index = context
+            .index()
+            .map(|index| checked_v7_index(bundle_type, index, count))
+            .transpose()?;
+        Ok((bundle, index))
+    }
+}
+
+fn checked_v7_index(
+    bundle_type: BundleType,
+    index: usize,
+    count: usize,
+) -> Result<u16, SighashError> {
+    if index >= count {
+        return Err(SighashError::IndexOutOfRange {
+            bundle_type,
+            index,
+            count,
+        });
+    }
+    u16::try_from(index).map_err(|_| SighashError::V7IndexOverflow { bundle_type, index })
 }
 
 /// An error returned by ZIP 244 and later signature-hash precomputation.
@@ -410,8 +658,6 @@ impl<A: Authorization> core::error::Error for Zip244Error<A> {}
 #[cfg(test)]
 mod context_tests {
     use alloc::{vec, vec::Vec};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use transparent::{
         address::Script,
         bundle::{Bundle, OutPoint, TxIn},
@@ -419,13 +665,17 @@ mod context_tests {
     };
     use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
-    use super::{PrecomputedSighashData, SignableInput, V7SignatureContext, Zip244Error};
+    use super::{
+        PrecomputedSighashData, SighashError, SignableInput, V7SignatureContext, Zip244Error,
+        checked_v7_index,
+    };
     use crate::transaction::{
         Authorization, Authorized, TransactionData, TxVersion,
         bytes::{
             OpaqueAuthBundleBytes, OpaqueEffectBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes,
         },
         sighash_v5::TransparentInputsDigests,
+        sighash_v7::v7_signature_hash_precomputed,
         tests::{TestUnauthorized, with_test_transparent_auth},
         zip248::{
             BundleId, BundleType, BundleVariant, SuppliedBundleDigests, V7DigestError,
@@ -514,11 +764,7 @@ mod context_tests {
         let zip244 =
             PrecomputedSighashData::new_zip244(unrecognized_tx::<TestUnauthorized>(), &provider)
                 .unwrap();
-        let context = SignableInput::V7(V7SignatureContext::SaplingBinding);
-        assert_eq!(
-            first.signature_hash(&context).as_ref(),
-            zip244.signature_hash(&context).as_ref()
-        );
+        assert_eq!(first.v7_txid, zip244.v7_txid);
         let mut provider = SuppliedBundleDigests::new();
         provider
             .insert_effects(
@@ -530,10 +776,7 @@ mod context_tests {
             .unwrap();
         let second =
             PrecomputedSighashData::new(unrecognized_tx::<TestUnauthorized>(), &provider).unwrap();
-        assert_ne!(
-            first.signature_hash(&context).as_ref(),
-            second.signature_hash(&context).as_ref()
-        );
+        assert_ne!(first.v7_txid, second.v7_txid);
     }
 
     #[test]
@@ -548,6 +791,34 @@ mod context_tests {
             }
             _ => panic!("pre-ZIP 244 transaction must be returned unchanged"),
         }
+    }
+
+    #[test]
+    fn v7_context_rejects_retained_effects_of_a_known_type() {
+        let key = BundleId::new(BundleType::SAPLING, BundleVariant::new(1).unwrap());
+        let retained = crate::transaction::uninterpreted::Bundle::from_parts(
+            V7EffectBundleBytes::Opaque(OpaqueEffectBundleBytes::from_parts(key, vec![1]).unwrap()),
+            None,
+        )
+        .unwrap();
+        let mut tx = empty_tx(TxVersion::V7);
+        tx.uninterpreted_bundles.insert(key.bundle_type(), retained);
+        let mut provider = SuppliedBundleDigests::new();
+        provider
+            .insert_effects(
+                key,
+                blake2b_simd::Params::new()
+                    .hash_length(DIGEST_LENGTH)
+                    .hash(b"retained"),
+            )
+            .unwrap();
+        let prepared = PrecomputedSighashData::new(tx, &provider).unwrap();
+        assert_eq!(
+            prepared
+                .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+                .unwrap_err(),
+            SighashError::MissingBundle(BundleType::SAPLING),
+        );
     }
 
     #[test]
@@ -571,18 +842,6 @@ mod context_tests {
         );
     }
 
-    fn panic_message(f: impl FnOnce()) -> alloc::string::String {
-        let panic = catch_unwind(AssertUnwindSafe(f)).expect_err("must reject mismatched context");
-        if let Some(message) = panic.downcast_ref::<&str>() {
-            (*message).into()
-        } else {
-            panic
-                .downcast_ref::<alloc::string::String>()
-                .unwrap()
-                .clone()
-        }
-    }
-
     #[test]
     fn v7_context_rejects_every_pre_v7_version() {
         for version in [
@@ -595,11 +854,301 @@ mod context_tests {
         ] {
             let data = PrecomputedSighashData::new(empty_tx(version), &()).unwrap();
             assert_eq!(
-                panic_message(|| {
-                    data.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding));
-                }),
-                "SignableInput::V7 requires a version 7 transaction",
+                data.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+                    .unwrap_err(),
+                SighashError::ContextVersionMismatch(version),
             );
+            if !version.has_overwinter() {
+                assert_eq!(
+                    data.signature_hash(&SignableInput::Shielded).unwrap_err(),
+                    SighashError::UnsupportedVersion(version),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn v7_signature_index_checks_two_byte_encoding() {
+        let bundle_type = BundleType::TRANSPARENT;
+        let last_index = usize::from(u16::MAX);
+        assert_eq!(
+            checked_v7_index(bundle_type, last_index, last_index + 1),
+            Ok(u16::MAX)
+        );
+        assert_eq!(
+            checked_v7_index(bundle_type, last_index + 1, last_index + 2),
+            Err(SighashError::V7IndexOverflow {
+                bundle_type,
+                index: last_index + 1
+            }),
+        );
+    }
+
+    #[test]
+    fn precomputation_rejects_oversized_previous_output_script() {
+        const LENGTH: usize = zcash_encoding::MAX_COMPACT_SIZE as usize + 1;
+        let outpoint = OutPoint::new([1; 32], 0);
+        let script = Script(zcash_script::script::Code(vec![0; LENGTH]));
+        let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+            TxVersion::V5,
+            BranchId::Nu6,
+            0,
+            0.into(),
+            ValuePoolDeltas::empty(),
+            Some(Bundle {
+                vin: vec![TxIn::from_parts(
+                    outpoint.clone(),
+                    Script::default(),
+                    u32::MAX,
+                )],
+                vout: Vec::new(),
+                authorization: transparent::bundle::Authorized,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        let context = transparent::sighash::TransparentSigningContext::new(vec![(
+            outpoint,
+            transparent::bundle::TxOut::new(Zatoshis::ZERO, script.clone()),
+        )]);
+        assert!(matches!(
+            PrecomputedSighashData::new_zip244_with_context(tx.clone(), &(), &context),
+            Err(Zip244Error::Digest(
+                V7DigestError::TransparentInputScriptTooLarge {
+                    index: 0,
+                    length: LENGTH,
+                }
+            ))
+        ));
+        assert!(matches!(
+            PrecomputedSighashData::new(
+                with_test_transparent_auth(tx, vec![Zatoshis::ZERO], vec![script]),
+                &(),
+            ),
+            Err(V7DigestError::TransparentInputScriptTooLarge {
+                index: 0,
+                length: LENGTH
+            })
+        ));
+    }
+
+    #[test]
+    fn v5_and_v6_enforce_zip244_hash_types_and_single_output() {
+        const VALID_V5_V6_TYPES: [SighashType; 6] = [
+            SighashType::ALL,
+            SighashType::NONE,
+            SighashType::SINGLE,
+            SighashType::ALL_ANYONECANPAY,
+            SighashType::NONE_ANYONECANPAY,
+            SighashType::SINGLE_ANYONECANPAY,
+        ];
+        let script = Script::default();
+        let bundle = Bundle {
+            vin: (0..2)
+                .map(|index| {
+                    TxIn::from_parts(OutPoint::new([1; 32], index), Script::default(), u32::MAX)
+                })
+                .collect(),
+            vout: vec![transparent::bundle::TxOut::new(
+                Zatoshis::ZERO,
+                script.clone(),
+            )],
+            authorization: transparent::bundle::Authorized,
+        };
+        for (version, branch) in [
+            (TxVersion::V4, BranchId::Canopy),
+            (TxVersion::V5, BranchId::Nu6),
+            (TxVersion::V6, BranchId::Nu7),
+        ] {
+            let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                version,
+                branch,
+                0,
+                0.into(),
+                ValuePoolDeltas::empty(),
+                Some(bundle.clone()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Default::default(),
+            )
+            .unwrap();
+            let data = PrecomputedSighashData::new(
+                with_test_transparent_auth(tx, vec![Zatoshis::ZERO; 2], vec![script.clone(); 2]),
+                &(),
+            )
+            .unwrap();
+            for index in 0..bundle.vin.len() {
+                for byte in 0..=u8::MAX {
+                    let hash_type = SighashType::from_raw(byte);
+                    let context = SignableInput::Transparent(
+                        TransparentInput::from_parts(
+                            &bundle,
+                            hash_type,
+                            index,
+                            &script,
+                            &script,
+                            Zatoshis::ZERO,
+                        )
+                        .unwrap(),
+                    );
+                    let result = data.signature_hash(&context).map(|_| ());
+                    let expected = if version == TxVersion::V4 {
+                        Ok(())
+                    } else if !VALID_V5_V6_TYPES.contains(&hash_type) {
+                        Err(SighashError::UndefinedZip244SighashType(hash_type))
+                    } else if matches!(
+                        hash_type,
+                        SighashType::SINGLE | SighashType::SINGLE_ANYONECANPAY
+                    ) && index >= bundle.vout.len()
+                    {
+                        Err(SighashError::MissingSighashSingleOutput { index })
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(
+                        result, expected,
+                        "{version:?} input {index} with {byte:#04x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn transparent_signature_context_checks_source_and_previous_output() {
+        let outpoint = OutPoint::new([1; 32], 3);
+        let previous_script = Script(zcash_script::script::Code(vec![0x51]));
+        let other_script = Script::default();
+        let previous_value = Zatoshis::const_from_u64(10);
+        let bundle = Bundle {
+            vin: vec![TxIn::from_parts(outpoint.clone(), Script::default(), 10)],
+            vout: Vec::new(),
+            authorization: transparent::bundle::Authorized,
+        };
+        for (version, branch) in [
+            (TxVersion::V5, BranchId::Nu6),
+            (TxVersion::V7, BranchId::Nu8),
+        ] {
+            let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                version,
+                branch,
+                0,
+                0.into(),
+                ValuePoolDeltas::empty(),
+                Some(bundle.clone()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Default::default(),
+            )
+            .unwrap();
+            let data = PrecomputedSighashData::new(
+                with_test_transparent_auth(tx, vec![previous_value], vec![previous_script.clone()]),
+                &(),
+            )
+            .unwrap();
+            let sign = |source: &Bundle<transparent::bundle::Authorized, Zatoshis>,
+                        hash_type,
+                        index,
+                        script,
+                        value| {
+                TransparentInput::from_parts(source, hash_type, index, &other_script, script, value)
+                    .unwrap()
+            };
+            assert!(
+                data.signature_hash(&SignableInput::transparent(
+                    version,
+                    sign(
+                        &bundle,
+                        SighashType::ALL,
+                        0,
+                        &previous_script,
+                        previous_value
+                    ),
+                ))
+                .is_ok()
+            );
+            for (script, value) in [
+                (&other_script, previous_value),
+                (&previous_script, Zatoshis::ZERO),
+            ] {
+                let context = SignableInput::transparent(
+                    version,
+                    sign(&bundle, SighashType::ALL, 0, script, value),
+                );
+                assert_eq!(
+                    data.signature_hash(&context).unwrap_err(),
+                    SighashError::TransparentInputMismatch { index: 0 }
+                );
+            }
+            for (outpoint, sequence) in [(OutPoint::new([2; 32], 3), 10), (outpoint.clone(), 11)] {
+                let wrong_source = Bundle {
+                    vin: vec![TxIn::from_parts(outpoint, Script::default(), sequence)],
+                    ..bundle.clone()
+                };
+                let context = SignableInput::transparent(
+                    version,
+                    sign(
+                        &wrong_source,
+                        SighashType::ALL,
+                        0,
+                        &previous_script,
+                        previous_value,
+                    ),
+                );
+                assert_eq!(
+                    data.signature_hash(&context).unwrap_err(),
+                    SighashError::TransparentInputMismatch { index: 0 }
+                );
+            }
+            let mut long_source = bundle.clone();
+            long_source.vin.push(bundle.vin[0].clone());
+            let context = SignableInput::transparent(
+                version,
+                sign(
+                    &long_source,
+                    SighashType::ALL,
+                    1,
+                    &previous_script,
+                    previous_value,
+                ),
+            );
+            assert_eq!(
+                data.signature_hash(&context).unwrap_err(),
+                SighashError::IndexOutOfRange {
+                    bundle_type: BundleType::TRANSPARENT,
+                    index: 1,
+                    count: 1
+                },
+            );
+            if version == TxVersion::V7 {
+                for byte in 0..=u8::MAX {
+                    let hash_type = SighashType::from_raw(byte);
+                    if hash_type != SighashType::ALL {
+                        let context = SignableInput::V7(V7SignatureContext::Transparent(sign(
+                            &bundle,
+                            hash_type,
+                            0,
+                            &previous_script,
+                            previous_value,
+                        )));
+                        assert_eq!(
+                            data.signature_hash(&context).unwrap_err(),
+                            SighashError::UnsupportedV7SighashType(hash_type)
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -648,10 +1197,8 @@ mod context_tests {
         };
         for context in [SignableInput::Shielded, SignableInput::Transparent(input())] {
             assert_eq!(
-                panic_message(|| {
-                    data.signature_hash(&context);
-                }),
-                "version 7 signature hashes require SignableInput::V7",
+                data.signature_hash(&context).unwrap_err(),
+                SighashError::ContextVersionMismatch(TxVersion::V7),
             );
         }
         assert!(matches!(
@@ -729,13 +1276,16 @@ mod context_tests {
         let inputs = data.transparent_inputs_digests.as_ref().unwrap();
         assert_eq!(inputs.amounts().as_bytes(), hex::decode(amounts).unwrap());
         assert_eq!(inputs.scripts().as_bytes(), hex::decode(scripts).unwrap());
-        let context = SignableInput::V7(V7SignatureContext::SaplingBinding);
+        // The fixture has no Sapling bundle, so exercise the digest encoder only.
         assert_eq!(
-            data.signature_hash(&context).as_ref().as_slice(),
-            hex::decode(&sighash).unwrap()
-        );
-        assert_eq!(
-            data.signature_hash(&context).as_ref().as_slice(),
+            v7_signature_hash_precomputed(
+                V7EffectBundleBytes::SAPLING_ID,
+                &V7SignatureContext::SaplingBinding,
+                None,
+                data.v7_txid.as_ref().unwrap(),
+                inputs,
+            )
+            .as_bytes(),
             hex::decode(&sighash).unwrap()
         );
     }
@@ -748,11 +1298,6 @@ mod context_tests {
         let empty = TransparentInputsDigests::empty();
         assert_eq!(inputs.amounts(), empty.amounts());
         assert_eq!(inputs.scripts(), empty.scripts());
-        let context = SignableInput::V7(V7SignatureContext::SaplingBinding);
-        assert_eq!(
-            data.signature_hash(&context).as_ref(),
-            data.signature_hash(&context).as_ref()
-        );
         for version in [TxVersion::V5, TxVersion::V6] {
             let data = PrecomputedSighashData::new(empty_tx(version), &()).unwrap();
             assert!(data.v7_txid.is_none());

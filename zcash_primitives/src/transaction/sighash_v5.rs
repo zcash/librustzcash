@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use blake2b_simd::{Hash as Blake2bHash, Params};
 use corez::io::Write;
 
@@ -42,6 +44,7 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 pub(crate) struct TransparentInputsDigests {
     amounts: Blake2bHash,
     scripts: Blake2bHash,
+    prevouts: Vec<TxOut<Zatoshis>>,
 }
 
 impl TransparentInputsDigests {
@@ -73,20 +76,30 @@ impl TransparentInputsDigests {
             }
         }
         let mut amounts = hasher(ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION);
-        Array::write(&mut amounts, input_amounts, |w, amount| {
+        Array::write(&mut amounts, input_amounts.iter(), |w, amount| {
             w.write_all(&amount.to_i64_le_bytes())
         })
         .unwrap();
 
         let mut scripts = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
-        Array::write(&mut scripts, input_scripts, |w, script| {
-            write_script(w, script)
-        })
-        .unwrap();
+        for (index, script) in input_scripts.iter().enumerate() {
+            // The hash writer is infallible; only the CompactSize script length can fail.
+            write_script(&mut scripts, script).map_err(|_| {
+                V7DigestError::TransparentInputScriptTooLarge {
+                    index,
+                    length: script.0.0.len(),
+                }
+            })?;
+        }
 
         Ok(TransparentInputsDigests {
             amounts: amounts.finalize(),
             scripts: scripts.finalize(),
+            prevouts: input_amounts
+                .into_iter()
+                .zip(input_scripts)
+                .map(|(value, script)| TxOut::new(value, script))
+                .collect(),
         })
     }
 
@@ -120,7 +133,12 @@ impl TransparentInputsDigests {
         TransparentInputsDigests {
             amounts: hasher(ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION).finalize(),
             scripts: hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION).finalize(),
+            prevouts: Vec::new(),
         }
+    }
+
+    pub(crate) fn prevout(&self, index: usize) -> Option<&TxOut<Zatoshis>> {
+        self.prevouts.get(index)
     }
 
     /// Returns [ZIP 248 §S.3] amounts sig digest.
@@ -193,7 +211,9 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
                 match inputs_digests {
                     Some(digests) => (digests.amounts, digests.scripts),
                     None => {
-                        panic!("signature hashing requires precomputed previous-output context")
+                        // The public hashing boundary checks the cached previous-output
+                        // digests before dispatching to ZIP 244 or ZIP 229.
+                        unreachable!("transparent input digests have been checked")
                     }
                 }
             };

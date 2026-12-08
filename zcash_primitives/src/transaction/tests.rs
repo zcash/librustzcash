@@ -94,6 +94,7 @@ fn nu7_v6_encoding_and_digests_are_feature_independent() {
         )
         .unwrap()
         .signature_hash(&SignableInput::Shielded)
+        .unwrap()
         .as_ref()
         .as_slice(),
         expected_digest,
@@ -193,8 +194,14 @@ fn effects_only_v5_preserves_effecting_anchors() {
     )
     .unwrap();
     assert_eq!(
-        actual.signature_hash(&SignableInput::Shielded).as_ref(),
-        expected.signature_hash(&SignableInput::Shielded).as_ref()
+        actual
+            .signature_hash(&SignableInput::Shielded)
+            .unwrap()
+            .as_ref(),
+        expected
+            .signature_hash(&SignableInput::Shielded)
+            .unwrap()
+            .as_ref()
     );
 }
 
@@ -1972,7 +1979,10 @@ fn zip_0143() {
         )
         .unwrap();
         assert_eq!(
-            precomputed.signature_hash(&signable_input).as_ref(),
+            precomputed
+                .signature_hash(&signable_input)
+                .unwrap()
+                .as_ref(),
             &tv.sighash
         );
     }
@@ -2008,7 +2018,10 @@ fn zip_0243() {
         )
         .unwrap();
         assert_eq!(
-            precomputed.signature_hash(&signable_input).as_ref(),
+            precomputed
+                .signature_hash(&signable_input)
+                .unwrap()
+                .as_ref(),
             &tv.sighash
         );
     }
@@ -2183,7 +2196,7 @@ fn zip_0244() {
             });
             let sighash = v5_signature_hash(txdata, signable_input, &txid_parts, inputs.as_ref());
             assert_eq!(
-                precomputed.signature_hash(signable_input).as_ref(),
+                precomputed.signature_hash(signable_input).unwrap().as_ref(),
                 sighash.as_bytes()
             );
             sighash
@@ -2253,7 +2266,7 @@ fn zip_0244() {
             tv.sighash_shielded
         );
 
-        // Computing the signature hashes of every input under every hash type reads the
+        // Requesting the signature hashes of every input under every hash type reads the
         // input amounts and `scriptPubKey`s only once.
         let precomputed = PrecomputedSighashData::new(to_test_txdata(&tv).0, &()).unwrap();
         if let Some(bundle) = precomputed
@@ -2282,7 +2295,19 @@ fn zip_0244() {
                         )
                         .unwrap(),
                     );
-                    precomputed.signature_hash(&signable_input);
+                    let result = precomputed.signature_hash(&signable_input);
+                    if matches!(
+                        hash_type,
+                        SighashType::SINGLE | SighashType::SINGLE_ANYONECANPAY
+                    ) && index >= bundle.vout.len()
+                    {
+                        assert!(matches!(
+                            result,
+                            Err(super::sighash::SighashError::MissingSighashSingleOutput { .. })
+                        ));
+                    } else {
+                        result.unwrap();
+                    }
                 }
             }
             // One call each to `input_amounts` and `input_scriptpubkeys`.
@@ -2365,7 +2390,15 @@ mod v7_signature_digest_vectors {
 
     use super::{
         super::{
-            sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
+            bytes::{
+                OpaqueEffectBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes,
+                transparent::{
+                    TransparentAuthBytes, TransparentEffectsBytes, TransparentInputAuthBytes,
+                    TransparentInputEffectingBytes, TransparentScriptBytes,
+                    TransparentSighashInfoBytes,
+                },
+            },
+            sighash::{PrecomputedSighashData, SighashError, SignableInput, V7SignatureContext},
             transparent::OutPoint,
             txid::{TxIdDigester, to_txid_v7},
             zip248,
@@ -2747,72 +2780,156 @@ mod v7_signature_digest_vectors {
             // The digest is a wrapping signature digest, not the txid.
             assert_ne!(expected, *txid.as_ref(), "{name} must not be the txid");
 
-            let actual = sighash_data.signature_hash(&SignableInput::V7(context));
+            let actual = sighash_data
+                .signature_hash(&SignableInput::V7(context))
+                .unwrap();
             assert_eq!(actual.as_ref(), &expected, "{name}");
         }
     }
 
-    /// A per-input context names a position, so its bundle must exist.
     #[test]
-    #[should_panic(expected = "requires a Sapling bundle")]
-    fn v7_sapling_spend_without_a_bundle_panics() {
+    fn v7_rejects_missing_signing_bundles() {
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingSpend {
-            index: 0,
-        }));
+        for context in [
+            V7SignatureContext::SaplingSpend { index: 0 },
+            V7SignatureContext::SaplingBinding,
+            V7SignatureContext::OrchardAction { index: 0 },
+            V7SignatureContext::OrchardBinding,
+            V7SignatureContext::IronwoodAction { index: 0 },
+            V7SignatureContext::IronwoodBinding,
+        ] {
+            let bundle = context.bundle_type();
+            assert_eq!(
+                sighash_data
+                    .signature_hash(&SignableInput::V7(context))
+                    .unwrap_err(),
+                super::super::sighash::SighashError::MissingBundle(bundle),
+            );
+        }
     }
 
     #[test]
-    #[should_panic(expected = "requires an Orchard bundle")]
-    fn v7_orchard_action_without_a_bundle_panics() {
-        let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::OrchardAction {
-            index: 0,
-        }));
-    }
-
-    #[test]
-    #[should_panic(expected = "requires an Ironwood bundle")]
-    fn v7_ironwood_action_without_a_bundle_panics() {
-        let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodAction {
-            index: 0,
-        }));
-    }
-
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn v7_sapling_spend_index_at_bundle_len_panics() {
+    fn v7_rejects_signing_indices_at_bundle_len() {
         let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
-        let len = sighash_data
-            .tx()
-            .sapling_bundle()
-            .unwrap()
-            .shielded_spends()
-            .len();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingSpend {
-            index: len,
-        }));
+        let tx = sighash_data.tx();
+        for context in [
+            V7SignatureContext::SaplingSpend {
+                index: tx.sapling_bundle().unwrap().shielded_spends().len(),
+            },
+            V7SignatureContext::OrchardAction {
+                index: tx.orchard_bundle().unwrap().actions().len(),
+            },
+            V7SignatureContext::IronwoodAction {
+                index: tx.ironwood_bundle().unwrap().actions().len(),
+            },
+        ] {
+            let bundle_type = context.bundle_type();
+            let index = context.index().unwrap();
+            assert_eq!(
+                sighash_data
+                    .signature_hash(&SignableInput::V7(context))
+                    .unwrap_err(),
+                super::super::sighash::SighashError::IndexOutOfRange {
+                    bundle_type,
+                    index,
+                    count: index
+                },
+            );
+        }
     }
 
     #[test]
-    #[should_panic(expected = "out of range")]
-    fn v7_orchard_action_index_at_bundle_len_panics() {
-        let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
-        let len = sighash_data.tx().orchard_bundle().unwrap().actions().len();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::OrchardAction {
-            index: len,
-        }));
+    fn v7_retained_transparent_inputs_prevent_shielded_signing() {
+        let transaction = |retain_inputs| {
+            let mut tx = sighash_tx();
+            let bundle = tx.transparent_bundle.take().unwrap();
+            let inputs: Vec<_> = if retain_inputs {
+                bundle
+                    .vin
+                    .iter()
+                    .map(|input| {
+                        TransparentInputEffectingBytes::from_parts(
+                            input.prevout().into(),
+                            input.sequence(),
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let auth = retain_inputs.then(|| {
+                V7AuthBundleBytes::Transparent(TransparentAuthBytes::from_parts(
+                    inputs
+                        .iter()
+                        .map(|_| {
+                            TransparentInputAuthBytes::from_parts(
+                                TransparentSighashInfoBytes::from_bytes(vec![1]),
+                                TransparentScriptBytes::default(),
+                            )
+                        })
+                        .collect(),
+                ))
+            });
+            let effects = V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
+                inputs,
+                bundle.vout.iter().map(Into::into).collect(),
+            ));
+            let retained =
+                crate::transaction::uninterpreted::Bundle::from_parts(effects, auth).unwrap();
+            tx.uninterpreted_bundles
+                .insert(zip248::BundleType::TRANSPARENT, retained);
+            tx
+        };
+        let context = SignableInput::V7(V7SignatureContext::SaplingBinding);
+        for precomputed in [
+            PrecomputedSighashData::new(transaction(true), &()).unwrap(),
+            PrecomputedSighashData::new_zip244_with_context(
+                transaction(true),
+                &(),
+                &::transparent::sighash::TransparentSigningContext::new(vec![]),
+            )
+            .unwrap(),
+        ] {
+            assert_eq!(
+                precomputed.signature_hash(&context).unwrap_err(),
+                SighashError::RetainedTransparentInputs
+            );
+        }
+        // An output-only retained transparent bundle has no previous outputs to bind.
+        assert!(
+            PrecomputedSighashData::new(transaction(false), &())
+                .unwrap()
+                .signature_hash(&context)
+                .is_ok()
+        );
     }
 
     #[test]
-    #[should_panic(expected = "out of range")]
-    fn v7_ironwood_action_index_at_bundle_len_panics() {
-        let sighash_data = PrecomputedSighashData::new(sighash_tx(), &()).unwrap();
-        let len = sighash_data.tx().ironwood_bundle().unwrap().actions().len();
-        sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodAction {
-            index: len,
-        }));
+    fn v7_shielded_signature_commits_to_unrelated_retained_effects() {
+        let key = zip248::BundleId::new(
+            zip248::BundleType::new(100).unwrap(),
+            zip248::BundleVariant::DEFAULT,
+        );
+        let sign = |effect_data| {
+            let mut tx = sighash_tx();
+            let effects = V7EffectBundleBytes::Opaque(
+                OpaqueEffectBundleBytes::from_parts(key, vec![1]).unwrap(),
+            );
+            tx.uninterpreted_bundles.insert(
+                key.bundle_type(),
+                crate::transaction::uninterpreted::Bundle::from_parts(effects, None).unwrap(),
+            );
+            let mut provider = zip248::SuppliedBundleDigests::new();
+            provider
+                .insert_effects(key, Params::new().hash_length(32).hash(effect_data))
+                .unwrap();
+            *PrecomputedSighashData::new(tx, &provider)
+                .unwrap()
+                .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+                .unwrap()
+                .as_ref()
+        };
+        assert_ne!(sign(b"first"), sign(b"other"));
     }
 
     /// [ZIP 248 §S.7.i](https://zips.z.cash/zip-0248#s-7-transparent-signature-context):
@@ -2874,6 +2991,7 @@ mod v7_signature_digest_vectors {
             assert_eq!(
                 sighash_data
                     .signature_hash(&SignableInput::V7(V7SignatureContext::Transparent(input)))
+                    .unwrap()
                     .as_ref(),
                 &digest(&preimage),
             );
@@ -2931,11 +3049,8 @@ mod v7_signature_digest_vectors {
             crate::transaction::zip248_vectors::hex("signature-no-inputs.sapling-binding"),
         );
 
-        let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
         assert_eq!(
-            sighash_data
-                .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
-                .as_ref(),
+            v7_signature_hash(&tx, &V7SignatureContext::SaplingBinding, &parts, None).as_ref(),
             &expected,
         );
 
@@ -2947,15 +3062,6 @@ mod v7_signature_digest_vectors {
             hex::encode(digest(&preimage_bytes)),
             crate::transaction::zip248_vectors::hex("signature-no-inputs.ironwood-binding"),
         );
-        assert_eq!(
-            sighash_data
-                .signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodBinding))
-                .as_ref(),
-            &digest(&preimage_bytes),
-        );
-
-        // The direct entry point with no digests supplied hashes the empty input digests
-        // rather than panicking.
         assert_eq!(
             v7_signature_hash(&tx, &V7SignatureContext::IronwoodBinding, &parts, None,).as_ref(),
             &digest(&preimage_bytes),
@@ -6386,6 +6492,7 @@ mod v7_byte_digests {
                 *PrecomputedSighashData::new_zip244_with_context(project(bytes), &(), &signing)
                     .unwrap()
                     .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+                    .unwrap()
                     .as_ref()
             };
             if has_inputs {
@@ -6784,8 +6891,8 @@ mod v7_byte_digests {
                 for context in contexts {
                     let context = SignableInput::V7(context);
                     assert_eq!(
-                        precomputed.signature_hash(&context).as_ref(),
-                        reference.signature_hash(&context).as_ref()
+                        precomputed.signature_hash(&context).unwrap().as_ref(),
+                        reference.signature_hash(&context).unwrap().as_ref()
                     );
                 }
             }
@@ -6911,8 +7018,8 @@ mod v7_byte_digests {
                 .unwrap(),
             ));
             assert_eq!(
-                projected.signature_hash(&context).as_ref(),
-                reference.signature_hash(&context).as_ref()
+                projected.signature_hash(&context).unwrap().as_ref(),
+                reference.signature_hash(&context).unwrap().as_ref()
             );
         }
     }
@@ -7067,8 +7174,14 @@ mod v7_byte_digests {
             )
             .unwrap();
             assert_eq!(
-                effects.signature_hash(&SignableInput::Shielded).as_ref(),
-                reference.signature_hash(&SignableInput::Shielded).as_ref()
+                effects
+                    .signature_hash(&SignableInput::Shielded)
+                    .unwrap()
+                    .as_ref(),
+                reference
+                    .signature_hash(&SignableInput::Shielded)
+                    .unwrap()
+                    .as_ref()
             );
         }
         let full = typed_v7_tx(&mut runner, true, true, true, false);

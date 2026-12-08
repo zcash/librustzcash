@@ -287,7 +287,9 @@ fn v7_coinbase_builder_splits_payout_between_transparent_and_sapling() {
         &transparent::sighash::TransparentSigningContext::<Zatoshis>::new(vec![]),
     )
     .unwrap();
-    let digest = prepared.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding));
+    let digest = prepared
+        .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+        .unwrap();
     let cv_sum = bundle
         .shielded_spends()
         .iter()
@@ -339,16 +341,19 @@ fn v7_coinbase_builder_signs_and_proves_an_ironwood_payout() {
     )
     .unwrap();
     for (index, action) in bundle.actions().iter().enumerate() {
-        let digest =
-            prepared.signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodAction {
+        let digest = prepared
+            .signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodAction {
                 index,
-            }));
+            }))
+            .unwrap();
         action
             .rk()
             .verify(digest.as_ref(), action.authorization())
             .unwrap();
     }
-    let digest = prepared.signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodBinding));
+    let digest = prepared
+        .signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodBinding))
+        .unwrap();
     bundle
         .binding_validating_key()
         .verify(digest.as_ref(), bundle.authorization().binding_signature())

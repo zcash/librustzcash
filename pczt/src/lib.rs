@@ -39,7 +39,7 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 use {
     common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
-        Authorization, TransactionData, TxVersion, zip248::V7DigestError,
+        Authorization, TransactionData, TxVersion, sighash::SighashError, zip248::V7DigestError,
     },
     zcash_protocol::{
         consensus::{BranchId, OrchardProtocolRevision},
@@ -50,7 +50,10 @@ use {
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 use {
-    ::transparent::{pczt::SignatureStatus, sighash::SighashPolicy},
+    ::transparent::{
+        pczt::{SignatureStatus, SignatureStatusError},
+        sighash::SighashPolicy,
+    },
     zcash_primitives::transaction::{
         sighash::{PrecomputedSighashData, SignableInput, Zip244Error},
         txid::to_txid,
@@ -789,6 +792,17 @@ impl Pczt {
         &self,
         sighash_policy: SighashPolicy,
     ) -> Result<Vec<SignatureStatus>, TransparentSignatureStatusError> {
+        enum InputError {
+            Status(SignatureStatusError),
+            Sighash(SighashError),
+        }
+
+        impl From<SignatureStatusError> for InputError {
+            fn from(error: SignatureStatusError) -> Self {
+                Self::Status(error)
+            }
+        }
+
         let parsed = self.clone().into_parsed_effects()?;
         let sighash_data =
             precompute_sighash_data(&parsed.global, parsed.tx_data, &parsed.transparent)?;
@@ -800,17 +814,27 @@ impl Pczt {
         let mut statuses = vec![];
         for (index, input) in parsed.transparent.inputs().iter().enumerate() {
             let status = input
-                .signature_status(
+                .try_signature_status(
                     index,
                     |input| {
-                        sighash(
-                            &sighash_data,
-                            &SignableInput::transparent(sighash_data.tx().version(), input),
-                        )
+                        sighash_data
+                            .signature_hash(&SignableInput::transparent(
+                                sighash_data.tx().version(),
+                                input,
+                            ))
+                            .map(|hash| *hash.as_ref())
+                            .map_err(InputError::Sighash)
                     },
                     sighash_policy,
                 )
-                .map_err(|error| TransparentSignatureStatusError::Input { index, error })?;
+                .map_err(|error| match error {
+                    InputError::Status(error) => {
+                        TransparentSignatureStatusError::Input { index, error }
+                    }
+                    InputError::Sighash(error) => {
+                        TransparentSignatureStatusError::Sighash { index, error }
+                    }
+                })?;
             statuses.push(status);
         }
         Ok(statuses)
@@ -823,14 +847,21 @@ impl Pczt {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TransparentSignatureStatusError {
-    /// The transaction's effects cannot be extracted from the PCZT.
+    /// The transaction's effects cannot be extracted or its digests cannot be prepared.
     Extract(ExtractError),
     /// The status of a transparent spend cannot be determined.
     Input {
         /// The index of the transparent spend.
         index: usize,
         /// The reason why its status cannot be determined.
-        error: ::transparent::pczt::SignatureStatusError,
+        error: SignatureStatusError,
+    },
+    /// The signature hash of a transparent spend cannot be computed.
+    Sighash {
+        /// The index of the transparent spend.
+        index: usize,
+        /// The reason why the signature hash cannot be computed.
+        error: SighashError,
     },
 }
 
@@ -839,11 +870,15 @@ impl core::fmt::Display for TransparentSignatureStatusError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             TransparentSignatureStatusError::Extract(e) => {
-                write!(f, "the effects of the transaction cannot be extracted: {e}")
+                write!(f, "the signature context cannot be prepared: {e}")
             }
             TransparentSignatureStatusError::Input { index, error } => write!(
                 f,
                 "the signature status of transparent spend {index} cannot be determined: {error}"
+            ),
+            TransparentSignatureStatusError::Sighash { index, error } => write!(
+                f,
+                "the signature hash of transparent spend {index} cannot be computed: {error}"
             ),
         }
     }
@@ -855,6 +890,7 @@ impl core::error::Error for TransparentSignatureStatusError {
         match self {
             TransparentSignatureStatusError::Extract(e) => Some(e),
             TransparentSignatureStatusError::Input { error, .. } => Some(error),
+            TransparentSignatureStatusError::Sighash { error, .. } => Some(error),
         }
     }
 }
@@ -1008,8 +1044,11 @@ pub(crate) fn extract_orchard_effects(
 pub(crate) fn sighash(
     sighash_data: &PrecomputedSighashData<EffectsOnly>,
     signable_input: &SignableInput,
-) -> [u8; 32] {
-    *sighash_data.signature_hash(signable_input).as_ref()
+) -> Result<[u8; 32], ExtractError> {
+    sighash_data
+        .signature_hash(signable_input)
+        .map(|hash| *hash.as_ref())
+        .map_err(ExtractError::Sighash)
 }
 
 /// Errors that can occur while parsing PCZT bundles and extracting transaction data.
@@ -1019,6 +1058,8 @@ pub(crate) fn sighash(
 pub enum ExtractError {
     /// A transaction bundle digest could not be resolved.
     Digest(V7DigestError),
+    /// The extracted transaction does not support the requested signature context.
+    Sighash(SighashError),
     /// The v7 expiry height exceeds the maximum permitted by ZIP 248.
     InvalidExpiryHeight,
     /// A v7 per-signature sequence has more entries than its `u16` indices can address.
@@ -1064,6 +1105,7 @@ impl core::fmt::Display for ExtractError {
             ExtractError::Digest(error) => {
                 write!(f, "could not compute transaction digests: {error}")
             }
+            ExtractError::Sighash(error) => write!(f, "could not compute signature hash: {error}"),
             ExtractError::InvalidExpiryHeight => write!(f, "v7 expiry height exceeds 499,999,999"),
             ExtractError::TooManySignatureIndices { pool, count } => {
                 write!(
@@ -1197,6 +1239,7 @@ mod extraction_tests {
             )
             .unwrap()
             .signature_hash(&SignableInput::Shielded)
+            .unwrap()
             .as_ref()
             .as_slice(),
             expected

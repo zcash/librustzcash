@@ -3,7 +3,7 @@ use std::{convert::Infallible, num::NonZeroU8, sync::OnceLock};
 use ::transparent::{
     address::{Script, TransparentAddress},
     bundle as transparent,
-    sighash::SighashType,
+    sighash::{SighashPolicy, SighashType},
 };
 use orchard::{
     primitives::redpallas::{self, SpendAuth},
@@ -290,6 +290,7 @@ fn transparent_to_orchard() {
                     )
                     .unwrap(),
                 ))
+                .ok()?
                 .as_ref()
                 .to_owned(),
         )
@@ -475,6 +476,7 @@ fn transparent_p2sh_multisig_to_orchard() {
                     )
                     .unwrap(),
                 ))
+                .ok()?
                 .as_ref()
                 .to_owned(),
         )
@@ -648,6 +650,7 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
     // Create the base PCZT.
     let pczt = Creator::build_from_parts(pczt_parts).unwrap();
     check_v2_round_trip(&pczt);
+    let txid = pczt.txid().unwrap();
 
     // Finalize the I/O.
     let pczt = IoFinalizer::new(pczt)
@@ -685,8 +688,16 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
     {
         let mut signer = Signer::new(pczt.clone()).unwrap();
         signer.sign_transparent(0, &transparent_sks[0]).unwrap();
+        let partial = signer.finish();
+        assert_eq!(partial.txid().unwrap(), txid);
+        let statuses = partial
+            .transparent_signature_status(SighashPolicy::ALL_ONLY)
+            .unwrap();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].signatures(), 1);
+        assert_eq!(statuses[0].required(), 2);
         assert!(matches!(
-            SpendFinalizer::new(signer.finish()).finalize_spends(),
+            SpendFinalizer::new(partial).finalize_spends(),
             Err(pczt::roles::spend_finalizer::Error::TransparentFinalize(
                 ::transparent::pczt::SpendFinalizerError::MissingSignature
             ))
@@ -745,6 +756,7 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
         .extract(UnwrapErr(SysRng))
         .unwrap();
 
+    assert_eq!(tx.txid(), txid);
     assert_eq!(u32::from(tx.expiry_height()), 132);
 
     // Validate the transaction.
@@ -789,6 +801,7 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
                         signable,
                     ),
                 ))
+                .ok()?
                 .as_ref()
                 .to_owned(),
         )
@@ -2195,6 +2208,7 @@ fn v7_pczt_signs_each_action_and_binding_over_its_own_digest() {
     let binding = |context| {
         *sighash_data
             .signature_hash(&SignableInput::V7(context))
+            .unwrap()
             .as_ref()
     };
     let orchard_binding = binding(V7SignatureContext::OrchardBinding);
@@ -3461,8 +3475,9 @@ fn v7_sapling_spends_use_per_index_sighashes() {
     }
 
     // The binding signature verifies against the Sapling binding digest.
-    let binding_sighash =
-        tx_effects.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding));
+    let binding_sighash = tx_effects
+        .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+        .unwrap();
     let bundle = tx.sapling_bundle().unwrap();
     let spends = bundle
         .shielded_spends()

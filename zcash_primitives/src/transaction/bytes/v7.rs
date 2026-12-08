@@ -319,14 +319,23 @@ pub enum V7EffectBundleBytes {
 }
 
 impl V7EffectBundleBytes {
+    pub(crate) const TRANSPARENT_ID: BundleId =
+        BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
+    pub(crate) const SAPLING_ID: BundleId =
+        BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT);
+    pub(crate) const ORCHARD_ID: BundleId =
+        BundleId::new(BundleType::ORCHARD, BundleVariant::DEFAULT);
+    pub(crate) const IRONWOOD_ID: BundleId =
+        BundleId::new(BundleType::IRONWOOD, BundleVariant::DEFAULT);
+
     /// Returns the exact raw digest key of this entry.
     pub fn digest_key(&self) -> BundleId {
         match self {
-            Self::Transparent(_) => BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
+            Self::Transparent(_) => Self::TRANSPARENT_ID,
             Self::Coinbase(_) => BundleId::new(BundleType::COINBASE, BundleVariant::DEFAULT),
-            Self::Sapling(_) => BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT),
-            Self::Orchard(_) => BundleId::new(BundleType::ORCHARD, BundleVariant::DEFAULT),
-            Self::Ironwood(_) => BundleId::new(BundleType::IRONWOOD, BundleVariant::DEFAULT),
+            Self::Sapling(_) => Self::SAPLING_ID,
+            Self::Orchard(_) => Self::ORCHARD_ID,
+            Self::Ironwood(_) => Self::IRONWOOD_ID,
             Self::Opaque(bundle) => bundle.id,
         }
     }
