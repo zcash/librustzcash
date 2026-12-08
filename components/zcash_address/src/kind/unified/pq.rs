@@ -241,9 +241,11 @@ impl PqP2shReceivers {
     }
 }
 
+/// The output omits the receivers. Together, the receivers identify the payment
+/// addresses of one wallet.
 impl fmt::Debug for PqP2shReceivers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.receivers()).finish()
+        f.debug_tuple("PqP2shReceivers").field(&"...").finish()
     }
 }
 
@@ -257,6 +259,16 @@ mod tests {
         assert_eq!(receiver.scheme(), PqScheme::BONSAI);
         assert_eq!(receiver.commitment(), &[7; 32]);
         assert_eq!(PqP2shReceiver::from_bytes(receiver.to_bytes()), receiver);
+    }
+
+    #[test]
+    fn receiver_list_debug_output_omits_the_receivers() {
+        let receivers = PqP2shReceivers::from_receivers(&[
+            PqP2shReceiver::from_parts(PqScheme::BONSAI, [7; 32]),
+            PqP2shReceiver::from_parts(PqScheme::BONSAI, [8; 32]),
+        ])
+        .unwrap();
+        assert_eq!(format!("{receivers:?}"), "PqP2shReceivers(\"...\")");
     }
 
     #[test]
