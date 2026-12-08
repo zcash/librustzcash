@@ -584,7 +584,7 @@ fn v7_extractor_rejects_oversized_import() {
 }
 
 #[test]
-fn v7_transparent_p2sh_multisig_to_orchard() {
+fn v7_transparent_p2sh_multisig_to_ironwood() {
     let params = nu8_test_network();
     let rng = UnwrapErr(SysRng);
 
@@ -604,11 +604,11 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
     let transparent_sks = account_sks
         .map(|sk| sk.derive_signing_key(zip32::Scope::External, NonHardenedChildIndex::ZERO));
 
-    // Create an Orchard account to receive funds.
-    let orchard_sk = orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap();
-    let orchard_fvk = orchard::keys::FullViewingKey::from(&orchard_sk);
-    let orchard_ovk = orchard_fvk.to_ovk(orchard::keys::Scope::External);
-    let recipient = orchard_fvk.address_at(0u32, orchard::keys::Scope::External);
+    // Create an Ironwood account to receive funds.
+    let ironwood_sk = orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap();
+    let ironwood_fvk = orchard::keys::FullViewingKey::from(&ironwood_sk);
+    let ironwood_ovk = ironwood_fvk.to_ovk(orchard::keys::Scope::External);
+    let recipient = ironwood_fvk.address_at(0u32, orchard::keys::Scope::External);
 
     // Pretend we already have a transparent coin.
     let utxo = transparent::OutPoint::fake();
@@ -627,8 +627,8 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
         12.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
-            orchard_anchor: Some(orchard::Anchor::empty_tree()),
-            ironwood_anchor: None,
+            orchard_anchor: None,
+            ironwood_anchor: Some(orchard::Anchor::empty_tree()),
             orchard_padding: BundlePadding::DEFAULT,
             ironwood_padding: BundlePadding::DEFAULT,
         },
@@ -640,20 +640,18 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
         .add_transparent_p2sh_input(redeem_script.clone(), utxo, coin.clone())
         .unwrap();
     builder
-        .add_orchard_change_output::<zip317::FeeRule>(
-            orchard_fvk.clone(),
-            Some(orchard_ovk),
+        .add_ironwood_output::<zip317::FeeRule>(
+            Some(ironwood_ovk),
             recipient,
             Zatoshis::const_from_u64(100_000),
             MemoBytes::empty(),
         )
         .unwrap();
-    // The second output fits within the two already-padded Orchard actions.
+    // The second output fits within the two already-padded Ironwood actions.
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
     builder
-        .add_orchard_change_output::<zip317::FeeRule>(
-            orchard_fvk.clone(),
-            Some(orchard_fvk.to_ovk(zip32::Scope::Internal)),
+        .add_ironwood_output::<zip317::FeeRule>(
+            Some(ironwood_fvk.to_ovk(zip32::Scope::Internal)),
             recipient,
             (Zatoshis::const_from_u64(900_000) - fee).unwrap(),
             MemoBytes::empty(),
@@ -676,28 +674,9 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
 
     // Create proofs.
     let pczt = Prover::new(pczt)
-        .create_orchard_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
+        .create_ironwood_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
         .unwrap()
         .finish();
-    check_v2_round_trip(&pczt);
-
-    // The Orchard bundle has actions (the change outputs pair with fabricated
-    // spends), so sign them.
-    let pczt = {
-        let orchard_ask = orchard::keys::SpendAuthorizingKey::from(&orchard_sk);
-        let action_count = pczt.orchard().actions().len();
-        let mut signer = Signer::new(pczt).unwrap();
-        for index in 0..action_count {
-            match signer.sign_orchard(UnwrapErr(SysRng), index, &orchard_ask) {
-                Ok(())
-                | Err(pczt::roles::signer::Error::OrchardSign(
-                    orchard::pczt::SignerError::WrongSpendAuthorizingKey,
-                )) => {}
-                Err(e) => panic!("orchard action {index}: {e:?}"),
-            }
-        }
-        signer.finish()
-    };
     check_v2_round_trip(&pczt);
 
     // If we only sign with one of the signers, we can't finalize spends.
@@ -774,6 +753,8 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
 
     assert_eq!(tx.txid(), txid);
     assert_eq!(u32::from(tx.expiry_height()), 132);
+    tx.check_v7_contextual_rules(&params, BlockHeight::from_u32(12))
+        .unwrap();
 
     // Validate the transaction.
     let bundle = tx.transparent_bundle().unwrap();

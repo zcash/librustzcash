@@ -1,0 +1,471 @@
+use core::convert::Infallible;
+
+use orchard::{bundle::BundleVersion, keys::Scope, note::NoteVersion};
+use rand::rngs::SysRng;
+use rand_core::UnwrapErr;
+use transparent::address::TransparentAddress;
+use zcash_protocol::{
+    consensus::{
+        BlockHeight, MAX_TX_EXPIRY_HEIGHT, NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD,
+    },
+    local_consensus::LocalNetwork,
+    memo::MemoBytes,
+    value::{ZatBalance, Zatoshis},
+};
+
+use super::{
+    BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, Error, PcztParts,
+    tests::{nu8_test_network, orchard_note_with_version},
+};
+use crate::transaction::{TxVersion, V7ConsensusError, fees::fixed};
+
+#[cfg(feature = "transparent-inputs")]
+use {
+    orchard::keys::{FullViewingKey, SpendingKey},
+    transparent::{builder::TransparentSigningSet, bundle::OutPoint, bundle::TxOut},
+};
+
+/// A shielded note's value, transferred in full under the zero-fee fixture.
+const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+fn fee_rule() -> fixed::FeeRule {
+    fixed::FeeRule::non_standard(Zatoshis::ZERO)
+}
+
+fn network() -> (LocalNetwork, BlockHeight) {
+    let mut params = nu8_test_network();
+    params.nu8 = params.nu8.map(|height| height + ZIP212_GRACE_PERIOD);
+    let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+    (params, height)
+}
+
+fn ordinary(version: TxVersion) -> Builder<LocalNetwork, ()> {
+    let (params, height) = network();
+    let mut builder = Builder::new(
+        params,
+        height,
+        BuildConfig::Standard {
+            sapling_anchor: Some(sapling::Anchor::empty_tree()),
+            orchard_anchor: Some(orchard::Anchor::empty_tree()),
+            ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
+    );
+    builder.propose_version::<Infallible>(version).unwrap();
+    builder
+}
+
+fn deferred(version: TxVersion) -> DeferredPcztBuilder<LocalNetwork> {
+    let (params, height) = network();
+    let mut builder = DeferredPcztBuilder::new::<Infallible>(
+        params,
+        height,
+        BundlePadding::DEFAULT,
+        BundlePadding::DEFAULT,
+    )
+    .unwrap();
+    builder.propose_version::<Infallible>(version).unwrap();
+    builder
+}
+
+#[test]
+fn deferred_v7_selection_checks_target_height() {
+    let (params, height) = network();
+    for target in [height - 1, height, height + 1] {
+        let mut builder = DeferredPcztBuilder::new::<Infallible>(
+            params,
+            target,
+            BundlePadding::DEFAULT,
+            BundlePadding::DEFAULT,
+        )
+        .unwrap()
+        .with_expiry_height(height + 1);
+        assert_eq!(builder.tx_version, TxVersion::V6);
+        let result = builder.propose_version::<Infallible>(TxVersion::V7);
+        if target < height {
+            assert!(matches!(
+                result,
+                Err(Error::TargetIncompatible(_, TxVersion::V7, None))
+            ));
+            assert_eq!(builder.tx_version, TxVersion::V6);
+        } else {
+            result.unwrap();
+            assert_eq!(builder.tx_version, TxVersion::V7);
+            builder
+                .propose_version::<Infallible>(TxVersion::V6)
+                .unwrap();
+        }
+        assert!(matches!(
+            builder.propose_version::<Infallible>(TxVersion::V5),
+            Err(Error::AnchorDeferralUnsupported(TxVersion::V5))
+        ));
+        assert_eq!(builder.tx_version, TxVersion::V6);
+    }
+}
+
+#[test]
+fn deferred_v7_selection_checks_expiry_height() {
+    for expiry in [BlockHeight::from_u32(0), MAX_TX_EXPIRY_HEIGHT] {
+        let mut builder = deferred(TxVersion::V6).with_expiry_height(expiry);
+        builder
+            .propose_version::<Infallible>(TxVersion::V7)
+            .unwrap();
+    }
+    let mut builder = deferred(TxVersion::V6).with_expiry_height(MAX_TX_EXPIRY_HEIGHT + 1);
+    assert!(matches!(
+        builder.propose_version::<Infallible>(TxVersion::V7),
+        Err(Error::InvalidExpiryHeight { .. })
+    ));
+    assert_eq!(builder.tx_version, TxVersion::V6);
+}
+
+#[test]
+fn v7_pczt_empty_parts_rejected_without_changing_legacy_formats() {
+    for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
+        let result = ordinary(version).build_for_pczt(UnwrapErr(SysRng), &fee_rule());
+        if version == TxVersion::V7 {
+            assert!(matches!(
+                result,
+                Err(Error::V7Consensus(
+                    V7ConsensusError::MissingInputSideCondition
+                ))
+            ));
+        } else {
+            assert_eq!(result.unwrap().pczt_parts.version, version);
+        }
+    }
+    for version in [TxVersion::V6, TxVersion::V7] {
+        let result = deferred(version).build_for_pczt(UnwrapErr(SysRng), &fee_rule());
+        if version == TxVersion::V7 {
+            assert!(matches!(
+                result,
+                Err(Error::V7Consensus(
+                    V7ConsensusError::MissingInputSideCondition
+                ))
+            ));
+        } else {
+            assert_eq!(result.unwrap().pczt_parts.version, version);
+        }
+    }
+}
+
+#[test]
+fn v7_pczt_output_only_requires_input_side() {
+    let mut builder = ordinary(TxVersion::V7);
+    builder
+        .add_transparent_output(&TransparentAddress::PublicKeyHash([0; 20]), Zatoshis::ZERO)
+        .unwrap();
+    assert!(matches!(
+        builder.build_for_pczt(UnwrapErr(SysRng), &fee_rule()),
+        Err(Error::V7Consensus(
+            V7ConsensusError::MissingInputSideCondition
+        ))
+    ));
+}
+
+#[cfg(feature = "transparent-inputs")]
+fn with_input(
+    mut builder: Builder<LocalNetwork, ()>,
+    prevout: OutPoint,
+    value: Zatoshis,
+) -> Builder<LocalNetwork, ()> {
+    let mut keys = TransparentSigningSet::new();
+    let pubkey = keys.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+    builder
+        .add_transparent_p2pkh_input(
+            pubkey,
+            prevout,
+            TxOut::new(
+                value,
+                TransparentAddress::from_pubkey(&pubkey).script().into(),
+            ),
+        )
+        .unwrap();
+    builder
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_pczt_fee_only_requires_output_side() {
+    let builder = with_input(ordinary(TxVersion::V7), OutPoint::fake(), NOTE_VALUE);
+    assert!(matches!(
+        builder.build_for_pczt(UnwrapErr(SysRng), &fixed::FeeRule::non_standard(NOTE_VALUE),),
+        Err(Error::V7Consensus(
+            V7ConsensusError::MissingOutputSideCondition
+        ))
+    ));
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_pczt_null_prevout_rejected() {
+    let mut builder = with_input(ordinary(TxVersion::V7), OutPoint::NULL, NOTE_VALUE);
+    builder
+        .add_transparent_output(&TransparentAddress::PublicKeyHash([0; 20]), NOTE_VALUE)
+        .unwrap();
+    assert!(matches!(
+        builder.build_for_pczt(UnwrapErr(SysRng), &fee_rule()),
+        Err(Error::V7Consensus(V7ConsensusError::NullPrevout))
+    ));
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_pczt_signature_index_boundaries() {
+    let mut keys = TransparentSigningSet::new();
+    let pubkey = keys.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+    let recipient = TransparentAddress::from_pubkey(&pubkey);
+    for count in [
+        super::MAX_V7_SIGNATURE_COUNT,
+        super::MAX_V7_SIGNATURE_COUNT + 1,
+    ] {
+        let mut builder = ordinary(TxVersion::V7);
+        for index in 0..count {
+            builder
+                .add_transparent_p2pkh_input(
+                    pubkey,
+                    OutPoint::new([1; 32], u32::try_from(index).unwrap()),
+                    TxOut::new(Zatoshis::ZERO, recipient.script().into()),
+                )
+                .unwrap();
+        }
+        builder
+            .add_transparent_output(&recipient, Zatoshis::ZERO)
+            .unwrap();
+        let result = builder.build_for_pczt(UnwrapErr(SysRng), &fee_rule());
+        if count == super::MAX_V7_SIGNATURE_COUNT {
+            assert_eq!(
+                result
+                    .unwrap()
+                    .pczt_parts
+                    .transparent
+                    .unwrap()
+                    .inputs()
+                    .len(),
+                count
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(Error::TooManySignatureIndices { bundle_type, count: actual })
+                    if bundle_type == crate::transaction::zip248::BundleType::TRANSPARENT
+                        && actual == count
+            ));
+        }
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_pczt_allows_sapling_and_ironwood_deposits_without_proofs() {
+    let mut builder = with_input(ordinary(TxVersion::V7), OutPoint::fake(), NOTE_VALUE);
+    let (_, sapling_recipient) = sapling::zip32::ExtendedSpendingKey::master(&[0; 32])
+        .unwrap()
+        .default_address();
+    let fvk = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
+    let half = Zatoshis::from_u64(NOTE_VALUE.into_u64() / 2).unwrap();
+    builder
+        .add_sapling_output::<Infallible>(None, sapling_recipient, half, MemoBytes::empty())
+        .unwrap();
+    builder
+        .add_ironwood_output::<Infallible>(
+            None,
+            fvk.address_at(0u32, Scope::External),
+            half,
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    let parts = builder
+        .build_for_pczt(UnwrapErr(SysRng), &fee_rule())
+        .unwrap()
+        .pczt_parts;
+    let sapling = parts.sapling.unwrap();
+    assert!(
+        sapling
+            .outputs()
+            .iter()
+            .all(|output| output.zkproof().is_none())
+    );
+    assert!(parts.ironwood.unwrap().zkproof().is_none());
+}
+
+#[test]
+fn v7_pczt_deferred_checks_enabled_sides() {
+    let (fvk, note, _) = orchard_note_with_version(NoteVersion::V3, NOTE_VALUE);
+    let mut spend_only = deferred(TxVersion::V7);
+    spend_only.ironwood_builder = orchard::builder::Builder::new_with_anchor_deferred(
+        orchard::builder::BundleType::DEFAULT,
+        BundleVersion::ironwood_v3(),
+        orchard::bundle::Flags::OUTPUTS_DISABLED,
+        orchard::bundle::TxVersion::V6,
+    )
+    .unwrap();
+    spend_only
+        .add_ironwood_spend::<Infallible>(fvk.clone(), note)
+        .unwrap();
+    assert!(matches!(
+        spend_only.build_for_pczt(UnwrapErr(SysRng), &fixed::FeeRule::non_standard(NOTE_VALUE)),
+        Err(Error::V7Consensus(
+            V7ConsensusError::MissingOutputSideCondition
+        ))
+    ));
+
+    let mut output_only = deferred(TxVersion::V7);
+    output_only.ironwood_builder = orchard::builder::Builder::new_with_anchor_deferred(
+        orchard::builder::BundleType::DEFAULT,
+        BundleVersion::ironwood_v3(),
+        orchard::bundle::Flags::SPENDS_DISABLED,
+        orchard::bundle::TxVersion::V6,
+    )
+    .unwrap();
+    output_only
+        .add_ironwood_output::<Infallible>(
+            None,
+            fvk.address_at(0u32, Scope::External),
+            Zatoshis::ZERO,
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    assert!(matches!(
+        output_only.build_for_pczt(UnwrapErr(SysRng), &fee_rule()),
+        Err(Error::V7Consensus(
+            V7ConsensusError::MissingInputSideCondition
+        ))
+    ));
+}
+
+#[test]
+fn v7_pczt_builders_reject_negative_orchard_balance() {
+    let (fvk, note, path) = orchard_note_with_version(NoteVersion::V3, NOTE_VALUE);
+    let recipient = fvk.address_at(0u32, Scope::External);
+    let mut ordinary = ordinary(TxVersion::V7);
+    ordinary.ironwood_builder = Some(
+        orchard::builder::Builder::new(
+            orchard::builder::BundleType::DEFAULT,
+            BundleVersion::ironwood_v3(),
+            BundleVersion::ironwood_v3().default_flags(),
+            path.root(note.commitment().into()),
+        )
+        .unwrap(),
+    );
+    ordinary
+        .add_ironwood_spend::<Infallible>(fvk.clone(), note, path)
+        .unwrap();
+    ordinary
+        .add_orchard_change_output::<Infallible>(
+            fvk.clone(),
+            None,
+            recipient,
+            NOTE_VALUE,
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    let mut deferred = deferred(TxVersion::V7);
+    let (_, note, _) = orchard_note_with_version(NoteVersion::V3, NOTE_VALUE);
+    deferred
+        .add_ironwood_spend::<Infallible>(fvk.clone(), note)
+        .unwrap();
+    deferred
+        .add_orchard_change_output::<Infallible>(
+            fvk,
+            None,
+            recipient,
+            NOTE_VALUE,
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    for result in [
+        ordinary.build_for_pczt(UnwrapErr(SysRng), &fee_rule()),
+        deferred.build_for_pczt(UnwrapErr(SysRng), &fee_rule()),
+    ] {
+        assert!(matches!(
+            result,
+            Err(Error::V7Consensus(V7ConsensusError::OrchardPoolBalanceNegative { value }))
+                if value == -NOTE_VALUE
+        ));
+    }
+}
+
+fn assert_unproven_migration(parts: PcztParts<LocalNetwork>, deferred: bool) {
+    let orchard = parts.orchard.unwrap();
+    let ironwood = parts.ironwood.unwrap();
+    assert!(orchard.zkproof().is_none());
+    assert!(ironwood.zkproof().is_none());
+    assert!(orchard.bsk().is_none());
+    assert!(ironwood.bsk().is_none());
+    assert_eq!(*orchard.anchor_deferred(), deferred);
+    assert_eq!(*ironwood.anchor_deferred(), deferred);
+    assert_eq!(
+        ZatBalance::from_i64(i64::try_from(*orchard.value_sum()).unwrap()).unwrap(),
+        NOTE_VALUE.into(),
+    );
+    assert_eq!(
+        ZatBalance::from_i64(i64::try_from(*ironwood.value_sum()).unwrap()).unwrap(),
+        -NOTE_VALUE,
+    );
+}
+
+#[test]
+fn v7_pczt_builders_allow_proof_free_orchard_migration() {
+    let (fvk, note, path) = orchard_note_with_version(NoteVersion::V2, NOTE_VALUE);
+    let recipient = fvk.address_at(0u32, Scope::External);
+    let mut ordinary = ordinary(TxVersion::V7);
+    ordinary.orchard_builder = Some(
+        orchard::builder::Builder::new(
+            orchard::builder::BundleType::DEFAULT,
+            BundleVersion::orchard_v3(),
+            BundleVersion::orchard_v3().default_flags(),
+            path.root(note.commitment().into()),
+        )
+        .unwrap(),
+    );
+    ordinary
+        .add_orchard_spend::<Infallible>(fvk.clone(), note, path)
+        .unwrap();
+    ordinary
+        .add_ironwood_output::<Infallible>(None, recipient, NOTE_VALUE, MemoBytes::empty())
+        .unwrap();
+    let mut deferred = deferred(TxVersion::V7);
+    let (_, note, _) = orchard_note_with_version(NoteVersion::V2, NOTE_VALUE);
+    deferred.add_orchard_spend::<Infallible>(fvk, note).unwrap();
+    deferred
+        .add_ironwood_output::<Infallible>(None, recipient, NOTE_VALUE, MemoBytes::empty())
+        .unwrap();
+    assert_unproven_migration(
+        ordinary
+            .build_for_pczt(UnwrapErr(SysRng), &fee_rule())
+            .unwrap()
+            .pczt_parts,
+        false,
+    );
+    assert_unproven_migration(
+        deferred
+            .build_for_pczt(UnwrapErr(SysRng), &fee_rule())
+            .unwrap()
+            .pczt_parts,
+        true,
+    );
+}
+
+#[test]
+fn v7_pczt_validation_checks_target_height_not_expiry() {
+    let (params, height) = network();
+    let parts = PcztParts {
+        params,
+        version: TxVersion::V7,
+        consensus_branch_id: zcash_protocol::consensus::BranchId::Nu8,
+        lock_time: 0,
+        expiry_height: height + 1,
+        transparent: None,
+        sapling: None,
+        orchard: None,
+        ironwood: None,
+    };
+    assert!(matches!(
+        parts.check_v7_builder_rules::<Infallible>(height - 1, ZatBalance::zero(), Zatoshis::ZERO),
+        Err(Error::V7Consensus(
+            V7ConsensusError::NotActivatedAtHeight { .. }
+        ))
+    ));
+}
