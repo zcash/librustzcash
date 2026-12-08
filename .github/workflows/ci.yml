@@ -522,6 +522,34 @@ jobs:
               --features "$features" \
               -- transaction::bytes::tests:: transaction::zip248::tests::
           done
+      - name: Test additive protocol features from a downstream crate
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          rustfmt --edition 2024 --check scripts/fixtures/protocol-feature-unification*.rs
+          python3 scripts/check-protocol-feature-unification.py
+      - name: Check protocol-independent strategies from a downstream crate
+        shell: bash
+        env:
+          CRATES: ${{ github.workspace }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          FIXTURE: ${{ runner.temp }}/protocol-independent-strategies
+        run: |
+          source="$CRATES/scripts/fixtures/protocol-independent-strategies.rs"
+          rustfmt --edition 2024 --check "$source"
+          cargo init --lib "$FIXTURE"
+          cp "$CRATES/rust-toolchain.toml" "$CRATES/Cargo.lock" "$FIXTURE/"
+          sed -n '/^\[patch.crates-io\]/,$p' "$CRATES/Cargo.toml" >> "$FIXTURE/Cargo.toml"
+          cp "$source" "$FIXTURE/src/lib.rs"
+          cd "$FIXTURE"
+          cargo add --path "$CRATES/zcash_primitives" --no-default-features --features test-dependencies
+          cargo add --path "$CRATES/components/zcash_protocol" --no-default-features
+          cargo check --lib
+          tree=$(cargo tree -e normal --prefix none --format '{p}')
+          if grep -E '^(sapling-crypto|orchard) v' <<< "$tree"; then
+            echo "Protocol-independent strategies activate a shielded protocol"
+            exit 1
+          fi
       - name: Check standalone pczt roles
         shell: bash
         run: |
