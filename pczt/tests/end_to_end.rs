@@ -10,17 +10,17 @@ use orchard::{
     tree::MerkleHashOrchard,
 };
 use pczt::{
-    Pczt,
+    ExtractError, Pczt,
     roles::{
         combiner::Combiner,
         creator::Creator,
-        io_finalizer::IoFinalizer,
+        io_finalizer::{self, IoFinalizer},
         low_level_signer,
         prover::Prover,
         redactor::Redactor,
         signer::{Signer, extract_orchard_spend_auth_signatures},
         spend_finalizer::SpendFinalizer,
-        tx_extractor::TransactionExtractor,
+        tx_extractor::{self, TransactionExtractor},
         updater::{SpendWitnessUpdateError, Updater},
         verifier::Verifier,
     },
@@ -38,6 +38,7 @@ use zcash_primitives::transaction::{
     fees::zip317,
     sighash::{PrecomputedSighashData, SignableInput},
     txid::to_txid,
+    zip248::{BundleType, V7DigestError},
 };
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
@@ -549,21 +550,36 @@ fn v7_extractor_rejects_oversized_import() {
         lock_time: 0,
         expiry_height: EXPIRY_HEIGHT,
         transparent: Some(::transparent::pczt::Bundle::parse(vec![input], outputs).unwrap()),
-        sapling: None,
+        // Supply the empty Sapling bundle's neutral binding key directly so
+        // the oversized import reaches extraction without IO finalization.
+        sapling: Some(
+            sapling::pczt::Bundle::parse(
+                vec![],
+                vec![],
+                0,
+                sapling::Anchor::empty_tree().to_bytes(),
+                Some([0; 32]),
+            )
+            .unwrap(),
+        ),
         orchard: None,
         ironwood: None,
     })
     .unwrap();
-    let pczt = IoFinalizer::new(pczt)
-        .finalize_io(UnwrapErr(SysRng))
-        .unwrap();
+    assert!(matches!(
+        IoFinalizer::new(pczt.clone()).finalize_io(UnwrapErr(SysRng)),
+        Err(io_finalizer::Error::Extract(ExtractError::Digest(
+            V7DigestError::EffectPayloadTooLarge { key }
+        ))) if key.bundle_type() == BundleType::TRANSPARENT
+    ));
     let serialized = pczt.serialize().unwrap();
     let imported = Pczt::parse(&serialized).expect("oversized PCZT imports remain parseable");
 
     assert!(matches!(
         TransactionExtractor::new(imported).extract(UnwrapErr(SysRng)),
-        Err(pczt::roles::tx_extractor::Error::Transaction(error))
-            if error.kind() == corez::io::ErrorKind::InvalidInput
+        Err(tx_extractor::Error::Extract(ExtractError::Digest(
+            V7DigestError::EffectPayloadTooLarge { key }
+        ))) if key.bundle_type() == BundleType::TRANSPARENT
     ));
 }
 

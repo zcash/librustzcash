@@ -62,7 +62,7 @@ pub mod transparent;
 mod v7;
 mod validate;
 
-pub(super) use self::v7::has_recognized_effect_codec;
+pub(super) use self::v7::{check_v7_typed_effect_payload_sizes, has_recognized_effect_codec};
 
 #[cfg(test)]
 pub(crate) use self::v7::{

@@ -11,7 +11,7 @@ use zcash_protocol::value::ZatBalance;
 
 use crate::transaction::components::GROTH_PROOF_SIZE;
 
-use super::{read_array, read_fixed, read_vector};
+use super::{read_array, read_fixed, read_vector, v7::PayloadCounter};
 
 /// The size in bytes of a Sapling value commitment.
 const VALUE_COMMITMENT_SIZE: usize = 32;
@@ -837,6 +837,22 @@ impl V7SaplingBundleBytes {
             ));
         }
         Ok(())
+    }
+
+    /// Counts only the encoded effecting fields; the authorization is separate.
+    pub(super) fn count_effects(
+        counter: &mut PayloadCounter,
+        spends: usize,
+        outputs: usize,
+    ) -> io::Result<()> {
+        const SPEND_SIZE: usize = VALUE_COMMITMENT_SIZE + NULLIFIER_SIZE + RK_SIZE;
+        const OUTPUT_SIZE: usize = VALUE_COMMITMENT_SIZE
+            + CMU_SIZE
+            + EPHEMERAL_KEY_SIZE
+            + ENC_CIPHERTEXT_SIZE
+            + OUT_CIPHERTEXT_SIZE;
+        counter.add_fixed_vector(spends, SPEND_SIZE)?;
+        counter.add_fixed_vector(outputs, OUTPUT_SIZE)
     }
 
     /// Reads nonempty Sapling effecting data, rejecting trailing bytes.

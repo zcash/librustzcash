@@ -1645,8 +1645,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// Coinbase builds ignore `fee_rule`; v7 collected fees come from their configuration.
     /// Returns `Error::CoinbaseBlockHeightMismatch` for a v7 bundle at the wrong height,
     /// or `Error::V7Consensus` for a transaction-local v7 rule violation.
-    /// Returns [`Error::Transaction`] if serialization fails, including when a V7
-    /// bundle payload exceeds the maximum block size.
+    /// Returns [`Error::Digest`] if digest precomputation fails, including when a V7
+    /// effecting payload exceeds its per-entry size limit. Returns [`Error::Transaction`]
+    /// if serialization fails, including for oversized authorizing payloads.
     ///
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
@@ -2592,7 +2593,10 @@ mod tests {
         feature = "non-standard-fees"
     ))]
     use {
-        crate::transaction::fees::{fixed, zip317::P2PKH_STANDARD_OUTPUT_SIZE},
+        crate::transaction::{
+            fees::{fixed, zip317::P2PKH_STANDARD_OUTPUT_SIZE},
+            zip248::{BundleType, V7DigestError},
+        },
         sapling::prover::mock::{MockOutputProver, MockSpendProver},
         zcash_protocol::constants::MAX_BLOCK_BYTES,
     };
@@ -3609,7 +3613,8 @@ mod tests {
         );
         assert_matches!(
             result,
-            Err(Error::Transaction(error)) if error.kind() == corez::io::ErrorKind::InvalidInput
+            Err(Error::Digest(V7DigestError::EffectPayloadTooLarge { key }))
+                if key.bundle_type() == BundleType::TRANSPARENT
         );
     }
 

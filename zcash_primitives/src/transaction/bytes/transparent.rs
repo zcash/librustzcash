@@ -17,6 +17,7 @@
 //! [ZIP 248]: https://zips.z.cash/zip-0248#transparent-bundle
 
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 use corez::io::{self, Read, Write};
 use zcash_encoding::Vector;
 use zcash_protocol::{TxId, value::Zatoshis};
@@ -24,7 +25,7 @@ use zcash_script::script;
 
 use ::transparent::{
     address::Script,
-    bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
+    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut},
 };
 
 use super::read_vector;
@@ -661,12 +662,57 @@ impl TransparentEffectsBytes {
     /// Writes this effecting data in its canonical binary encoding.
     ///
     /// Returns an error if both input and output sequences are empty.
-    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+    pub fn write<W: Write>(&self, writer: W) -> io::Result<()> {
         self.validate()?;
-        Vector::write(&mut writer, &self.inputs, |w, input| input.write(w))?;
-        Vector::write(&mut writer, &self.outputs, |w, output| output.write(w))?;
-        if !self.inputs.is_empty() {
-            writer.write_u32_le(self.lock_time)?;
+        Self::write_fields(
+            writer,
+            self.inputs.iter(),
+            self.outputs
+                .iter()
+                .map(|output| (output.value(), output.script_pubkey().as_bytes())),
+            self.lock_time,
+        )
+    }
+
+    /// Writes a nonempty typed bundle's effects without copying its scripts.
+    pub(super) fn write_from_bundle<W: Write, A: Authorization>(
+        writer: W,
+        bundle: &Bundle<A, Zatoshis>,
+        lock_time: u32,
+    ) -> io::Result<()> {
+        Self::write_fields(
+            writer,
+            bundle.vin.iter().map(|input| {
+                TransparentInputEffectingBytes::from_parts(
+                    TransparentOutPointBytes::from(input.prevout()),
+                    input.sequence(),
+                )
+            }),
+            bundle.vout.iter().map(|output| {
+                (
+                    TransparentOutputValueBytes::from_i64(i64::from_le_bytes(
+                        output.value().to_i64_le_bytes(),
+                    )),
+                    &output.script_pubkey().0.0[..],
+                )
+            }),
+            lock_time,
+        )
+    }
+
+    fn write_fields<'a, W: Write>(
+        mut writer: W,
+        inputs: impl ExactSizeIterator<Item = impl Borrow<TransparentInputEffectingBytes>>,
+        outputs: impl ExactSizeIterator<Item = (TransparentOutputValueBytes, &'a [u8])>,
+        lock_time: u32,
+    ) -> io::Result<()> {
+        let has_inputs = inputs.len() != 0;
+        Vector::write_sized(&mut writer, inputs, |w, input| input.borrow().write(w))?;
+        Vector::write_sized(&mut writer, outputs, |w, (value, script)| {
+            TransparentOutputBytes::write_components(w, value, script)
+        })?;
+        if has_inputs {
+            writer.write_u32_le(lock_time)?;
         }
         Ok(())
     }

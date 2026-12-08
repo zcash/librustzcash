@@ -487,6 +487,11 @@ pub enum V7DigestError {
         /// The retained bundle with invalid effecting fields.
         key: BundleId,
     },
+    /// An effecting payload exceeds the per-entry wire size limit.
+    EffectPayloadTooLarge {
+        /// The bundle whose effecting payload is too large.
+        key: BundleId,
+    },
     /// Signature hashing requires one genuine previous output per transparent input.
     MissingTransparentInputContext {
         /// The number of transparent inputs.
@@ -623,6 +628,12 @@ impl fmt::Display for V7DigestError {
             Self::InvalidRetainedEffects { key } => write!(
                 f,
                 "retained effects for bundle ({}, {}) are not representable",
+                key.bundle_type().to_u64(),
+                key.bundle_variant().to_u64()
+            ),
+            Self::EffectPayloadTooLarge { key } => write!(
+                f,
+                "effecting payload for bundle ({}, {}) exceeds the per-entry size limit",
                 key.bundle_type().to_u64(),
                 key.bundle_variant().to_u64()
             ),
