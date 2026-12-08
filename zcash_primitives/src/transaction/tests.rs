@@ -4044,10 +4044,7 @@ mod zip248_tests {
                     Err(BalanceError::Underflow),
                 );
 
-                let tx = data.freeze().unwrap();
-                let mut bytes = Vec::new();
-                tx.write(&mut bytes).unwrap();
-                let parsed = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
+                let parsed = super::super::parse_v7_fixture(data);
                 assert_eq!(
                     parsed.fee_paid(|_| -> Result<Option<Zatoshis>, BalanceError> {
                         panic!("the explicit v7 fee must not consult the prevout callback")
