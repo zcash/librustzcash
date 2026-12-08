@@ -4685,7 +4685,6 @@ type TransferFunding = Vec<(MigrationTransferId, orchard::note::Note)>;
 struct CommitOutput<N> {
     state: MigrationState,
     unsigned: Vec<UnsignedMigrationTx>,
-    /// Each transfer paired with the source-pool note funding it.
     #[cfg_attr(not(any(test, feature = "test-dependencies")), allow(dead_code))]
     transfer_funding: Vec<(MigrationTransferId, N)>,
 }
