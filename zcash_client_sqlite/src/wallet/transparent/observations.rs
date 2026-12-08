@@ -596,9 +596,8 @@ fn queue_prevout_retrieval(
         queue_tx_retrieval(
             conn,
             bundle
-                .vin
-                .iter()
-                .map(|txin| TxId::from_bytes(*txin.prevout().hash())),
+                .spent_outpoints()
+                .map(|prevout| TxId::from_bytes(*prevout.hash())),
             Some(tx_ref),
         )?;
     }

@@ -1083,8 +1083,7 @@ where
         d_tx.tx()
             .transparent_bundle()
             .iter()
-            .flat_map(|b| b.vin.iter())
-            .map(|txin| txin.prevout()),
+            .flat_map(|b| b.spent_outpoints()),
         d_tx.tx()
             .sapling_bundle()
             .iter()
