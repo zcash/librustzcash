@@ -932,7 +932,23 @@ impl Transaction {
         }
     }
 
-    fn from_data_v4(data: TransactionData<Authorized>) -> io::Result<Self> {
+    fn from_data_v4(mut data: TransactionData<Authorized>) -> io::Result<Self> {
+        // A version without JoinSplits cannot encode a Sprout bundle at all; reject it here as
+        // `write_v5` does for v5 and later, rather than silently dropping it from the encoding.
+        if data.sprout_bundle.is_some() && !data.version.has_sprout() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Sprout components cannot be present in a v1 transaction.",
+            ));
+        }
+
+        // A Sprout bundle with no JoinSplits has no encoding: `nJoinSplit` is zero, so no
+        // `joinSplitPubKey` or `joinSplitSig` follows, and `read_v4` decodes that as no Sprout
+        // bundle. Drop it here so a `Transaction` never holds a bundle its own serialization
+        // cannot represent, which would otherwise make the txid commit to trailing bytes that
+        // no parser assigns to the transaction.
+        data.sprout_bundle = data.sprout_bundle.filter(|b| !b.joinsplits.is_empty());
+
         let mut tx = Transaction {
             txid: TxId::from_bytes([0; 32]),
             data,
@@ -1234,12 +1250,17 @@ impl Transaction {
         )?;
 
         if self.version.has_sprout() {
-            if let Some(bundle) = self.sprout_bundle.as_ref() {
-                Vector::write(&mut writer, &bundle.joinsplits, |w, e| e.write(w))?;
-                writer.write_all(&bundle.joinsplit_pubkey)?;
-                writer.write_all(&bundle.joinsplit_sig)?;
-            } else {
-                CompactSize::write(&mut writer, 0)?;
+            match self.sprout_bundle.as_ref() {
+                Some(bundle) if !bundle.joinsplits.is_empty() => {
+                    Vector::write(&mut writer, &bundle.joinsplits, |w, e| e.write(w))?;
+                    writer.write_all(&bundle.joinsplit_pubkey)?;
+                    writer.write_all(&bundle.joinsplit_sig)?;
+                }
+                // `joinSplitPubKey` and `joinSplitSig` are present only when `nJoinSplit > 0`
+                // (protocol spec § 7.1.2), and an empty `vJoinSplit` is what `read_v4` decodes
+                // to no Sprout bundle, so a bundle with no JoinSplits has no encoding beyond
+                // the zero count.
+                _ => CompactSize::write(&mut writer, 0)?,
             }
         }
 
