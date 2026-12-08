@@ -51,6 +51,7 @@ orchard = [
     "dep:zcash_protocol",
     "dep:zip32",
     "zcash_pool_migration/orchard",
+    "zcash_pool_migration/test-dependencies",
 ]
 
 [lints]

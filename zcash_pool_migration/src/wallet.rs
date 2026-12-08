@@ -35,6 +35,7 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use ::orchard::Anchor;
+use ::orchard::ValuePool;
 use ::orchard::circuit::OrchardCircuitVersion;
 use ::orchard::keys::FullViewingKey;
 use ::orchard::note::{Note as OrchardNote, Nullifier};
@@ -53,7 +54,7 @@ use zcash_client_backend::data_api::{
         input_selection::{LockFilter, LockedInputPolicy},
     },
 };
-use zcash_client_backend::wallet::OutputRef;
+use zcash_client_backend::wallet::{Note, OutputRef};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_primitives::transaction::builder::cached_orchard_proving_key;
@@ -62,8 +63,8 @@ use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight, value::Zato
 use crate::build::AccountDerivation;
 use crate::engine::{
     MigrationBackend, MigrationCrypto, MigrationLockOwner, MigrationProver, MigrationState,
-    MigrationTransaction, MigrationTransferId, MigrationTxState, PoolMigrationRead,
-    PoolMigrationWrite, ProveFailure,
+    MigrationTransaction, MigrationTransferId, MigrationTxState, MintedNoteObservation,
+    PoolMigrationRead, PoolMigrationWrite, ProveFailure,
 };
 use crate::pczt_spends::RealSpendError;
 use crate::pools::crossing::OrchardToIronwood;
@@ -349,6 +350,55 @@ where
         let notes = self.spendable_orchard()?;
         let &(note, _, _) = notes.get(index).ok_or(Error::NoteNotFound(index))?;
         Ok(note)
+    }
+
+    /// The wallet's Orchard note at action `position` of `txid`. The fully-scanned height is read
+    /// BEFORE the lookup, so it can only understate the scan an absence rests on. Nothing is
+    /// concluded about a note that this account's Orchard key does not receive.
+    fn resolve_minted_note(
+        &self,
+        txid: TxId,
+        position: u32,
+    ) -> Result<MintedNoteObservation<OrchardNote>, Self::Error> {
+        let as_of = self
+            .wallet
+            .block_fully_scanned()
+            .map_err(Error::WalletRead)?
+            .map(|meta| meta.block_height());
+        let target = self.selection_target()?;
+        let received = self
+            .wallet
+            .get_spendable_note(
+                &txid,
+                ShieldedPool::Orchard,
+                position,
+                target,
+                LockFilter::Unfiltered,
+            )
+            .map_err(Error::InputSource)?;
+        let Some(received) = received else {
+            return Ok(MintedNoteObservation::NotUnspent { as_of });
+        };
+        let note = match received.note() {
+            Note::Orchard {
+                note,
+                pool: ValuePool::Orchard,
+            } => *note,
+            Note::Orchard {
+                pool: ValuePool::Ironwood,
+                ..
+            }
+            | Note::Sapling(_) => return Ok(MintedNoteObservation::NotUnspent { as_of: None }),
+        };
+        let pays_account = self
+            .ufvk
+            .orchard()
+            .is_some_and(|fvk| fvk.scope_for_address(&note.recipient()).is_some());
+        Ok(if pays_account {
+            MintedNoteObservation::Unspent(note)
+        } else {
+            MintedNoteObservation::NotUnspent { as_of: None }
+        })
     }
 }
 

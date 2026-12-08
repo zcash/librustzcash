@@ -513,7 +513,9 @@ impl Advance {
     /// in-flight transaction mining, a dependency the scan must observe) or user-driven (a
     /// signature, a replan, the sync a [`Reevaluate`](AdvanceStep::Reevaluate) asks for), or the
     /// migration is terminal. In particular, a step whose own execution decides what comes next
-    /// — a [`Rebuild`](AdvanceStep::Rebuild), whose fresh schedule is drawn at rebuild time; a
+    /// — a [`Build`](AdvanceStep::Build), which leaves its transactions signed or awaiting an
+    /// external signature depending on the signer; a [`Rebuild`](AdvanceStep::Rebuild), whose
+    /// fresh schedule is drawn at rebuild time; a
     /// [`Replan`](AdvanceStep::Replan) or [`Reevaluate`](AdvanceStep::Reevaluate), whose outcome
     /// supersedes or re-decides the plan — carries `None`, and the call that follows the
     /// execution reports the fresh outlook.
@@ -586,6 +588,9 @@ impl Advance {
 /// state, persists it, and calls this again; until the state records the step's completion, the
 /// same step is offered again. The steps map onto the crate's operations as follows:
 ///
+/// - [`AdvanceStep::Build`]: for EACH named planned transaction, build and sign it —
+///   [`build_planned_transaction`] or its unsigned (external-signer) variant — then persist the
+///   state. Needs the account's SPEND AUTHORITY.
 /// - [`AdvanceStep::Prove`]: for EACH named transaction in order, install its deferred anchor
 ///   and witnesses — [`prove_transfer`] / [`prove_preparation`], chosen by the
 ///   [`kind`](crate::state::ProveTarget::kind) each batch entry carries — and hand the returned
@@ -604,8 +609,8 @@ impl Advance {
 ///   consumer's own chain view and recorded with [`MigrationState::mark_mined`], which is what
 ///   unblocks the transactions depending on it.
 /// - [`AdvanceStep::Rebuild`]: construct and sign a replacement for an expired transfer —
-///   [`rebuild_expired_transfer`] or its unsigned (external-signer) variant. The only step that
-///   needs the account's SPEND AUTHORITY.
+///   [`rebuild_expired_transfer`] or its unsigned (external-signer) variant. Needs the account's
+///   SPEND AUTHORITY.
 /// - [`AdvanceStep::Replan`]: the migration itself needs replacing — mark it superseded
 ///   ([`MigrationState::mark_superseded`]), persist, and re-plan the remaining balance through the
 ///   ordinary planning flow. Surfaced when the unsatisfiable share of planned transfer value
@@ -730,7 +735,8 @@ impl Advance {
     doc = "[`pczt_txid`]: crate::pczt_txid::pczt_txid",
     doc = "[`prove_preparation`]: crate::engine::prove_preparation",
     doc = "[`prove_transfer`]: crate::engine::prove_transfer",
-    doc = "[`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer"
+    doc = "[`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer",
+    doc = "[`build_planned_transaction`]: crate::engine::build_planned_transaction"
 )]
 #[cfg_attr(
     not(feature = "orchard"),
@@ -738,7 +744,8 @@ impl Advance {
     doc = "[`pczt_txid`]: crate",
     doc = "[`prove_preparation`]: crate::engine",
     doc = "[`prove_transfer`]: crate::engine",
-    doc = "[`rebuild_expired_transfer`]: crate::engine"
+    doc = "[`rebuild_expired_transfer`]: crate::engine",
+    doc = "[`build_planned_transaction`]: crate::engine"
 )]
 pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
     store: &mut St,
@@ -962,6 +969,10 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
         let candidates: Vec<MigrationTransferId> = match &step {
             AdvanceStep::Prove { transactions } => transactions.iter().map(|t| t.id()).collect(),
             AdvanceStep::Broadcast { id } | AdvanceStep::Rebuild { id } => vec![*id],
+            // A planned transaction caches no nullifier, so the oracle has nothing to observe;
+            // building it resolves each note it spends, and marks it when one was spent
+            // elsewhere. Nor is building ever overdue: it emits nothing a schedule spaces out.
+            AdvanceStep::Build { .. } => break step,
             // These name no transaction, so there is nothing to verify. `Reevaluate` is decided
             // above, by this function, and the kernel never returns it — but it is a step like
             // any other here, and matching it explicitly keeps that fact from resting on the
@@ -1133,7 +1144,8 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
 /// `set_aside` carried through so a candidate deferred as "not yet satisfiable" (chain-gated, not
 /// height-gated) cannot resurface as a schedulable outlook the drive loop just declined to
 /// serve. The steps whose execution DECIDES what comes next carry no outlook at all, per
-/// [`Advance::next`]: a `Rebuild` draws its transfer's fresh schedule at rebuild time, a
+/// [`Advance::next`]: a `Build` leaves its transactions signed or awaiting a signature depending on
+/// the signer, a `Rebuild` draws its transfer's fresh schedule at rebuild time, a
 /// `Replan` supersedes the plan, a `Reevaluate` re-decides it, and after `Complete` nothing
 /// follows. The clone is the cost of asking "and then?" without disturbing the state the caller
 /// holds; it is paid only when a step is actually surfaced, never per transaction.
@@ -1147,6 +1159,7 @@ fn upcoming_after(
         AdvanceStep::Complete
         | AdvanceStep::Replan
         | AdvanceStep::Reevaluate
+        | AdvanceStep::Build { .. }
         | AdvanceStep::Rebuild { .. } => None,
         AdvanceStep::Waiting => state.upcoming_step(targets, set_aside),
         AdvanceStep::Prove { transactions } => {
