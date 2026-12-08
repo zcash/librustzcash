@@ -216,23 +216,36 @@ pub mod testing {
         select(vec![DataTypecode::P2pkh, DataTypecode::P2sh])
     }
 
-    /// A strategy to generate an arbitrary shielded (Sapling, Orchard, or unknown) data
-    /// typecode.
-    pub fn arb_shielded_typecode() -> impl Strategy<Value = DataTypecode> {
-        prop_oneof![
-            Just(DataTypecode::Sapling),
-            Just(DataTypecode::Orchard),
-            ((<u32>::from(DataTypecode::Orchard) + 1)..0xC0u32).prop_map(DataTypecode::Unknown)
-        ]
+    /// A strategy to generate an arbitrary data typecode that this crate does not
+    /// recognise, from the range above the Orchard typecode and below the metadata
+    /// typecodes.
+    pub fn arb_unknown_typecode() -> impl Strategy<Value = DataTypecode> {
+        ((<u32>::from(DataTypecode::Orchard) + 1)..0xC0u32).prop_map(DataTypecode::Unknown)
     }
 
-    /// A strategy to generate an arbitrary valid set of data typecodes containing at
-    /// most one of the P2SH and P2PKH transparent typecodes.
+    /// A strategy to generate a shielded data typecode, as ZIP 316 defines one: Sapling
+    /// or Orchard.
+    pub fn arb_shielded_typecode() -> impl Strategy<Value = DataTypecode> {
+        select(vec![DataTypecode::Sapling, DataTypecode::Orchard])
+    }
+
+    /// A strategy to generate an arbitrary set of data typecodes that is valid for a
+    /// Revision 0 Unified Address. Each set contains at least one Sapling or Orchard
+    /// typecode, at most one unrecognised typecode, and at most one of the P2SH and
+    /// P2PKH transparent typecodes.
     pub fn arb_typecodes() -> impl Strategy<Value = BTreeSet<DataTypecode>> {
-        prop::option::of(arb_transparent_typecode()).prop_flat_map(|transparent| {
-            prop::collection::hash_set(arb_shielded_typecode(), 1..4)
-                .prop_map(move |xs| xs.into_iter().chain(transparent).collect())
-        })
+        (
+            prop::collection::btree_set(arb_shielded_typecode(), 1..=2),
+            prop::option::of(arb_unknown_typecode()),
+            prop::option::of(arb_transparent_typecode()),
+        )
+            .prop_map(|(shielded, unknown, transparent)| {
+                shielded
+                    .into_iter()
+                    .chain(unknown)
+                    .chain(transparent)
+                    .collect()
+            })
     }
 
     /// Generates an arbitrary sequence of Unified address items containing receivers
@@ -281,18 +294,18 @@ pub mod testing {
             .prop_map(|(h, t)| h.into_iter().chain(t).collect())
     }
 
-    /// A strategy to generate a known shielded typecode (Sapling or Orchard only).
-    /// Unlike `arb_shielded_typecode`, this excludes unknown typecodes which are not
-    /// recognized as shielded for `zu` address validation.
+    /// A strategy to generate a shielded data typecode: Sapling or Orchard.
+    #[cfg(feature = "test-dependencies")]
+    #[deprecated(note = "use `arb_shielded_typecode`, which generates the same typecodes")]
     pub fn arb_known_shielded_typecode() -> impl Strategy<Value = DataTypecode> {
-        select(vec![DataTypecode::Sapling, DataTypecode::Orchard])
+        arb_shielded_typecode()
     }
 
     /// Generates an arbitrary R2 shielded-only (`zu`) Unified address: at least one known
     /// shielded receiver (Sapling or Orchard), no transparent receivers, with optional metadata.
     pub fn arb_r2_shielded_address() -> impl Strategy<Value = Address> {
         (
-            prop::collection::btree_set(arb_known_shielded_typecode(), 1..2),
+            prop::collection::btree_set(arb_shielded_typecode(), 1..2),
             arb_metadata_items(),
         )
             .prop_flat_map(|(shielded_tcs, metadata)| {
@@ -307,10 +320,13 @@ pub mod testing {
     }
 
     /// Generates an arbitrary R2 transparent-including (`tu`) Unified address: at least one
-    /// shielded receiver plus a transparent receiver, with optional metadata.
+    /// non-transparent receiver plus a transparent receiver, with optional metadata.
     pub fn arb_r2_transparent_including_address() -> impl Strategy<Value = Address> {
         (
-            prop::collection::hash_set(arb_shielded_typecode(), 1..3),
+            prop::collection::hash_set(
+                prop_oneof![arb_shielded_typecode(), arb_unknown_typecode()],
+                1..3,
+            ),
             arb_transparent_typecode(),
             arb_metadata_items(),
         )
@@ -353,7 +369,7 @@ mod tests {
     use proptest::{prelude::*, sample::select};
 
     use super::{Address, ParseError, Receiver};
-    use crate::unified::Typecode;
+    use crate::unified::{DataTypecode, Typecode};
 
     proptest! {
         #[test]
@@ -533,6 +549,87 @@ mod tests {
         assert_matches!(
             Address::parse_internal(Address::MAINNET, &encoded[..], Revision::R0),
             Err(ParseError::InvalidEncoding(_))
+        );
+    }
+
+    #[test]
+    fn r0_address_with_only_transparent_and_unknown_receivers_is_rejected() {
+        // ZIP 316 requires a Revision 0 address to contain a Sapling or Orchard
+        // receiver. A sender ignores an unrecognised receiver, so a parser that
+        // accepted this address would let a sender fall back to the P2PKH receiver.
+        // A data typecode from the range ZIP 316 reserves for experiments.
+        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+        let items = vec![
+            Uitem::Data(Receiver::P2pkh([0; 20])),
+            Uitem::Data(Receiver::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: vec![0; 32],
+            }),
+        ];
+        assert_eq!(
+            Address::try_from_items(Revision::R0, items.clone()),
+            Err(ParseError::OnlyTransparent)
+        );
+
+        let ua = Address {
+            revision: Revision::R0,
+            items,
+        };
+        let encoded = ua.to_jumbled_bytes(Address::MAINNET);
+        assert_eq!(
+            Address::parse_internal(Address::MAINNET, &encoded[..], Revision::R0),
+            Err(ParseError::OnlyTransparent)
+        );
+    }
+
+    #[test]
+    fn r0_address_with_only_an_unknown_receiver_is_rejected() {
+        // A data typecode from the range ZIP 316 reserves for experiments.
+        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+        let items = vec![Uitem::Data(Receiver::Unknown {
+            typecode: EXPERIMENTAL_TYPECODE,
+            data: vec![0; 32],
+        })];
+        assert_eq!(
+            Address::try_from_items(Revision::R0, items),
+            Err(ParseError::OnlyTransparent)
+        );
+    }
+
+    #[test]
+    fn r0_address_with_an_unknown_item_of_orchard_typecode_is_accepted() {
+        // A caller that does not parse Orchard receivers can carry one as an `Unknown`
+        // item with the Orchard typecode. That item is still a shielded item.
+        let items = vec![
+            Uitem::Data(Receiver::P2pkh([0; 20])),
+            Uitem::Data(Receiver::Unknown {
+                typecode: u32::from(DataTypecode::Orchard),
+                data: vec![0; 43],
+            }),
+        ];
+        assert_matches!(Address::try_from_items(Revision::R0, items), Ok(_));
+    }
+
+    #[test]
+    fn r0_address_with_a_shielded_and_an_unknown_receiver_is_accepted() {
+        // A data typecode from the range ZIP 316 reserves for experiments.
+        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+        let items = vec![
+            Uitem::Data(Receiver::P2pkh([0; 20])),
+            Uitem::Data(Receiver::Sapling([0; 43])),
+            Uitem::Data(Receiver::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: vec![0; 32],
+            }),
+        ];
+        let ua = Address::try_from_items(Revision::R0, items).unwrap();
+        let encoded = ua.encode(&NetworkType::Main);
+        assert_eq!(
+            Address::decode(&encoded),
+            Ok((NetworkType::Main, Revision::R0, ua))
         );
     }
 

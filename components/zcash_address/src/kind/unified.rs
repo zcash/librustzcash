@@ -424,7 +424,8 @@ pub enum ParseError {
     InvalidEncoding(String),
     /// The items in the unified container are not in typecode order.
     InvalidTypecodeOrder,
-    /// The unified container only contains transparent items.
+    /// The Revision 0 unified container contains no Sapling or Orchard item. Items of
+    /// unrecognised types do not satisfy this requirement.
     OnlyTransparent,
     /// The string is not Bech32m encoded, and so cannot be a unified address.
     NotUnified,
@@ -463,7 +464,9 @@ impl fmt::Display for ParseError {
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
             ParseError::InvalidEncoding(msg) => write!(f, "Invalid encoding: {msg}"),
             ParseError::InvalidTypecodeOrder => write!(f, "Items are out of order."),
-            ParseError::OnlyTransparent => write!(f, "UA only contains transparent items"),
+            ParseError::OnlyTransparent => {
+                write!(f, "Revision 0 UA/UVK contains no Sapling or Orchard item")
+            }
             ParseError::NotUnified => write!(f, "Address is not Bech32m encoded"),
             ParseError::UnknownPrefix(s) => {
                 write!(f, "Unrecognized Bech32m human-readable prefix: {s}")
@@ -793,7 +796,7 @@ pub(crate) mod private {
             assert!(u32::from(Typecode::P2SH) == u32::from(Typecode::P2PKH) + 1);
 
             let mut has_data_item = false;
-            let mut only_transparent = true;
+            let mut has_shielded_item = false;
             let mut prev_code: Option<u32> = None;
             for item in &items {
                 let t = match item {
@@ -857,8 +860,16 @@ pub(crate) mod private {
                         return Err(ParseError::BothP2phkAndP2sh);
                     }
 
-                    if !dt.is_transparent() {
-                        only_transparent = false;
+                    // ZIP 316 defines the shielded Items as those with the Sapling and
+                    // Orchard typecodes. Any other typecode is not shielded, because a
+                    // sender ignores an unrecognised item when it selects a receiver.
+                    // The check compares typecode values so that it also accepts an
+                    // `Unknown` item that a caller built with one of those values.
+                    let tc = u32::from(dt);
+                    if tc == u32::from(super::DataTypecode::Sapling)
+                        || tc == u32::from(super::DataTypecode::Orchard)
+                    {
+                        has_shielded_item = true;
                     }
                 }
 
@@ -871,11 +882,11 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A Revision 0 container must also contain at least one shielded item. This
-            // requirement is dropped for Revision 2, where the `zu`/`tu` HRP-content
-            // rules apply instead; those are enforced in `parse_internal` for decoding,
-            // and in `encode` for encoding.
-            if revision == Revision::R0 && only_transparent {
+            // A Revision 0 container must also contain at least one Sapling or Orchard
+            // item. Revision 2 drops this requirement and applies the `zu`/`tu`
+            // HRP-content rules instead: `parse_internal` enforces them for decoding,
+            // and `encode` enforces them for encoding.
+            if revision == Revision::R0 && !has_shielded_item {
                 return Err(ParseError::OnlyTransparent);
             }
 
