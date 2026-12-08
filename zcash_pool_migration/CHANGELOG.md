@@ -27,6 +27,10 @@ and this library adheres to Rust's notion of
 - `zcash_pool_migration::engine::CommitError::NoDestinationViewingKey`
 - `zcash_pool_migration::engine::CommitError::UnboundSpend`
 - `zcash_pool_migration::engine::RebuildError::NoDestinationViewingKey`
+- `zcash_pool_migration::engine::BuiltTransaction`
+- `zcash_pool_migration::engine::ArtifactStateMismatch`
+- `zcash_pool_migration::engine::MigrationTxState::{Planned, is_built}`
+- `zcash_pool_migration::engine::MigrationTransaction::built`
 
 ### Changed
 - `zcash_pool_migration::engine::MigrationBackend` has an associated type `Crossing`;
@@ -53,9 +57,23 @@ and this library adheres to Rust's notion of
   crossing whose transactions the prover proves; implementations set it to
   `zcash_pool_migration::pools::crossing::OrchardToIronwood`.
   `zcash_pool_migration::engine::{prove_transfer, prove_preparation}` require it.
-- `zcash_pool_migration::engine::MigrationTransaction::from_parts` takes an additional
-  `orchard_change: Option<Zatoshis>` last argument, the value the transaction returns to
-  the Orchard pool as change (`None` for a transaction that produces none).
+- `zcash_pool_migration::engine::MigrationTransaction::from_parts`:
+  - takes `built: Option<BuiltTransaction>` as its third argument in place of the `pczt` and
+    `txid` arguments; pass `Some(BuiltTransaction::from_parts(pczt, txid))` for a built
+    transaction and `None` for a `MigrationTxState::Planned` one.
+  - takes an additional `orchard_change: Option<Zatoshis>` last argument, the value the
+    transaction returns to the Orchard pool as change (`None` for a transaction that produces
+    none).
+  - returns `Result<MigrationTransaction, ArtifactStateMismatch>`, an error when `built` is
+    present for a `Planned` state or absent for any other state.
+- `zcash_pool_migration::engine::MigrationTransaction::{pczt, txid}` return `Option<&[u8]>` and
+  `Option<TxId>`, `None` for a `MigrationTxState::Planned` transaction.
+- `zcash_pool_migration::engine::MigrationTxState` has a new variant `Planned`, a committed
+  transaction that has not been built. `MigrationTxState::from_stored` accepts its wire name
+  `planned` with no txid.
+- `zcash_pool_migration::engine::MigrationState::{mark_broadcast, mark_mined,
+  set_transaction_proved}` leave a `Planned` transaction unchanged, and
+  `MigrationState::apply_signature` returns `false` for one.
 - `zcash_pool_migration::engine::{plan_migration, plan_migration_with,
   plan_migration_for_signer, plan_migration_for_signer_with, plan_migration_sized_with,
   estimate_migration_runs, estimate_migration_runs_with,

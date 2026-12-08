@@ -39,8 +39,8 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use zcash_client_backend::wallet::LockOwner;
 use zcash_pool_migration::denomination::DenominationPlan;
 use zcash_pool_migration::engine::{
-    MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId,
-    MigrationTxKind, MigrationTxState,
+    BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction,
+    MigrationTransferId, MigrationTxKind, MigrationTxState,
 };
 use zcash_pool_migration::preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan};
 use zcash_pool_migration::satisfiability::{
@@ -250,6 +250,9 @@ fn create_transactions_sql(t: &Tables) -> String {
     //
     // `orchard_change` is the value the transaction returns to the source pool as change, `NULL`
     // when it produces none; listed last, where its migration adds it, for the same reason.
+    //
+    // `pczt` is `NULL` exactly while the transaction is `planned` (not yet built), and a planned
+    // row has no `txid` either; the `CHECK`s state both.
     format!(
         "CREATE TABLE IF NOT EXISTS {} (
             migration_id INTEGER NOT NULL REFERENCES {}(id) ON DELETE CASCADE,
@@ -258,7 +261,7 @@ fn create_transactions_sql(t: &Tables) -> String {
             kind_layer INTEGER,
             kind_index INTEGER,
             kind_crossing INTEGER,
-            pczt BLOB NOT NULL,
+            pczt BLOB,
             scheduled_height INTEGER NOT NULL,
             expiry_height INTEGER NOT NULL,
             anchor_boundary INTEGER,
@@ -270,7 +273,9 @@ fn create_transactions_sql(t: &Tables) -> String {
             unsatisfiable_kind TEXT,
             broadcast_failure_at INTEGER,
             orchard_change INTEGER,
-            PRIMARY KEY (migration_id, transfer_id)
+            PRIMARY KEY (migration_id, transfer_id),
+            CHECK ((state = 'planned') = (pczt IS NULL)),
+            CHECK (state <> 'planned' OR txid IS NULL)
         )",
         t.transactions, t.migrations
     )
@@ -1290,17 +1295,24 @@ fn read_transactions(
             r.kind_crossing.map(|x| x as usize),
         )
         .map_err(|_| Error::Corrupt("kind"))?;
-        // Every row carries its transaction's id, derived when the transaction was built, so this
-        // is required rather than optional — and it is the SAME value the lifecycle state carries
-        // once broadcast, which is why the state is reassembled from it below rather than from a
-        // separately stored copy that could disagree.
-        let txid = r.txid.map(TxId::from_bytes).ok_or(Error::Corrupt("txid"))?;
+        // A built row carries its transaction's id, derived when the transaction was built, and
+        // it is the SAME value the lifecycle state carries once broadcast, which is why the state
+        // is reassembled from it rather than from a separately stored copy that could disagree.
         let state = MigrationTxState::from_stored(
             &r.state,
-            Some(<[u8; 32]>::from(txid)),
+            r.txid,
             r.mined_height.map(BlockHeight::from_u32),
         )
         .map_err(|_| Error::Corrupt("state"))?;
+        // The PCZT and the id are present exactly when the row is built: a planned row has
+        // neither, and a built row missing either was not written by this store.
+        let built = match (state.is_built(), r.pczt, r.txid) {
+            (true, Some(pczt), Some(txid)) => {
+                Some(BuiltTransaction::from_parts(pczt, TxId::from_bytes(txid)))
+            }
+            (false, None, None) => None,
+            _ => return Err(Error::Corrupt("pczt / txid disagree with state")),
+        };
         let depends_on = read_deps(conn, t, migration_id, r.transfer_id)?;
         let spend_nullifiers = read_spend_nullifiers(conn, t, migration_id, r.transfer_id)?;
 
@@ -1337,22 +1349,24 @@ fn read_transactions(
             .transpose()
             .map_err(|_| Error::Corrupt("orchard_change"))?;
 
-        out.push(MigrationTransaction::from_parts(
-            id,
-            kind,
-            r.pczt,
-            depends_on,
-            BlockHeight::from_u32(r.scheduled_height),
-            BlockHeight::from_u32(r.expiry_height),
-            r.anchor_boundary.map(BlockHeight::from_u32),
-            txid,
-            state,
-            r.lock_owner.map(MigrationLockOwner::from_bytes),
-            unsatisfiable,
-            spend_nullifiers,
-            r.broadcast_failure_at.map(BlockHeight::from_u32),
-            orchard_change,
-        ));
+        out.push(
+            MigrationTransaction::from_parts(
+                id,
+                kind,
+                built,
+                depends_on,
+                BlockHeight::from_u32(r.scheduled_height),
+                BlockHeight::from_u32(r.expiry_height),
+                r.anchor_boundary.map(BlockHeight::from_u32),
+                state,
+                r.lock_owner.map(MigrationLockOwner::from_bytes),
+                unsatisfiable,
+                spend_nullifiers,
+                r.broadcast_failure_at.map(BlockHeight::from_u32),
+                orchard_change,
+            )
+            .map_err(|_| Error::Corrupt("pczt / txid disagree with state"))?,
+        );
     }
     Ok(out)
 }
@@ -1394,7 +1408,8 @@ struct TxRow {
     kind_layer: Option<u64>,
     kind_index: Option<u64>,
     kind_crossing: Option<u64>,
-    pczt: Vec<u8>,
+    /// The serialized PCZT; `NULL` exactly while the transaction is planned (not yet built).
+    pczt: Option<Vec<u8>>,
     scheduled_height: u32,
     expiry_height: u32,
     anchor_boundary: Option<u32>,
@@ -1723,7 +1738,10 @@ fn anchor_displaced(
     // The anchor the PROVER installed, read back from the stored proven PCZT — the only record of
     // it, since neither the engine's transaction type nor this schema stores anchor bytes. It is
     // absent on a PCZT that was never proven, which a broadcast transaction's cannot be.
-    let Some(installed) = installed_source_anchor(tx.pczt())? else {
+    let Some(pczt) = tx.pczt() else {
+        return Ok(false);
+    };
+    let Some(installed) = installed_source_anchor(pczt)? else {
         return Ok(false);
     };
     let Some(at_boundary) = root_at(view, boundary)? else {
@@ -2065,12 +2083,12 @@ fn replace_migration_row(
                 ":kind_layer": kind_layer,
                 ":kind_index": kind_index,
                 ":kind_crossing": kind_crossing,
-                ":pczt": mtx.pczt().as_slice(),
+                ":pczt": mtx.pczt(),
                 ":scheduled_height": u32::from(mtx.scheduled_height()),
                 ":expiry_height": u32::from(mtx.expiry_height()),
                 ":anchor_boundary": mtx.anchor_boundary().map(u32::from),
                 ":state": tx_state.as_ref(),
-                ":txid": mtx.txid().as_ref(),
+                ":txid": mtx.txid().map(|txid| *txid.as_ref()),
                 ":mined_height": tx_state.mined_height().map(u32::from),
                 ":lock_owner": mtx.lock_owner().map(|o| *o.as_bytes()),
                 ":unsatisfiable_at": unsatisfiable_at.map(u32::from),
