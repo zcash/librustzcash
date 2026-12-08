@@ -20,7 +20,7 @@ use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
 #[cfg(all(feature = "sapling", feature = "orchard"))]
 use {
-    crate::transaction::{Transaction, TxVersion, coinbase::is_coinbase},
+    crate::transaction::{AllTransaction as Transaction, TxVersion, coinbase::is_coinbase},
     corez::io::ErrorKind,
     nonempty::NonEmpty,
     transparent::bundle::OutPoint,
@@ -605,7 +605,7 @@ mod tests {
 
         use super::super::{Block, BlockHash, BlockHeaderData};
         use crate::transaction::{
-            Authorized, Transaction, TransactionData, TxVersion,
+            AllAuthorized as Authorized, AllTransaction as Transaction, TransactionData, TxVersion,
             coinbase::coinbase_input,
             zip248::{self, ValuePoolDeltasBuilder},
         };

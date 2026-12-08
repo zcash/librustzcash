@@ -21,7 +21,7 @@ use zcash_script::{op, opcode::PushValue, script};
 
 use crate::transaction::zip248;
 use crate::transaction::{
-    Transaction, TxVersion, coinbase,
+    AllTransaction as Transaction, TxVersion, coinbase,
     components::orchard::bundle_version_for_branch,
     fees::{
         FeeRule,
@@ -36,6 +36,7 @@ use std::sync::mpsc::Sender;
 use {
     crate::transaction::{
         Authorization, Coinbase, TransactionData, Unauthorized,
+        components::{Orchard, Sapling},
         sighash::{PrecomputedSighashData, SignableInput},
     },
     ::sapling::prover::{OutputProver, SpendProver},
@@ -1641,7 +1642,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error>> {
         match &self.build_config {
-            BuildConfig::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _>(
+            BuildConfig::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _, _>(
                 |b| Ok(b.build()),
                 |b, sighash_data| authorize_transparent(b, sighash_data, transparent_signing_set),
                 &[],
@@ -1655,7 +1656,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 let target_height = self.target_height;
                 let miner_data = miner_data.clone();
 
-                self.build_internal::<Coinbase, _, _, _, _>(
+                self.build_internal::<Coinbase, _, _, _, _, _>(
                     |b| {
                         coinbase::build_transparent_bundle(b, target_height, miner_data)
                             .map(Some)
@@ -1673,7 +1674,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             BuildConfig::Standard { .. } => {
                 let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
-                self.build_internal::<Unauthorized, _, _, _, _>(
+                self.build_internal::<Unauthorized, _, _, _, _, _>(
                     |b| Ok(b.build()),
                     |b, sighash_data| {
                         authorize_transparent(b, sighash_data, transparent_signing_set)
@@ -1691,16 +1692,16 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
     #[allow(clippy::too_many_arguments)]
     #[cfg(feature = "circuits")]
-    fn build_internal<A, R, SP, OP, FE>(
+    fn build_internal<A, TA, R, SP, OP, FE>(
         self,
         build_transparent: impl FnOnce(
             TransparentBuilder<Zatoshis>,
         ) -> Result<
-            Option<transparent::bundle::Bundle<A::TransparentAuth, Zatoshis>>,
+            Option<transparent::bundle::Bundle<TA, Zatoshis>>,
             Error<FE>,
         >,
         authorize_transparent: impl FnOnce(
-            &transparent::bundle::Bundle<A::TransparentAuth, Zatoshis>,
+            &transparent::bundle::Bundle<TA, Zatoshis>,
             &PrecomputedSighashData<A>,
         ) -> Result<
             transparent::bundle::Bundle<transparent::bundle::Authorized, Zatoshis>,
@@ -1715,16 +1716,28 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     ) -> Result<BuildResult, Error<FE>>
     where
         A: Authorization<
-                SaplingAuth = sapling::builder::InProgress<
-                    sapling::builder::Proven,
-                    sapling::builder::Unsigned,
+                Transparent = super::parts::Transparent<TA>,
+                Sprout = super::components::Sprout,
+                Sapling = Sapling<
+                    sapling::builder::InProgress<
+                        sapling::builder::Proven,
+                        sapling::builder::Unsigned,
+                    >,
                 >,
-                OrchardAuth = orchard::builder::InProgress<
-                    orchard::builder::Unproven,
-                    orchard::builder::Unauthorized,
+                Orchard = Orchard<
+                    orchard::builder::InProgress<
+                        orchard::builder::Unproven,
+                        orchard::builder::Unauthorized,
+                    >,
+                >,
+                Ironwood = Orchard<
+                    orchard::builder::InProgress<
+                        orchard::builder::Unproven,
+                        orchard::builder::Unauthorized,
+                    >,
                 >,
             >,
-        A::TransparentAuth: transparent::sighash::TransparentAuthorizingContext<Zatoshis>,
+        TA: transparent::bundle::Authorization + TransparentAuthorizingContext<Zatoshis>,
         R: Rng + CryptoRng,
         SP: SpendProver,
         OP: OutputProver,
@@ -2323,7 +2336,8 @@ fn per_index_sighashes<TA, A>(
 ) -> V7BundleSighashes
 where
     TA: TransparentAuthorizingContext<Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
+    A: Authorization<Transparent = super::parts::Transparent<TA>>,
+    TA: transparent::bundle::Authorization,
 {
     let per_index = (0..count)
         .map(|index| {
@@ -3671,7 +3685,7 @@ mod tests {
         // same identifier and wire encoding.
         let mut encoded = Vec::new();
         tx.write(&mut encoded).unwrap();
-        let parsed = crate::transaction::Transaction::read(&encoded[..], BranchId::Nu8).unwrap();
+        let parsed = crate::transaction::AllTransaction::read(&encoded[..], BranchId::Nu8).unwrap();
         assert_eq!(parsed.txid(), txid);
         let mut reserialized = Vec::new();
         parsed.write(&mut reserialized).unwrap();

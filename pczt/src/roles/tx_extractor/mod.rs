@@ -8,7 +8,8 @@ use core::{cell::RefCell, marker::PhantomData};
 use rand_core::{CryptoRng, Rng};
 
 use zcash_primitives::transaction::{
-    Authorization, Transaction,
+    AllTransaction as Transaction, Authorization,
+    components::{Bundles, Orchard, Sapling},
     sighash::{PrecomputedSighashData, SignableInput},
 };
 
@@ -223,6 +224,24 @@ impl<'a> TransactionExtractor<'a> {
         // Create the binding signatures. The bundle mappers each need the RNG, and
         // `try_map_bundles` calls them one at a time.
         let binding_rng = RefCell::new(&mut rng);
+        let map_orchard_protocol =
+            |bundle: Option<::orchard::Bundle<::orchard::pczt::Unbound, _>>,
+             sighashes: Option<ShieldedSighashes<'_>>| {
+                bundle
+                    .map(|bundle| match sighashes.ok_or(Error::SighashMismatch)? {
+                        ShieldedSighashes::Shared(sighash) => bundle
+                            .apply_binding_signature(*sighash, &mut **binding_rng.borrow_mut())
+                            .ok_or(Error::SighashMismatch),
+                        ShieldedSighashes::PerItem { items, binding } => bundle
+                            .apply_binding_signature_with_sighashes(
+                                items,
+                                *binding,
+                                &mut **binding_rng.borrow_mut(),
+                            )
+                            .ok_or(Error::SighashMismatch),
+                    })
+                    .transpose()
+            };
         let tx_data = tx_data.try_map_bundles(
             |t| Ok(t.map(|t| t.map_authorization(transparent::RemoveInputInfo))),
             |s| {
@@ -240,31 +259,8 @@ impl<'a> TransactionExtractor<'a> {
                 })
                 .transpose()
             },
-            |o| {
-                // `try_map_bundles` applies this closure to the Orchard bundle and then
-                // the Ironwood bundle, which have distinct digests. The bundle's own pool
-                // selects which set applies.
-                o.map(|o| {
-                    let sighashes = match o.bundle_version().value_pool() {
-                        ::orchard::ValuePool::Orchard => orchard_sighashes,
-                        ::orchard::ValuePool::Ironwood => ironwood_sighashes,
-                    }
-                    .ok_or(Error::SighashMismatch)?;
-                    match sighashes {
-                        ShieldedSighashes::Shared(sighash) => o
-                            .apply_binding_signature(*sighash, &mut **binding_rng.borrow_mut())
-                            .ok_or(Error::SighashMismatch),
-                        ShieldedSighashes::PerItem { items, binding } => o
-                            .apply_binding_signature_with_sighashes(
-                                items,
-                                *binding,
-                                &mut **binding_rng.borrow_mut(),
-                            )
-                            .ok_or(Error::SighashMismatch),
-                    }
-                })
-                .transpose()
-            },
+            |o| map_orchard_protocol(o, orchard_sighashes),
+            |i| map_orchard_protocol(i, ironwood_sighashes),
         )?;
 
         let tx = tx_data.freeze().map_err(Error::Transaction)?;
@@ -315,7 +311,8 @@ fn v7_bundle_sighashes<TA, A>(
 ) -> PerItemSighashes
 where
     TA: TransparentAuthorizingContext<zcash_protocol::value::Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
+    A: Authorization<Transparent = zcash_primitives::transaction::parts::Transparent<TA>>,
+    TA: ::transparent::bundle::Authorization,
 {
     let spends = (0..count)
         .map(|index| {
@@ -335,10 +332,16 @@ where
 
 struct Unbound;
 
-impl Authorization for Unbound {
-    type TransparentAuth = ::transparent::pczt::Unbound<zcash_protocol::value::Zatoshis>;
-    type SaplingAuth = ::sapling::pczt::Unbound;
-    type OrchardAuth = ::orchard::pczt::Unbound;
+impl Authorization for Unbound {}
+
+impl Bundles for Unbound {
+    type Transparent = zcash_primitives::transaction::parts::Transparent<
+        ::transparent::pczt::Unbound<zcash_protocol::value::Zatoshis>,
+    >;
+    type Sprout = zcash_primitives::transaction::components::Sprout;
+    type Sapling = Sapling<::sapling::pczt::Unbound>;
+    type Orchard = Orchard<::orchard::pczt::Unbound>;
+    type Ironwood = Self::Orchard;
 }
 
 /// Errors that can occur while extracting a transaction from a PCZT.

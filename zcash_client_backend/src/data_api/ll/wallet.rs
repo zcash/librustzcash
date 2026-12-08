@@ -23,7 +23,7 @@ use shardtree::{
 };
 use transparent::{address::TransparentAddress, bundle::OutPoint};
 use zcash_keys::{address::Receiver, encoding::AddressCodec as _};
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllTransaction as Transaction;
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight},

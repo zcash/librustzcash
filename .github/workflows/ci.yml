@@ -581,14 +581,14 @@ jobs:
           #![no_std]
 
           #[cfg(feature = "circuits-only")]
-          use zcash_primitives::transaction::Transaction;
+          use zcash_primitives::transaction::{Authorized, Transaction};
           #[cfg(feature = "circuits-only")]
           use zcash_protocol::consensus::BranchId;
 
           /// Requires transparent transaction parsing with proof creation and no shielded protocol.
           #[cfg(feature = "circuits-only")]
           pub fn probe_circuits_only() {
-              let _ = Transaction::read(&[][..], BranchId::Nu5);
+              let _ = Transaction::<Authorized>::read(&[][..], BranchId::Nu5);
           }
 
           #[cfg(feature = "sapling-proving")]

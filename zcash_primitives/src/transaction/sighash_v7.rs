@@ -1,17 +1,19 @@
-use blake2b_simd::Hash as Blake2bHash;
-use corez::io::{self, Write};
-use zcash_encoding::CompactSize;
-#[cfg(all(test, feature = "sapling", feature = "orchard"))]
-use {::transparent::sighash::TransparentAuthorizingContext, zcash_protocol::value::Zatoshis};
-
 use crate::transaction::{
     Authorization, TransactionData, TxId,
-    components::transparent::{write_outpoint, write_script},
+    bytes::V7EffectBundleBytes,
+    components::{
+        OrchardPart as _, SaplingPart as _,
+        transparent::{write_outpoint, write_script},
+    },
+    parts::TransparentPart,
     sighash::V7SignatureContext,
     sighash_v5::TransparentInputsDigests,
     txid::hasher,
-    zip248::BundleVariant,
+    zip248::{BundleType, BundleVariant},
 };
+use blake2b_simd::Hash as Blake2bHash;
+use corez::io::{self, Write};
+use zcash_encoding::CompactSize;
 
 /// The personalization of every [ZIP 248 variant 0] signature digest.
 ///
@@ -85,53 +87,72 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
 
     // A per-input context must name a position that exists, so that its index
     // is the index the signer actually used. Binding contexts have no position.
-    #[cfg(feature = "sapling")]
-    if let V7SignatureContext::SaplingSpend { index } = context {
-        let bundle = tx
-            .sapling_bundle()
-            .expect("a Sapling Spend context requires a Sapling bundle");
+    let retained = |ty| tx.uninterpreted_bundles().get(&ty).map(|b| b.effects());
+    let position = match context {
+        V7SignatureContext::SaplingSpend { index } => Some((
+            *index,
+            tx.sapling_bundle()
+                .map(A::Sapling::spend_count)
+                .or_else(|| {
+                    if let Some(V7EffectBundleBytes::Sapling(bundle)) =
+                        retained(BundleType::SAPLING)
+                    {
+                        Some(bundle.spends().len())
+                    } else {
+                        None
+                    }
+                }),
+        )),
+        V7SignatureContext::OrchardAction { index } => Some((
+            *index,
+            tx.orchard_bundle()
+                .map(A::Orchard::action_count)
+                .or_else(|| {
+                    if let Some(V7EffectBundleBytes::Orchard(bundle)) =
+                        retained(BundleType::ORCHARD)
+                    {
+                        Some(bundle.actions().len())
+                    } else {
+                        None
+                    }
+                }),
+        )),
+        V7SignatureContext::IronwoodAction { index } => Some((
+            *index,
+            tx.ironwood_bundle()
+                .map(A::Ironwood::action_count)
+                .or_else(|| {
+                    if let Some(V7EffectBundleBytes::Ironwood(bundle)) =
+                        retained(BundleType::IRONWOOD)
+                    {
+                        Some(bundle.actions().len())
+                    } else {
+                        None
+                    }
+                }),
+        )),
+        _ => None,
+    };
+    if let Some((index, count)) = position {
+        let count = count.expect("a shielded input context requires its variant-0 bundle");
         assert!(
-            *index < bundle.shielded_spends().len(),
-            "Sapling Spend index {index} is out of range for a bundle of {} spend(s)",
-            bundle.shielded_spends().len(),
+            index < count,
+            "shielded input index {index} is out of range for a bundle of {count} input(s)"
         );
-    }
-    #[cfg(feature = "orchard")]
-    match context {
-        V7SignatureContext::OrchardAction { index } => {
-            let bundle = tx
-                .orchard_bundle()
-                .expect("an Orchard action context requires an Orchard bundle");
-            assert!(
-                *index < bundle.actions().len(),
-                "Orchard action index {index} is out of range for a bundle of {} action(s)",
-                bundle.actions().len(),
-            );
-        }
-        V7SignatureContext::IronwoodAction { index } => {
-            let bundle = tx
-                .ironwood_bundle()
-                .expect("an Ironwood action context requires an Ironwood bundle");
-            assert!(
-                *index < bundle.actions().len(),
-                "Ironwood action index {index} is out of range for a bundle of {} action(s)",
-                bundle.actions().len(),
-            );
-        }
-        _ => {}
     }
 
     // S.7.
     if let V7SignatureContext::Transparent(input) = context {
-        let txin = &tx
+        let bundle = tx
             .transparent_bundle()
-            .expect("a transparent context requires a transparent bundle")
-            .vin[*input.index()];
-        write_outpoint(&mut h, txin.prevout()).expect("writing to a hasher is infallible");
+            .expect("a transparent context requires a transparent bundle");
+        let (prevout, sequence) =
+            A::Transparent::input(bundle, *input.index()).expect("input index is in range");
+        write_outpoint(&mut h, &prevout).expect("writing to a hasher is infallible");
         h.write_all(&input.value().to_i64_le_bytes())
             .expect("writing to a hasher is infallible");
         write_script(&mut h, input.script_pubkey()).expect("writing to a hasher is infallible");
-        h.write_all(&txin.sequence().to_le_bytes())
+        h.write_all(&sequence.to_le_bytes())
             .expect("writing to a hasher is infallible");
     }
     if let Some(index) = context.index() {
@@ -143,10 +164,7 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
 
 /// Computes uncached digests for direct digest-vector tests.
 #[cfg(all(test, feature = "sapling", feature = "orchard"))]
-pub(crate) fn v7_signature_hash<
-    TA: TransparentAuthorizingContext<Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
->(
+pub(crate) fn v7_signature_hash<A: Authorization>(
     tx: &TransactionData<A>,
     context: &V7SignatureContext<'_>,
     txid_parts: &crate::transaction::Zip244Digests<Blake2bHash>,

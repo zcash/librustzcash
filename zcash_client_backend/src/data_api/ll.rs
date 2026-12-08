@@ -17,7 +17,7 @@ use zcash_address::ZcashAddress;
 use zcash_keys::address::Receiver;
 use zcash_primitives::{
     block::BlockHash,
-    transaction::{Transaction, TransactionData},
+    transaction::{AllTransaction as Transaction, TransactionData},
 };
 use zcash_protocol::{
     ShieldedPool, TxId,

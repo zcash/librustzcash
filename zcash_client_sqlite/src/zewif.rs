@@ -79,7 +79,7 @@ use zcash_keys::{
     encoding::AddressCodec,
     keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::TransparentKeyScope},
 };
-use zcash_primitives::{block::BlockHash, transaction::Transaction};
+use zcash_primitives::{block::BlockHash, transaction::AllTransaction as Transaction};
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight, BranchId, NetworkType, NetworkUpgrade, Parameters},
@@ -1691,7 +1691,7 @@ mod tests {
         testing::db::{test_clock, test_rng},
         wallet::init::WalletMigrator,
     };
-    use zcash_primitives::transaction::{TransactionData, TxVersion};
+    use zcash_primitives::transaction::{AllAuthorized, TransactionData, TxVersion};
 
     const TEST_NETWORK: consensus::Network = consensus::Network::TestNetwork;
 
@@ -2492,7 +2492,7 @@ mod tests {
         height: u32,
     ) -> (zcash_protocol::TxId, Vec<u8>) {
         let height = consensus::BlockHeight::from(height);
-        let tx = TransactionData::from_parts(
+        let tx = TransactionData::<AllAuthorized>::from_parts(
             TxVersion::V5,
             BranchId::for_height(&TEST_NETWORK, height),
             0,
@@ -2524,7 +2524,7 @@ mod tests {
         height: u32,
     ) -> (zcash_protocol::TxId, Vec<u8>) {
         let height = consensus::BlockHeight::from(height);
-        let tx = TransactionData::from_parts(
+        let tx = TransactionData::<AllAuthorized>::from_parts(
             TxVersion::V5,
             BranchId::for_height(&TEST_NETWORK, height),
             0,
@@ -2763,7 +2763,7 @@ mod tests {
         height: u32,
     ) -> (zcash_protocol::TxId, Vec<u8>) {
         let height = consensus::BlockHeight::from(height);
-        let tx = TransactionData::from_parts(
+        let tx = TransactionData::<AllAuthorized>::from_parts(
             TxVersion::V5,
             BranchId::for_height(params, height),
             0,

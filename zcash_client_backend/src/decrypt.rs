@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use sapling::note_encryption::{PreparedIncomingViewingKey, SaplingDomain};
 use zcash_keys::keys::{OutgoingViewingKey, UnifiedFullViewingKey};
 use zcash_note_encryption::{try_note_decryption, try_output_recovery_with_ovk};
-use zcash_primitives::{
-    transaction::Transaction, transaction::components::sapling::zip212_enforcement,
+use zcash_primitives::transaction::{
+    AllTransaction as Transaction, components::sapling::zip212_enforcement,
 };
 use zcash_protocol::{
     ShieldedPool,
@@ -387,7 +387,7 @@ mod tests {
     use zcash_keys::keys::{OutgoingViewingKey, UnifiedFullViewingKey, UnifiedSpendingKey};
     use zcash_note_encryption::Domain;
     use zcash_primitives::transaction::{
-        Authorized, Transaction, TransactionData, TxVersion,
+        AllAuthorized as Authorized, TransactionData, TxVersion,
         components::sapling::zip212_enforcement,
     };
     use zcash_protocol::{
@@ -397,7 +397,10 @@ mod tests {
     };
     use zip32::{AccountId, Scope};
 
-    use super::{SaplingDomain, TransferType, decrypt_transaction};
+    use super::{SaplingDomain, Transaction, TransferType, decrypt_transaction};
+
+    #[cfg(feature = "orchard")]
+    use zcash_primitives::transaction::components::orchard::bundle_version_for_branch;
 
     /// A height at which ZIP 212 is fully enforced on the test network, so that the note
     /// plaintexts built here and the domain `decrypt_transaction` reconstructs agree.
@@ -596,7 +599,7 @@ mod tests {
     ) -> Transaction {
         use ::orchard::{
             Anchor, Proof,
-            bundle::{Authorized as OrchardAuthorized, BundleVersion, Flags},
+            bundle::{Authorized as OrchardAuthorized, Flags},
             note::{
                 ExtractedNoteCommitment, Nullifier, RandomSeed, Rho, TransmittedNoteCiphertext,
             },
@@ -663,6 +666,10 @@ mod tests {
         )
         .expect("the action parts are valid");
 
+        let branch =
+            BranchId::for_height(&Network::TestNetwork, BlockHeight::from_u32(MINED_HEIGHT));
+        let bundle_version = bundle_version_for_branch(branch, ::orchard::ValuePool::Orchard)
+            .expect("the mined height supports Orchard");
         let bundle = ::orchard::Bundle::try_from_parts(
             NonEmpty::new(action),
             Flags::ENABLED,
@@ -672,13 +679,13 @@ mod tests {
                 Proof::new(vec![0u8; Proof::expected_proof_size(1)]),
                 ::orchard::primitives::redpallas::Signature::from([0u8; 64]),
             ),
-            BundleVersion::orchard_v2(),
+            bundle_version,
         )
         .expect("the bundle parts are valid");
 
         TransactionData::<Authorized>::from_parts(
             TxVersion::V5,
-            BranchId::Nu5,
+            branch,
             0,
             BlockHeight::from_u32(MINED_HEIGHT + 100),
             None,

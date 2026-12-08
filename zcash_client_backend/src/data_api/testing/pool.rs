@@ -21,7 +21,7 @@ use zcash_keys::{
 use zcash_primitives::{
     block::BlockHash,
     transaction::{
-        Transaction,
+        AllTransaction as Transaction,
         fees::zip317::{FeeRule as Zip317FeeRule, marginal_fee, minimum_fee},
     },
 };

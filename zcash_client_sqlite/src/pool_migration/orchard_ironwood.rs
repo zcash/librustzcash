@@ -430,7 +430,7 @@ where
     CL: crate::util::Clock,
 {
     /// The BROADCAST seam: finalize the proved migration transaction `proved` into its
-    /// broadcastable [`Transaction`](zcash_primitives::transaction::Transaction), record it in
+    /// broadcastable [`Transaction`](zcash_primitives::transaction::AllTransaction), record it in
     /// the wallet's own transaction tables, and hand
     /// it back for submission — one call, one database transaction, so the wallet record binds
     /// at the ATTEMPT. A consumer that obtains bytes here and dies mid-submit has already left
@@ -473,7 +473,7 @@ where
         rng: R,
         state: &MigrationState,
         proved: MigrationTransferId,
-    ) -> Result<zcash_primitives::transaction::Transaction, Error> {
+    ) -> Result<zcash_primitives::transaction::AllTransaction, Error> {
         let row = state
             .transactions()
             .iter()

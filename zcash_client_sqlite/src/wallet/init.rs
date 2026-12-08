@@ -756,7 +756,7 @@ mod tests {
             UnifiedSpendingKey, sapling,
         },
     };
-    use zcash_primitives::transaction::{TransactionData, TxVersion};
+    use zcash_primitives::transaction::{AllAuthorized, TransactionData, TxVersion};
     use zcash_protocol::consensus::{self, BlockHeight, BranchId, Network, NetworkConstants};
     use zip32::AccountId;
 
@@ -1318,7 +1318,7 @@ mod tests {
                 [],
             )?;
 
-            let tx = TransactionData::from_parts(
+            let tx = TransactionData::<AllAuthorized>::from_parts(
                 TxVersion::V4,
                 BranchId::Canopy,
                 0,

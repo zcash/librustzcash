@@ -18,7 +18,7 @@ use zcash_client_backend::{
     data_api::ll::{ReceivedShieldedOutput, wallet::shielded_sent_output_recipient},
     decrypt_transaction,
 };
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllTransaction as Transaction;
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight},
@@ -526,7 +526,7 @@ pub(crate) mod tests {
     use zcash_primitives::{
         block::BlockHash,
         transaction::{
-            Transaction,
+            AllTransaction as Transaction,
             builder::{BuildConfig, Builder, BundlePadding},
             fees::zip317,
         },

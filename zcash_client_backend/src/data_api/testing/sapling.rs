@@ -7,7 +7,9 @@ use sapling::{
 };
 use shardtree::error::ShardTreeError;
 use zcash_keys::{address::Address, keys::UnifiedSpendingKey};
-use zcash_primitives::transaction::{Transaction, components::sapling::zip212_enforcement};
+use zcash_primitives::transaction::{
+    AllTransaction as Transaction, components::sapling::zip212_enforcement,
+};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},

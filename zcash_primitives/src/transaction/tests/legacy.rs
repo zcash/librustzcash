@@ -19,7 +19,7 @@ use zcash_protocol::{
 
 use super::with_test_transparent_auth;
 use crate::transaction::{
-    Authorized, Transaction, TransactionData, TxVersion,
+    AllAuthorized as Authorized, AllTransaction as Transaction, TransactionData, TxVersion,
     bytes::{SproutJoinSplitBytes, SproutProofBytes},
     components::{
         GROTH_PROOF_SIZE,
@@ -58,11 +58,18 @@ fn transparent_bundle() -> TransparentBundle<TransparentAuthorized, Zatoshis> {
 }
 
 fn transaction(version: TxVersion, branch_id: BranchId) -> Transaction {
+    /// The expiry height encoded in the Overwinter and later vectors.
+    const VECTOR_EXPIRY_HEIGHT: BlockHeight = BlockHeight::from_u32(0x1234_5678);
+    let expiry_height = if version.has_overwinter() {
+        VECTOR_EXPIRY_HEIGHT
+    } else {
+        BlockHeight::from_u32(0)
+    };
     TransactionData::<Authorized>::from_parts(
         version,
         branch_id,
         0xf0e0_d0c0,
-        BlockHeight::from(0x1234_5678u32),
+        expiry_height,
         Some(transparent_bundle()),
         None,
         None,

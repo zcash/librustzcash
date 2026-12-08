@@ -10,7 +10,7 @@ use tokio::{
 };
 use zcash_primitives::{
     block::{Block, BlockHeader},
-    transaction::Transaction,
+    transaction::AllTransaction as Transaction,
 };
 use zcash_protocol::consensus::{self, BlockHeight};
 

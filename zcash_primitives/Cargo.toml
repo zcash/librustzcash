@@ -106,10 +106,10 @@ std = [
 ## `--cfg zcash_unstable="zip233"`.
 zip-233 = []
 
-## Enables the Sapling shielded protocol domain types and conversions.
+## Makes the native Sapling transaction part available for explicit selection.
 ##
-## Without this feature, Sapling bundles are still parsed, retained, and
-## re-serialized by the byte layer, but no typed Sapling values are constructed.
+## This does not change how existing transaction types interpret bundles.
+## The byte layer parses and writes Sapling bundles independently of this feature.
 sapling = [
     "dep:sapling",
     "dep:redjubjub",
@@ -118,12 +118,11 @@ sapling = [
     "dep:zcash_note_encryption",
 ]
 
-## Enables the Orchard and Ironwood shielded protocol domain types and
-## conversions.
+## Makes the native Orchard and Ironwood transaction part available for
+## explicit selection.
 ##
-## Without this feature, Orchard and Ironwood bundles are still parsed,
-## retained, and re-serialized by the byte layer, but no typed Orchard values
-## are constructed.
+## This does not change how existing transaction types interpret bundles.
+## The byte layer parses and writes these bundles independently of this feature.
 orchard = [
     "dep:orchard",
     "dep:nonempty",

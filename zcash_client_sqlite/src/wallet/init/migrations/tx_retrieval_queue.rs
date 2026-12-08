@@ -30,7 +30,7 @@ use {
     transparent::address::TransparentAddress,
     zcash_client_backend::data_api::DecryptedTransaction,
     zcash_keys::encoding::AddressCodec,
-    zcash_primitives::transaction::{Transaction, coinbase::is_coinbase},
+    zcash_primitives::transaction::{AllTransaction as Transaction, coinbase::is_coinbase},
     zcash_protocol::{
         TxId,
         consensus::{BlockHeight, BranchId},
@@ -340,7 +340,7 @@ mod tests {
         address::{Script, TransparentAddress},
         bundle::{OutPoint, TxIn, TxOut},
     };
-    use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion};
+    use zcash_primitives::transaction::{AllAuthorized as Authorized, TransactionData, TxVersion};
     use zcash_protocol::{
         consensus::{BranchId, Network},
         value::Zatoshis,

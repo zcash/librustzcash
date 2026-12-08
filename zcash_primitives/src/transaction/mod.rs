@@ -1,16 +1,20 @@
 //! Structs and methods for handling Zcash transactions.
 //!
 //! The byte layer ([`bytes`]) is always available and does not require the
-//! Sapling or Orchard protocol crates. The typed transaction types expose each
-//! shielded protocol independently under its corresponding feature. The builder
-//! requires both protocols; only proof creation requires `circuits`. Full ZIP
-//! 248 validation requires both protocols.
+//! Sapling or Orchard protocol crates. [`components::Bundles`] selects the
+//! Transparent, Sprout, Sapling, Orchard, and Ironwood slots independently.
+//! [`RetainedTransaction`] preserves their recognized wire encodings without
+//! native interpretation. Unknown v7 types and variants are held separately.
+//! `AllTransaction` (with `sapling` and `orchard`) uses native bundles in
+//! all five slots. Retention and native interpretation do not establish
+//! consensus validity.
 #[cfg(all(feature = "sapling", feature = "orchard"))]
 pub mod builder;
 pub mod bytes;
 pub mod coinbase;
 pub mod components;
 pub mod fees;
+pub mod parts;
 pub mod sighash;
 mod sighash_v4;
 mod sighash_v5;
@@ -60,22 +64,28 @@ use {
 use alloc::string::String;
 use alloc::{borrow::Cow, collections::BTreeMap, vec::Vec};
 
-use self::bytes::V4SaplingBundleBytes;
-use self::bytes::transparent::TransparentBundleBytes;
+use core::marker::PhantomData;
+
 use self::bytes::{
-    CoinbaseBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes, V7TransactionBodyBytes,
+    CoinbaseBundleBytes, V4SaplingBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes,
+    V7TransactionBodyBytes, transparent::TransparentBundleBytes,
 };
-#[cfg(feature = "sapling")]
-use self::bytes::{V7SaplingAuthBytes, V7SaplingBundleBytes};
-#[cfg(feature = "orchard")]
-use self::components::orchard as orchard_serialization;
-#[cfg(feature = "sapling")]
-use self::{bytes::SaplingBundleBytes, components::sapling as sapling_serialization};
+use self::components::{
+    AuthorizedOrchardPart, AuthorizedSaplingPart, Bundles, EffectsOrchardPart, EffectsSaplingPart,
+    MapOrchardAuth, MapOrchardTo, MapSaplingAuth, MapSaplingTo, MapTransparentTo, NoOrchard,
+    NoSapling, OrchardPart, RejectSprout, RetentionPolicy, SaplingPart, Sprout as NativeSprout,
+    SproutPart, TransparentPart,
+};
+
+#[cfg(all(feature = "sapling", feature = "temporary-zcashd"))]
+use self::components::sapling as sapling_serialization;
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+use self::components::{Orchard, Sapling};
 use self::{
-    bytes::{
-        LegacyTransparentBundleBytes, SproutBundleBytes, TransactionBodyBytes, TransactionBytes,
+    bytes::{LegacyTransparentBundleBytes, TransactionBodyBytes, TransactionBytes},
+    parts::{
+        CompleteSprout, CompleteTransparent, MapTransparentAuth, ProjectTransparent, Transparent,
     },
-    components::sprout,
     txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid},
     util::sha256d::{HashReader, HashWriter},
     zip248::{
@@ -320,34 +330,91 @@ impl TxVersion {
 
 /// Authorization state for a bundle of transaction data.
 ///
-/// Downstream implementations must enable both `sapling` and `orchard`.
-/// Associated types depend on these features, which Cargo unifies across all
-/// dependents; implementing this trait under a single protocol feature is not
-/// supported.
-pub trait Authorization {
-    /// Transparent protocol authorization.
-    type TransparentAuth: transparent::Authorization;
-    /// Native Sapling protocol authorization.
-    #[cfg(feature = "sapling")]
-    type SaplingAuth: sapling::bundle::Authorization;
-    /// Native Orchard protocol authorization.
-    #[cfg(feature = "orchard")]
-    type OrchardAuth: orchard::bundle::Authorization;
+/// The associated bundle parts select which protocol representations the
+/// transaction uses. Cargo features make implementations available without
+/// changing a transaction's selected parts.
+pub trait Authorization: Bundles {
+    /// Whether this state can retain uninterpreted authorizing entries.
+    ///
+    /// This does not guarantee their presence. An effects-only state must set
+    /// this to `false`.
+    const RETAINED_AUTHORIZATION: bool = true;
 }
 
-/// [`Authorization`] marker type for fully-authorized transactions.
+/// Authorization of a complete transaction, with independently selected parts.
+///
+/// The type arguments select Sapling, Orchard, Ironwood, Sprout and Transparent,
+/// in that order. By default, Sprout and Transparent are native and the other
+/// slots retain only v7 entries. Use [`RetainedAuthorized`] to retain recognized
+/// encodings for every version. Cargo features only expose additional part types.
+/// Retained v7 entries may lack authorizing data. This marker does not
+/// establish consensus validity.
 #[derive(Clone, Debug)]
-pub struct Authorized;
+#[allow(clippy::type_complexity)]
+pub struct Authorized<
+    S = NoSapling,
+    O = NoOrchard,
+    I = NoOrchard,
+    J = NativeSprout,
+    T = Transparent<transparent::Authorized>,
+>(PhantomData<(S, O, I, J, T)>);
 
-impl Authorization for Authorized {
-    type TransparentAuth = transparent::Authorized;
-    #[cfg(feature = "sapling")]
-    type SaplingAuth = sapling::bundle::Authorized;
-    #[cfg(feature = "orchard")]
-    type OrchardAuth = orchard::bundle::Authorized;
+impl<
+    S: AuthorizedSaplingPart,
+    O: AuthorizedOrchardPart,
+    I: AuthorizedOrchardPart,
+    J: CompleteSprout,
+    T: CompleteTransparent,
+> Bundles for Authorized<S, O, I, J, T>
+{
+    type Transparent = T;
+    type Sprout = J;
+    type Sapling = S;
+    type Orchard = O;
+    type Ironwood = I;
 }
 
-/// [`Authorization`] marker for transaction effects without proofs or signatures.
+impl<
+    S: AuthorizedSaplingPart,
+    O: AuthorizedOrchardPart,
+    I: AuthorizedOrchardPart,
+    J: CompleteSprout,
+    T: CompleteTransparent,
+> Authorization for Authorized<S, O, I, J, T>
+{
+}
+
+/// Complete authorization with native Sapling, Orchard, and Ironwood bundles.
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+pub type AllAuthorized = Authorized<
+    Sapling<sapling::bundle::Authorized>,
+    Orchard<orchard::bundle::Authorized>,
+    Orchard<orchard::bundle::Authorized>,
+    NativeSprout,
+    Transparent<transparent::Authorized>,
+>;
+
+/// A complete transaction using all native shielded protocols.
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+pub type AllTransaction = Transaction<AllAuthorized>;
+
+/// Complete authorization retaining recognized wire data in each protocol slot.
+pub type RetainedAuthorized = Authorized<
+    parts::RetainSapling,
+    parts::RetainOrchard,
+    parts::RetainOrchard,
+    components::RetainSprout,
+    parts::RetainTransparent,
+>;
+
+/// A transaction retaining recognized wire data in all five protocol slots.
+pub type RetainedTransaction = Transaction<RetainedAuthorized>;
+
+/// [`Authorization`] marker for transaction effects without native Sapling,
+/// Orchard, Ironwood, or transparent authorization.
+///
+/// The defaults retain v7 shielded effects without native interpretation.
+/// Sprout JoinSplit bundles cannot be represented in this state.
 ///
 /// This state is available without `circuits`. Native shielded bundles permit
 /// absent anchors. Projection and PCZT extraction omit authorizing anchors in
@@ -403,15 +470,47 @@ impl Authorization for Authorized {
 /// }
 /// ```
 #[derive(Clone, Debug)]
-pub struct EffectsOnly;
+#[allow(clippy::type_complexity)]
+pub struct EffectsOnly<
+    S = NoSapling,
+    O = NoOrchard,
+    I = NoOrchard,
+    T = Transparent<transparent::EffectsOnly>,
+>(PhantomData<(S, O, I, T)>);
 
-impl Authorization for EffectsOnly {
-    type TransparentAuth = transparent::EffectsOnly;
-    #[cfg(feature = "sapling")]
-    type SaplingAuth = sapling::bundle::EffectsOnly;
-    #[cfg(feature = "orchard")]
-    type OrchardAuth = orchard::bundle::EffectsOnly;
+impl<S: EffectsSaplingPart, O: EffectsOrchardPart, I: EffectsOrchardPart, T: ProjectTransparent>
+    Bundles for EffectsOnly<S, O, I, T>
+{
+    type Transparent = T;
+    type Sprout = RejectSprout;
+    type Sapling = S;
+    type Orchard = O;
+    type Ironwood = I;
 }
+
+impl<S: EffectsSaplingPart, O: EffectsOrchardPart, I: EffectsOrchardPart, T: ProjectTransparent>
+    Authorization for EffectsOnly<S, O, I, T>
+{
+    const RETAINED_AUTHORIZATION: bool = false;
+}
+
+/// Transaction effects with native Sapling, Orchard, and Ironwood bundles.
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+pub type AllEffectsOnly = EffectsOnly<
+    Sapling<sapling::bundle::EffectsOnly>,
+    Orchard<orchard::bundle::EffectsOnly>,
+    Orchard<orchard::bundle::EffectsOnly>,
+>;
+
+/// The effects-only authorization produced by discarding authorization
+/// from [`Authorized`].
+pub type ProjectedEffects<S, O, I = NoOrchard, T = Transparent<transparent::Authorized>> =
+    EffectsOnly<
+        <S as parts::CompleteSapling>::Effects,
+        <O as parts::CompleteOrchard>::Effects,
+        <I as parts::CompleteOrchard>::Effects,
+        <T as CompleteTransparent>::Effects,
+    >;
 
 /// [`Authorization`] marker type for non-coinbase transactions without authorization data.
 ///
@@ -420,14 +519,18 @@ impl Authorization for EffectsOnly {
 pub struct Unauthorized;
 
 #[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
-impl Authorization for Unauthorized {
-    type TransparentAuth = ::transparent::builder::Unauthorized<Zatoshis>;
-    #[cfg(feature = "sapling")]
-    type SaplingAuth =
-        sapling_builder::InProgress<sapling_builder::Proven, sapling_builder::Unsigned>;
-    #[cfg(feature = "orchard")]
-    type OrchardAuth =
-        orchard::builder::InProgress<orchard::builder::Unproven, orchard::builder::Unauthorized>;
+impl Authorization for Unauthorized {}
+
+#[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
+impl Bundles for Unauthorized {
+    type Transparent = Transparent<::transparent::builder::Unauthorized<Zatoshis>>;
+    type Sprout = NativeSprout;
+    type Sapling =
+        Sapling<sapling_builder::InProgress<sapling_builder::Proven, sapling_builder::Unsigned>>;
+    type Orchard = Orchard<
+        orchard::builder::InProgress<orchard::builder::Unproven, orchard::builder::Unauthorized>,
+    >;
+    type Ironwood = Self::Orchard;
 }
 
 /// [`Authorization`] marker type for coinbase transactions without authorization data.
@@ -435,20 +538,26 @@ impl Authorization for Unauthorized {
 struct Coinbase;
 
 #[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
-impl Authorization for Coinbase {
-    type TransparentAuth = coinbase::Coinbase;
-    #[cfg(feature = "sapling")]
-    type SaplingAuth =
-        sapling_builder::InProgress<sapling_builder::Proven, sapling_builder::Unsigned>;
-    #[cfg(feature = "orchard")]
-    type OrchardAuth =
-        orchard::builder::InProgress<orchard::builder::Unproven, orchard::builder::Unauthorized>;
+impl Authorization for Coinbase {}
+
+#[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
+impl Bundles for Coinbase {
+    type Transparent = Transparent<coinbase::Coinbase>;
+    type Sprout = NativeSprout;
+    type Sapling =
+        Sapling<sapling_builder::InProgress<sapling_builder::Proven, sapling_builder::Unsigned>>;
+    type Orchard = Orchard<
+        orchard::builder::InProgress<orchard::builder::Unproven, orchard::builder::Unauthorized>,
+    >;
+    type Ironwood = Self::Orchard;
 }
 
 /// A transaction with a cached identifier and immutable transaction data.
 ///
-/// The default state is [`Authorized`]. [`Transaction<EffectsOnly>`] supports
-/// transactions with pruned authorization through [`Transaction::from_effects`].
+/// The default [`Authorized`] state retains v7 shielded entries without native
+/// interpretation. Specify the authorization type when reading a transaction
+/// (e.g. `Transaction::<Authorized>::read`). A transaction with pruned
+/// authorization uses [`EffectsOnly`] and [`Transaction::from_effects`].
 /// Equality compares identifiers within the same authorization state.
 ///
 /// Complete writing, freezing, and authorizing commitments require authorization:
@@ -583,7 +692,9 @@ impl From<V7DigestError> for EffectsTransactionError {
     }
 }
 
-impl Transaction<EffectsOnly> {
+impl<S: EffectsSaplingPart, O: EffectsOrchardPart, I: EffectsOrchardPart, T: ProjectTransparent>
+    Transaction<EffectsOnly<S, O, I, T>>
+{
     /// Computes and caches a version 5, 6, or 7 transaction's identifier from its effects.
     ///
     /// Pruned version 7 bytes can be projected with
@@ -599,10 +710,10 @@ impl Transaction<EffectsOnly> {
     /// Returns [`EffectsTransactionError::UnsupportedVersion`] before version 5,
     /// [`EffectsTransactionError::InconsistentData`] for unrepresentable effects,
     /// or [`EffectsTransactionError::Digest`] for a missing effecting anchor,
-    /// incompatible bundle, or unresolved retained effecting digest. Retained
-    /// effects are only representable in version 7.
+    /// incompatible bundle, or unresolved retained effecting digest. Uninterpreted
+    /// effects outside the selected bundle slots are only representable in v7.
     pub fn from_effects(
-        data: TransactionData<EffectsOnly>,
+        data: TransactionData<EffectsOnly<S, O, I, T>>,
         provider: &impl BundleDigestProvider,
     ) -> Result<Self, EffectsTransactionError> {
         if matches!(
@@ -611,11 +722,7 @@ impl Transaction<EffectsOnly> {
         ) {
             return Err(EffectsTransactionError::UnsupportedVersion(data.version));
         }
-        if data
-            .transparent_bundle
-            .as_ref()
-            .is_some_and(|bundle| bundle.vin.is_empty() && bundle.vout.is_empty())
-        {
+        if data.has_empty_transparent_bundle() {
             return Err(EffectsTransactionError::InconsistentData(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "empty transparent effecting bundles must be omitted",
@@ -628,7 +735,6 @@ impl Transaction<EffectsOnly> {
                     "retained effects require the version 7 transaction format",
                 )));
             }
-            #[cfg(feature = "orchard")]
             if data.version == TxVersion::V7 && data.v7_bundle_version_mismatch().is_some() {
                 return Err(V7DigestError::EffectsVersionMismatch.into());
             }
@@ -651,6 +757,12 @@ impl Transaction<EffectsOnly> {
     }
 }
 
+type SaplingBundle<A> = <<A as Bundles>::Sapling as SaplingPart>::Bundle;
+type OrchardBundle<A> = <<A as Bundles>::Orchard as OrchardPart>::Bundle;
+type IronwoodBundle<A> = <<A as Bundles>::Ironwood as OrchardPart>::Bundle;
+type SproutBundle<A> = <<A as Bundles>::Sprout as SproutPart>::Bundle;
+type TransparentBundle<A> = <<A as Bundles>::Transparent as TransparentPart>::Bundle;
+
 /// The information contained in a Zcash transaction.
 ///
 /// The internal structure reflects [ZIP 248](https://zips.z.cash/zip-0248):
@@ -665,27 +777,19 @@ impl Transaction<EffectsOnly> {
 /// the typed monetary range. Use the byte layer ([`TransactionBytes`]) to parse
 /// and re-serialize a transaction carrying opaque payloads.
 ///
-/// # Feature requirements
-///
-/// Downstream callers of the `from_parts*` constructors, `map_bundles`,
-/// `try_map_bundles`, or `map_authorization` must enable both `sapling` and
-/// `orchard`. Their positional parameters depend on these features, which
-/// Cargo may also enable through another dependent. Single-protocol features
-/// support inspecting and digesting typed transactions, not these calls.
+/// The chosen [`Bundles`] parts determine which shielded bundles are interpreted.
+/// Unselected version 7 bundles are retained separately from absent bundles.
 pub struct TransactionData<A: Authorization> {
     version: TxVersion,
     consensus_branch_id: BranchId,
     lock_time: u32,
     expiry_height: BlockHeight,
     value_pool_deltas: zip248::ValuePoolDeltas,
-    transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-    sprout_bundle: Option<Box<sprout::Bundle>>,
-    #[cfg(feature = "sapling")]
-    sapling_bundle: Option<Box<sapling::Bundle<A::SaplingAuth, ZatBalance>>>,
-    #[cfg(feature = "orchard")]
-    orchard_bundle: Option<Box<orchard::Bundle<A::OrchardAuth, ZatBalance>>>,
-    #[cfg(feature = "orchard")]
-    ironwood_bundle: Option<Box<orchard::Bundle<A::OrchardAuth, ZatBalance>>>,
+    transparent_bundle: Option<TransparentBundle<A>>,
+    sprout_bundle: Option<Box<SproutBundle<A>>>,
+    sapling_bundle: Option<Box<SaplingBundle<A>>>,
+    orchard_bundle: Option<Box<OrchardBundle<A>>>,
+    ironwood_bundle: Option<Box<IronwoodBundle<A>>>,
     coinbase_bundle: Option<Box<zip248::CoinbaseBundle>>,
     uninterpreted_bundles: BTreeMap<BundleType, uninterpreted::Bundle>,
 }
@@ -701,9 +805,7 @@ impl<A: Authorization> fmt::Debug for TransactionData<A> {
             .field("value_pool_deltas", &self.value_pool_deltas)
             .field("transparent_bundle", &self.transparent_bundle)
             .field("sprout_bundle", &self.sprout_bundle);
-        #[cfg(feature = "sapling")]
         debug.field("sapling_bundle", &self.sapling_bundle);
-        #[cfg(feature = "orchard")]
         debug
             .field("orchard_bundle", &self.orchard_bundle)
             .field("ironwood_bundle", &self.ironwood_bundle);
@@ -713,9 +815,16 @@ impl<A: Authorization> fmt::Debug for TransactionData<A> {
     }
 }
 
-impl Clone for TransactionData<Authorized> {
+impl<A: Authorization> Clone for TransactionData<A>
+where
+    TransparentBundle<A>: Clone,
+    SproutBundle<A>: Clone,
+    SaplingBundle<A>: Clone,
+    OrchardBundle<A>: Clone,
+    IronwoodBundle<A>: Clone,
+{
     fn clone(&self) -> Self {
-        TransactionData {
+        Self {
             version: self.version,
             consensus_branch_id: self.consensus_branch_id,
             lock_time: self.lock_time,
@@ -723,33 +832,8 @@ impl Clone for TransactionData<Authorized> {
             value_pool_deltas: self.value_pool_deltas.clone(),
             transparent_bundle: self.transparent_bundle.clone(),
             sprout_bundle: self.sprout_bundle.clone(),
-            #[cfg(feature = "sapling")]
             sapling_bundle: self.sapling_bundle.clone(),
-            #[cfg(feature = "orchard")]
             orchard_bundle: self.orchard_bundle.clone(),
-            #[cfg(feature = "orchard")]
-            ironwood_bundle: self.ironwood_bundle.clone(),
-            coinbase_bundle: self.coinbase_bundle.clone(),
-            uninterpreted_bundles: self.uninterpreted_bundles.clone(),
-        }
-    }
-}
-
-impl Clone for TransactionData<EffectsOnly> {
-    fn clone(&self) -> Self {
-        TransactionData {
-            version: self.version,
-            consensus_branch_id: self.consensus_branch_id,
-            lock_time: self.lock_time,
-            expiry_height: self.expiry_height,
-            value_pool_deltas: self.value_pool_deltas.clone(),
-            transparent_bundle: self.transparent_bundle.clone(),
-            sprout_bundle: self.sprout_bundle.clone(),
-            #[cfg(feature = "sapling")]
-            sapling_bundle: self.sapling_bundle.clone(),
-            #[cfg(feature = "orchard")]
-            orchard_bundle: self.orchard_bundle.clone(),
-            #[cfg(feature = "orchard")]
             ironwood_bundle: self.ironwood_bundle.clone(),
             coinbase_bundle: self.coinbase_bundle.clone(),
             uninterpreted_bundles: self.uninterpreted_bundles.clone(),
@@ -773,110 +857,268 @@ where
 }
 
 impl<A: Authorization> TransactionData<A> {
-    /// Returns an Orchard-protocol slot whose bundle has the wrong version for v7.
-    #[cfg(feature = "orchard")]
-    fn v7_bundle_version_mismatch(&self) -> Option<BundleType> {
-        for (bundle_type, bundle, expected) in [
-            (
-                BundleType::ORCHARD,
-                self.orchard_bundle.as_ref(),
-                orchard::bundle::BundleVersion::orchard_v3(),
-            ),
-            (
-                BundleType::IRONWOOD,
-                self.ironwood_bundle.as_ref(),
-                orchard::bundle::BundleVersion::ironwood_v3(),
-            ),
-        ] {
-            if bundle.is_some_and(|b| b.bundle_version() != expected) {
-                return Some(bundle_type);
-            }
+    fn permits_uninterpreted(bundle_type: BundleType) -> bool {
+        match bundle_type {
+            BundleType::TRANSPARENT => <A::Transparent as TransparentPart>::Retention::RETAIN,
+            BundleType::SAPLING => <A::Sapling as SaplingPart>::Retention::RETAIN,
+            BundleType::ORCHARD => <A::Orchard as OrchardPart>::Retention::RETAIN,
+            BundleType::IRONWOOD => <A::Ironwood as OrchardPart>::Retention::RETAIN,
+            _ => true,
         }
-        None
     }
 
-    fn v7_shielded_balance_mismatch(&self) -> Option<(BundleType, ZatBalance, ZatBalance)> {
-        let balances: &[(BundleType, Option<ZatBalance>)] = &[
-            #[cfg(feature = "sapling")]
-            (
-                BundleType::SAPLING,
-                self.sapling_bundle.as_ref().map(|b| *b.value_balance()),
-            ),
-            #[cfg(feature = "orchard")]
+    fn disallowed_retained_bundle(
+        bundles: &BTreeMap<BundleType, uninterpreted::Bundle>,
+    ) -> Option<BundleId> {
+        bundles
+            .values()
+            .map(uninterpreted::Bundle::id)
+            .find(|id| !Self::permits_uninterpreted(id.bundle_type()))
+    }
+
+    fn permits_retained_authorization(
+        bundles: &BTreeMap<BundleType, uninterpreted::Bundle>,
+    ) -> bool {
+        A::RETAINED_AUTHORIZATION || bundles.values().all(|bundle| bundle.auth().is_none())
+    }
+
+    fn map_retained_bundles<B: Authorization>(
+        bundles: BTreeMap<BundleType, uninterpreted::Bundle>,
+    ) -> BTreeMap<BundleType, uninterpreted::Bundle> {
+        if B::RETAINED_AUTHORIZATION {
+            bundles
+        } else {
+            bundles
+                .into_iter()
+                .map(|(ty, bundle)| (ty, bundle.into_effects()))
+                .collect()
+        }
+    }
+
+    /// Returns an Orchard-protocol slot whose bundle has the wrong version for v7.
+    fn v7_bundle_version_mismatch(&self) -> Option<BundleType> {
+        [
             (
                 BundleType::ORCHARD,
-                self.orchard_bundle.as_ref().map(|b| *b.value_balance()),
+                self.orchard_bundle()
+                    .is_some_and(|b| !A::Orchard::matches_v7_slot(b, false)),
             ),
-            #[cfg(feature = "orchard")]
             (
                 BundleType::IRONWOOD,
-                self.ironwood_bundle.as_ref().map(|b| *b.value_balance()),
+                self.ironwood_bundle()
+                    .is_some_and(|b| !A::Ironwood::matches_v7_slot(b, true)),
             ),
-        ];
-        balances.iter().find_map(|&(bundle_type, balance)| {
+        ]
+        .into_iter()
+        .find_map(|(ty, mismatch)| mismatch.then_some(ty))
+    }
+
+    fn legacy_orchard_slot_mismatch(&self, body_version: TxVersion) -> bool {
+        matches!(body_version, TxVersion::V5 | TxVersion::V6)
+            && (self.orchard_bundle().is_some_and(|bundle| {
+                !A::Orchard::matches_legacy_slot(
+                    bundle,
+                    body_version,
+                    self.consensus_branch_id,
+                    false,
+                )
+            }) || self.ironwood_bundle().is_some_and(|bundle| {
+                !body_version.has_ironwood()
+                    || !A::Ironwood::matches_legacy_slot(
+                        bundle,
+                        body_version,
+                        self.consensus_branch_id,
+                        true,
+                    )
+            }))
+    }
+
+    fn representation_version_mismatch(&self, version: TxVersion) -> bool {
+        self.transparent_bundle().is_some_and(|bundle| {
+            !A::Transparent::matches_version(bundle, version)
+                || (version == TxVersion::V7
+                    && A::Transparent::v7_lock_time(bundle)
+                        .is_some_and(|lock_time| lock_time != self.lock_time()))
+        }) || self
+            .sapling_bundle()
+            .is_some_and(|bundle| !A::Sapling::matches_version(bundle, version))
+            || self.legacy_orchard_slot_mismatch(version)
+            || (version == TxVersion::V7 && self.v7_bundle_version_mismatch().is_some())
+    }
+
+    fn typed_bundle_slots(&self) -> [(BundleType, bool); 5] {
+        [
+            (BundleType::TRANSPARENT, self.transparent_bundle.is_some()),
+            (BundleType::COINBASE, self.coinbase_bundle.is_some()),
+            (BundleType::SAPLING, self.sapling_bundle.is_some()),
+            (BundleType::ORCHARD, self.orchard_bundle.is_some()),
+            (BundleType::IRONWOOD, self.ironwood_bundle.is_some()),
+        ]
+    }
+
+    fn v7_shielded_balances(
+        &self,
+    ) -> impl Iterator<Item = (BundleType, Option<ZatBalance>, ZatBalance)> + '_ {
+        [
+            (
+                BundleType::SAPLING,
+                self.sapling_bundle().map(A::Sapling::value_balance),
+            ),
+            (
+                BundleType::ORCHARD,
+                self.orchard_bundle().map(A::Orchard::value_balance),
+            ),
+            (
+                BundleType::IRONWOOD,
+                self.ironwood_bundle().map(A::Ironwood::value_balance),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(bundle_type, balance)| {
             let balance = balance?;
             let delta = self
                 .value_pool_deltas
                 .value_delta(bundle_type)
                 .unwrap_or(ZatBalance::zero());
-            (balance != delta).then_some((bundle_type, balance, delta))
+            Some((bundle_type, balance, delta))
+        })
+    }
+
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
+    fn v7_shielded_balance_mismatch(&self) -> Option<(BundleType, ZatBalance, ZatBalance)> {
+        self.v7_shielded_balances()
+            .find_map(|(bundle_type, balance, delta)| {
+                let balance = balance?;
+                (balance != delta).then_some((bundle_type, balance, delta))
+            })
+    }
+
+    fn has_empty_transparent_bundle(&self) -> bool {
+        self.transparent_bundle.as_ref().is_some_and(|b| {
+            A::Transparent::input_count(b) == 0 && A::Transparent::output_count(b) == 0
         })
     }
 
     fn empty_v7_effect_bundle(&self) -> Option<BundleType> {
-        if self
-            .transparent_bundle
-            .as_ref()
-            .is_some_and(|b| b.vin.is_empty() && b.vout.is_empty())
-        {
+        if self.has_empty_transparent_bundle() {
             return Some(BundleType::TRANSPARENT);
         }
-        #[cfg(feature = "sapling")]
-        if self
-            .sapling_bundle
-            .as_ref()
-            .is_some_and(|b| b.shielded_spends().is_empty() && b.shielded_outputs().is_empty())
-        {
+        if self.sapling_bundle().is_some_and(A::Sapling::is_empty) {
             return Some(BundleType::SAPLING);
         }
-        #[cfg(feature = "orchard")]
-        for (bundle_type, bundle) in [
-            (BundleType::ORCHARD, self.orchard_bundle.as_ref()),
-            (BundleType::IRONWOOD, self.ironwood_bundle.as_ref()),
-        ] {
-            if bundle.is_some_and(|b| b.actions().is_empty()) {
-                return Some(bundle_type);
-            }
+        if self
+            .orchard_bundle()
+            .is_some_and(|bundle| A::Orchard::action_count(bundle) == 0)
+        {
+            return Some(BundleType::ORCHARD);
+        }
+        if self
+            .ironwood_bundle()
+            .is_some_and(|bundle| A::Ironwood::action_count(bundle) == 0)
+        {
+            return Some(BundleType::IRONWOOD);
         }
         None
+    }
+
+    /// Checks the v7 structure shared by digesting and typed serialization,
+    /// without requiring any authorizing data or applying consensus rules.
+    fn validate_v7_structure(&self) -> Result<(), V7DigestError> {
+        if self.sprout_bundle.is_some() || self.representation_version_mismatch(TxVersion::V7) {
+            return Err(V7DigestError::EffectsVersionMismatch);
+        }
+        bytes::validate_v7_branch_id(Some(self.consensus_branch_id.into()))
+            .map_err(|_| V7DigestError::ZeroV7ConsensusBranchId)?;
+        if !Self::permits_retained_authorization(&self.uninterpreted_bundles) {
+            return Err(V7DigestError::RetainedAuthorizationNotPermitted);
+        }
+        if let Some(key) = Self::disallowed_retained_bundle(&self.uninterpreted_bundles) {
+            return Err(V7DigestError::RetainedBundleNotPermitted { key });
+        }
+        let slots = self.typed_bundle_slots();
+        if let Some(key) = v7_retained_bundle_collision(&slots, &self.uninterpreted_bundles) {
+            return Err(V7DigestError::DuplicateBundleType { key });
+        }
+        if let Some(bundle_type) = self.empty_v7_effect_bundle() {
+            return Err(V7DigestError::EmptyEffectBundle { bundle_type });
+        }
+        validate_typed_delta_variants(&slots, &self.value_pool_deltas)?;
+        for (&bundle_type, &(variant, _)) in self.value_pool_deltas.iter() {
+            if !Self::permits_uninterpreted(bundle_type) {
+                return Err(V7DigestError::ValuePoolDeltaNotPermitted {
+                    key: BundleId::new(bundle_type, variant),
+                });
+            }
+        }
+        for bundle in self.uninterpreted_bundles.values() {
+            let key = bundle.id();
+            if self
+                .value_pool_deltas
+                .bundle_variant(key.bundle_type())
+                .is_some_and(|variant| variant != key.bundle_variant())
+            {
+                return Err(V7DigestError::MismatchedValuePoolDeltaVariant { key });
+            }
+            bundle
+                .effects()
+                .validate()
+                .map_err(|_| V7DigestError::InvalidV7Bundle { key })?;
+        }
+
+        for (bundle_type, balance, delta) in self.v7_shielded_balances() {
+            let balance =
+                balance.ok_or(V7DigestError::ShieldedValueBalanceOutOfRange { bundle_type })?;
+            if balance != delta {
+                return Err(V7DigestError::ShieldedValueBalanceMismatch { bundle_type });
+            }
+        }
+        if let Some(bundle) = self.sapling_bundle() {
+            A::Sapling::validate_v7(bundle)?;
+        }
+        if let Some(bundle) = self.orchard_bundle() {
+            A::Orchard::validate_v7(bundle, false)?;
+        }
+        if let Some(bundle) = self.ironwood_bundle() {
+            A::Ironwood::validate_v7(bundle, true)?;
+        }
+        Ok(())
+    }
+
+    fn validate_legacy_transparent_bundle(&self, version: TxVersion) -> Result<(), V7DigestError> {
+        // In these formats the two zero counts encode absence, but the digest
+        // tree distinguishes a present bundle from an absent one.
+        if matches!(version, TxVersion::V5 | TxVersion::V6) && self.has_empty_transparent_bundle() {
+            return Err(V7DigestError::EmptyEffectBundle {
+                bundle_type: BundleType::TRANSPARENT,
+            });
+        }
+        Ok(())
     }
 
     /// Derives the shielded value pool deltas from the bundles' value
     /// balances.
     fn shielded_value_pool_deltas(
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            &sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            &orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        sapling_bundle: Option<&SaplingBundle<A>>,
+        orchard_bundle: Option<&OrchardBundle<A>>,
     ) -> impl Iterator<Item = (BundleId, ZatBalance)> {
         [
             None::<(BundleId, ZatBalance)>,
-            #[cfg(feature = "sapling")]
-            sapling_bundle.map(|b| {
-                (
-                    BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT),
-                    *b.value_balance(),
-                )
-            }),
-            #[cfg(feature = "orchard")]
-            orchard_bundle.map(|b| {
-                (
-                    BundleId::new(BundleType::ORCHARD, BundleVariant::DEFAULT),
-                    *b.value_balance(),
-                )
-            }),
+            sapling_bundle
+                .and_then(A::Sapling::value_balance)
+                .map(|balance| {
+                    (
+                        BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT),
+                        balance,
+                    )
+                }),
+            orchard_bundle
+                .and_then(A::Orchard::value_balance)
+                .map(|balance| {
+                    (
+                        BundleId::new(BundleType::ORCHARD, BundleVariant::DEFAULT),
+                        balance,
+                    )
+                }),
         ]
         .into_iter()
         .flatten()
@@ -884,22 +1126,18 @@ impl<A: Authorization> TransactionData<A> {
 
     /// Constructs a `TransactionData` from its constituent parts.
     ///
-    /// Callers must enable both `sapling` and `orchard`; Cargo feature unification
-    /// can otherwise change this constructor's positional argument list.
+    /// The selected parts determine the bundle types, independently of Cargo
+    /// feature unification.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         version: TxVersion,
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        sprout_bundle: Option<sprout::Bundle>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sprout_bundle: Option<SproutBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
     ) -> Self {
         Self::from_parts_inner(
             version,
@@ -909,16 +1147,12 @@ impl<A: Authorization> TransactionData<A> {
             Zatoshis::ZERO,
             transparent_bundle,
             sprout_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
         )
     }
 
     /// Constructs a `TransactionData` containing a ZIP 233 amount from its constituent parts.
-    ///
-    /// Callers must enable both `sapling` and `orchard`; see [`Self::from_parts`].
     ///
     /// The amount is carried as a ZIP 248 value pool delta. No implemented format
     /// supports a nonzero amount; [`Self::freeze`] rejects it when this data is
@@ -931,14 +1165,10 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        sprout_bundle: Option<sprout::Bundle>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sprout_bundle: Option<SproutBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
     ) -> Self {
         Self::from_parts_inner(
             version,
@@ -948,9 +1178,7 @@ impl<A: Authorization> TransactionData<A> {
             zip233_amount,
             transparent_bundle,
             sprout_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
         )
     }
@@ -962,26 +1190,17 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        sprout_bundle: Option<sprout::Bundle>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sprout_bundle: Option<SproutBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
     ) -> Self {
         let value_pool_deltas = ValuePoolDeltas::from_entries(
-            Self::shielded_value_pool_deltas(
-                #[cfg(feature = "sapling")]
-                sapling_bundle.as_ref(),
-                #[cfg(feature = "orchard")]
-                orchard_bundle.as_ref(),
-            )
-            .chain([(
-                BundleId::new(BundleType::ZIP233_NSM, BundleVariant::DEFAULT),
-                -zip233_amount,
-            )]),
+            Self::shielded_value_pool_deltas(sapling_bundle.as_ref(), orchard_bundle.as_ref())
+                .chain([(
+                    BundleId::new(BundleType::ZIP233_NSM, BundleVariant::DEFAULT),
+                    -zip233_amount,
+                )]),
         )
         .expect("derived entries have distinct bundle types");
 
@@ -993,11 +1212,8 @@ impl<A: Authorization> TransactionData<A> {
             value_pool_deltas,
             transparent_bundle,
             sprout_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             None,
             None,
             BTreeMap::new(),
@@ -1008,14 +1224,9 @@ impl<A: Authorization> TransactionData<A> {
     /// Constructs a V6 [`TransactionData`] from its constituent parts,
     /// including the Ironwood bundle.
     ///
-    /// Callers must enable both `sapling` and `orchard`; see [`Self::from_parts`].
-    ///
-    /// Both the Orchard and Ironwood bundle fields use [`orchard::Bundle`], but
-    /// they are distinct V6 transaction fields with distinct bundle versions.
-    /// The `orchard_bundle` argument must contain a bundle constructed for
-    /// [`orchard::bundle::BundleVersion::orchard_v3`], while `ironwood_bundle`
-    /// must contain a bundle constructed for
-    /// [`orchard::bundle::BundleVersion::ironwood_v3`]. Supplying a bundle for
+    /// Native Orchard and Ironwood bundles are distinct V6 transaction fields.
+    /// The `orchard_bundle` requires `orchard_v3`, while `ironwood_bundle`
+    /// requires `ironwood_v3`. Supplying a bundle for
     /// the wrong field is invalid and can be rejected by later serialization or
     /// commitment construction because the bundle flags and domains are protocol
     /// specific.
@@ -1024,16 +1235,10 @@ impl<A: Authorization> TransactionData<A> {
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
+        ironwood_bundle: Option<IronwoodBundle<A>>,
     ) -> Self {
         Self::from_parts_v6_or_v7(
             TxVersion::V6,
@@ -1041,18 +1246,13 @@ impl<A: Authorization> TransactionData<A> {
             lock_time,
             expiry_height,
             transparent_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
         )
     }
 
     /// Constructs a V6 [`TransactionData`] containing a ZIP 233 amount.
-    ///
-    /// Callers must enable both `sapling` and `orchard`; see [`Self::from_parts`].
     ///
     /// V6 does not support ZIP 233. [`Self::freeze`] rejects nonzero amounts when
     /// this data is authorized; zero is equivalent to [`Self::from_parts_v6`].
@@ -1063,16 +1263,10 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
+        ironwood_bundle: Option<IronwoodBundle<A>>,
     ) -> Self {
         Self::from_parts_v6_or_v7_inner(
             TxVersion::V6,
@@ -1081,33 +1275,24 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             zip233_amount,
             transparent_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
         )
     }
 
     /// Constructs a V7 [`TransactionData`] from its per-protocol bundles.
     ///
-    /// Callers must enable both `sapling` and `orchard`; see [`Self::from_parts`].
+    /// The selected parts determine the bundle types; see [`Self::from_parts`].
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v7(
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
+        ironwood_bundle: Option<IronwoodBundle<A>>,
     ) -> Self {
         Self::from_parts_v6_or_v7(
             TxVersion::V7,
@@ -1115,18 +1300,13 @@ impl<A: Authorization> TransactionData<A> {
             lock_time,
             expiry_height,
             transparent_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
         )
     }
 
     /// Constructs a V7 [`TransactionData`] containing a ZIP 233 amount.
-    ///
-    /// Callers must enable both `sapling` and `orchard`; see [`Self::from_parts`].
     ///
     /// ZIP 233 deploys with ZIP 248. Network availability requires parameters
     /// and the containing or target block height.
@@ -1137,16 +1317,10 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
+        ironwood_bundle: Option<IronwoodBundle<A>>,
     ) -> Self {
         Self::from_parts_v6_or_v7_inner(
             TxVersion::V7,
@@ -1155,18 +1329,13 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             zip233_amount,
             transparent_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
         )
     }
 
     /// Constructs a v7 [`TransactionData`] whose value pool deltas balance.
-    ///
-    /// Callers must enable both `sapling` and `orchard`; see [`Self::from_parts`].
     ///
     /// [ZIP 248] requires the sum of all value pool deltas to be zero. The
     /// shielded deltas come from the bundles' value balances, but the
@@ -1184,16 +1353,10 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_value_balance: ZatBalance,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
+        ironwood_bundle: Option<IronwoodBundle<A>>,
     ) -> Result<Self, BalanceError> {
         let mut data = Self::from_parts_v6_or_v7_inner(
             TxVersion::V7,
@@ -1202,11 +1365,8 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             Zatoshis::ZERO,
             transparent_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
         );
         // At most five deltas, each bounded by MAX_MONEY, fit in i64. Only the
@@ -1247,16 +1407,10 @@ impl<A: Authorization> TransactionData<A> {
         consensus_branch_id: BranchId,
         lock_time: u32,
         expiry_height: BlockHeight,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
+        ironwood_bundle: Option<IronwoodBundle<A>>,
     ) -> Self {
         Self::from_parts_v6_or_v7_inner(
             version,
@@ -1265,11 +1419,8 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             Zatoshis::ZERO,
             transparent_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
         )
     }
@@ -1281,30 +1432,24 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         zip233_amount: Zatoshis,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
+        ironwood_bundle: Option<IronwoodBundle<A>>,
     ) -> Self {
-        let entries = Self::shielded_value_pool_deltas(
-            #[cfg(feature = "sapling")]
-            sapling_bundle.as_ref(),
-            #[cfg(feature = "orchard")]
-            orchard_bundle.as_ref(),
+        let entries =
+            Self::shielded_value_pool_deltas(sapling_bundle.as_ref(), orchard_bundle.as_ref());
+        let entries = entries.chain(
+            ironwood_bundle
+                .as_ref()
+                .and_then(A::Ironwood::value_balance)
+                .map(|balance| {
+                    (
+                        BundleId::new(BundleType::IRONWOOD, BundleVariant::DEFAULT),
+                        balance,
+                    )
+                }),
         );
-        #[cfg(feature = "orchard")]
-        let entries = entries.chain(ironwood_bundle.as_ref().map(|b| {
-            (
-                BundleId::new(BundleType::IRONWOOD, BundleVariant::DEFAULT),
-                *b.value_balance(),
-            )
-        }));
         let value_pool_deltas = ValuePoolDeltas::from_entries(entries.chain([(
             BundleId::new(BundleType::ZIP233_NSM, BundleVariant::DEFAULT),
             -zip233_amount,
@@ -1319,11 +1464,8 @@ impl<A: Authorization> TransactionData<A> {
             value_pool_deltas,
             transparent_bundle,
             None,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
             None,
             BTreeMap::new(),
@@ -1334,8 +1476,6 @@ impl<A: Authorization> TransactionData<A> {
     /// Constructs a `TransactionData` from per-protocol bundles and an
     /// explicit [`ValuePoolDeltas`] map.
     ///
-    /// Callers must enable both `sapling` and `orchard`; see [`Self::from_parts`].
-    ///
     /// This is the constructor for callers that need to preserve value pool
     /// deltas that cannot be derived from the bundles, such as the transparent
     /// pool's delta, the fee, or a coinbase bundle's contribution. The
@@ -1344,9 +1484,12 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// # Errors
     ///
-    /// Returns an error if retained entries have mismatched map keys, conflicting
-    /// variants, or duplicate a typed bundle slot.
+    /// Returns an error if retained entries are disallowed by the selected
+    /// parts, have mismatched map keys or conflicting variants, or duplicate
+    /// a typed bundle slot.
     /// Non-v7 transactions cannot contain retained entries.
+    /// Rejecting parts cannot carry value pool deltas. Effects-only states
+    /// cannot carry retained authorizing entries.
     /// Typed bundles require default-variant value pool deltas.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_with_value_pool_deltas(
@@ -1355,47 +1498,52 @@ impl<A: Authorization> TransactionData<A> {
         lock_time: u32,
         expiry_height: BlockHeight,
         value_pool_deltas: zip248::ValuePoolDeltas,
-        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        sprout_bundle: Option<sprout::Bundle>,
-        #[cfg(feature = "sapling")] sapling_bundle: Option<
-            sapling::Bundle<A::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] orchard_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_bundle: Option<
-            orchard::Bundle<A::OrchardAuth, ZatBalance>,
-        >,
+        transparent_bundle: Option<TransparentBundle<A>>,
+        sprout_bundle: Option<SproutBundle<A>>,
+        sapling_bundle: Option<SaplingBundle<A>>,
+        orchard_bundle: Option<OrchardBundle<A>>,
+        ironwood_bundle: Option<IronwoodBundle<A>>,
         coinbase_bundle: Option<zip248::CoinbaseBundle>,
         uninterpreted_bundles: BTreeMap<BundleType, uninterpreted::Bundle>,
     ) -> io::Result<Self> {
+        if let Some((&ty, _)) = value_pool_deltas
+            .iter()
+            .find(|(ty, _)| !Self::permits_uninterpreted(**ty))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                alloc::format!(
+                    "value pool delta for bundleType {} is not permitted by this transaction type",
+                    ty.to_u64()
+                ),
+            ));
+        }
+        if !Self::permits_retained_authorization(&uninterpreted_bundles) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an effects-only transaction cannot retain authorizing entries",
+            ));
+        }
         let typed_slots = [
             (BundleType::TRANSPARENT, transparent_bundle.is_some()),
             (BundleType::COINBASE, coinbase_bundle.is_some()),
-            #[cfg(feature = "sapling")]
             (BundleType::SAPLING, sapling_bundle.is_some()),
-            #[cfg(feature = "orchard")]
             (BundleType::ORCHARD, orchard_bundle.is_some()),
-            #[cfg(feature = "orchard")]
             (BundleType::IRONWOOD, ironwood_bundle.is_some()),
         ];
-        for &(slot, present) in &typed_slots {
-            if present
-                && value_pool_deltas
-                    .bundle_variant(slot)
-                    .is_some_and(|variant| variant != BundleVariant::DEFAULT)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "typed bundle conflicts with a non-default value pool delta variant",
-                ));
-            }
-        }
+        validate_typed_delta_variants(&typed_slots, &value_pool_deltas)
+            .map_err(structure_io_error)?;
         {
             if version != TxVersion::V7 && !uninterpreted_bundles.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "retained bundles require transaction version 7",
+                ));
+            }
+            if let Some(key) = Self::disallowed_retained_bundle(&uninterpreted_bundles) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    alloc::format!("{}", V7DigestError::RetainedBundleNotPermitted { key }),
                 ));
             }
             if let Some(key) = v7_retained_bundle_collision(&typed_slots, &uninterpreted_bundles) {
@@ -1431,11 +1579,8 @@ impl<A: Authorization> TransactionData<A> {
             value_pool_deltas,
             transparent_bundle,
             sprout_bundle: sprout_bundle.map(Box::new),
-            #[cfg(feature = "sapling")]
             sapling_bundle: sapling_bundle.map(Box::new),
-            #[cfg(feature = "orchard")]
             orchard_bundle: orchard_bundle.map(Box::new),
-            #[cfg(feature = "orchard")]
             ironwood_bundle: ironwood_bundle.map(Box::new),
             coinbase_bundle: coinbase_bundle.map(Box::new),
             uninterpreted_bundles,
@@ -1458,7 +1603,7 @@ impl<A: Authorization> TransactionData<A> {
             && self
                 .transparent_bundle
                 .as_ref()
-                .is_none_or(|bundle| bundle.vin.is_empty())
+                .is_none_or(|bundle| A::Transparent::input_count(bundle) == 0)
         {
             return self
                 .uninterpreted_bundles
@@ -1477,12 +1622,21 @@ impl<A: Authorization> TransactionData<A> {
         self.expiry_height
     }
 
-    /// Returns the interpreted transparent bundle.
+    /// Returns the transparent bundle in the selected representation.
     ///
-    /// `None` means no interpreted bundle is available; a v7 transaction may still
-    /// contain an uninterpreted entry of this type.
-    pub fn transparent_bundle(&self) -> Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>> {
+    /// If absent, a v7 transaction may still contain an uninterpreted entry of
+    /// this type.
+    pub fn transparent_bundle(&self) -> Option<&TransparentBundle<A>> {
         self.transparent_bundle.as_ref()
+    }
+
+    /// Returns the number of transparent inputs in the selected bundle slot.
+    ///
+    /// Returns zero if the slot is absent. This does not interpret opaque
+    /// variants in the uninterpreted map.
+    pub fn transparent_input_count(&self) -> usize {
+        self.transparent_bundle()
+            .map_or(0, A::Transparent::input_count)
     }
 
     /// Returns the interpreted coinbase bundle.
@@ -1495,38 +1649,35 @@ impl<A: Authorization> TransactionData<A> {
         self.coinbase_bundle.as_deref()
     }
 
-    pub fn sprout_bundle(&self) -> Option<&sprout::Bundle> {
+    pub fn sprout_bundle(&self) -> Option<&SproutBundle<A>> {
         self.sprout_bundle.as_deref()
     }
 
-    /// Returns the interpreted Sapling bundle.
+    /// Returns the Sapling bundle in the selected representation.
     ///
     /// `None` means no interpreted bundle is available; a v7 transaction may still
     /// contain an uninterpreted entry of this type.
-    #[cfg(feature = "sapling")]
-    pub fn sapling_bundle(&self) -> Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>> {
+    pub fn sapling_bundle(&self) -> Option<&SaplingBundle<A>> {
         self.sapling_bundle.as_deref()
     }
 
-    /// Returns the interpreted Orchard bundle.
+    /// Returns the Orchard bundle in the selected representation.
     ///
     /// `None` means no interpreted bundle is available; a v7 transaction may still
     /// contain an uninterpreted entry of this type.
-    #[cfg(feature = "orchard")]
-    pub fn orchard_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
+    pub fn orchard_bundle(&self) -> Option<&OrchardBundle<A>> {
         self.orchard_bundle.as_deref()
     }
 
-    /// Returns the interpreted Ironwood bundle.
+    /// Returns the Ironwood bundle in the selected representation.
     ///
     /// `None` means no interpreted bundle is available; a v7 transaction may still
     /// contain an uninterpreted entry of this type.
     ///
     /// The Ironwood bundle acts on the *Ironwood pool* using the Orchard
-    /// protocol, so it has the same type as the Orchard bundle.
+    /// protocol, but its representation is selected independently.
     /// [ZIP 248 §Orchard Protocol Bundles](https://zips.z.cash/zip-0248#orchard-protocol-bundles)
-    #[cfg(feature = "orchard")]
-    pub fn ironwood_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
+    pub fn ironwood_bundle(&self) -> Option<&IronwoodBundle<A>> {
         self.ironwood_bundle.as_deref()
     }
 
@@ -1535,10 +1686,10 @@ impl<A: Authorization> TransactionData<A> {
         &self.value_pool_deltas
     }
 
-    /// Returns bundle components not interpreted by this build.
+    /// Returns bundle components not interpreted by this transaction.
     ///
     /// These include unknown bundle types, unsupported variants of known types, and
-    /// protocol bundles whose typed support is disabled. Entries retain their exact
+    /// protocol bundles not selected for interpretation. Entries retain their exact
     /// type and variant identifiers, effects, and any authorizing data.
     pub fn uninterpreted_bundles(&self) -> &BTreeMap<BundleType, uninterpreted::Bundle> {
         &self.uninterpreted_bundles
@@ -1549,19 +1700,19 @@ impl<A: Authorization> TransactionData<A> {
     /// Lets the transaction builder move a bundle out to authorize it, rather
     /// than cloning one it is about to replace.
     #[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
-    pub(crate) fn take_sapling(&mut self) -> Option<sapling::Bundle<A::SaplingAuth, ZatBalance>> {
+    pub(crate) fn take_sapling(&mut self) -> Option<SaplingBundle<A>> {
         self.sapling_bundle.take().map(|bundle| *bundle)
     }
 
     /// Removes and returns the Orchard bundle, if present.
     #[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
-    pub(crate) fn take_orchard(&mut self) -> Option<orchard::Bundle<A::OrchardAuth, ZatBalance>> {
+    pub(crate) fn take_orchard(&mut self) -> Option<OrchardBundle<A>> {
         self.orchard_bundle.take().map(|bundle| *bundle)
     }
 
     /// Removes and returns the Ironwood bundle, if present.
     #[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
-    pub(crate) fn take_ironwood(&mut self) -> Option<orchard::Bundle<A::OrchardAuth, ZatBalance>> {
+    pub(crate) fn take_ironwood(&mut self) -> Option<IronwoodBundle<A>> {
         self.ironwood_bundle.take().map(|bundle| *bundle)
     }
 
@@ -1595,7 +1746,7 @@ impl<A: Authorization> TransactionData<A> {
     /// Returns an error if pre-v7 balance arithmetic overflows or yields a negative fee,
     /// or if a non-coinbase v7 transaction has a positive fee delta. Errors from
     /// `get_prevout` are propagated.
-    pub fn fee_paid<E, F>(&self, get_prevout: F) -> Result<Option<Zatoshis>, E>
+    pub fn fee_paid<E, F>(&self, mut get_prevout: F) -> Result<Option<Zatoshis>, E>
     where
         E: From<BalanceError>,
         F: FnMut(&OutPoint) -> Result<Option<Zatoshis>, E>,
@@ -1614,65 +1765,73 @@ impl<A: Authorization> TransactionData<A> {
             };
         }
 
-        let transparent_balance = self.transparent_bundle.as_ref().map_or_else(
-            || Ok(Some(ZatBalance::zero())),
-            |b| components::transparent::value_balance(b, get_prevout),
-        )?;
+        let transparent_balance = if let Some(bundle) = self.transparent_bundle() {
+            let mut inputs = Zatoshis::ZERO;
+            for index in 0..A::Transparent::input_count(bundle) {
+                let (prevout, _) = A::Transparent::input(bundle, index).expect("index is in range");
+                let Some(value) = get_prevout(&prevout)? else {
+                    return Ok(None);
+                };
+                inputs = (inputs + value).ok_or(BalanceError::Overflow)?;
+            }
+            let outputs = (0..A::Transparent::output_count(bundle))
+                .try_fold(ZatBalance::zero(), |sum, i| {
+                    sum + A::Transparent::output_value(bundle, i)?
+                })
+                .ok_or(BalanceError::Overflow)?;
+            (ZatBalance::from(inputs) - outputs).ok_or(BalanceError::Underflow)?
+        } else {
+            ZatBalance::zero()
+        };
+        (|| {
+            let value_balances = [
+                transparent_balance,
+                self.sprout_bundle.as_ref().map_or_else(
+                    || Ok(ZatBalance::zero()),
+                    |b| A::Sprout::value_balance(b).ok_or(BalanceError::Overflow),
+                )?,
+                self.sapling_value_balance().ok_or(BalanceError::Overflow)?,
+                self.orchard_bundle()
+                    .map_or(Some(ZatBalance::zero()), A::Orchard::value_balance)
+                    .ok_or(BalanceError::Overflow)?,
+                self.ironwood_bundle()
+                    .map_or(Some(ZatBalance::zero()), A::Ironwood::value_balance)
+                    .ok_or(BalanceError::Overflow)?,
+                // A coinbase bundle carries the part of the block subsidy
+                // the transaction pays out, net of the lockbox deposit and
+                // the ZIP 235 NSM fee contribution, which funds its
+                // outputs. A coinbase collects fees, so its fee delta is
+                // positive and `fee_amount` (which negates) cannot be used;
+                // read the gross delta directly.
+                self.coinbase_bundle
+                    .as_ref()
+                    .map_or_else(ZatBalance::zero, |b| {
+                        let gross_fee = self
+                            .value_pool_deltas
+                            .value_delta(zip248::BundleType::FEE)
+                            .and_then(|delta| Zatoshis::try_from(delta).ok())
+                            .unwrap_or(Zatoshis::ZERO);
+                        b.value_pool_delta(gross_fee)
+                    }),
+                #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
+                -ZatBalance::from(self.zip233_amount()),
+            ];
 
-        transparent_balance
-            .map(|transparent_balance| {
-                let value_balances = [
-                    transparent_balance,
-                    self.sprout_bundle.as_ref().map_or_else(
-                        || Ok(ZatBalance::zero()),
-                        |b| b.value_balance().ok_or(BalanceError::Overflow),
-                    )?,
-                    #[cfg(feature = "sapling")]
-                    self.sapling_bundle
-                        .as_ref()
-                        .map_or_else(ZatBalance::zero, |b| *b.value_balance()),
-                    #[cfg(feature = "orchard")]
-                    self.orchard_bundle
-                        .as_ref()
-                        .map_or_else(ZatBalance::zero, |b| *b.value_balance()),
-                    #[cfg(feature = "orchard")]
-                    self.ironwood_bundle
-                        .as_ref()
-                        .map_or_else(ZatBalance::zero, |b| *b.value_balance()),
-                    // A coinbase bundle carries the part of the block subsidy
-                    // the transaction pays out, net of the lockbox deposit and
-                    // the ZIP 235 NSM fee contribution, which funds its
-                    // outputs. A coinbase collects fees, so its fee delta is
-                    // positive and `fee_amount` (which negates) cannot be used;
-                    // read the gross delta directly.
-                    self.coinbase_bundle
-                        .as_ref()
-                        .map_or_else(ZatBalance::zero, |b| {
-                            let gross_fee = self
-                                .value_pool_deltas
-                                .value_delta(zip248::BundleType::FEE)
-                                .and_then(|delta| Zatoshis::try_from(delta).ok())
-                                .unwrap_or(Zatoshis::ZERO);
-                            b.value_pool_delta(gross_fee)
-                        }),
-                    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-                    -ZatBalance::from(self.zip233_amount()),
-                ];
+            let overall_balance = value_balances
+                .iter()
+                .sum::<Option<_>>()
+                .ok_or(BalanceError::Overflow)?;
 
-                let overall_balance = value_balances
-                    .iter()
-                    .sum::<Option<_>>()
-                    .ok_or(BalanceError::Overflow)?;
-
-                Zatoshis::try_from(overall_balance).map_err(|_| BalanceError::Underflow)
-            })
-            .transpose()
-            .map_err(E::from)
+            Zatoshis::try_from(overall_balance)
+                .map(Some)
+                .map_err(|_| BalanceError::Underflow)
+        })()
+        .map_err(E::from)
     }
 
     /// Computes this transaction's digests using the provided digest strategy.
     ///
-    /// [`txid::TxIdDigester`] builds a complete digest tree for every version
+    /// [`txid::TxIdDigester`] builds the digest tree for v5 and later
     /// and is the strategy that [`Self::txid_digests`] uses; other digesters,
     /// such as `txid::BlockTxCommitmentDigester`, build digests of a subset of
     /// the transaction's data.
@@ -1681,28 +1840,26 @@ impl<A: Authorization> TransactionData<A> {
     /// Orchard-shaped digest with Ironwood personalization. Earlier transaction
     /// versions do not include Ironwood in their digest.
     ///
-    /// Returns an error if a retained bundle needs a digest not supplied by
-    /// `provider`, or if retained entries duplicate typed bundle slots.
+    /// Returns an error if the transaction's bundle structure is incompatible
+    /// with its format, or a required retained bundle digest cannot be resolved
+    /// from `provider`. This does not require authorization or check consensus
+    /// validity.
     /// Pre-v7 transactions do not consult `provider`.
     pub fn digest<D: TransactionDigest<A>>(
         &self,
         digester: D,
         provider: &impl BundleDigestProvider,
     ) -> Result<D::Digest, V7DigestError> {
-        if let Some(key) = v7_retained_bundle_collision(
-            &[
-                (BundleType::TRANSPARENT, self.transparent_bundle.is_some()),
-                (BundleType::COINBASE, self.coinbase_bundle.is_some()),
-                #[cfg(feature = "sapling")]
-                (BundleType::SAPLING, self.sapling_bundle.is_some()),
-                #[cfg(feature = "orchard")]
-                (BundleType::ORCHARD, self.orchard_bundle.is_some()),
-                #[cfg(feature = "orchard")]
-                (BundleType::IRONWOOD, self.ironwood_bundle.is_some()),
-            ],
-            &self.uninterpreted_bundles,
-        ) {
-            return Err(V7DigestError::DuplicateBundleType { key });
+        digester.check_version(self.version)?;
+        if self.version == TxVersion::V7 {
+            self.validate_v7_structure()?;
+        } else {
+            if self.representation_version_mismatch(self.version)
+                || !self.uninterpreted_bundles.is_empty()
+            {
+                return Err(V7DigestError::EffectsVersionMismatch);
+            }
+            self.validate_legacy_transparent_bundle(self.version)?;
         }
         let version = self.version;
         let header_digest = digester.digest_header(
@@ -1719,11 +1876,8 @@ impl<A: Authorization> TransactionData<A> {
                 self.transparent_bundle.as_ref(),
                 self.lock_time(),
             ),
-            #[cfg(feature = "sapling")]
             digester.digest_sapling(version, self.sapling_bundle.as_deref())?,
-            #[cfg(feature = "orchard")]
             digester.digest_orchard(version, self.orchard_bundle.as_deref())?,
-            #[cfg(feature = "orchard")]
             digester.digest_ironwood(version, self.ironwood_bundle.as_deref())?,
             digester.digest_coinbase(version, self.coinbase_bundle.as_deref()),
             digester.digest_value_pool_deltas(version, &self.value_pool_deltas),
@@ -1732,8 +1886,9 @@ impl<A: Authorization> TransactionData<A> {
     }
 
     /// Computes this transaction's txid digest tree under the rules of its
-    /// version: [ZIP 248] for v7, [ZIP 244] (with the [ZIP 229] Ironwood
-    /// extension for v6) otherwise.
+    /// version: [ZIP 248] for v7, [ZIP 244] for v5 and [ZIP 229] for v6.
+    /// Earlier transaction identifiers commit to the complete serialized
+    /// transaction instead.
     ///
     /// These are the digests that signature hashes must commit to. They are
     /// the same tree that [`txid::TxIdDigester`] produces, so for v7 they
@@ -1743,8 +1898,8 @@ impl<A: Authorization> TransactionData<A> {
     /// [ZIP 244]: https://zips.z.cash/zip-0244
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     ///
-    /// Returns an error if a retained effecting bundle needs a digest not
-    /// supplied by `provider`, or if retained entries duplicate typed bundle slots.
+    /// Returns the errors of [`Self::digest`]. Also returns an error if the
+    /// transaction is earlier than v5.
     pub fn txid_digests(
         &self,
         provider: &impl BundleDigestProvider,
@@ -1774,26 +1929,24 @@ impl<A: Authorization> TransactionData<A> {
     /// This shouldn't be necessary for most use cases; it is provided for handling the
     /// cross-FFI builder logic in `zcashd`.
     ///
-    /// `f_orchard` is also applied to the Ironwood bundle because Ironwood is
-    /// represented with the Orchard bundle type.
+    /// `f_orchard` and `f_ironwood` map their respective bundle slots.
+    /// The target parts must permit the source's retained bundles. Mapping to
+    /// an effects-only state discards retained authorizing data.
     /// Pre-v7 shielded deltas are derived again from the mapped bundles; v7 deltas
     /// are preserved and must remain consistent with the mapped bundles.
-    pub fn map_bundles<B: Authorization>(
+    pub fn map_bundles<B: Authorization<Sprout = A::Sprout>>(
         self,
-        f_transparent: impl FnOnce(
-            Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        ) -> Option<transparent::Bundle<B::TransparentAuth, Zatoshis>>,
-        #[cfg(feature = "sapling")] f_sapling: impl FnOnce(
-            Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
-        ) -> Option<
-            sapling::Bundle<B::SaplingAuth, ZatBalance>,
-        >,
-        #[cfg(feature = "orchard")] mut f_orchard: impl FnMut(
-            Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-        ) -> Option<
-            orchard::Bundle<B::OrchardAuth, ZatBalance>,
-        >,
-    ) -> TransactionData<B> {
+        f_transparent: impl FnOnce(Option<TransparentBundle<A>>) -> Option<TransparentBundle<B>>,
+        f_sapling: impl FnOnce(Option<SaplingBundle<A>>) -> Option<SaplingBundle<B>>,
+        f_orchard: impl FnOnce(Option<OrchardBundle<A>>) -> Option<OrchardBundle<B>>,
+        f_ironwood: impl FnOnce(Option<IronwoodBundle<A>>) -> Option<IronwoodBundle<B>>,
+    ) -> TransactionData<B>
+    where
+        A::Sapling: MapSaplingTo<B::Sapling>,
+        A::Transparent: MapTransparentTo<B::Transparent>,
+        A::Orchard: MapOrchardTo<B::Orchard>,
+        A::Ironwood: MapOrchardTo<B::Ironwood>,
+    {
         let mut data = TransactionData {
             version: self.version,
             consensus_branch_id: self.consensus_branch_id,
@@ -1802,14 +1955,11 @@ impl<A: Authorization> TransactionData<A> {
             value_pool_deltas: self.value_pool_deltas,
             transparent_bundle: f_transparent(self.transparent_bundle),
             sprout_bundle: self.sprout_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle: f_sapling(self.sapling_bundle.map(|b| *b)).map(Box::new),
-            #[cfg(feature = "orchard")]
             orchard_bundle: f_orchard(self.orchard_bundle.map(|b| *b)).map(Box::new),
-            #[cfg(feature = "orchard")]
-            ironwood_bundle: f_orchard(self.ironwood_bundle.map(|b| *b)).map(Box::new),
+            ironwood_bundle: f_ironwood(self.ironwood_bundle.map(|b| *b)).map(Box::new),
             coinbase_bundle: self.coinbase_bundle,
-            uninterpreted_bundles: self.uninterpreted_bundles,
+            uninterpreted_bundles: Self::map_retained_bundles::<B>(self.uninterpreted_bundles),
         };
         data.refresh_legacy_shielded_deltas();
         data
@@ -1820,31 +1970,26 @@ impl<A: Authorization> TransactionData<A> {
     /// This shouldn't be necessary for most use cases; it is provided for handling the
     /// transaction extraction logic in the `pczt` crate.
     ///
-    /// `f_orchard` is also applied to the Ironwood bundle because Ironwood is
-    /// represented with the Orchard bundle type.
+    /// `f_orchard` and `f_ironwood` map their respective bundle slots.
+    /// The target parts must permit the source's retained bundles. Mapping to
+    /// an effects-only state discards retained authorizing data.
     /// Pre-v7 shielded deltas are derived again from the mapped bundles; v7 deltas
     /// are preserved and must remain consistent with the mapped bundles.
-    pub fn try_map_bundles<B: Authorization, E>(
+    pub fn try_map_bundles<B: Authorization<Sprout = A::Sprout>, E>(
         self,
         f_transparent: impl FnOnce(
-            Option<transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        ) -> Result<
-            Option<transparent::Bundle<B::TransparentAuth, Zatoshis>>,
-            E,
-        >,
-        #[cfg(feature = "sapling")] f_sapling: impl FnOnce(
-            Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
-        ) -> Result<
-            Option<sapling::Bundle<B::SaplingAuth, ZatBalance>>,
-            E,
-        >,
-        #[cfg(feature = "orchard")] mut f_orchard: impl FnMut(
-            Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-        ) -> Result<
-            Option<orchard::Bundle<B::OrchardAuth, ZatBalance>>,
-            E,
-        >,
-    ) -> Result<TransactionData<B>, E> {
+            Option<TransparentBundle<A>>,
+        ) -> Result<Option<TransparentBundle<B>>, E>,
+        f_sapling: impl FnOnce(Option<SaplingBundle<A>>) -> Result<Option<SaplingBundle<B>>, E>,
+        f_orchard: impl FnOnce(Option<OrchardBundle<A>>) -> Result<Option<OrchardBundle<B>>, E>,
+        f_ironwood: impl FnOnce(Option<IronwoodBundle<A>>) -> Result<Option<IronwoodBundle<B>>, E>,
+    ) -> Result<TransactionData<B>, E>
+    where
+        A::Sapling: MapSaplingTo<B::Sapling>,
+        A::Transparent: MapTransparentTo<B::Transparent>,
+        A::Orchard: MapOrchardTo<B::Orchard>,
+        A::Ironwood: MapOrchardTo<B::Ironwood>,
+    {
         let mut data = TransactionData {
             version: self.version,
             consensus_branch_id: self.consensus_branch_id,
@@ -1853,14 +1998,11 @@ impl<A: Authorization> TransactionData<A> {
             value_pool_deltas: self.value_pool_deltas,
             transparent_bundle: f_transparent(self.transparent_bundle)?,
             sprout_bundle: self.sprout_bundle,
-            #[cfg(feature = "sapling")]
             sapling_bundle: f_sapling(self.sapling_bundle.map(|b| *b))?.map(Box::new),
-            #[cfg(feature = "orchard")]
             orchard_bundle: f_orchard(self.orchard_bundle.map(|b| *b))?.map(Box::new),
-            #[cfg(feature = "orchard")]
-            ironwood_bundle: f_orchard(self.ironwood_bundle.map(|b| *b))?.map(Box::new),
+            ironwood_bundle: f_ironwood(self.ironwood_bundle.map(|b| *b))?.map(Box::new),
             coinbase_bundle: self.coinbase_bundle,
-            uninterpreted_bundles: self.uninterpreted_bundles,
+            uninterpreted_bundles: Self::map_retained_bundles::<B>(self.uninterpreted_bundles),
         };
         data.refresh_legacy_shielded_deltas();
         Ok(data)
@@ -1872,20 +2014,17 @@ impl<A: Authorization> TransactionData<A> {
             return;
         }
         let balances: &[(BundleType, Option<ZatBalance>)] = &[
-            #[cfg(feature = "sapling")]
             (
                 BundleType::SAPLING,
-                self.sapling_bundle.as_ref().map(|b| *b.value_balance()),
+                self.sapling_bundle().and_then(A::Sapling::value_balance),
             ),
-            #[cfg(feature = "orchard")]
             (
                 BundleType::ORCHARD,
-                self.orchard_bundle.as_ref().map(|b| *b.value_balance()),
+                self.orchard_bundle().and_then(A::Orchard::value_balance),
             ),
-            #[cfg(feature = "orchard")]
             (
                 BundleType::IRONWOOD,
-                self.ironwood_bundle.as_ref().map(|b| *b.value_balance()),
+                self.ironwood_bundle().and_then(A::Ironwood::value_balance),
             ),
         ];
         self.value_pool_deltas = ValuePoolDeltas::from_entries(
@@ -1908,91 +2047,60 @@ impl<A: Authorization> TransactionData<A> {
         .expect("retained and derived entries have distinct bundle types");
     }
 
+    /// Returns the Sapling value balance, zero if absent, or `None` if the
+    /// encoded balance is outside the monetary range.
+    pub fn sapling_value_balance(&self) -> Option<ZatBalance> {
+        self.sapling_bundle()
+            .map_or(Some(ZatBalance::zero()), A::Sapling::value_balance)
+    }
     /// Maps authorization while preserving anchor representations.
     ///
     /// Use [`Self::map_bundles`] to change the anchor representation.
-    #[cfg(all(feature = "sapling", feature = "orchard"))]
-    pub fn map_authorization<B: Authorization>(
+    /// Use `()` for an uninterpreted part. Mapping to an effects-only state
+    /// discards retained authorizing data.
+    pub fn map_authorization<B: Authorization<Sprout = A::Sprout>>(
         self,
-        f_transparent: impl transparent::MapAuth<A::TransparentAuth, B::TransparentAuth>,
-        #[cfg(feature = "sapling")] mut f_sapling: impl sapling_serialization::MapAuth<
-            A::SaplingAuth,
-            B::SaplingAuth,
-        >,
-        #[cfg(feature = "orchard")] mut f_orchard: impl orchard_serialization::MapAuth<
-            A::OrchardAuth,
-            B::OrchardAuth,
-        >,
+        f_transparent: impl MapTransparentAuth<A::Transparent, B::Transparent>,
+        mut f_sapling: impl MapSaplingAuth<A::Sapling, B::Sapling>,
+        mut f_orchard: impl MapOrchardAuth<A::Orchard, B::Orchard>,
+        mut f_ironwood: impl MapOrchardAuth<A::Ironwood, B::Ironwood>,
     ) -> TransactionData<B>
     where
-        B::SaplingAuth: sapling::bundle::Authorization<
-                Anchor = <A::SaplingAuth as sapling::bundle::Authorization>::Anchor,
-            >,
-        B::OrchardAuth: orchard::bundle::Authorization<
-                Anchor = <A::OrchardAuth as orchard::bundle::Authorization>::Anchor,
-            >,
+        A::Sapling: MapSaplingTo<B::Sapling>,
+        A::Transparent: MapTransparentTo<B::Transparent>,
+        A::Orchard: MapOrchardTo<B::Orchard>,
+        A::Ironwood: MapOrchardTo<B::Ironwood>,
     {
-        #[cfg(feature = "sapling")]
-        let mut map_sapling = |sb: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>| {
-            sb.map(|b| {
-                Box::new(b.map_authorization(
-                    &mut f_sapling,
-                    |f, p| f.map_spend_proof(p),
-                    |f, p| f.map_output_proof(p),
-                    |f, s| f.map_auth_sig(s),
-                    |f, a| f.map_authorization(a),
-                ))
-            })
-        };
-        // Applied to the Orchard bundle and then to the Ironwood bundle: both
-        // are Orchard protocol bundles.
-        #[cfg(feature = "orchard")]
-        let mut map_orchard = |ob: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>| {
-            ob.map(|b| {
-                Box::new(b.map_authorization(
-                    &mut f_orchard,
-                    |f, _, s| f.map_spend_auth(s),
-                    |f, a| f.map_authorization(a),
-                ))
-            })
-        };
-
         TransactionData {
             version: self.version,
             consensus_branch_id: self.consensus_branch_id,
             lock_time: self.lock_time,
             expiry_height: self.expiry_height,
             value_pool_deltas: self.value_pool_deltas,
-            transparent_bundle: self
-                .transparent_bundle
-                .map(|b| b.map_authorization(f_transparent)),
+            transparent_bundle: self.transparent_bundle.map(|b| f_transparent.map_bundle(b)),
             sprout_bundle: self.sprout_bundle,
-            #[cfg(feature = "sapling")]
-            sapling_bundle: map_sapling(self.sapling_bundle.map(|bundle| *bundle)),
-            #[cfg(feature = "orchard")]
-            orchard_bundle: map_orchard(self.orchard_bundle.map(|bundle| *bundle)),
-            #[cfg(feature = "orchard")]
-            ironwood_bundle: map_orchard(self.ironwood_bundle.map(|bundle| *bundle)),
+            sapling_bundle: self
+                .sapling_bundle
+                .map(|b| Box::new(f_sapling.map_bundle(*b))),
+            orchard_bundle: self
+                .orchard_bundle
+                .map(|b| Box::new(f_orchard.map_bundle(*b))),
+            ironwood_bundle: self
+                .ironwood_bundle
+                .map(|b| Box::new(f_ironwood.map_bundle(*b))),
             coinbase_bundle: self.coinbase_bundle,
-            uninterpreted_bundles: self.uninterpreted_bundles,
+            uninterpreted_bundles: Self::map_retained_bundles::<B>(self.uninterpreted_bundles),
         }
     }
 }
 
-#[cfg(feature = "sapling")]
-impl<A: Authorization> TransactionData<A> {
-    pub fn sapling_value_balance(&self) -> ZatBalance {
-        self.sapling_bundle
-            .as_ref()
-            .map_or(ZatBalance::zero(), |b| *b.value_balance())
-    }
-}
-
-impl TransactionData<EffectsOnly> {
+impl<S: EffectsSaplingPart, O: EffectsOrchardPart, I: EffectsOrchardPart, T: ProjectTransparent>
+    TransactionData<EffectsOnly<S, O, I, T>>
+{
     /// Projects version 7 wire data into typed transaction effects.
     ///
     /// All supplied authorization data is discarded, including anchors and opaque
-    /// entries. Unsupported variants, unknown types, and feature-disabled effects
+    /// entries. Unsupported variants, unknown types, and unselected effects
     /// retain their exact identifiers and payloads. Keep [`TransactionBytes`] for
     /// lossless retention. No transaction-local consensus validation is performed.
     /// Use [`Transaction::from_effects`] to cache the projected transaction's identifier.
@@ -2025,47 +2133,42 @@ impl TransactionData<EffectsOnly> {
         let value_pool_deltas = body.to_value_pool_deltas()?;
         let mut transparent_bundle = None;
         let mut coinbase_bundle = None;
-        #[cfg(feature = "sapling")]
         let mut sapling_bundle = None;
-        #[cfg(feature = "orchard")]
         let (mut orchard_bundle, mut ironwood_bundle) = (None, None);
         let mut uninterpreted = BTreeMap::new();
         for effects in body.into_effect_bundles() {
             let bundle_type = effects.bundle_type();
             match effects {
-                V7EffectBundleBytes::Transparent(effects) => {
-                    transparent_bundle = effects.into_effects()?;
+                V7EffectBundleBytes::Transparent(effects) if T::INTERPRET => {
+                    transparent_bundle = T::from_effects(effects)?;
                 }
                 V7EffectBundleBytes::Coinbase(effects) => {
                     coinbase_bundle = Some(effects.to_coinbase_bundle()?);
                 }
-                #[cfg(feature = "sapling")]
-                V7EffectBundleBytes::Sapling(effects) => {
-                    sapling_bundle = Some(sapling_serialization::effects_from_v7_bytes(
+                V7EffectBundleBytes::Sapling(effects) if S::INTERPRET => {
+                    sapling_bundle = Some(S::project(
                         &effects,
                         value_pool_deltas
                             .value_delta(BundleType::SAPLING)
                             .unwrap_or(ZatBalance::zero()),
                     )?);
                 }
-                #[cfg(feature = "orchard")]
-                V7EffectBundleBytes::Orchard(effects) => {
-                    orchard_bundle = Some(orchard_serialization::effects_from_v7_bytes(
+                V7EffectBundleBytes::Orchard(effects) if O::INTERPRET => {
+                    orchard_bundle = Some(O::project(
                         &effects,
                         value_pool_deltas
                             .value_delta(BundleType::ORCHARD)
                             .unwrap_or(ZatBalance::zero()),
-                        orchard::bundle::BundleVersion::orchard_v3(),
+                        false,
                     )?);
                 }
-                #[cfg(feature = "orchard")]
-                V7EffectBundleBytes::Ironwood(effects) => {
-                    ironwood_bundle = Some(orchard_serialization::effects_from_v7_bytes(
+                V7EffectBundleBytes::Ironwood(effects) if I::INTERPRET => {
+                    ironwood_bundle = Some(I::project(
                         &effects,
                         value_pool_deltas
                             .value_delta(BundleType::IRONWOOD)
                             .unwrap_or(ZatBalance::zero()),
-                        orchard::bundle::BundleVersion::ironwood_v3(),
+                        true,
                     )?);
                 }
                 effects => {
@@ -2084,11 +2187,8 @@ impl TransactionData<EffectsOnly> {
             value_pool_deltas,
             transparent_bundle,
             None,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
             coinbase_bundle,
             uninterpreted,
@@ -2096,7 +2196,14 @@ impl TransactionData<EffectsOnly> {
     }
 }
 
-impl TransactionData<Authorized> {
+impl<
+    S: AuthorizedSaplingPart,
+    O: AuthorizedOrchardPart,
+    I: AuthorizedOrchardPart,
+    J: CompleteSprout,
+    T: CompleteTransparent,
+> TransactionData<Authorized<S, O, I, J, T>>
+{
     /// Discards authorization from a version 5 or later transaction.
     ///
     /// Retains all effects, value pool deltas, and uninterpreted effecting entries.
@@ -2109,7 +2216,9 @@ impl TransactionData<Authorized> {
     /// Returns [`EffectsTransactionError::UnsupportedVersion`] before version 5,
     /// or [`EffectsTransactionError::InconsistentData`] for bundle types or value
     /// balances inconsistent with the transaction format.
-    pub fn into_effects(self) -> Result<TransactionData<EffectsOnly>, EffectsTransactionError> {
+    pub fn into_effects(
+        self,
+    ) -> Result<TransactionData<ProjectedEffects<S, O, I, T>>, EffectsTransactionError> {
         if matches!(
             self.version,
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4
@@ -2118,7 +2227,6 @@ impl TransactionData<Authorized> {
         }
         self.validate_effects_version_consistency(self.version)
             .map_err(EffectsTransactionError::InconsistentData)?;
-        #[cfg(any(feature = "sapling", feature = "orchard"))]
         let retain_anchors = self.version == TxVersion::V5;
 
         Ok(TransactionData {
@@ -2127,45 +2235,19 @@ impl TransactionData<Authorized> {
             lock_time: self.lock_time,
             expiry_height: self.expiry_height,
             value_pool_deltas: self.value_pool_deltas,
-            transparent_bundle: self.transparent_bundle.map(|bundle| transparent::Bundle {
-                vin: bundle
-                    .vin
-                    .into_iter()
-                    .map(|input| TxIn::from_parts(input.prevout().clone(), (), input.sequence()))
-                    .collect(),
-                vout: bundle.vout,
-                authorization: transparent::EffectsOnly,
-            }),
+            transparent_bundle: self.transparent_bundle.map(T::into_effects),
             sprout_bundle: None,
-            #[cfg(feature = "sapling")]
-            sapling_bundle: self.sapling_bundle.map(|bundle| {
-                Box::new((*bundle).map_authorization_with_anchor(
-                    (),
-                    |_, anchor| retain_anchors.then_some(anchor),
-                    |_, _| (),
-                    |_, _| (),
-                    |_, _| (),
-                    |_, _| sapling::bundle::EffectsOnly,
-                ))
-            }),
-            #[cfg(feature = "orchard")]
-            orchard_bundle: self.orchard_bundle.map(|bundle| {
-                Box::new((*bundle).map_authorization_with_anchor(
-                    &mut (),
-                    |_, anchor| retain_anchors.then_some(anchor),
-                    |_, _, _| (),
-                    |_, _| orchard::bundle::EffectsOnly,
-                ))
-            }),
-            #[cfg(feature = "orchard")]
-            ironwood_bundle: self.ironwood_bundle.map(|bundle| {
-                Box::new((*bundle).map_authorization_with_anchor(
-                    &mut (),
-                    |_, anchor| retain_anchors.then_some(anchor),
-                    |_, _, _| (),
-                    |_, _| orchard::bundle::EffectsOnly,
-                ))
-            }),
+            sapling_bundle: self
+                .sapling_bundle
+                .map(|bundle| S::into_effects(*bundle, retain_anchors).map(Box::new))
+                .transpose()
+                .map_err(EffectsTransactionError::InconsistentData)?,
+            orchard_bundle: self
+                .orchard_bundle
+                .map(|bundle| Box::new(O::into_effects(*bundle, retain_anchors))),
+            ironwood_bundle: self
+                .ironwood_bundle
+                .map(|bundle| Box::new(I::into_effects(*bundle, retain_anchors))),
             coinbase_bundle: self.coinbase_bundle,
             uninterpreted_bundles: self
                 .uninterpreted_bundles
@@ -2191,8 +2273,11 @@ impl TransactionData<Authorized> {
     /// Height-dependent availability requires `check_v7_contextual_rules`.
     fn validate_version_consistency(&self, body_version: TxVersion) -> io::Result<()> {
         self.validate_effects_version_consistency(body_version)?;
-        if body_version == TxVersion::V7 {
-            bytes::validate_v7_branch_id(Some(self.consensus_branch_id.into()))?;
+        if body_version != TxVersion::V7 && self.representation_version_mismatch(body_version) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bundle representation does not match the transaction format",
+            ));
         }
         Ok(())
     }
@@ -2209,9 +2294,11 @@ impl<A: Authorization> TransactionData<A> {
     /// equals the bundle's value balance. Entries for transparent, fee,
     /// coinbase, ZIP 233, and unknown bundle types are rejected, as are
     /// non-default variants, absent bundles, and mismatched values. Absence of a
-    /// derivable entry remains valid for pre-v7 formats. For version 7, each
-    /// present shielded bundle's balance must equal its map entry, with an
-    /// absent entry interpreted as zero.
+    /// derivable entry remains valid for pre-v7 formats. V5 and V6 require
+    /// Orchard-family bundles to match the slot and encoded consensus branch.
+    /// For version 7, each typed bundle requires the default delta variant,
+    /// and each present shielded bundle's balance must equal its map entry,
+    /// with an absent entry interpreted as zero.
     ///
     /// `body_version` is the format being written, which the `write_v*` methods
     /// select independently of the stored version header.
@@ -2221,11 +2308,26 @@ impl<A: Authorization> TransactionData<A> {
     /// Returns [`io::ErrorKind::InvalidInput`] if the effects cannot be
     /// represented by `body_version`. Does not check activation or authorization.
     fn validate_effects_version_consistency(&self, body_version: TxVersion) -> io::Result<()> {
+        if body_version == TxVersion::V7 {
+            return self.validate_v7_structure().map_err(structure_io_error);
+        }
+        self.validate_legacy_transparent_bundle(body_version)
+            .map_err(structure_io_error)?;
+        if !Self::permits_retained_authorization(&self.uninterpreted_bundles) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an effects-only transaction cannot retain authorizing entries",
+            ));
+        }
+        if let Some(key) = Self::disallowed_retained_bundle(&self.uninterpreted_bundles) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                alloc::format!("{}", V7DigestError::RetainedBundleNotPermitted { key }),
+            ));
+        }
         let unsupported_bundle = self.sprout_bundle.is_some() && !body_version.has_sprout();
-        #[cfg(feature = "sapling")]
         let unsupported_bundle =
             unsupported_bundle || (self.sapling_bundle.is_some() && !body_version.has_sapling());
-        #[cfg(feature = "orchard")]
         let unsupported_bundle = unsupported_bundle
             || (self.orchard_bundle.is_some() && !body_version.has_orchard())
             || (self.ironwood_bundle.is_some() && !body_version.has_ironwood());
@@ -2236,19 +2338,12 @@ impl<A: Authorization> TransactionData<A> {
             ));
         }
 
-        if body_version == TxVersion::V7 {
-            if let Some((bundle_type, _, _)) = self.v7_shielded_balance_mismatch() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    alloc::format!(
-                        "value pool delta for bundleType {} differs from its bundle's value balance",
-                        bundle_type.to_u64()
-                    ),
-                ));
-            }
-            return Ok(());
+        if self.legacy_orchard_slot_mismatch(body_version) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Orchard or Ironwood bundle version does not match its slot and consensus branch",
+            ));
         }
-
         if self.coinbase_bundle.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -2279,36 +2374,9 @@ impl<A: Authorization> TransactionData<A> {
                 ));
             }
             let expected: Option<ZatBalance> = match bundle_type {
-                BundleType::SAPLING => {
-                    #[cfg(feature = "sapling")]
-                    {
-                        self.sapling_bundle.as_ref().map(|b| *b.value_balance())
-                    }
-                    #[cfg(not(feature = "sapling"))]
-                    {
-                        None
-                    }
-                }
-                BundleType::ORCHARD => {
-                    #[cfg(feature = "orchard")]
-                    {
-                        self.orchard_bundle.as_ref().map(|b| *b.value_balance())
-                    }
-                    #[cfg(not(feature = "orchard"))]
-                    {
-                        None
-                    }
-                }
-                BundleType::IRONWOOD => {
-                    #[cfg(feature = "orchard")]
-                    {
-                        self.ironwood_bundle.as_ref().map(|b| *b.value_balance())
-                    }
-                    #[cfg(not(feature = "orchard"))]
-                    {
-                        None
-                    }
-                }
+                BundleType::SAPLING => self.sapling_bundle().and_then(A::Sapling::value_balance),
+                BundleType::ORCHARD => self.orchard_bundle().and_then(A::Orchard::value_balance),
+                BundleType::IRONWOOD => self.ironwood_bundle().and_then(A::Ironwood::value_balance),
                 _ => None,
             };
             match expected {
@@ -2326,7 +2394,7 @@ impl<A: Authorization> TransactionData<A> {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         alloc::format!(
-                            "value pool delta for bundleType {} has no corresponding bundle or its protocol support is disabled",
+                            "value pool delta for bundleType {} has no corresponding interpreted bundle",
                             bundle_type.to_u64()
                         ),
                     ));
@@ -2338,7 +2406,14 @@ impl<A: Authorization> TransactionData<A> {
     }
 }
 
-impl TransactionData<Authorized> {
+impl<
+    S: AuthorizedSaplingPart,
+    O: AuthorizedOrchardPart,
+    I: AuthorizedOrchardPart,
+    J: CompleteSprout,
+    T: CompleteTransparent,
+> TransactionData<Authorized<S, O, I, J, T>>
+{
     /// Builds the version 7 (ZIP 248) body of this transaction.
     ///
     /// ZIP 248 omits an empty effecting bundle, but the typed representation
@@ -2347,35 +2422,14 @@ impl TransactionData<Authorized> {
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] for an empty effecting bundle, a
-    /// bundle whose version does not match its slot, or a body the byte layer
-    /// rejects.
+    /// Returns an error if the parts' codecs or the byte layer reject a bundle.
+    /// Callers check the transaction structure before assembling its body.
     fn v7_body(&self) -> io::Result<V7TransactionBodyBytes> {
-        self.reject_unrecognized_bundles()?;
-        #[cfg(feature = "orchard")]
-        if let Some(bundle_type) = self.v7_bundle_version_mismatch() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                alloc::format!(
-                    "bundleType {} has the wrong bundle version for its version 7 slot",
-                    bundle_type.to_u64()
-                ),
-            ));
-        }
-        if let Some(bundle_type) = self.empty_v7_effect_bundle() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                alloc::format!(
-                    "empty effecting bundleType {} must be omitted from a version 7 transaction",
-                    bundle_type.to_u64()
-                ),
-            ));
-        }
         let value_pool_deltas = self.value_pool_deltas.to_wire_entries();
         let mut effect_bundles = Vec::new();
         let mut auth_bundles = Vec::new();
         if let Some(bundle) = &self.transparent_bundle {
-            let bundle = TransparentBundleBytes::from_bundle(bundle, self.lock_time());
+            let bundle = T::v7_bytes(bundle, self.lock_time())?;
             let (effects, auth) = (bundle.effects().clone(), bundle.auth().cloned());
             effect_bundles.push(V7EffectBundleBytes::Transparent(effects));
             if let Some(auth) = auth {
@@ -2387,27 +2441,27 @@ impl TransactionData<Authorized> {
                 bundle,
             )));
         }
-        #[cfg(feature = "sapling")]
-        if let Some(bundle) = &self.sapling_bundle {
-            effect_bundles.push(V7EffectBundleBytes::Sapling(
-                V7SaplingBundleBytes::from_bundle(bundle),
-            ));
-            auth_bundles.push(V7AuthBundleBytes::Sapling(V7SaplingAuthBytes::from_bundle(
-                bundle,
-            )?));
+        if let Some(bundle) = self.sapling_bundle() {
+            let (effects, auth) = S::write_v7(bundle)?;
+            effect_bundles.push(V7EffectBundleBytes::Sapling(effects));
+            auth_bundles.extend(auth.map(V7AuthBundleBytes::Sapling));
         }
-        #[cfg(feature = "orchard")]
-        if let Some(bundle) = &self.orchard_bundle {
-            let (effects, auth) = orchard_serialization::v7_bundle_to_bytes(bundle)?;
+        if let Some(bundle) = self.orchard_bundle() {
+            let (effects, auth) = O::write_v7(bundle)?;
             effect_bundles.push(V7EffectBundleBytes::Orchard(effects));
-            auth_bundles.push(V7AuthBundleBytes::Orchard(auth));
+            auth_bundles.extend(auth.map(V7AuthBundleBytes::Orchard));
         }
-        #[cfg(feature = "orchard")]
-        if let Some(bundle) = &self.ironwood_bundle {
-            let (effects, auth) = orchard_serialization::v7_bundle_to_bytes(bundle)?;
+        if let Some(bundle) = self.ironwood_bundle() {
+            let (effects, auth) = I::write_v7(bundle)?;
             effect_bundles.push(V7EffectBundleBytes::Ironwood(effects));
-            auth_bundles.push(V7AuthBundleBytes::Ironwood(auth));
+            auth_bundles.extend(auth.map(V7AuthBundleBytes::Ironwood));
         }
+        for bundle in self.uninterpreted_bundles.values() {
+            effect_bundles.push(bundle.effects().clone());
+            auth_bundles.extend(bundle.auth().cloned());
+        }
+        effect_bundles.sort_unstable_by_key(V7EffectBundleBytes::bundle_type);
+        auth_bundles.sort_unstable_by_key(V7AuthBundleBytes::bundle_type);
         V7TransactionBodyBytes::from_parts(value_pool_deltas, effect_bundles, auth_bundles)
     }
 
@@ -2422,31 +2476,61 @@ impl TransactionData<Authorized> {
     /// present shielded bundle's balance must equal its map entry (absent means
     /// zero), the consensus branch ID must be nonzero, and empty effecting
     /// bundles must be omitted.
-    /// Retained effecting or authorizing byte entries are rejected.
+    /// Uninterpreted effects or authorization outside the selected part slots
+    /// are rejected. Use [`Self::to_transaction_bytes`] to serialize them.
     /// This does not check network activation or other contextual consensus
     /// rules; `check_v7_contextual_rules` requires an inclusion height.
-    pub fn freeze(self) -> io::Result<Transaction> {
+    #[allow(clippy::type_complexity)]
+    pub fn freeze(self) -> io::Result<Transaction<Authorized<S, O, I, J, T>>> {
         self.reject_unrecognized_bundles()?;
         self.validate_version_consistency(self.version)?;
-
-        // A v7 body has additional structural invariants, such as one variant
-        // per bundle type and the omission of empty effecting bundles. Build it
-        // before the identifier is computed from the typed data, so that a
-        // frozen transaction is always serializable as it stands.
         if self.version == TxVersion::V7 {
             self.v7_body()?;
         }
 
-        Transaction::from_data(self)
+        let tx = Transaction::from_data(self)?;
+        if matches!(tx.version, TxVersion::V5 | TxVersion::V6) {
+            // The complete codecs can reject a bundle with digestible effects.
+            // Run the streaming encoders without keeping the bytes.
+            tx.write_v5_or_v6(DiscardTransactionBytes, tx.version)?;
+        }
+        Ok(tx)
     }
 }
 
-#[cfg(any(not(feature = "sapling"), not(feature = "orchard")))]
-fn disabled_protocol(protocol: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        alloc::format!("{protocol} support is disabled; use TransactionBytes"),
-    )
+/// A sink for checking fallible encoders without retaining the transaction.
+struct DiscardTransactionBytes;
+
+impl Write for DiscardTransactionBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Checks that each occupied typed slot uses its default variant.
+fn validate_typed_delta_variants(
+    typed_slots: &[(BundleType, bool)],
+    value_pool_deltas: &ValuePoolDeltas,
+) -> Result<(), V7DigestError> {
+    if let Some(&(slot, _)) = typed_slots.iter().find(|&&(slot, present)| {
+        present
+            && value_pool_deltas
+                .bundle_variant(slot)
+                .is_some_and(|variant| variant != BundleVariant::DEFAULT)
+    }) {
+        return Err(V7DigestError::MismatchedValuePoolDeltaVariant {
+            key: BundleId::new(slot, BundleVariant::DEFAULT),
+        });
+    }
+    Ok(())
+}
+
+fn structure_io_error(error: V7DigestError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, alloc::format!("{error}"))
 }
 
 /// Finds retained entries that collide with occupied typed bundle slots.
@@ -2487,13 +2571,17 @@ fn v7_auth_for_conversion<'a>(
 /// Retains uninterpreted effect/auth pairs without shifting the remaining entries.
 fn v7_retained_for_conversion(
     body: Cow<'_, V7TransactionBodyBytes>,
+    interpret_sapling: bool,
+    interpret_orchard: bool,
+    interpret_ironwood: bool,
+    interpret_transparent: bool,
 ) -> io::Result<BTreeMap<BundleType, uninterpreted::Bundle>> {
     let is_retained = |effects: &V7EffectBundleBytes| match effects {
         V7EffectBundleBytes::Opaque(_) => true,
-        V7EffectBundleBytes::Sapling(_) => !cfg!(feature = "sapling"),
-        V7EffectBundleBytes::Orchard(_) | V7EffectBundleBytes::Ironwood(_) => {
-            !cfg!(feature = "orchard")
-        }
+        V7EffectBundleBytes::Sapling(_) => !interpret_sapling,
+        V7EffectBundleBytes::Orchard(_) => !interpret_orchard,
+        V7EffectBundleBytes::Ironwood(_) => !interpret_ironwood,
+        V7EffectBundleBytes::Transparent(_) => !interpret_transparent,
         _ => false,
     };
     let mut bundles = BTreeMap::new();
@@ -2528,7 +2616,14 @@ fn v7_retained_for_conversion(
     Ok(bundles)
 }
 
-impl Transaction {
+impl<
+    S: AuthorizedSaplingPart,
+    O: AuthorizedOrchardPart,
+    I: AuthorizedOrchardPart,
+    J: CompleteSprout,
+    T: CompleteTransparent,
+> Transaction<Authorized<S, O, I, J, T>>
+{
     /// Discards authorization while preserving the cached identifier.
     ///
     /// Uses [`TransactionData::into_effects`] without recomputing the identifier
@@ -2537,24 +2632,25 @@ impl Transaction {
     /// # Errors
     ///
     /// Returns the errors documented by [`TransactionData::into_effects`].
-    pub fn into_effects(self) -> Result<Transaction<EffectsOnly>, EffectsTransactionError> {
+    pub fn into_effects(
+        self,
+    ) -> Result<Transaction<ProjectedEffects<S, O, I, T>>, EffectsTransactionError> {
         Ok(Transaction {
             txid: self.txid,
             data: self.data.into_effects()?,
         })
     }
 
-    fn from_data(data: TransactionData<Authorized>) -> io::Result<Self> {
+    fn from_data(data: TransactionData<Authorized<S, O, I, J, T>>) -> io::Result<Self> {
         match data.version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => Self::from_data_v4(data),
-            TxVersion::V5 => Ok(Self::from_data_v5(data)),
-            TxVersion::V6 => Ok(Self::from_data_v6(data)),
+            TxVersion::V5 | TxVersion::V6 => Self::from_data_v5_or_v6(data),
             // v7 is the ZIP 248 extensible format, not v6's flat layout.
             TxVersion::V7 => Self::from_data_v7(data, &()),
         }
     }
 
-    fn from_data_v4(data: TransactionData<Authorized>) -> io::Result<Self> {
+    fn from_data_v4(data: TransactionData<Authorized<S, O, I, J, T>>) -> io::Result<Self> {
         let mut tx = Transaction {
             txid: TxId::from_bytes([0; 32]),
             data,
@@ -2565,44 +2661,19 @@ impl Transaction {
         Ok(tx)
     }
 
-    fn from_data_v5(data: TransactionData<Authorized>) -> Self {
-        assert_eq!(data.version, TxVersion::V5);
-
-        let txid = to_txid(
-            data.version,
-            data.consensus_branch_id,
-            &data
-                .digest(TxIdDigester, &())
-                .expect("v5 has no retained bundles"),
-        )
-        .expect("is v5 tx");
-
-        Transaction { txid, data }
-    }
-
-    fn from_data_v6(data: TransactionData<Authorized>) -> Self {
-        assert_eq!(data.version, TxVersion::V6);
-
-        let txid = to_txid(
-            data.version,
-            data.consensus_branch_id,
-            &data
-                .digest(TxIdDigester, &())
-                .expect("v6 has no retained bundles"),
-        )
-        .expect("is v6 tx");
-
-        Transaction { txid, data }
+    fn from_data_v5_or_v6(data: TransactionData<Authorized<S, O, I, J, T>>) -> io::Result<Self> {
+        let digests = data.txid_digests(&()).map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidData, alloc::format!("{error}"))
+        })?;
+        let txid = to_txid(data.version, data.consensus_branch_id, &digests).expect("is v5 or v6");
+        Ok(Transaction { txid, data })
     }
 
     fn from_data_v7(
-        data: TransactionData<Authorized>,
+        data: TransactionData<Authorized<S, O, I, J, T>>,
         provider: &impl BundleDigestProvider,
     ) -> io::Result<Self> {
         assert_eq!(data.version, TxVersion::V7);
-        data.validate_version_consistency(TxVersion::V7)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-
         let txid = to_txid(
             data.version,
             data.consensus_branch_id,
@@ -2617,7 +2688,7 @@ impl Transaction {
 
     /// Reads a transaction from its wire encoding.
     ///
-    /// Interprets supported bundles and computes the transaction identifier without
+    /// Interprets the selected bundles and computes the transaction identifier without
     /// transaction-local consensus validation.
     ///
     /// Returns an error if parsing, typed conversion, or version consistency checks fail, or
@@ -2680,15 +2751,24 @@ impl Transaction {
         };
         let data = TransactionData::from_bytes(bytes, consensus_branch_id)?;
         match version {
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => Ok(Transaction {
-                txid: TxId::from_bytes(legacy_hash),
-                data,
-            }),
+            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
+                let tx = Self::from_data_v4(data)?;
+                if tx.txid != TxId::from_bytes(legacy_hash) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "selected parts did not preserve the legacy transaction encoding",
+                    ));
+                }
+                Ok(tx)
+            }
             TxVersion::V7 => Self::from_data_v7(data, provider),
             _ => Self::from_data(data),
         }
     }
+}
 
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+impl AllTransaction {
     /// Reads a version 7 transaction and checks its transaction-local rules.
     ///
     /// Parses with [`TransactionBytes::read`] and applies
@@ -2754,10 +2834,17 @@ impl Transaction {
     }
 }
 
-impl TransactionData<Authorized> {
+impl<
+    S: AuthorizedSaplingPart,
+    O: AuthorizedOrchardPart,
+    I: AuthorizedOrchardPart,
+    J: CompleteSprout,
+    T: CompleteTransparent,
+> TransactionData<Authorized<S, O, I, J, T>>
+{
     /// Interprets byte-layer data without computing an identifier or freezing it.
     ///
-    /// Unsupported v7 payloads, including feature-disabled protocol entries,
+    /// Unsupported v7 payloads, including unselected protocol entries,
     /// are retained as bytes. No transaction-local consensus validation is performed.
     /// The supplied branch ID is used only for pre-v5 transactions.
     ///
@@ -2779,22 +2866,9 @@ impl TransactionData<Authorized> {
         match bytes.into_body() {
             TransactionBodyBytes::Legacy(body) => {
                 let (transparent, sapling, sprout, binding_sig) = body.into_parts();
-                let transparent_bundle = transparent.into_authorized()?;
-                let sprout_bundle = sprout.map(SproutBundleBytes::into_bundle).transpose()?;
-                #[cfg(feature = "sapling")]
-                let sapling_bundle = match sapling {
-                    Some(sapling) => sapling.to_authorized(binding_sig)?,
-                    None => None,
-                };
-                #[cfg(not(feature = "sapling"))]
-                {
-                    let _ = binding_sig;
-                    if sapling
-                        .is_some_and(|bundle| !bundle.is_empty() || bundle.value_balance() != 0)
-                    {
-                        return Err(disabled_protocol("Sapling"));
-                    }
-                }
+                let transparent_bundle = T::read_legacy(transparent)?;
+                let sprout_bundle = J::read_legacy(sprout)?;
+                let sapling_bundle = S::read_v4(sapling, binding_sig)?;
 
                 Ok(Self::from_parts(
                     version,
@@ -2803,38 +2877,16 @@ impl TransactionData<Authorized> {
                     expiry_height,
                     transparent_bundle,
                     sprout_bundle,
-                    #[cfg(feature = "sapling")]
                     sapling_bundle,
-                    #[cfg(feature = "orchard")]
                     None,
                 ))
             }
             TransactionBodyBytes::V5(body) => {
                 let consensus_branch_id = wire_branch_id.expect("v5 encodes a consensus branch ID");
                 let (transparent, sapling, orchard) = body.into_parts();
-                let transparent_bundle = transparent.into_authorized()?;
-                #[cfg(feature = "sapling")]
-                let sapling_bundle = sapling
-                    .as_ref()
-                    .map(SaplingBundleBytes::to_authorized)
-                    .transpose()?;
-                #[cfg(not(feature = "sapling"))]
-                if sapling.is_some() {
-                    return Err(disabled_protocol("Sapling"));
-                }
-                #[cfg(feature = "orchard")]
-                let orchard_bundle = orchard
-                    .map(|bundle| {
-                        bundle.into_authorized(orchard_serialization::bundle_version_for_branch(
-                            consensus_branch_id,
-                            orchard::ValuePool::Orchard,
-                        ))
-                    })
-                    .transpose()?;
-                #[cfg(not(feature = "orchard"))]
-                if orchard.is_some() {
-                    return Err(disabled_protocol("Orchard"));
-                }
+                let transparent_bundle = T::read_legacy(transparent)?;
+                let sapling_bundle = S::read_v5(sapling)?;
+                let orchard_bundle = O::read_v5(orchard, consensus_branch_id, false)?;
 
                 Ok(Self::from_parts(
                     version,
@@ -2843,58 +2895,25 @@ impl TransactionData<Authorized> {
                     expiry_height,
                     transparent_bundle,
                     None,
-                    #[cfg(feature = "sapling")]
                     sapling_bundle,
-                    #[cfg(feature = "orchard")]
                     orchard_bundle,
                 ))
             }
             TransactionBodyBytes::V6(body) => {
                 let consensus_branch_id = wire_branch_id.expect("v6 encodes a consensus branch ID");
                 let (transparent, sapling, orchard, ironwood) = body.into_parts();
-                let transparent_bundle = transparent.into_authorized()?;
-                #[cfg(feature = "sapling")]
-                let sapling_bundle = sapling
-                    .as_ref()
-                    .map(SaplingBundleBytes::to_authorized)
-                    .transpose()?;
-                #[cfg(not(feature = "sapling"))]
-                if sapling.is_some() {
-                    return Err(disabled_protocol("Sapling"));
-                }
-                #[cfg(feature = "orchard")]
-                let orchard_bundle = orchard
-                    .map(|bundle| {
-                        bundle.into_authorized(orchard_serialization::bundle_version_for_branch(
-                            consensus_branch_id,
-                            orchard::ValuePool::Orchard,
-                        ))
-                    })
-                    .transpose()?;
-                #[cfg(feature = "orchard")]
-                let ironwood_bundle = ironwood
-                    .map(|bundle| {
-                        bundle.into_authorized(orchard_serialization::bundle_version_for_branch(
-                            consensus_branch_id,
-                            orchard::ValuePool::Ironwood,
-                        ))
-                    })
-                    .transpose()?;
-                #[cfg(not(feature = "orchard"))]
-                if orchard.is_some() || ironwood.is_some() {
-                    return Err(disabled_protocol("Orchard or Ironwood"));
-                }
+                let transparent_bundle = T::read_legacy(transparent)?;
+                let sapling_bundle = S::read_v5(sapling)?;
+                let orchard_bundle = O::read_v5(orchard, consensus_branch_id, false)?;
+                let ironwood_bundle = I::read_v5(ironwood, consensus_branch_id, true)?;
 
                 Ok(Self::from_parts_v6(
                     consensus_branch_id,
                     lock_time,
                     expiry_height,
                     transparent_bundle,
-                    #[cfg(feature = "sapling")]
                     sapling_bundle,
-                    #[cfg(feature = "orchard")]
                     orchard_bundle,
-                    #[cfg(feature = "orchard")]
                     ironwood_bundle,
                 ))
             }
@@ -2925,9 +2944,7 @@ impl TransactionData<Authorized> {
         }
 
         let value_pool_deltas = body.to_value_pool_deltas()?;
-        let transparent_bundle = body
-            .transparent()
-            .is_some()
+        let transparent_bundle = (T::INTERPRET && body.transparent().is_some())
             .then(|| v7_effect_for_conversion(&mut body, BundleType::TRANSPARENT))
             .flatten()
             .map(|effects| {
@@ -2946,7 +2963,7 @@ impl TransactionData<Authorized> {
                             ),
                         },
                     );
-                TransparentBundleBytes::from_parts(effects, auth)?.into_authorized()
+                T::read_v7(TransparentBundleBytes::from_parts(effects, auth)?)
             })
             .transpose()?
             .flatten();
@@ -2954,102 +2971,63 @@ impl TransactionData<Authorized> {
             .coinbase()
             .map(CoinbaseBundleBytes::to_coinbase_bundle)
             .transpose()?;
-        #[cfg(feature = "sapling")]
-        let sapling_bundle = body
-            .sapling()
-            .is_some()
+        let sapling_bundle = (S::INTERPRET && body.sapling().is_some())
             .then(|| v7_effect_for_conversion(&mut body, BundleType::SAPLING))
             .flatten()
             .map(|effects| {
                 let V7EffectBundleBytes::Sapling(effects) = effects.as_ref() else {
                     unreachable!("only interpreted Sapling effects are converted");
                 };
-                let auth =
-                    v7_auth_for_conversion(&mut body, BundleType::SAPLING).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "v7 Sapling effecting data has no authorizing data",
-                        )
-                    })?;
-                let V7AuthBundleBytes::Sapling(auth) = auth.as_ref() else {
-                    unreachable!("only interpreted Sapling authorizing data is converted");
-                };
-                auth.to_authorized(
+                let auth = v7_auth_for_conversion(&mut body, BundleType::SAPLING);
+                let auth = auth.as_deref().map(|auth| match auth {
+                    V7AuthBundleBytes::Sapling(auth) => auth,
+                    _ => unreachable!("only recognized Sapling authorizing data is converted"),
+                });
+                S::read_v7(
                     effects,
+                    auth,
                     value_pool_deltas
                         .value_delta(BundleType::SAPLING)
                         .unwrap_or(ZatBalance::zero()),
                 )
             })
             .transpose()?;
-        #[cfg(feature = "orchard")]
-        let orchard_bundle = body
-            .orchard()
-            .is_some()
+        let orchard_bundle = (O::INTERPRET && body.orchard().is_some())
             .then(|| v7_effect_for_conversion(&mut body, BundleType::ORCHARD))
             .flatten()
             .map(|effects| {
                 let V7EffectBundleBytes::Orchard(effects) = effects.as_ref() else {
                     unreachable!("only interpreted Orchard effects are converted");
                 };
-                let auth =
-                    v7_auth_for_conversion(&mut body, BundleType::ORCHARD).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "v7 Orchard effecting data has no authorizing data",
-                        )
-                    })?;
+                let auth = v7_auth_for_conversion(&mut body, BundleType::ORCHARD);
                 let value_balance = value_pool_deltas
                     .value_delta(BundleType::ORCHARD)
                     .unwrap_or(ZatBalance::zero());
-                let version = orchard_serialization::bundle_version_for_branch(
-                    consensus_branch_id,
-                    orchard::ValuePool::Orchard,
-                );
-                match auth {
-                    Cow::Borrowed(V7AuthBundleBytes::Orchard(auth)) => {
-                        auth.to_authorized(effects, value_balance, version)
-                    }
-                    Cow::Owned(V7AuthBundleBytes::Orchard(auth)) => {
-                        auth.into_authorized(effects, value_balance, version)
-                    }
+                let auth = auth.map(|auth| match auth {
+                    Cow::Borrowed(V7AuthBundleBytes::Orchard(auth)) => Cow::Borrowed(auth),
+                    Cow::Owned(V7AuthBundleBytes::Orchard(auth)) => Cow::Owned(auth),
                     _ => unreachable!("only interpreted Orchard authorizing data is converted"),
-                }
+                });
+                O::read_v7(effects, auth, value_balance, consensus_branch_id, false)
             })
             .transpose()?;
-        #[cfg(feature = "orchard")]
-        let ironwood_bundle = body
-            .ironwood()
-            .is_some()
+        let ironwood_bundle = (I::INTERPRET && body.ironwood().is_some())
             .then(|| v7_effect_for_conversion(&mut body, BundleType::IRONWOOD))
             .flatten()
             .map(|effects| {
                 let V7EffectBundleBytes::Ironwood(effects) = effects.as_ref() else {
                     unreachable!("only interpreted Ironwood effects are converted");
                 };
-                let auth =
-                    v7_auth_for_conversion(&mut body, BundleType::IRONWOOD).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "v7 Ironwood effecting data has no authorizing data",
-                        )
-                    })?;
+                let auth = v7_auth_for_conversion(&mut body, BundleType::IRONWOOD);
                 let value_balance = value_pool_deltas
                     .value_delta(BundleType::IRONWOOD)
                     .unwrap_or(ZatBalance::zero());
-                let version = orchard_serialization::bundle_version_for_branch(
-                    consensus_branch_id,
-                    orchard::ValuePool::Ironwood,
-                );
-                match auth {
-                    Cow::Borrowed(V7AuthBundleBytes::Ironwood(auth)) => {
-                        auth.to_authorized(effects, value_balance, version)
-                    }
-                    Cow::Owned(V7AuthBundleBytes::Ironwood(auth)) => {
-                        auth.into_authorized(effects, value_balance, version)
-                    }
+                let auth = auth.map(|auth| match auth {
+                    Cow::Borrowed(V7AuthBundleBytes::Ironwood(auth)) => Cow::Borrowed(auth),
+                    Cow::Owned(V7AuthBundleBytes::Ironwood(auth)) => Cow::Owned(auth),
                     _ => unreachable!("only interpreted Ironwood authorizing data is converted"),
-                }
+                });
+                I::read_v7(effects, auth, value_balance, consensus_branch_id, true)
             })
             .transpose()?;
 
@@ -3061,30 +3039,88 @@ impl TransactionData<Authorized> {
             value_pool_deltas,
             transparent_bundle,
             None,
-            #[cfg(feature = "sapling")]
             sapling_bundle,
-            #[cfg(feature = "orchard")]
             orchard_bundle,
-            #[cfg(feature = "orchard")]
             ironwood_bundle,
             coinbase_bundle,
-            v7_retained_for_conversion(body)?,
+            v7_retained_for_conversion(
+                body,
+                S::INTERPRET,
+                O::INTERPRET,
+                I::INTERPRET,
+                T::INTERPRET,
+            )?,
         )
     }
 }
 
-impl Transaction {
-    /// Converts this authorized transaction to its canonical wire representation.
+impl<
+    S: AuthorizedSaplingPart,
+    O: AuthorizedOrchardPart,
+    I: AuthorizedOrchardPart,
+    J: CompleteSprout,
+    T: CompleteTransparent,
+> TransactionData<Authorized<S, O, I, J, T>>
+{
+    /// Assembles the canonical byte-layer transaction, including retained entries.
+    ///
+    /// This does not require a digest provider or establish consensus validity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the selected parts, retained entries, or header
+    /// cannot be encoded together in the selected transaction format.
+    pub fn to_transaction_bytes(&self) -> io::Result<TransactionBytes> {
+        let wire = self.to_bytes(self.version)?;
+        if self.version == TxVersion::V7 {
+            Ok(wire)
+        } else {
+            TransactionBytes::from_parts(
+                wire.version(),
+                wire.raw_consensus_branch_id(),
+                wire.lock_time(),
+                wire.expiry_height(),
+                wire.into_body(),
+            )
+        }
+    }
+
+    /// Reinterprets all selected parts through their canonical wire fields.
+    ///
+    /// In particular, conversion to a rejecting part fails if the transaction
+    /// contains a bundle or retained entry that the target does not permit.
+    /// Conversion does not compute an identifier or establish consensus validity.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error produced while assembling or interpreting the byte-layer transaction.
+    #[allow(clippy::type_complexity)]
+    pub fn try_reinterpret<S2, O2, I2, J2, T2>(
+        &self,
+    ) -> io::Result<TransactionData<Authorized<S2, O2, I2, J2, T2>>>
+    where
+        S2: AuthorizedSaplingPart,
+        O2: AuthorizedOrchardPart,
+        I2: AuthorizedOrchardPart,
+        J2: CompleteSprout,
+        T2: CompleteTransparent,
+    {
+        TransactionData::from_bytes(self.to_transaction_bytes()?, self.consensus_branch_id)
+    }
+
+    /// Converts this authorized data to its canonical wire representation.
     ///
     /// `body_version` selects the format of the body independently of the
     /// version header, as required by the version-specific `write_v*` methods.
     fn to_bytes(&self, body_version: TxVersion) -> io::Result<TransactionBytes> {
-        self.reject_unrecognized_bundles()?;
+        if body_version != TxVersion::V7 {
+            self.reject_unrecognized_bundles()?;
+        }
         self.validate_version_consistency(body_version)?;
-        let transparent = || {
+        let transparent = || -> io::Result<LegacyTransparentBundleBytes> {
             self.transparent_bundle.as_ref().map_or_else(
-                LegacyTransparentBundleBytes::default,
-                LegacyTransparentBundleBytes::from,
+                || Ok(LegacyTransparentBundleBytes::default()),
+                |bundle| T::legacy_bytes(bundle).map(Cow::into_owned),
             )
         };
         let consensus_branch_id = match body_version {
@@ -3094,10 +3130,10 @@ impl Transaction {
         };
         let body = match body_version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
-                #[cfg(feature = "sapling")]
-                let sapling = match &self.sapling_bundle {
+                let (sapling, sapling_binding_sig) = match self.sapling_bundle() {
                     Some(bundle) if self.version.has_sapling() => {
-                        Some(V4SaplingBundleBytes::from_bundle(bundle))
+                        let (bundle, sig) = S::write_v4(bundle)?;
+                        (Some(bundle), sig)
                     }
                     Some(_) => {
                         return Err(io::Error::new(
@@ -3105,96 +3141,55 @@ impl Transaction {
                             "Sapling components may not be present if Sapling is not active.",
                         ));
                     }
-                    None if self.version.has_sapling() => {
-                        Some(V4SaplingBundleBytes::from_parts(0, vec![], vec![]))
-                    }
-                    None => None,
-                };
-                #[cfg(not(feature = "sapling"))]
-                let sapling = if self.version.has_sapling() {
-                    Some(V4SaplingBundleBytes::from_parts(0, vec![], vec![]))
-                } else {
-                    None
+                    None if self.version.has_sapling() => (
+                        Some(V4SaplingBundleBytes::from_parts(0, vec![], vec![])),
+                        None,
+                    ),
+                    None => (None, None),
                 };
                 let sprout = self
                     .sprout_bundle
                     .as_deref()
-                    .map(sprout::Bundle::to_bytes)
-                    .transpose()?;
-                #[cfg(feature = "sapling")]
-                let sapling_binding_sig = self
-                    .sapling_bundle
-                    .as_ref()
-                    .map(|bundle| <[u8; 64]>::from(bundle.authorization().binding_sig));
-                #[cfg(not(feature = "sapling"))]
-                let sapling_binding_sig = None;
+                    .map(J::write_legacy)
+                    .transpose()?
+                    .map(Cow::into_owned);
                 TransactionBodyBytes::Legacy(bytes::LegacyTransactionBodyBytes::from_parts(
-                    transparent(),
+                    transparent()?,
                     sapling,
                     sprout,
                     sapling_binding_sig,
                 )?)
             }
-            TxVersion::V5 => {
-                #[cfg(feature = "sapling")]
-                let sapling = self
-                    .sapling_bundle
-                    .as_deref()
-                    .map(SaplingBundleBytes::from_bundle);
-                #[cfg(not(feature = "sapling"))]
-                let sapling = None;
-                #[cfg(feature = "orchard")]
-                let orchard = self
-                    .orchard_bundle
-                    .as_deref()
-                    .map(orchard_serialization::bundle_to_bytes)
-                    .transpose()?;
-                #[cfg(not(feature = "orchard"))]
-                let orchard = None;
-                TransactionBodyBytes::V5(bytes::V5TransactionBodyBytes::from_parts(
-                    transparent(),
-                    sapling,
-                    orchard,
-                ))
-            }
-            TxVersion::V6 => {
-                #[cfg(feature = "orchard")]
-                if let Some(bundle) = &self.orchard_bundle {
-                    orchard_serialization::check_v6_bundle_version(bundle.bundle_version())?;
+            TxVersion::V5 | TxVersion::V6 => {
+                let sapling = assemble_component(
+                    self.sapling_bundle().is_some(),
+                    |writer| S::write_v5(writer, self.sapling_bundle()),
+                    |reader| bytes::SaplingBundleBytes::read(reader),
+                )?;
+                let orchard = assemble_component(
+                    self.orchard_bundle().is_some(),
+                    |writer| O::write_v5(writer, self.orchard_bundle(), false),
+                    |reader| bytes::OrchardBundleBytes::read(reader),
+                )?;
+                if body_version == TxVersion::V5 {
+                    TransactionBodyBytes::V5(bytes::V5TransactionBodyBytes::from_parts(
+                        transparent()?,
+                        sapling,
+                        orchard,
+                    ))
+                } else {
+                    let ironwood = assemble_component(
+                        self.ironwood_bundle().is_some(),
+                        |writer| I::write_v5(writer, self.ironwood_bundle(), true),
+                        |reader| bytes::IronwoodBundleBytes::read(reader),
+                    )?;
+                    TransactionBodyBytes::V6(bytes::V6TransactionBodyBytes::from_parts(
+                        transparent()?,
+                        sapling,
+                        orchard,
+                        ironwood,
+                    ))
                 }
-                #[cfg(feature = "orchard")]
-                if let Some(bundle) = &self.ironwood_bundle {
-                    orchard_serialization::check_v6_bundle_version(bundle.bundle_version())?;
-                }
-                #[cfg(feature = "sapling")]
-                let sapling = self
-                    .sapling_bundle
-                    .as_deref()
-                    .map(SaplingBundleBytes::from_bundle);
-                #[cfg(not(feature = "sapling"))]
-                let sapling = None;
-                #[cfg(feature = "orchard")]
-                let orchard = self
-                    .orchard_bundle
-                    .as_deref()
-                    .map(orchard_serialization::bundle_to_bytes)
-                    .transpose()?;
-                #[cfg(not(feature = "orchard"))]
-                let orchard = None;
-                #[cfg(feature = "orchard")]
-                let ironwood = self
-                    .ironwood_bundle
-                    .as_deref()
-                    .map(orchard_serialization::bundle_to_bytes)
-                    .transpose()?;
-                #[cfg(not(feature = "orchard"))]
-                let ironwood = None;
-                TransactionBodyBytes::V6(bytes::V6TransactionBodyBytes::from_parts(
-                    transparent(),
-                    sapling,
-                    orchard,
-                    ironwood,
-                ))
             }
             TxVersion::V7 => TransactionBodyBytes::V7(self.v7_body()?),
         };
@@ -3207,7 +3202,34 @@ impl Transaction {
             body,
         ))
     }
+}
 
+fn assemble_component<B>(
+    present: bool,
+    write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
+    read: impl FnOnce(&mut &[u8]) -> io::Result<Option<B>>,
+) -> io::Result<Option<B>> {
+    let mut buffer = Vec::new();
+    write(&mut buffer)?;
+    let mut fields = buffer.as_slice();
+    let bundle = read(&mut fields)?;
+    if !fields.is_empty() || bundle.is_some() != present {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "component encoding does not match its bundle slot",
+        ));
+    }
+    Ok(bundle)
+}
+
+impl<
+    S: AuthorizedSaplingPart,
+    O: AuthorizedOrchardPart,
+    I: AuthorizedOrchardPart,
+    J: CompleteSprout,
+    T: CompleteTransparent,
+> Transaction<Authorized<S, O, I, J, T>>
+{
     #[cfg(all(feature = "sapling", feature = "temporary-zcashd"))]
     pub fn temporary_zcashd_read_v5_sapling<R: Read>(
         reader: R,
@@ -3225,7 +3247,6 @@ impl Transaction {
     }
 
     pub fn write_v4<W: Write>(&self, writer: W) -> io::Result<()> {
-        #[cfg(feature = "orchard")]
         if self.orchard_bundle.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -3233,23 +3254,31 @@ impl Transaction {
             ));
         }
 
-        self.to_bytes(TxVersion::V4)?.write(writer)
+        if matches!(
+            self.version,
+            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4
+        ) {
+            self.to_transaction_bytes()?.write(writer)
+        } else {
+            self.to_bytes(TxVersion::V4)?.write(writer)
+        }
     }
 
+    /// Writes the transparent component in the legacy encoding.
+    ///
+    /// Returns an error before writing if the component is retained rather
+    /// than interpreted.
     pub fn write_transparent<W: Write>(&self, writer: W) -> io::Result<()> {
-        let mut writer = writer;
-        let (vin, vout) = self
-            .transparent_bundle
-            .as_ref()
-            .map_or((&[][..], &[][..]), |bundle| {
-                (&bundle.vin[..], &bundle.vout[..])
-            });
-        zcash_encoding::Vector::write(&mut writer, vin, |w, input| {
-            components::transparent::write_txin(w, input)
-        })?;
-        zcash_encoding::Vector::write(&mut writer, vout, |w, output| {
-            components::transparent::write_txout(w, output)
-        })
+        if self
+            .uninterpreted_bundles
+            .contains_key(&BundleType::TRANSPARENT)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot serialize a retained transparent bundle as a typed component",
+            ));
+        }
+        T::write_legacy(writer, self.transparent_bundle())
     }
 
     pub fn write_v5<W: Write>(&self, writer: W) -> io::Result<()> {
@@ -3277,35 +3306,9 @@ impl Transaction {
     /// Streams legacy contiguous bundles through the byte layer's field encoders.
     fn write_v5_or_v6<W: Write>(&self, mut writer: W, body_version: TxVersion) -> io::Result<()> {
         self.validate_version_consistency(body_version)?;
-        #[cfg(feature = "orchard")]
-        if body_version == TxVersion::V6 {
-            for bundle in [
-                self.orchard_bundle.as_deref(),
-                self.ironwood_bundle.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                orchard_serialization::check_v6_bundle_version(bundle.bundle_version())?;
-            }
-        }
         self.write_v5_header(&mut writer)?;
-        let sapling = |w: &mut W| {
-            #[cfg(feature = "sapling")]
-            {
-                sapling_serialization::write_v5_bundle(w, self.sapling_bundle.as_deref())
-            }
-            #[cfg(not(feature = "sapling"))]
-            bytes::SaplingBundleBytes::write_opt(w, None)
-        };
-        let orchard = |w: &mut W| {
-            #[cfg(feature = "orchard")]
-            {
-                orchard_serialization::write_v5_bundle(self.orchard_bundle.as_deref(), w)
-            }
-            #[cfg(not(feature = "orchard"))]
-            bytes::OrchardBundleBytes::write_opt(w, None)
-        };
+        let sapling = |w: &mut W| S::write_v5(w, self.sapling_bundle());
+        let orchard = |w: &mut W| O::write_v5(w, self.orchard_bundle(), false);
         if body_version == TxVersion::V5 {
             bytes::V5TransactionBodyBytes::write_components(
                 &mut writer,
@@ -3319,14 +3322,7 @@ impl Transaction {
                 |w| self.write_transparent(w),
                 sapling,
                 orchard,
-                |w| {
-                    #[cfg(feature = "orchard")]
-                    {
-                        orchard_serialization::write_v6_bundle(self.ironwood_bundle.as_deref(), w)
-                    }
-                    #[cfg(not(feature = "orchard"))]
-                    bytes::OrchardBundleBytes::write_opt(w, None)
-                },
+                |w| I::write_v5(w, self.ironwood_bundle(), true),
             )
         }
     }
@@ -3335,6 +3331,7 @@ impl Transaction {
     ///
     /// [ZIP 248 §Transaction Format](https://zips.z.cash/zip-0248#transaction-format)
     pub fn write_v7<W: Write>(&self, writer: W) -> io::Result<()> {
+        self.reject_unrecognized_bundles()?;
         if self.sprout_bundle.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -3377,22 +3374,35 @@ impl Transaction {
         sapling_serialization::write_v5_bundle(writer, sapling_bundle)
     }
 
-    #[cfg(feature = "sapling")]
+    /// Writes the Sapling component in the version 5 encoding.
+    ///
+    /// Returns an error before writing if the component is retained rather
+    /// than interpreted.
     pub fn write_v5_sapling<W: Write>(&self, writer: W) -> io::Result<()> {
-        sapling_serialization::write_v5_bundle(writer, self.sapling_bundle.as_deref())
+        if self
+            .uninterpreted_bundles
+            .contains_key(&BundleType::SAPLING)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot serialize a retained Sapling bundle as a typed component",
+            ));
+        }
+        S::write_v5(writer, self.sapling_bundle())
     }
 
     /// Computes the authorizing-data commitment of this transaction.
     ///
     /// For version 7 this is the [ZIP 248] authorizing-data commitment; for
-    /// earlier versions it is the [ZIP 244] or [ZIP 229] witness commitment.
+    /// versions 5 and 6 it is the [ZIP 244] or [ZIP 229] witness commitment.
     ///
     /// [ZIP 229]: https://zips.z.cash/zip-0229
     /// [ZIP 244]: https://zips.z.cash/zip-0244
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     ///
     /// Returns an error if a retained authorizing bundle needs a digest not
-    /// supplied by `provider`, or if retained entries duplicate typed bundle slots.
+    /// supplied by `provider`, if retained entries duplicate typed bundle slots,
+    /// or if the transaction is earlier than v5.
     // TODO: should this be moved to `from_data` and stored?
     pub fn auth_commitment(
         &self,
@@ -3474,6 +3484,8 @@ pub struct Zip143Digests<A> {
     pub(crate) sapling_spends: Option<A>,
     /// The digest of the Sapling outputs, or `None` if the transaction has none.
     pub(crate) sapling_outputs: Option<A>,
+    /// The little-endian signed balance carried in the v4 format.
+    pub(crate) sapling_balance: [u8; 8],
 }
 
 /// The digests that make up a [ZIP 244] or [ZIP 229] transaction ID, or (with the v7
@@ -3539,20 +3551,17 @@ impl<A> Zip244Digests<A> {
 
 /// A strategy for computing transaction digests.
 ///
-/// Downstream implementations and direct callers of `combine` must enable
-/// both `sapling` and `orchard`. Associated types, methods, and positional
-/// parameters depend on these features, which Cargo unifies across all
-/// dependents; single-protocol implementations are not supported.
 pub trait TransactionDigest<A: Authorization> {
+    /// The digest produced for the common header.
     type HeaderDigest;
+    /// The digest produced for the transparent bundle.
     type TransparentDigest;
-    #[cfg(feature = "sapling")]
+    /// The digest produced for the Sapling bundle.
     type SaplingDigest;
-    #[cfg(feature = "orchard")]
+    /// The digest produced for the Orchard bundle.
     type OrchardDigest;
     /// The digest type produced for the Ironwood bundle in version 6 and later
     /// transactions.
-    #[cfg(feature = "orchard")]
     type IronwoodDigest;
     /// The digest type produced for a version 7 coinbase bundle.
     type CoinbaseDigest;
@@ -3561,7 +3570,13 @@ pub trait TransactionDigest<A: Authorization> {
     /// The digest type produced for uninterpreted bundles.
     type UnrecognizedBundleDigest;
 
+    /// The result of combining all component digests.
     type Digest;
+
+    /// Checks whether the strategy supports this transaction format.
+    fn check_version(&self, _version: TxVersion) -> Result<(), V7DigestError> {
+        Ok(())
+    }
 
     /// Digests the canonical version, version-group ID, branch ID, lock time, and expiry
     /// height. Version 7 omits lock time from the header digest.
@@ -3578,28 +3593,26 @@ pub trait TransactionDigest<A: Authorization> {
     fn digest_transparent(
         &self,
         version: TxVersion,
-        transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>>,
+        transparent_bundle: Option<&TransparentBundle<A>>,
         lock_time: u32,
     ) -> Self::TransparentDigest;
 
     /// Digests a Sapling bundle's effects in `version`.
     ///
     /// Returns an error if the bundle storage cannot represent that format's effects.
-    #[cfg(feature = "sapling")]
     fn digest_sapling(
         &self,
         version: TxVersion,
-        sapling_bundle: Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>>,
+        sapling_bundle: Option<&SaplingBundle<A>>,
     ) -> Result<Self::SaplingDigest, V7DigestError>;
 
     /// Digests an Orchard bundle's effects in `version`.
     ///
     /// Returns an error if the bundle storage cannot represent that format's effects.
-    #[cfg(feature = "orchard")]
     fn digest_orchard(
         &self,
         version: TxVersion,
-        orchard_bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        orchard_bundle: Option<&OrchardBundle<A>>,
     ) -> Result<Self::OrchardDigest, V7DigestError>;
 
     /// Computes the digest for the Ironwood bundle.
@@ -3612,11 +3625,10 @@ pub trait TransactionDigest<A: Authorization> {
     /// a different anchor commitment policy than transaction ID digesters.
     ///
     /// Returns an error if the bundle storage cannot represent that format's effects.
-    #[cfg(feature = "orchard")]
     fn digest_ironwood(
         &self,
         version: TxVersion,
-        ironwood_bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        ironwood_bundle: Option<&IronwoodBundle<A>>,
     ) -> Result<Self::IronwoodDigest, V7DigestError>;
 
     /// Computes the digest for a version 7 coinbase bundle.
@@ -3655,14 +3667,15 @@ pub trait TransactionDigest<A: Authorization> {
         provider: &impl BundleDigestProvider,
     ) -> Result<Self::UnrecognizedBundleDigest, V7DigestError>;
 
+    /// Combines all component digests.
     #[allow(clippy::too_many_arguments)]
     fn combine(
         &self,
         header_digest: Self::HeaderDigest,
         transparent_digest: Self::TransparentDigest,
-        #[cfg(feature = "sapling")] sapling_digest: Self::SaplingDigest,
-        #[cfg(feature = "orchard")] orchard_digest: Self::OrchardDigest,
-        #[cfg(feature = "orchard")] ironwood_digest: Self::IronwoodDigest,
+        sapling_digest: Self::SaplingDigest,
+        orchard_digest: Self::OrchardDigest,
+        ironwood_digest: Self::IronwoodDigest,
         coinbase_digest: Self::CoinbaseDigest,
         value_pool_deltas_digest: Self::ValuePoolDeltasDigest,
         unrecognized_bundle_digest: Self::UnrecognizedBundleDigest,
@@ -3961,7 +3974,8 @@ pub enum V7ConsensusError {
     /// A coinbase transaction has Sapling spends. (Bundle-local rule:
     /// `nSpendsSapling` must be 0 for coinbase transactions.)
     CoinbaseSaplingSpends { spend_count: usize },
-    /// A coinbase transaction contains Orchard actions, which are forbidden from NU6.3.
+    /// A coinbase transaction contains Orchard-pool actions, forbidden from NU6.3 by
+    /// [ZIP 258](https://zips.z.cash/zip-0258#consensusrulesfromnu6.3activation).
     CoinbaseOrchardActions,
     /// An Orchard-family bundle has actions but enables neither spends nor outputs.
     NoSpendsOrOutputs {
@@ -4192,13 +4206,25 @@ fn check_v7_network_context<P: zcash_protocol::consensus::Parameters>(
 }
 
 #[cfg(all(feature = "sapling", feature = "orchard"))]
-impl<A: Authorization> TransactionData<A> {
+impl<TA, SA, OA, A> TransactionData<A>
+where
+    TA: transparent::Authorization,
+    SA: sapling::bundle::Authorization,
+    OA: orchard::bundle::Authorization,
+    A: Authorization<
+            Transparent = Transparent<TA>,
+            Sapling = Sapling<SA>,
+            Orchard = Orchard<OA>,
+            Ironwood = Orchard<OA>,
+        >,
+{
     /// Checks transaction-local V7 rules and network availability at `height`.
     ///
     /// `height` is the actual containing or target block height, not the
     /// transaction's expiry height. This also checks that the encoded branch
     /// matches [`BranchId::for_height`]. Other block- and UTXO-context rules
     /// remain the caller's responsibility.
+    /// This method requires the `sapling` and `orchard` features and native shielded parts.
     ///
     /// Returns the errors of [`Self::check_v7_consensus_rules`],
     /// [`V7ConsensusError::NotActivatedAtHeight`],
@@ -4241,6 +4267,8 @@ impl<A: Authorization> TransactionData<A> {
 
     /// Checks the transaction-local consensus rules from
     /// [ZIP 248 §Consensus Rules](https://zips.z.cash/zip-0248#consensus-rules).
+    ///
+    /// This method requires the `sapling` and `orchard` features and native shielded parts.
     ///
     /// Checks registration and branch compatibility, balances, coinbase restrictions, expiry heights,
     /// Orchard-family flags, null transparent prevouts, and input/output presence.
@@ -4581,11 +4609,11 @@ impl<A: Authorization> TransactionData<A> {
     }
 }
 
-#[cfg(all(test, not(feature = "sapling")))]
-mod disabled_sapling_tests {
+#[cfg(test)]
+mod unselected_sapling_tests {
     use super::{
-        BlockHeight, BranchId, Transaction, TransactionBodyBytes, TransactionBytes, TxVersion,
-        V4SaplingBundleBytes, bytes::LegacyTransactionBodyBytes,
+        Authorized, BlockHeight, BranchId, Transaction, TransactionBodyBytes, TransactionBytes,
+        TxVersion, V4SaplingBundleBytes, bytes::LegacyTransactionBodyBytes,
         bytes::LegacyTransparentBundleBytes,
     };
     use alloc::{vec, vec::Vec};
@@ -4593,7 +4621,7 @@ mod disabled_sapling_tests {
     use zcash_protocol::value::MAX_BALANCE;
 
     #[test]
-    fn v4_empty_sapling_balance_without_protocol_support() {
+    fn v4_empty_sapling_balance_without_native_interpretation() {
         /// Smallest nonzero balance and distance past the monetary range.
         const NONZERO_BALANCE: i64 = 1;
         let out_of_range = MAX_BALANCE + NONZERO_BALANCE;
@@ -4622,10 +4650,19 @@ mod disabled_sapling_tests {
             .unwrap();
             let mut wire = Vec::new();
             raw.write(&mut wire).unwrap();
-            let typed = Transaction::read(&wire[..], BranchId::Sapling);
+            let typed = Transaction::<Authorized>::read(&wire[..], BranchId::Sapling);
             if balance == 0 {
+                let typed = typed.unwrap();
+                // V4 identifies the exact bytes that were read, rather than
+                // hashing the later transaction digest tree.
+                let mut writer = super::HashWriter::default();
+                corez::io::Write::write_all(&mut writer, &wire).unwrap();
+                assert_eq!(
+                    typed.txid(),
+                    super::TxId::from_bytes(writer.into_hash().into())
+                );
                 let mut written = Vec::new();
-                typed.unwrap().write(&mut written).unwrap();
+                typed.write(&mut written).unwrap();
                 assert_eq!(written, wire);
             } else {
                 assert_eq!(typed.unwrap_err().kind(), io::ErrorKind::InvalidData);
@@ -4634,32 +4671,39 @@ mod disabled_sapling_tests {
     }
 }
 
-#[cfg(all(
-    any(test, feature = "test-dependencies"),
-    feature = "sapling",
-    feature = "orchard"
-))]
+/// Property-test strategies for transaction types.
+#[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
     use proptest::prelude::*;
+    use zcash_protocol::consensus::BranchId;
 
-    use ::transparent::bundle::testing::{self as transparent};
-    use zcash_protocol::{consensus::BranchId, value::testing::arb_zatoshis};
+    use super::TxVersion;
 
-    use super::{
-        Authorized, Transaction, TransactionData, TxId, TxVersion,
-        components::{
-            orchard::testing::{self as orchard},
-            sapling::testing::{self as sapling},
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
+    use {
+        super::{
+            AllAuthorized as Authorized, AllTransaction as Transaction, OrchardBundle,
+            TransactionData,
+            components::{
+                orchard::{bundle_version_for_branch, testing as orchard},
+                sapling::testing::{self as sapling},
+            },
         },
+        ::transparent::bundle::testing as transparent,
+        zcash_protocol::value::testing::arb_zatoshis,
     };
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
+    #[cfg(all(
+        feature = "sapling",
+        feature = "orchard",
+        feature = "zip-233",
+        zcash_unstable = "zip233"
+    ))]
     use zcash_protocol::value::{MAX_MONEY, Zatoshis};
 
-    pub fn arb_txid() -> impl Strategy<Value = TxId> {
-        prop::array::uniform32(any::<u8>()).prop_map(TxId::from_bytes)
-    }
+    pub use zcash_protocol::testing::arb_txid;
 
+    /// Generates transaction versions for the given consensus branch.
     pub fn arb_tx_version(branch_id: BranchId) -> impl Strategy<Value = TxVersion> {
         match branch_id {
             BranchId::Sprout => (1..=2u32).prop_map(TxVersion::Sprout).boxed(),
@@ -4679,8 +4723,34 @@ pub mod testing {
         }
     }
 
-    #[cfg(not(all(feature = "zip-233", zcash_unstable = "zip233")))]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
+    fn arb_orchard_bundle_for_branch(
+        version: TxVersion,
+        branch_id: BranchId,
+    ) -> impl Strategy<Value = Option<OrchardBundle<Authorized>>> {
+        orchard::arb_bundle_for_version(version).prop_map(move |bundle| {
+            bundle
+                .zip(bundle_version_for_branch(
+                    branch_id,
+                    ::orchard::ValuePool::Orchard,
+                ))
+                .map(|(bundle, version)| {
+                    if bundle.bundle_version() == version {
+                        bundle
+                    } else {
+                        orchard::rebuild_with_version(bundle, version)
+                    }
+                })
+        })
+    }
+
+    #[cfg(all(
+        feature = "sapling",
+        feature = "orchard",
+        not(all(feature = "zip-233", zcash_unstable = "zip233"))
+    ))]
     prop_compose! {
+        /// Generates transaction data with native shielded bundles for the given consensus branch.
         pub fn arb_txdata(consensus_branch_id: BranchId)(
             version in arb_tx_version(consensus_branch_id)
         )(
@@ -4688,7 +4758,7 @@ pub mod testing {
             expiry_height in any::<u32>(),
             transparent_bundle in transparent::arb_bundle(arb_zatoshis()),
             sapling_bundle in sapling::arb_bundle_for_version(version),
-            orchard_bundle in orchard::arb_bundle_for_version(version),
+            orchard_bundle in arb_orchard_bundle_for_branch(version, consensus_branch_id),
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
             version in Just(version),
         ) -> TransactionData<Authorized> {
@@ -4698,18 +4768,21 @@ pub mod testing {
                 lock_time,
                 expiry_height.into(),
                 transparent_bundle,
-                #[cfg(feature = "sapling")]
-            sapling_bundle,
-                #[cfg(feature = "orchard")]
-            orchard_bundle,
-                #[cfg(feature = "orchard")]
-            ironwood_bundle,
+                sapling_bundle,
+                orchard_bundle,
+                ironwood_bundle,
             )
         }
     }
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
+    #[cfg(all(
+        feature = "sapling",
+        feature = "orchard",
+        feature = "zip-233",
+        zcash_unstable = "zip233"
+    ))]
     prop_compose! {
+        /// Generates transaction data with native shielded bundles for the given consensus branch.
         pub fn arb_txdata(consensus_branch_id: BranchId)(
             version in arb_tx_version(consensus_branch_id)
         )(
@@ -4718,7 +4791,7 @@ pub mod testing {
             zip233_amount in 0..=MAX_MONEY,
             transparent_bundle in transparent::arb_bundle(arb_zatoshis()),
             sapling_bundle in sapling::arb_bundle_for_version(version),
-            orchard_bundle in orchard::arb_bundle_for_version(version),
+            orchard_bundle in arb_orchard_bundle_for_branch(version, consensus_branch_id),
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
             version in Just(version),
         ) -> TransactionData<Authorized> {
@@ -4733,17 +4806,16 @@ pub mod testing {
                     Zatoshis::ZERO
                 },
                 transparent_bundle,
-                #[cfg(feature = "sapling")]
-            sapling_bundle,
-                #[cfg(feature = "orchard")]
-            orchard_bundle,
-                #[cfg(feature = "orchard")]
-            ironwood_bundle,
+                sapling_bundle,
+                orchard_bundle,
+                ironwood_bundle,
             )
         }
     }
 
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     prop_compose! {
+        /// Generates transactions with native shielded bundles for the given consensus branch.
         pub fn arb_tx(branch_id: BranchId)(tx_data in arb_txdata(branch_id)) -> Transaction {
             Transaction::from_data(tx_data).unwrap()
         }

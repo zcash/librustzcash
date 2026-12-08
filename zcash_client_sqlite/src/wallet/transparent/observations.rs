@@ -34,7 +34,7 @@ use zcash_keys::{
         gap_limits::{GapLimits, ReconcileOutcome},
     },
 };
-use zcash_primitives::transaction::{Transaction, coinbase::is_coinbase};
+use zcash_primitives::transaction::{AllTransaction as Transaction, coinbase::is_coinbase};
 use zcash_protocol::{
     TxId,
     consensus::{self, BlockHeight},
@@ -702,7 +702,7 @@ pub(crate) mod tests {
     use zcash_primitives::{
         block::BlockHash,
         transaction::{
-            Authorized, Transaction, TransactionData, TxVersion,
+            AllAuthorized as Authorized, AllTransaction as Transaction, TransactionData, TxVersion,
             builder::{BuildConfig, Builder, BundlePadding},
             fees::zip317,
         },

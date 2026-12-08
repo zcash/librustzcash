@@ -57,7 +57,7 @@ use zcash_client_sqlite::util::SystemClock;
 use zcash_keys::keys::UnifiedSpendingKey;
 
 use zcash_primitives::block::BlockHash;
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllTransaction as Transaction;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::testing::zats;
@@ -990,7 +990,7 @@ impl Run {
     /// crossing value — which is the amount a wallet should display for it.
     fn assert_mined_crossing(
         &mut self,
-        tx: &zcash_primitives::transaction::Transaction,
+        tx: &zcash_primitives::transaction::AllTransaction,
         scenario: &Scenario,
     ) -> Zatoshis {
         let ironwood = tx

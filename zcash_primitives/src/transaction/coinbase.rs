@@ -5,9 +5,7 @@ use core::fmt;
 
 use ::transparent::{
     address::Script,
-    bundle::{
-        Authorization as TransparentAuthorization, Authorized, Bundle, MapAuth, OutPoint, TxIn,
-    },
+    bundle::{Authorization as TransparentAuthorization, Authorized, MapAuth, OutPoint, TxIn},
     sighash::TransparentAuthorizingContext,
 };
 use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
@@ -20,10 +18,16 @@ use zcash_script::{
 
 use crate::transaction::{Authorization, TransactionData};
 
+use super::parts::TransparentPart;
 use crate::transaction::TxVersion;
 
 #[cfg(all(feature = "circuits", feature = "sapling", feature = "orchard"))]
 use ::transparent::builder::TransparentBuilder;
+#[cfg(any(
+    test,
+    all(feature = "circuits", feature = "sapling", feature = "orchard")
+))]
+use ::transparent::bundle::Bundle;
 
 /// The minimum length of the coinbase transaction script.
 ///
@@ -224,17 +228,20 @@ pub fn is_coinbase<A: Authorization>(tx: &TransactionData<A>) -> bool {
         }
         _ => tx
             .transparent_bundle()
-            .is_some_and(transparent_bundle_is_coinbase),
+            .is_some_and(transparent_parts_are_coinbase::<A::Transparent>),
     }
 }
 
-/// Returns `true` if `bundle` is the transparent part of a coinbase transaction.
+pub(super) fn transparent_parts_are_coinbase<P: TransparentPart>(bundle: &P::Bundle) -> bool {
+    P::input_count(bundle) == 1
+        && P::input(bundle, 0).is_some_and(|(prevout, _)| prevout == OutPoint::NULL)
+}
+
+#[cfg(test)]
 pub(crate) fn transparent_bundle_is_coinbase<A: TransparentAuthorization>(
     bundle: &Bundle<A, Zatoshis>,
 ) -> bool {
-    // From `CTransaction::IsCoinBase()` in zcashd:
-    //   return (vin.size() == 1 && vin[0].prevout.IsNull());
-    matches!(&bundle.vin[..], [input] if input.prevout() == &OutPoint::NULL)
+    transparent_parts_are_coinbase::<super::parts::Transparent<A>>(bundle)
 }
 
 /// Builds the transparent bundle of a coinbase transaction from the outputs added to
@@ -441,9 +448,7 @@ mod tests {
             BlockHeight::from_u32(NO_EXPIRY_HEIGHT),
             transparent_bundle,
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
         )
     }
@@ -483,11 +488,8 @@ mod tests {
             crate::transaction::zip248::ValuePoolDeltas::empty(),
             transparent_bundle,
             None,
-            #[cfg(feature = "sapling")]
             None,
-            #[cfg(feature = "orchard")]
             None,
-            #[cfg(feature = "orchard")]
             None,
             coinbase_bundle,
             Default::default(),

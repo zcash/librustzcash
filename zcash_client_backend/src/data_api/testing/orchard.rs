@@ -13,7 +13,7 @@ use zcash_keys::{
     keys::UnifiedSpendingKey,
 };
 use zcash_note_encryption::try_output_recovery_with_ovk;
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllTransaction as Transaction;
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},

@@ -82,7 +82,7 @@ use zcash_keys::{
         UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedIncomingViewingKey, UnifiedSpendingKey,
     },
 };
-use zcash_primitives::{block::BlockHash, transaction::Transaction};
+use zcash_primitives::{block::BlockHash, transaction::AllTransaction as Transaction};
 use zcash_protocol::{
     PoolType, ShieldedPool, TxId,
     consensus::{self, BlockHeight, TxIndex},

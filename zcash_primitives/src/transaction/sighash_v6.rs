@@ -9,10 +9,7 @@ use crate::transaction::{
 
 /// Implements the version 6 transaction signature hash, using the `txid_parts` and
 /// transparent `inputs_digests` of `tx`.
-pub(crate) fn v6_signature_hash<
-    TA: ::transparent::bundle::Authorization,
-    A: Authorization<TransparentAuth = TA>,
->(
+pub(crate) fn v6_signature_hash<A: Authorization>(
     tx: &TransactionData<A>,
     signable_input: &SignableInput<'_>,
     txid_parts: &Zip244Digests<Blake2bHash>,
@@ -28,7 +25,7 @@ pub(crate) fn v6_signature_hash<
     to_hash_v6(
         tx.consensus_branch_id(),
         txid_parts.header_digest,
-        transparent_sig_digest(
+        transparent_sig_digest::<A::Transparent>(
             tx.transparent_bundle()
                 .zip(txid_parts.transparent_digests.as_ref()),
             inputs_digests,

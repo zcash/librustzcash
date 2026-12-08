@@ -678,46 +678,6 @@ impl SaplingBundleBytes {
         }
         Ok(())
     }
-
-    /// Constructs a version 5 or 6 Sapling bundle from a typed bundle.
-    #[cfg(feature = "sapling")]
-    pub(crate) fn from_bundle(bundle: &Bundle<Authorized, ZatBalance>) -> Self {
-        Self {
-            spends: bundle
-                .shielded_spends()
-                .iter()
-                .map(SaplingSpendBytes::from_spend_v5)
-                .collect(),
-            outputs: bundle
-                .shielded_outputs()
-                .iter()
-                .map(SaplingOutputBytes::from_output_v5)
-                .collect(),
-            value_balance: i64::from_le_bytes(bundle.value_balance().to_i64_le_bytes()),
-            anchor: bundle
-                .shielded_spends()
-                .first()
-                .map(|spend| spend.anchor().to_repr()),
-            spend_proofs: bundle
-                .shielded_spends()
-                .iter()
-                .map(|spend| *spend.zkproof())
-                .collect(),
-            spend_auth_sigs: bundle
-                .shielded_spends()
-                .iter()
-                .map(|spend| <[u8; SPEND_AUTH_SIG_SIZE]>::from(*spend.spend_auth_sig()))
-                .collect(),
-            output_proofs: bundle
-                .shielded_outputs()
-                .iter()
-                .map(|output| *output.zkproof())
-                .collect(),
-            binding_sig: Some(<[u8; BINDING_SIG_SIZE]>::from(
-                bundle.authorization().binding_sig,
-            )),
-        }
-    }
 }
 
 /// A CompactSize-prefixed `sighashInfo` value.
@@ -904,6 +864,25 @@ pub struct V7SaplingAuthBytes {
 }
 
 impl V7SaplingAuthBytes {
+    pub(in crate::transaction) fn validate_for(
+        &self,
+        effects: &V7SaplingBundleBytes,
+    ) -> io::Result<()> {
+        let spend_count = effects.spends().len();
+        if effects.spends().is_empty() != self.anchor().is_none()
+            || self.spend_proofs().len() != spend_count
+            || self.spend_auth_sigs().len() != spend_count
+            || self.output_proofs().len() != effects.outputs().len()
+            || self.binding_sig().is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Sapling authorizing fields do not correspond to effecting fields",
+            ));
+        }
+        Ok(())
+    }
+
     /// Constructs Sapling authorizing data from its wire fields.
     ///
     /// The enclosing transaction body checks that these fields correspond to
@@ -1034,23 +1013,9 @@ impl V7SaplingAuthBytes {
     /// different anchors.
     #[cfg(feature = "sapling")]
     pub(crate) fn from_bundle(bundle: &Bundle<Authorized, ZatBalance>) -> io::Result<Self> {
-        let anchor = match bundle.shielded_spends().first() {
-            Some(first) => {
-                let anchor = first.anchor().to_repr();
-                if bundle
-                    .shielded_spends()
-                    .iter()
-                    .any(|spend| spend.anchor().to_repr() != anchor)
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "v7 Sapling serialization requires every spend to share one anchor",
-                    ));
-                }
-                Some(anchor)
-            }
-            None => None,
-        };
+        let anchor = crate::transaction::components::sapling::v7_shared_anchor(bundle)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, alloc::format!("{err}")))?
+            .map(|anchor| anchor.to_repr());
 
         Ok(Self {
             anchor,

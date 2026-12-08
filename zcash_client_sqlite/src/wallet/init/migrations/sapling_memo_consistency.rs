@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use zcash_client_backend::decrypt_transaction;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllTransaction as Transaction;
 use zcash_protocol::{
     TxId,
     consensus::{self, BlockHeight},

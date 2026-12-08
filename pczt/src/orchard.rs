@@ -189,7 +189,7 @@ impl Parsed {
 /// Shared fixtures for hand-crafting Orchard-protocol PCZT test data.
 #[cfg(all(test, feature = "orchard"))]
 pub(crate) mod testing {
-    #[cfg(any(feature = "prover", all(feature = "signer", feature = "io-finalizer")))]
+    #[cfg(any(feature = "prover", feature = "signer", feature = "io-finalizer"))]
     use {
         super::{Action, EncCiphertext, Output, Spend},
         alloc::collections::BTreeMap,
@@ -212,7 +212,7 @@ pub(crate) mod testing {
     /// Derives a valid, randomized `rk` encoding (a curve point, unlike an arbitrary
     /// byte string) so that hand-crafted `Spend`s pass the structural validity check
     /// applied when parsing.
-    #[cfg(any(feature = "prover", all(feature = "signer", feature = "io-finalizer")))]
+    #[cfg(any(feature = "prover", feature = "signer", feature = "io-finalizer"))]
     pub(crate) fn randomized_verification_key() -> [u8; 32] {
         let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
         let ask = orchard::keys::SpendAuthorizingKey::from(&sk);
@@ -225,7 +225,7 @@ pub(crate) mod testing {
 
     /// A structurally valid dummy Orchard action with no witness (so it is exempt
     /// from anchor-consistency checks), for use as a base in hand-crafted test PCZTs.
-    #[cfg(any(feature = "prover", all(feature = "signer", feature = "io-finalizer")))]
+    #[cfg(any(feature = "prover", feature = "signer", feature = "io-finalizer"))]
     pub(crate) fn dummy_action() -> Action {
         Action {
             cv_net: Some(value_commitment(0, [3; 32])),

@@ -237,7 +237,8 @@ pub(crate) fn bundle_from_bytes_with_proof(
 
 /// Converts a version 5 or 6 Orchard-protocol bundle from its typed form to its wire
 /// representation.
-pub(crate) fn bundle_to_bytes(
+#[cfg(test)]
+fn bundle_to_bytes(
     bundle: &orchard::Bundle<Authorized, ZatBalance>,
 ) -> io::Result<OrchardBundleBytes> {
     OrchardBundleBytes::from_parts(

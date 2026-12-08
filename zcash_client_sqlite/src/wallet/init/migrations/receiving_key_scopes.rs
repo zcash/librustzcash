@@ -17,7 +17,7 @@ use sapling::{
 };
 use zcash_client_backend::data_api::SAPLING_SHARD_HEIGHT;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_primitives::transaction::{Transaction, components::sapling::zip212_enforcement};
+use zcash_primitives::transaction::{AllTransaction as Transaction, components::sapling::zip212_enforcement};
 use zcash_protocol::{
     consensus::{self, BlockHeight, BranchId},
     value::Zatoshis,
@@ -300,7 +300,7 @@ mod tests {
     use zcash_primitives::{
         block::BlockHash,
         transaction::{
-            Transaction,
+            AllTransaction as Transaction,
             builder::{BuildConfig, BuildResult, Builder, BundlePadding},
             fees::fixed,
         },

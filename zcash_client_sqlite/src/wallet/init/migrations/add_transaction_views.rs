@@ -5,7 +5,7 @@ use rusqlite::{self, OptionalExtension, params, types::ToSql};
 use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
 
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllTransaction as Transaction;
 use zcash_protocol::{
     consensus::BranchId,
     value::{BalanceError, Zatoshis},
@@ -297,7 +297,7 @@ mod tests {
                 transparent::{IncomingViewingKey, NonHardenedChildIndex},
             },
         },
-        zcash_primitives::transaction::{TransactionData, TxVersion},
+        zcash_primitives::transaction::{AllAuthorized, TransactionData, TxVersion},
         zcash_protocol::{
             consensus::{BlockHeight, BranchId},
             value::{ZatBalance, Zatoshis},
@@ -417,7 +417,7 @@ mod tests {
             .unwrap();
 
         // create a UTXO to spend
-        let tx = TransactionData::from_parts(
+        let tx = TransactionData::<AllAuthorized>::from_parts(
             TxVersion::V4,
             BranchId::Canopy,
             0,

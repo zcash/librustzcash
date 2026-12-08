@@ -21,7 +21,7 @@ use zcash_keys::{
 };
 use zcash_primitives::{
     block::{Block, BlockHash, BlockHeaderData},
-    transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
+    transaction::{AllTransaction as Transaction, TransactionData, TxVersion, fees::zip317},
 };
 use zcash_protocol::{
     consensus::{
@@ -917,7 +917,7 @@ fn fake_transparent_coinbase_tx(
         authorization: Authorized,
     };
 
-    TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
+    TransactionData::<zcash_primitives::transaction::AllAuthorized>::from_parts(
         TxVersion::V5,
         BranchId::Nu5,
         lock_time,
@@ -2567,7 +2567,7 @@ fn fake_transparent_payment_tx(
         authorization: Authorized,
     };
 
-    TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
+    TransactionData::<zcash_primitives::transaction::AllAuthorized>::from_parts(
         TxVersion::V5,
         BranchId::Nu5,
         lock_time,

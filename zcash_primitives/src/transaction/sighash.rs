@@ -5,20 +5,21 @@ use blake2b_simd::Hash as Blake2bHash;
 
 use super::{
     Authorization, TransactionData, TxDigests, TxVersion,
+    parts::TransparentSigningPart,
     sighash_v4::{v4_signature_hash, zip143_digests},
     sighash_v5::{TransparentInputsDigests, v5_signature_hash},
     sighash_v6::v6_signature_hash,
     txid::TxIdDigester,
     zip248::{BundleDigestProvider, V7DigestError},
 };
-#[cfg(feature = "sapling")]
-use ::sapling::bundle::GrothProofBytes;
 use ::transparent::sighash::TransparentAuthorizingContext;
 use zcash_protocol::value::Zatoshis;
 
 use super::{
     TxId, sighash_v7::v7_signature_hash_precomputed, txid::to_txid_v7, zip248::BundleType,
 };
+
+pub use super::sighash_v4::{SaplingV4Part, SproutV4Part};
 
 #[derive(Debug)]
 pub enum SignableInput<'a> {
@@ -156,16 +157,10 @@ pub struct PrecomputedSighashData<A: Authorization> {
     v7_txid: Option<TxId>,
 }
 
-#[cfg(feature = "sapling")]
-impl<TA, SA, A> PrecomputedSighashData<A>
+impl<A> PrecomputedSighashData<A>
 where
-    TA: transparent::bundle::Authorization + TransparentAuthorizingContext<Zatoshis>,
-    SA: sapling::bundle::Authorization<
-            Anchor = jubjub::Base,
-            SpendProof = GrothProofBytes,
-            OutputProof = GrothProofBytes,
-        >,
-    A: Authorization<SaplingAuth = SA, TransparentAuth = TA>,
+    A: Authorization,
+    A::Transparent: TransparentSigningPart,
 {
     /// Computes the digests for `tx`.
     ///
@@ -174,47 +169,27 @@ where
     pub fn new(
         tx: TransactionData<A>,
         provider: &impl BundleDigestProvider,
-    ) -> Result<Self, V7DigestError> {
-        let tx_digests = match tx.version {
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
-                TxDigests::Zip143(zip143_digests(&tx))
-            }
-            _ => TxDigests::Zip244(tx.digest(TxIdDigester, provider)?),
-        };
+    ) -> Result<Self, V7DigestError>
+    where
+        A::Sapling: SaplingV4Part,
+        A::Sprout: SproutV4Part,
+    {
+        if matches!(
+            tx.version,
+            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4
+        ) {
+            return Self::new_zip143(tx);
+        }
+        let tx_digests = TxDigests::Zip244(tx.digest(TxIdDigester, provider)?);
         let inputs = Self::legacy_input_digests(&tx)?;
         Self::from_tx_digests(tx, tx_digests, inputs)
     }
 }
 
-impl<TA, A> PrecomputedSighashData<A>
+impl<A> PrecomputedSighashData<A>
 where
-    TA: transparent::bundle::Authorization + TransparentAuthorizingContext<Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
-{
-    /// Computes the digests for `tx` without Sapling domain types.
-    ///
-    /// Returns an error if `provider` cannot resolve an unrecognized bundle's digest,
-    /// or transparent previous-output context is incomplete.
-    #[cfg(not(feature = "sapling"))]
-    pub fn new(
-        tx: TransactionData<A>,
-        provider: &impl BundleDigestProvider,
-    ) -> Result<Self, V7DigestError> {
-        let tx_digests = match tx.version {
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
-                TxDigests::Zip143(zip143_digests(&tx))
-            }
-            _ => TxDigests::Zip244(tx.digest(TxIdDigester, provider)?),
-        };
-        let inputs = Self::legacy_input_digests(&tx)?;
-        Self::from_tx_digests(tx, tx_digests, inputs)
-    }
-}
-
-impl<TA, A> PrecomputedSighashData<A>
-where
-    TA: transparent::bundle::Authorization + TransparentAuthorizingContext<Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
+    A: Authorization,
+    A::Transparent: TransparentSigningPart,
 {
     fn legacy_input_digests(
         tx: &TransactionData<A>,
@@ -227,7 +202,11 @@ where
         }
         tx.transparent_bundle()
             .map(|bundle| {
-                TransparentInputsDigests::for_bundle(tx.version, bundle, &bundle.authorization)
+                TransparentInputsDigests::for_part::<A::Transparent>(
+                    tx.version,
+                    bundle,
+                    A::Transparent::signing_context(bundle),
+                )
             })
             .transpose()
             .map(Option::flatten)
@@ -267,6 +246,28 @@ where
 }
 
 impl<A: Authorization> PrecomputedSighashData<A> {
+    /// Computes the signature digest components for a v3 or v4 transaction.
+    ///
+    /// Previous-output information belongs to each transparent signable input;
+    /// it is not read from the transparent representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`V7DigestError::EffectsVersionMismatch`] for other formats.
+    pub fn new_zip143(tx: TransactionData<A>) -> Result<Self, V7DigestError>
+    where
+        A::Sprout: SproutV4Part,
+        A::Sapling: SaplingV4Part,
+    {
+        if !matches!(tx.version, TxVersion::V3 | TxVersion::V4)
+            || tx.representation_version_mismatch(tx.version)
+        {
+            return Err(V7DigestError::EffectsVersionMismatch);
+        }
+        let tx_digests = TxDigests::Zip143(zip143_digests(&tx));
+        Self::from_tx_digests(tx, tx_digests, None)
+    }
+
     /// Computes V5 and later signature digests with separate previous-output context.
     ///
     /// Context entries must follow transaction input order. Returns
@@ -284,7 +285,9 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             return Err(Zip244Error::NotZip244(Box::new(tx)));
         }
         let inputs = match tx.transparent_bundle() {
-            Some(bundle) => TransparentInputsDigests::for_bundle(tx.version, bundle, context),
+            Some(bundle) => {
+                TransparentInputsDigests::for_part::<A::Transparent>(tx.version, bundle, context)
+            }
             None => {
                 let amounts = context.input_amounts().len();
                 let scripts = context.input_scriptpubkeys().len();
@@ -451,7 +454,7 @@ mod context_tests {
 
     use super::{PrecomputedSighashData, SignableInput, V7SignatureContext, Zip244Error};
     use crate::transaction::{
-        Authorization, Authorized, TransactionData, TxVersion,
+        AllAuthorized as Authorized, Authorization, TransactionData, TxVersion,
         bytes::{
             OpaqueAuthBundleBytes, OpaqueEffectBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes,
         },

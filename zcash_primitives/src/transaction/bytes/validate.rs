@@ -13,7 +13,7 @@ use alloc::format;
 use zcash_protocol::consensus::{BlockHeight, BranchId, Parameters};
 
 use crate::transaction::{
-    Transaction, TxVersion, V7BundleMap, V7ValidationError,
+    AllTransaction as Transaction, TxVersion, V7BundleMap, V7ValidationError,
     bytes::{TransactionBytes, V7TransactionBodyBytes},
     zip248::{self, BundleType, BundleVariant},
 };
@@ -21,6 +21,9 @@ use crate::transaction::{
 impl TransactionBytes {
     /// Validates a version 7 transaction against the transaction-local
     /// consensus rules of [ZIP 248] and returns its typed representation.
+    ///
+    /// V7 consensus validation requires the `sapling` and `orchard` features,
+    /// even when the transaction does not contain bundles from those protocols.
     ///
     /// The byte parser has already enforced the parsing rules. This method
     /// additionally enforces:
@@ -60,8 +63,8 @@ impl TransactionBytes {
     /// The transparent delta must equal the negated output total when there are no
     /// inputs, and cannot be less than that total otherwise. With inputs, the caller
     /// must additionally check the delta against the referenced UTXO values.
-    /// Null transparent prevouts, Orchard actions in coinbases, and Orchard-family
-    /// bundles enabling neither spends nor outputs are rejected.
+    /// Null transparent prevouts, Orchard-pool actions in coinbases ([ZIP 258]),
+    /// and Orchard-family bundles enabling neither spends nor outputs are rejected.
     /// The variant-0 transparent `SIGHASH_ALL` rule is also delegated: identifying
     /// signatures passed to `OP_CHECKSIG*` and `OP_CHECKMULTISIG*` requires the
     /// referenced `scriptPubKey` and script execution.
@@ -77,6 +80,7 @@ impl TransactionBytes {
     /// for the rules listed above.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
+    /// [ZIP 258]: https://zips.z.cash/zip-0258#consensusrulesfromnu6.3activation
     pub fn validate_v7(&self) -> Result<Transaction, V7ValidationError> {
         if self.version() != TxVersion::V7 {
             return Err(V7ValidationError::NotV7);

@@ -39,7 +39,9 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 use {
     common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
-        Authorization, TransactionData, TxVersion, zip248::V7DigestError,
+        Authorization, TransactionData, TxVersion,
+        components::{OrchardPart, SaplingPart},
+        zip248::V7DigestError,
     },
     zcash_protocol::{
         consensus::{BranchId, OrchardProtocolRevision},
@@ -52,7 +54,7 @@ use {
 use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput, Zip244Error};
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
-pub use zcash_primitives::transaction::EffectsOnly;
+pub use zcash_primitives::transaction::AllEffectsOnly as EffectsOnly;
 
 pub mod roles;
 
@@ -519,28 +521,20 @@ impl Pczt {
             &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
         ) -> Result<
             Option<
-                ::transparent::bundle::Bundle<A::TransparentAuth, zcash_protocol::value::Zatoshis>,
+                <A::Transparent as zcash_primitives::transaction::parts::TransparentPart>::Bundle,
             >,
             E,
         >,
         extract_sapling: impl FnOnce(
             &::sapling::pczt::Bundle,
-        ) -> Result<
-            Option<::sapling::Bundle<A::SaplingAuth, zcash_protocol::value::ZatBalance>>,
-            E,
-        >,
+        ) -> Result<Option<<A::Sapling as SaplingPart>::Bundle>, E>,
         extract_orchard: impl FnOnce(
             &::orchard::pczt::Bundle,
-        ) -> Result<
-            Option<::orchard::Bundle<A::OrchardAuth, zcash_protocol::value::ZatBalance>>,
-            E,
-        >,
+        ) -> Result<Option<<A::Orchard as OrchardPart>::Bundle>, E>,
         extract_ironwood: impl FnOnce(
             &::orchard::pczt::Bundle,
-        ) -> Result<
-            Option<::orchard::Bundle<A::OrchardAuth, zcash_protocol::value::ZatBalance>>,
-            E,
-        >,
+        )
+            -> Result<Option<<A::Ironwood as OrchardPart>::Bundle>, E>,
     ) -> Result<ParsedPczt<A>, E>
     where
         A: Authorization,
@@ -1027,7 +1021,7 @@ impl core::error::Error for ParseError {}
 #[cfg(all(test, any(feature = "io-finalizer", feature = "signer")))]
 mod extraction_tests {
     use zcash_primitives::transaction::{
-        EffectsOnly, TransactionData, TxVersion,
+        AllEffectsOnly as EffectsOnly, TransactionData, TxVersion,
         sighash::{PrecomputedSighashData, SignableInput},
         txid::{TxIdDigester, to_txid},
     };

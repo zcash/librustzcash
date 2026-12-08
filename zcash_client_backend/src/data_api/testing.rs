@@ -59,7 +59,9 @@ use zcash_keys::{
 use zcash_note_encryption::Domain;
 use zcash_primitives::{
     block::BlockHash,
-    transaction::{Transaction, TxId, components::sapling::zip212_enforcement, fees::FeeRule},
+    transaction::{
+        AllTransaction as Transaction, TxId, components::sapling::zip212_enforcement, fees::FeeRule,
+    },
 };
 #[cfg(feature = "pczt")]
 use zcash_proofs::prover::LocalTxProver;

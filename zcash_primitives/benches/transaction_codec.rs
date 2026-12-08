@@ -17,7 +17,7 @@ use transparent::{
     },
 };
 use zcash_primitives::transaction::{
-    Transaction, TransactionData, TxVersion,
+    AllTransaction as Transaction, TransactionData, TxVersion,
     bytes::TransactionBytes,
     components::{
         orchard::testing::arb_bundle, sapling::testing::arb_bundle as arb_sapling_bundle,
@@ -125,7 +125,10 @@ fn fixture(version: TxVersion, input_count: usize) -> Fixture {
             Some(transparent),
             None,
             Some(sapling),
-            Some(orchard_bundle(&orchard, BundleVersion::orchard_v2())),
+            Some(orchard_bundle(
+                &orchard,
+                BundleVersion::orchard_insecure_v1(),
+            )),
         ),
         TxVersion::V7 => {
             let input_total = (0..input_count)
@@ -282,7 +285,8 @@ mod v7 {
         sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
     };
     use zcash_primitives::transaction::{
-        Authorization, Authorized, Transaction, TransactionData,
+        AllAuthorized as Authorized, Authorization, TransactionData,
+        components::Bundles,
         sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
     };
     use zcash_protocol::value::Zatoshis;
@@ -311,10 +315,14 @@ mod v7 {
 
     struct WithPrevouts;
 
-    impl Authorization for WithPrevouts {
-        type TransparentAuth = Prevouts;
-        type SaplingAuth = <Authorized as Authorization>::SaplingAuth;
-        type OrchardAuth = <Authorized as Authorization>::OrchardAuth;
+    impl Authorization for WithPrevouts {}
+
+    impl Bundles for WithPrevouts {
+        type Transparent = zcash_primitives::transaction::parts::Transparent<Prevouts>;
+        type Sprout = <Authorized as Bundles>::Sprout;
+        type Sapling = <Authorized as Bundles>::Sapling;
+        type Orchard = <Authorized as Bundles>::Orchard;
+        type Ironwood = <Authorized as Bundles>::Ironwood;
     }
 
     fn precompute(tx: TransactionData<Authorized>) -> PrecomputedSighashData<WithPrevouts> {
@@ -344,6 +352,7 @@ mod v7 {
                 },
                 |bundle| bundle,
                 |bundle| bundle,
+                |bundle| bundle,
             ),
             &(),
         )
@@ -353,7 +362,7 @@ mod v7 {
     pub(super) fn bench(c: &mut Criterion, fixture: &Fixture) {
         let precomputed = precompute(fixture.tx.clone().into_data());
         let roundtrip = precompute(
-            Transaction::read(fixture.wire.as_slice(), fixture.tx.consensus_branch_id())
+            super::Transaction::read(fixture.wire.as_slice(), fixture.tx.consensus_branch_id())
                 .unwrap()
                 .into_data(),
         );

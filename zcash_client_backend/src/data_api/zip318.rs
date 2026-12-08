@@ -17,7 +17,7 @@
 //! [`classify`]: zcash_protocol::zip318::classify
 //! [`Zip318Evidence::source_is_send_to_self`]: zcash_protocol::zip318::Zip318Evidence::source_is_send_to_self
 
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllTransaction as Transaction;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::{PoolMigrationConstants, Zip318Classification, Zip318Evidence};
 

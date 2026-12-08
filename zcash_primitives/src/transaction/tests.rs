@@ -3,9 +3,10 @@ use proptest::prelude::*;
 #[cfg(test)]
 use {
     crate::transaction::{
-        Authorization, Authorized, EffectsOnly, Transaction, TransactionData, TransactionDigest,
-        TxVersion, Zip244Digests,
+        AllAuthorized as Authorized, AllEffectsOnly as EffectsOnly, AllTransaction as Transaction,
+        Authorization, TransactionData, TransactionDigest, TxVersion, Zip244Digests,
         coinbase::is_coinbase,
+        components::{Bundles, Orchard, Sapling},
         sighash::{PrecomputedSighashData, SignableInput},
         sighash_v4::{v4_signature_hash, zip143_digests},
         sighash_v5::v5_signature_hash,
@@ -35,6 +36,9 @@ use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 
 #[cfg(test)]
 use super::sighash_v7::v7_signature_hash;
+
+#[cfg(test)]
+use super::zip248::{BundleType, V7DigestError};
 
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod data;
@@ -71,7 +75,7 @@ fn nu7_v6_encoding_and_digests_are_feature_independent() {
         None,
     );
     let digests = data.digest(TxIdDigester, &()).unwrap();
-    let cached = Transaction::from_effects(data, &()).unwrap();
+    let cached = crate::transaction::Transaction::from_effects(data, &()).unwrap();
     assert_eq!(cached.txid().as_ref().as_slice(), expected_digest);
     let data = cached.into_data();
     assert_eq!(
@@ -174,7 +178,7 @@ fn effects_only_v5_preserves_effecting_anchors() {
         .unwrap(),
         original.clone().freeze().unwrap().txid(),
     );
-    let cached = Transaction::from_effects(effects, &()).unwrap();
+    let cached = crate::transaction::Transaction::from_effects(effects, &()).unwrap();
     assert_eq!(cached.txid(), original.clone().freeze().unwrap().txid());
     let effects = cached.into_data();
     let expected = PrecomputedSighashData::new_zip244(
@@ -269,7 +273,7 @@ fn freeze_rejects_nonzero_zip233_in_v5_and_v6() {
                 Zatoshis::const_from_u64(zcash_protocol::value::MAX_MONEY),
             ] {
                 let data =
-                    TransactionData::<crate::transaction::Authorized>::from_parts_with_zip233(
+                    TransactionData::<crate::transaction::AllAuthorized>::from_parts_with_zip233(
                         version,
                         branch,
                         0,
@@ -322,7 +326,7 @@ fn legacy_v1_to_v3_read_roundtrip() {
         (TxVersion::Sprout(2), BranchId::Sprout),
         (TxVersion::V3, BranchId::Overwinter),
     ] {
-        let tx = TransactionData::from_parts(
+        let tx = TransactionData::<crate::transaction::AllAuthorized>::from_parts(
             version,
             branch_id,
             0,
@@ -422,10 +426,17 @@ fn suggested_version_for_nu8_is_v6() {
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 #[test]
 fn v7_empty_transaction_matches_zip248_digests() {
-    let tx =
-        TransactionData::from_parts_v7(BranchId::Nu8, 0, 100u32.into(), None, None, None, None)
-            .freeze()
-            .unwrap();
+    let tx = TransactionData::<Authorized>::from_parts_v7(
+        BranchId::Nu8,
+        0,
+        100u32.into(),
+        None,
+        None,
+        None,
+        None,
+    )
+    .freeze()
+    .unwrap();
 
     assert_eq!(
         hex::encode(tx.txid().as_ref()),
@@ -450,7 +461,7 @@ fn v7_fee_delta_matches_zip248_digests() {
 
     let mut deltas = zip248::ValuePoolDeltasBuilder::new();
     deltas.set_fee(Zatoshis::const_from_u64(10_000)).unwrap();
-    let tx = TransactionData::<super::Authorized>::from_parts_with_value_pool_deltas(
+    let tx = TransactionData::<super::AllAuthorized>::from_parts_with_value_pool_deltas(
         TxVersion::V7,
         BranchId::Nu8,
         0,
@@ -508,7 +519,7 @@ fn v7_data_with_deltas(
     #[cfg(feature = "orchard")] ironwood_bundle: Option<
         ::orchard::Bundle<::orchard::bundle::Authorized, zcash_protocol::value::ZatBalance>,
     >,
-) -> crate::transaction::TransactionData<crate::transaction::Authorized> {
+) -> crate::transaction::TransactionData<crate::transaction::AllAuthorized> {
     crate::transaction::TransactionData::from_parts_with_value_pool_deltas(
         crate::transaction::TxVersion::V7,
         zcash_protocol::consensus::BranchId::Nu8,
@@ -607,9 +618,16 @@ fn v7_freeze_rejects_mixed_sapling_spend_anchors() {
     )
     .unwrap();
 
-    let error = v7_data_with_deltas(vp.build(), None, Some(bundle), None, None)
-        .freeze()
-        .unwrap_err();
+    let data = v7_data_with_deltas(vp.build(), None, Some(bundle), None, None);
+    assert_eq!(
+        data.txid_digests(&()).unwrap_err(),
+        V7DigestError::InconsistentSaplingAnchors,
+    );
+    assert_eq!(
+        data.digest(BlockTxCommitmentDigester, &()).unwrap_err(),
+        V7DigestError::InconsistentSaplingAnchors,
+    );
+    let error = data.freeze().unwrap_err();
     assert_eq!(error.kind(), corez::io::ErrorKind::InvalidInput);
 }
 
@@ -623,7 +641,7 @@ fn v7_freeze_rejects_empty_typed_transparent_bundle() {
         authorization: transparent::Authorized,
     };
 
-    let error = v7_data_with_deltas(
+    let data = v7_data_with_deltas(
         crate::transaction::zip248::ValuePoolDeltas::empty(),
         Some(empty),
         #[cfg(feature = "sapling")]
@@ -632,9 +650,23 @@ fn v7_freeze_rejects_empty_typed_transparent_bundle() {
         None,
         #[cfg(feature = "orchard")]
         None,
-    )
-    .freeze()
-    .unwrap_err();
+    );
+    assert_eq!(
+        data.txid_digests(&()).unwrap_err(),
+        V7DigestError::EmptyEffectBundle {
+            bundle_type: BundleType::TRANSPARENT,
+        },
+    );
+    let context = ::transparent::sighash::TransparentSigningContext::new(vec![]);
+    assert!(matches!(
+        PrecomputedSighashData::new_zip244_with_context(data.clone(), &(), &context),
+        Err(crate::transaction::sighash::Zip244Error::Digest(
+            V7DigestError::EmptyEffectBundle {
+                bundle_type: BundleType::TRANSPARENT
+            },
+        )),
+    ));
+    let error = data.freeze().unwrap_err();
     assert_eq!(error.kind(), corez::io::ErrorKind::InvalidInput);
 }
 
@@ -715,9 +747,17 @@ fn v7_is_enabled_by_nu8_and_roundtrips() {
     assert!(TxVersion::V7.valid_in_branch(BranchId::Nu8));
     assert!(!TxVersion::V7.valid_in_branch(BranchId::Nu6_3));
 
-    let tx = TransactionData::from_parts_v7(BranchId::Nu8, 0, 0u32.into(), None, None, None, None)
-        .freeze()
-        .unwrap();
+    let tx = TransactionData::<Authorized>::from_parts_v7(
+        BranchId::Nu8,
+        0,
+        0u32.into(),
+        None,
+        None,
+        None,
+        None,
+    )
+    .freeze()
+    .unwrap();
 
     let mut encoded = Vec::new();
     tx.write(&mut encoded).unwrap();
@@ -753,7 +793,7 @@ fn v5_auth_commitment_in_nu6_3_does_not_include_ironwood_digest() {
     expected.update(empty_hash(b"ZTxAuthSapliHash").as_bytes());
     expected.update(empty_hash(b"ZTxAuthOrchaHash").as_bytes());
 
-    let tx = TransactionData::from_parts(
+    let tx = TransactionData::<Authorized>::from_parts(
         TxVersion::V5,
         BranchId::Nu6_3,
         0,
@@ -785,10 +825,17 @@ fn v6_empty_auth_commitment_uses_v6_shielded_personalizations() {
     expected.update(empty_hash(b"ZTxAuthOrchaH_v6").as_bytes());
     expected.update(empty_hash(b"ZTxAuthIrnwdH_v6").as_bytes());
 
-    let tx =
-        TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None)
-            .freeze()
-            .unwrap();
+    let tx = TransactionData::<Authorized>::from_parts_v6(
+        BranchId::Nu6_3,
+        0,
+        0u32.into(),
+        None,
+        None,
+        None,
+        None,
+    )
+    .freeze()
+    .unwrap();
 
     assert_eq!(tx.auth_commitment(&()).unwrap(), expected.finalize());
 }
@@ -799,8 +846,15 @@ fn v6_empty_orchard_txid_uses_v6_orchard_personalization() {
         Params::new().hash_length(32).personal(personal).hash(&[])
     }
 
-    let tx_data =
-        TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None);
+    let tx_data = TransactionData::<Authorized>::from_parts_v6(
+        BranchId::Nu6_3,
+        0,
+        0u32.into(),
+        None,
+        None,
+        None,
+        None,
+    );
     let txid_parts = tx_data.digest(TxIdDigester, &()).unwrap();
     let tx = tx_data.freeze().unwrap();
 
@@ -828,7 +882,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
 
     let mut runner = TestRunner::default();
     let ironwood_bundle = test_ironwood_bundle(&mut runner);
-    let tx = TransactionData::from_parts_v6(
+    let tx = TransactionData::<Authorized>::from_parts_v6(
         BranchId::Nu6_3,
         0,
         1u32.into(),
@@ -848,7 +902,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
         .unwrap()
         .into_data();
 
-    let legacy_rebuilt = TransactionData::from_parts(
+    let legacy_rebuilt = TransactionData::<Authorized>::from_parts(
         tx_data.version(),
         tx_data.consensus_branch_id(),
         tx_data.lock_time(),
@@ -863,7 +917,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
     assert!(legacy_rebuilt.ironwood_bundle().is_none());
     assert_ne!(legacy_rebuilt.txid(), original_txid);
 
-    let rebuilt = TransactionData::from_parts_v6(
+    let rebuilt = TransactionData::<Authorized>::from_parts_v6(
         tx_data.consensus_branch_id(),
         tx_data.lock_time(),
         tx_data.expiry_height(),
@@ -1100,15 +1154,18 @@ fn legacy_bundle_mapping_refreshes_shielded_deltas() {
                 |bundle: Option<orchard::Bundle<orchard::bundle::Authorized, ZatBalance>>| {
                     bundle.and_then(|b| balance.map(|v| orchard_with_balance(b, v)))
                 };
-            let mapped =
-                original
-                    .clone()
-                    .map_bundles::<Authorized>(|b| b, map_sapling, map_orchard);
+            let mapped = original.clone().map_bundles::<Authorized>(
+                |b| b,
+                map_sapling,
+                map_orchard,
+                map_orchard,
+            );
             let try_mapped = original
                 .clone()
                 .try_map_bundles::<Authorized, ()>(
                     Ok,
                     |b| Ok(map_sapling(b)),
+                    |b| Ok(map_orchard(b)),
                     |b| Ok(map_orchard(b)),
                 )
                 .unwrap();
@@ -1169,7 +1226,7 @@ fn legacy_streaming_writers_borrow_proof_and_scripts() {
 
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     for version in [TxVersion::V5, TxVersion::V6] {
-        let tx = TransactionData::from_parts_v6_or_v7(
+        let tx = TransactionData::<Authorized>::from_parts_v6_or_v7(
             version,
             BranchId::Nu7,
             0,
@@ -1328,7 +1385,7 @@ fn tx_bytes(tx: &Transaction) -> Vec<u8> {
 fn v5_tx_with_orchard_bundle(
     orchard_bundle: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
 ) -> Transaction {
-    TransactionData::<crate::transaction::Authorized>::from_parts(
+    TransactionData::<crate::transaction::AllAuthorized>::from_parts(
         TxVersion::V5,
         BranchId::Nu5,
         0,
@@ -1362,7 +1419,7 @@ fn v5_tx_data_with_orchard_bundle(
 fn v5_tx_with_sapling_bundle(
     sapling_bundle: sapling::Bundle<sapling::bundle::Authorized, ZatBalance>,
 ) -> Transaction {
-    TransactionData::<crate::transaction::Authorized>::from_parts(
+    TransactionData::<crate::transaction::AllAuthorized>::from_parts(
         TxVersion::V5,
         BranchId::Nu5,
         0,
@@ -1419,7 +1476,7 @@ fn disable_cross_address(
 fn v6_tx_with_orchard_bundle(
     orchard_bundle: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
 ) -> Transaction {
-    TransactionData::<crate::transaction::Authorized>::from_parts_v6(
+    TransactionData::<crate::transaction::AllAuthorized>::from_parts_v6(
         BranchId::Nu6_3,
         0,
         1u32.into(),
@@ -1436,7 +1493,7 @@ fn v6_tx_with_orchard_bundle(
 fn v6_tx_with_sapling_bundle(
     sapling_bundle: sapling::Bundle<sapling::bundle::Authorized, ZatBalance>,
 ) -> Transaction {
-    TransactionData::<crate::transaction::Authorized>::from_parts_v6(
+    TransactionData::<crate::transaction::AllAuthorized>::from_parts_v6(
         BranchId::Nu6_3,
         0,
         1u32.into(),
@@ -1483,7 +1540,7 @@ fn v6_tx_data_with_orchard_bundle(
 fn v6_tx_with_ironwood_bundle(
     ironwood_bundle: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
 ) -> Transaction {
-    TransactionData::<crate::transaction::Authorized>::from_parts_v6(
+    TransactionData::<crate::transaction::AllAuthorized>::from_parts_v6(
         BranchId::Nu6_3,
         0,
         1u32.into(),
@@ -1574,7 +1631,10 @@ fn v6_ironwood_anchor_changes_auth_commitment_not_txid_or_sighash() {
 #[test]
 fn v5_orchard_anchor_still_changes_txid_and_sighash() {
     let mut runner = proptest::test_runner::TestRunner::default();
-    let bundle = test_orchard_bundle(&mut runner);
+    let bundle = crate::transaction::components::orchard::testing::rebuild_with_version(
+        test_orchard_bundle(&mut runner),
+        orchard::bundle::BundleVersion::orchard_insecure_v1(),
+    );
 
     let bundle_a = bundle_with_anchor(&bundle, test_anchor(1));
     let bundle_b = bundle_with_anchor(&bundle, test_anchor(2));
@@ -1742,7 +1802,7 @@ fn v6_sapling_auth_digest_uses_v6_domain_and_appends_anchor() {
     h.update(&<[u8; 64]>::from(bundle.authorization().binding_sig));
     h.update(bundle.shielded_spends()[0].anchor().to_repr().as_ref());
 
-    let actual = TransactionDigest::<crate::transaction::Authorized>::digest_sapling(
+    let actual = TransactionDigest::<crate::transaction::AllAuthorized>::digest_sapling(
         &BlockTxCommitmentDigester,
         TxVersion::V6,
         Some(&bundle),
@@ -1767,7 +1827,7 @@ fn v6_sapling_output_only_auth_digest_uses_v6_domain_without_anchor() {
     }
     h.update(&<[u8; 64]>::from(bundle.authorization().binding_sig));
 
-    let actual = TransactionDigest::<crate::transaction::Authorized>::digest_sapling(
+    let actual = TransactionDigest::<crate::transaction::AllAuthorized>::digest_sapling(
         &BlockTxCommitmentDigester,
         TxVersion::V6,
         Some(&bundle),
@@ -1979,6 +2039,15 @@ fn zip_0143() {
             v4_signature_hash(tx.deref(), &signable_input, &zip143_digests(tx.deref())).as_ref(),
             tv.sighash
         );
+        let retained =
+            crate::transaction::RetainedTransaction::read(&tv.tx[..], tv.consensus_branch_id)
+                .unwrap();
+        assert_eq!(retained.txid(), tx.txid());
+        let precomputed = PrecomputedSighashData::new_zip143(retained.into_data()).unwrap();
+        assert_eq!(
+            precomputed.signature_hash(&signable_input).as_ref(),
+            &tv.sighash
+        );
 
         let precomputed = PrecomputedSighashData::new(
             with_test_transparent_auth(tx.into_data(), vec![], vec![]),
@@ -1996,6 +2065,13 @@ fn zip_0143() {
 fn zip_0243() {
     for tv in self::data::zip_0243::make_test_vectors() {
         let tx = Transaction::read(&tv.tx[..], tv.consensus_branch_id).unwrap();
+        let retained =
+            crate::transaction::RetainedTransaction::read(&tv.tx[..], tv.consensus_branch_id)
+                .unwrap();
+        assert_eq!(retained.txid(), tx.txid());
+        let mut encoded = vec![];
+        retained.write(&mut encoded).unwrap();
+        assert_eq!(&encoded[..], &tv.tx[..]);
         let signable_input = match tv.transparent_input {
             Some(n) => SignableInput::Transparent(
                 ::transparent::sighash::SignableInput::from_parts(
@@ -2015,6 +2091,14 @@ fn zip_0243() {
             v4_signature_hash(tx.deref(), &signable_input, &zip143_digests(tx.deref())).as_ref(),
             tv.sighash
         );
+        assert_eq!(
+            v4_signature_hash(&retained, &signable_input, &zip143_digests(&retained)).as_ref(),
+            tv.sighash
+        );
+        assert!(matches!(
+            retained.into_effects(),
+            Err(crate::transaction::EffectsTransactionError::UnsupportedVersion(TxVersion::V4))
+        ));
 
         let precomputed = PrecomputedSighashData::new(
             with_test_transparent_auth(tx.into_data(), vec![], vec![]),
@@ -2076,6 +2160,7 @@ pub(crate) fn with_test_transparent_auth(
         },
         |b| b,
         |b| b,
+        |b| b,
     )
 }
 
@@ -2101,10 +2186,15 @@ impl TransparentAuthorizingContext<Zatoshis> for TestTransparentAuth {
 pub(crate) struct TestUnauthorized;
 
 #[cfg(test)]
-impl Authorization for TestUnauthorized {
-    type TransparentAuth = TestTransparentAuth;
-    type SaplingAuth = sapling::bundle::Authorized;
-    type OrchardAuth = orchard::bundle::Authorized;
+impl Authorization for TestUnauthorized {}
+
+#[cfg(test)]
+impl Bundles for TestUnauthorized {
+    type Transparent = crate::transaction::parts::Transparent<TestTransparentAuth>;
+    type Sprout = crate::transaction::components::Sprout;
+    type Sapling = Sapling<sapling::bundle::Authorized>;
+    type Orchard = Orchard<orchard::bundle::Authorized>;
+    type Ironwood = Self::Orchard;
 }
 
 #[test]
@@ -2181,6 +2271,17 @@ fn zip_0244() {
     }
 
     for tv in self::data::zip_0244::make_test_vectors() {
+        let retained =
+            crate::transaction::RetainedTransaction::read(&tv.tx[..], BranchId::Nu5).unwrap();
+        assert_eq!(retained.txid().as_ref(), &tv.txid);
+        assert_eq!(
+            retained.auth_commitment(&()).unwrap().as_ref(),
+            &tv.auth_digest
+        );
+        let mut wire = vec![];
+        retained.write(&mut wire).unwrap();
+        assert_eq!(&wire, &tv.tx);
+
         let (txdata, txid_parts) = to_test_txdata(&tv);
         let precomputed = PrecomputedSighashData::new(txdata, &()).unwrap();
         let txdata = precomputed.tx();
@@ -2318,7 +2419,7 @@ fn zip_0233() {
         let mut vp = zip248::ValuePoolDeltasBuilder::new();
         vp.set_fee(Zatoshis::from_u64(fee).unwrap()).unwrap();
         vp.set_zip233(Zatoshis::from_u64(nsm).unwrap()).unwrap();
-        TransactionData::<super::Authorized>::from_parts_with_value_pool_deltas(
+        TransactionData::<super::AllAuthorized>::from_parts_with_value_pool_deltas(
             super::TxVersion::V7,
             BranchId::Nu8,
             0,
@@ -2757,7 +2858,7 @@ mod v7_signature_digest_vectors {
     /// A per-input context names a position, so its bundle must exist.
     #[test]
     #[cfg(all(feature = "sapling", feature = "orchard"))]
-    #[should_panic(expected = "requires a Sapling bundle")]
+    #[should_panic(expected = "requires its variant-0 bundle")]
     fn v7_sapling_spend_without_a_bundle_panics() {
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
         sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::SaplingSpend {
@@ -2767,7 +2868,7 @@ mod v7_signature_digest_vectors {
 
     #[test]
     #[cfg(all(feature = "sapling", feature = "orchard"))]
-    #[should_panic(expected = "requires an Orchard bundle")]
+    #[should_panic(expected = "requires its variant-0 bundle")]
     fn v7_orchard_action_without_a_bundle_panics() {
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
         sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::OrchardAction {
@@ -2777,7 +2878,7 @@ mod v7_signature_digest_vectors {
 
     #[test]
     #[cfg(all(feature = "sapling", feature = "orchard"))]
-    #[should_panic(expected = "requires an Ironwood bundle")]
+    #[should_panic(expected = "requires its variant-0 bundle")]
     fn v7_ironwood_action_without_a_bundle_panics() {
         let sighash_data = PrecomputedSighashData::new(no_input_tx(), &()).unwrap();
         sighash_data.signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodAction {
@@ -3091,7 +3192,7 @@ mod zip248_tests {
     #[test]
     fn unknown_bundle_roundtrip() {
         use super::super::{
-            Transaction,
+            AllTransaction as Transaction,
             bytes::{
                 BundleType, BundleVariant, OpaqueAuthBundleBytes, OpaqueEffectBundleBytes,
                 TransactionBytes, V7AuthBundleBytes, V7EffectBundleBytes, V7TransactionBodyBytes,
@@ -3137,7 +3238,11 @@ mod zip248_tests {
         assert_eq!(buf, buf2);
 
         let inspected =
-            crate::transaction::TransactionData::from_bytes(tx2, BranchId::Nu8).unwrap();
+            crate::transaction::TransactionData::<crate::transaction::AllAuthorized>::from_bytes(
+                tx2,
+                BranchId::Nu8,
+            )
+            .unwrap();
         assert_eq!(
             inspected.uninterpreted_bundles()[&id.bundle_type()]
                 .effects()
@@ -3165,7 +3270,7 @@ mod zip248_tests {
     #[test]
     fn unknown_value_pool_delta_is_retained_in_typed_transaction() {
         use super::super::{
-            Transaction,
+            AllTransaction as Transaction,
             bytes::{
                 BundleType, BundleVariant, TransactionBytes, V7TransactionBodyBytes,
                 ValuePoolDeltaBytes,
@@ -3204,8 +3309,8 @@ mod zip248_tests {
 
     mod consensus_rules {
         use super::super::super::{
-            Authorized, Transaction, TransactionData, TxVersion, V7ConsensusError, ZatBalance,
-            sprout, zip248,
+            AllAuthorized as Authorized, AllTransaction as Transaction, TransactionData, TxVersion,
+            V7ConsensusError, ZatBalance, components::sprout, zip248,
         };
         use alloc::vec::Vec;
         use zcash_encoding::CompactSize;
@@ -3794,7 +3899,7 @@ mod zip248_tests {
             )
             .unwrap();
 
-            let tx = TransactionData::from_parts_with_value_pool_deltas(
+            let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
                 TxVersion::V7,
                 BranchId::Nu8,
                 0,
@@ -3889,7 +3994,7 @@ mod zip248_tests {
     // -- Parsing rule rejection tests ------------------------------------------
 
     mod parsing_rules {
-        use super::super::super::{Transaction, zip248};
+        use super::super::super::{AllTransaction as Transaction, zip248};
         use super::write_framing;
         use alloc::vec::Vec;
         use zcash_encoding::CompactSize;
@@ -4070,7 +4175,7 @@ mod zip248_tests {
             assert_eq!(reserialized, buf);
 
             let inspected =
-                crate::transaction::TransactionData::from_bytes(tx, BranchId::Nu8).unwrap();
+                crate::transaction::TransactionData::<crate::transaction::AllAuthorized>::from_bytes(tx, BranchId::Nu8).unwrap();
             let retained =
                 inspected.uninterpreted_bundles()[&zip248::BundleType::SAPLING].effects();
             assert_eq!(retained.bundle_variant(), unknown_variant);
@@ -4199,7 +4304,7 @@ mod zip248_tests {
         use proptest::prelude::*;
 
         use super::super::super::{
-            Authorized, Transaction, TransactionData, TxVersion,
+            AllAuthorized as Authorized, AllTransaction as Transaction, TransactionData, TxVersion,
             components::orchard::testing::arb_bundle_for_version, zip248,
         };
         use alloc::vec::Vec;
@@ -4461,8 +4566,8 @@ mod zip248_tests {
 
     mod v7_validation {
         use super::super::super::{
-            Authorized, Transaction, TransactionBytes, TransactionData, TxVersion, V7BundleMap,
-            V7ConsensusError, V7ValidationError,
+            AllAuthorized as Authorized, AllTransaction as Transaction, TransactionBytes,
+            TransactionData, TxVersion, V7BundleMap, V7ConsensusError, V7ValidationError,
             bytes::{TransactionBodyBytes, V5TransactionBodyBytes},
             coinbase::is_coinbase,
             zip248,
@@ -5686,7 +5791,7 @@ mod zip248_tests {
                 ).prop_filter("a Sapling bundle is only interesting when present", |b| b.is_some()),
             ) {
                 let bundle = bundle.expect("filtered to Some");
-                let tx = super::super::super::TransactionData::<super::super::super::Authorized>::from_parts_with_value_pool_deltas(
+                let tx = super::super::super::TransactionData::<super::super::super::AllAuthorized>::from_parts_with_value_pool_deltas(
                     crate::transaction::TxVersion::V7,
                     BranchId::Nu8,
                     0,
@@ -5718,7 +5823,7 @@ mod zip248_tests {
                 let bundle = bundle_with_flags(&bundle, 3);
                 let balance = ZatBalance::from_i64(i64::from(*bundle.value_balance()).abs()).unwrap();
                 let bundle = super::super::orchard_with_balance(bundle, balance);
-                let tx = super::super::super::TransactionData::<super::super::super::Authorized>::from_parts_with_value_pool_deltas(
+                let tx = super::super::super::TransactionData::<super::super::super::AllAuthorized>::from_parts_with_value_pool_deltas(
                     crate::transaction::TxVersion::V7,
                     BranchId::Nu8,
                     0,
@@ -5769,7 +5874,7 @@ mod zip248_tests {
                 )
                 .unwrap();
 
-                let tx = super::super::super::TransactionData::<super::super::super::Authorized>::from_parts_with_value_pool_deltas(
+                let tx = super::super::super::TransactionData::<super::super::super::AllAuthorized>::from_parts_with_value_pool_deltas(
                     crate::transaction::TxVersion::V7,
                     BranchId::Nu8,
                     0,
@@ -5823,7 +5928,7 @@ mod zip248_tests {
                         ZatBalance::from_i64(-orchard_delta).unwrap(),
                     )
                     .unwrap();
-                    super::super::super::TransactionData::<super::super::super::Authorized>::from_parts_with_value_pool_deltas(
+                    super::super::super::TransactionData::<super::super::super::AllAuthorized>::from_parts_with_value_pool_deltas(
                         crate::transaction::TxVersion::V7,
                         BranchId::Nu8,
                         0,
@@ -5911,7 +6016,7 @@ mod zip248_tests {
                 }
                 vp.set_fee(Zatoshis::from_u64(MAX_MONEY).unwrap()).unwrap();
 
-                let tx = super::super::super::TransactionData::<super::super::super::Authorized>::from_parts_with_value_pool_deltas(
+                let tx = super::super::super::TransactionData::<super::super::super::AllAuthorized>::from_parts_with_value_pool_deltas(
                     crate::transaction::TxVersion::V7,
                     BranchId::Nu8,
                     0,
@@ -5945,7 +6050,7 @@ mod zip248_tests {
         #[cfg(feature = "sapling")]
         fn tx_with_sapling(
             bundle: sapling::Bundle<sapling::bundle::Authorized, ZatBalance>,
-        ) -> super::super::super::TransactionData<super::super::super::Authorized> {
+        ) -> super::super::super::TransactionData<super::super::super::AllAuthorized> {
             super::super::super::TransactionData::from_parts_with_value_pool_deltas(
                 TxVersion::V7,
                 BranchId::Nu8,
@@ -5969,7 +6074,7 @@ mod zip248_tests {
         fn tx_with_orchard_protocol_bundle(
             bundle_type: zip248::BundleType,
             bundle: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
-        ) -> super::super::super::TransactionData<super::super::super::Authorized> {
+        ) -> super::super::super::TransactionData<super::super::super::AllAuthorized> {
             let vp = super::super::balanced_vp(bundle_type);
             let bundle =
                 super::super::orchard_with_balance(bundle, vp.value_delta(bundle_type).unwrap());
@@ -6126,7 +6231,7 @@ mod zip248_tests {
                 );
 
                 let tx = super::super::super::TransactionData::<
-                    super::super::super::Authorized,
+                    super::super::super::AllAuthorized,
                 >::from_parts_with_value_pool_deltas(
                     TxVersion::V7,
                     BranchId::Nu8,
@@ -6511,7 +6616,7 @@ mod v7_byte_digests {
         let mut wrong_version = full.clone().into_effects().unwrap();
         wrong_version.orchard_bundle = wrong_version.ironwood_bundle.take();
         assert!(matches!(
-            Transaction::from_effects(wrong_version, &()),
+            crate::transaction::Transaction::from_effects(wrong_version, &()),
             Err(crate::transaction::EffectsTransactionError::Digest(
                 V7DigestError::EffectsVersionMismatch
             ))
@@ -6532,8 +6637,14 @@ mod v7_byte_digests {
             )
             .unwrap();
         mismatched_balance.value_pool_deltas = deltas.build();
+        assert_eq!(
+            mismatched_balance.txid_digests(&()).unwrap_err(),
+            V7DigestError::ShieldedValueBalanceMismatch {
+                bundle_type: BundleType::SAPLING,
+            },
+        );
         assert!(matches!(
-            Transaction::from_effects(mismatched_balance, &()),
+            crate::transaction::Transaction::from_effects(mismatched_balance, &()),
             Err(crate::transaction::EffectsTransactionError::InconsistentData(_))
         ));
 
@@ -6544,7 +6655,7 @@ mod v7_byte_digests {
             authorization: ::transparent::bundle::EffectsOnly,
         });
         assert!(matches!(
-            Transaction::from_effects(empty_bundle, &()),
+            crate::transaction::Transaction::from_effects(empty_bundle, &()),
             Err(crate::transaction::EffectsTransactionError::InconsistentData(_))
         ));
 
@@ -6553,7 +6664,7 @@ mod v7_byte_digests {
         missing_anchor.ironwood_bundle = None;
         missing_anchor.value_pool_deltas = zip248::ValuePoolDeltas::empty();
         assert!(matches!(
-            Transaction::from_effects(missing_anchor, &()),
+            crate::transaction::Transaction::from_effects(missing_anchor, &()),
             Err(crate::transaction::EffectsTransactionError::Digest(
                 V7DigestError::MissingEffectingAnchor
             ))
@@ -6561,7 +6672,61 @@ mod v7_byte_digests {
 
         let mut inactive_branch = full.into_effects().unwrap();
         inactive_branch.consensus_branch_id = BranchId::Nu5;
-        assert!(Transaction::from_effects(inactive_branch, &()).is_ok());
+        assert!(crate::transaction::Transaction::from_effects(inactive_branch, &()).is_ok());
+    }
+
+    #[test]
+    fn cached_effects_reject_typed_slots_added_over_nondefault_delta_variants() {
+        let delta = BundleId::new(BundleType::TRANSPARENT, BundleVariant::new(7).unwrap());
+        let deltas =
+            zip248::ValuePoolDeltas::from_entries([(delta, ZatBalance::from_i64(-1).unwrap())])
+                .unwrap();
+        let base = TransactionData::<EffectsOnly>::from_parts_with_value_pool_deltas(
+            TxVersion::V7,
+            BranchId::Nu8,
+            0,
+            1.into(),
+            deltas,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        assert!(crate::transaction::Transaction::from_effects(base.clone(), &()).is_ok());
+
+        let bundle = TransparentBundle {
+            vin: vec![],
+            vout: vec![TxOut::new(Zatoshis::const_from_u64(1), Script::default())],
+            authorization: ::transparent::bundle::EffectsOnly,
+        };
+        let mapped =
+            base.clone()
+                .map_bundles::<EffectsOnly>(|_| Some(bundle.clone()), |b| b, |b| b, |b| b);
+        let fallible = base
+            .try_map_bundles::<EffectsOnly, core::convert::Infallible>(
+                |_| Ok(Some(bundle)),
+                Ok,
+                Ok,
+                Ok,
+            )
+            .unwrap();
+        for data in [mapped, fallible] {
+            assert_eq!(
+                data.txid_digests(&()).unwrap_err(),
+                V7DigestError::MismatchedValuePoolDeltaVariant {
+                    key: BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
+                },
+            );
+            let error = crate::transaction::Transaction::from_effects(data, &()).unwrap_err();
+            assert!(
+                matches!(error, crate::transaction::EffectsTransactionError::InconsistentData(err)
+                if err.kind() == corez::io::ErrorKind::InvalidInput)
+            );
+        }
     }
 
     #[test]
@@ -6632,7 +6797,7 @@ mod v7_byte_digests {
             let bytes = byte_tx(&full);
             let expected_txid = bytes.v7_txid(&()).unwrap();
             let authorized: Transaction = full.clone().freeze().unwrap();
-            let _: &Transaction<Authorized> = &authorized;
+            let _: &crate::transaction::Transaction<Authorized> = &authorized;
             assert_eq!(authorized.txid(), expected_txid);
             assert_eq!(authorized.clone(), authorized);
             assert_eq!(
@@ -6642,7 +6807,7 @@ mod v7_byte_digests {
             let converted = authorized.into_effects().unwrap();
             assert_eq!(converted.txid(), expected_txid);
             assert_eq!(
-                Transaction::from_effects(converted.into_data(), &())
+                crate::transaction::Transaction::from_effects(converted.into_data(), &())
                     .unwrap()
                     .txid(),
                 expected_txid,
@@ -6715,14 +6880,17 @@ mod v7_byte_digests {
                     to_txid_v7(BranchId::Nu8.into(), &data.txid_digests(&()).unwrap()),
                     expected_txid
                 );
-                let cached: Transaction<EffectsOnly> =
-                    Transaction::from_effects(data, &()).unwrap();
+                let cached: crate::transaction::Transaction<EffectsOnly> =
+                    crate::transaction::Transaction::from_effects(data, &()).unwrap();
                 assert_eq!(cached.txid(), expected_txid);
                 assert_eq!(cached.clone(), cached);
                 assert_eq!(
-                    Transaction::from_effects(cached.clone().into_data().clone(), &())
-                        .unwrap()
-                        .txid(),
+                    crate::transaction::Transaction::from_effects(
+                        cached.clone().into_data().clone(),
+                        &()
+                    )
+                    .unwrap()
+                    .txid(),
                     expected_txid,
                 );
                 let _: &TransactionData<EffectsOnly> = &cached;
@@ -6752,7 +6920,9 @@ mod v7_byte_digests {
                 let signing =
                     TransparentSigningContext::new(vec![(prevout, previous_output.clone())]);
                 let precomputed = PrecomputedSighashData::new_zip244_with_context(
-                    Transaction::from_effects(data, &()).unwrap().into_data(),
+                    crate::transaction::Transaction::from_effects(data, &())
+                        .unwrap()
+                        .into_data(),
                     &(),
                     &signing,
                 )
@@ -6982,13 +7152,13 @@ mod v7_byte_digests {
                 effects.uninterpreted_bundles()
             );
             assert!(matches!(
-                Transaction::from_effects(cached.clone().into_data(), &()),
+                crate::transaction::Transaction::from_effects(cached.clone().into_data(), &()),
                 Err(crate::transaction::EffectsTransactionError::Digest(
                     V7DigestError::MissingEffectsDigest { key: missing }
                 )) if missing == key
             ));
             assert_eq!(
-                Transaction::from_effects(cached.into_data(), &provider)
+                crate::transaction::Transaction::from_effects(cached.into_data(), &provider)
                     .unwrap()
                     .txid(),
                 expected,
@@ -7064,7 +7234,7 @@ mod v7_byte_digests {
                 .unwrap(),
                 expected
             );
-            let cached = Transaction::from_effects(effects, &()).unwrap();
+            let cached = crate::transaction::Transaction::from_effects(effects, &()).unwrap();
             assert_eq!(cached.txid(), expected);
             let effects = cached.into_data();
             let reference = PrecomputedSighashData::new_zip244(
@@ -7326,10 +7496,11 @@ mod v7_byte_digests {
             bytes.expiry_height(),
         )
         .unwrap();
-        let owned = TransactionData::from_bytes(bytes, BranchId::Nu8)
-            .unwrap()
-            .freeze()
-            .unwrap();
+        let owned =
+            TransactionData::<crate::transaction::AllAuthorized>::from_bytes(bytes, BranchId::Nu8)
+                .unwrap()
+                .freeze()
+                .unwrap();
         assert_eq!(
             owned
                 .orchard_bundle()
@@ -8282,7 +8453,11 @@ mod v7_byte_digests {
             ),
         ] {
             let bytes = retained_bytes(key, true);
-            let data = TransactionData::from_bytes(bytes.clone(), BranchId::Sprout).unwrap();
+            let data = TransactionData::<crate::transaction::AllAuthorized>::from_bytes(
+                bytes.clone(),
+                BranchId::Sprout,
+            )
+            .unwrap();
             assert_eq!(data.consensus_branch_id(), BranchId::Nu8);
             assert!(data.transparent_bundle().is_some());
             assert!(data.sapling_bundle().is_none());
@@ -8328,14 +8503,19 @@ mod v7_byte_digests {
 
     #[test]
     fn retained_v7_clone_and_all_mappings_preserve_joined_bundles() {
-        let data = TransactionData::from_bytes(retained_bytes(retained_key(), true), BranchId::Nu8)
-            .unwrap();
-        let mapped = data.clone().map_bundles::<Authorized>(|b| b, |b| b, |b| b);
+        let data = TransactionData::<crate::transaction::AllAuthorized>::from_bytes(
+            retained_bytes(retained_key(), true),
+            BranchId::Nu8,
+        )
+        .unwrap();
+        let mapped = data
+            .clone()
+            .map_bundles::<Authorized>(|b| b, |b| b, |b| b, |b| b);
         let tried = data
             .clone()
-            .try_map_bundles::<Authorized, core::convert::Infallible>(Ok, Ok, Ok)
+            .try_map_bundles::<Authorized, core::convert::Infallible>(Ok, Ok, Ok, Ok)
             .unwrap();
-        let authorized = data.clone().map_authorization::<Authorized>((), (), ());
+        let authorized = data.clone().map_authorization::<Authorized>((), (), (), ());
         for preserved in [data.clone(), mapped, tried, authorized] {
             assert_eq!(
                 preserved.uninterpreted_bundles(),
@@ -8358,15 +8538,21 @@ mod v7_byte_digests {
         let bytes = unknown_body(V7EffectBundleBytes::Opaque(
             OpaqueEffectBundleBytes::from_parts(key, vec![0xDE, 0xAD]).unwrap(),
         ));
-        let data = TransactionData::from_bytes(bytes, BranchId::Nu8).unwrap();
+        let data =
+            TransactionData::<crate::transaction::AllAuthorized>::from_bytes(bytes, BranchId::Nu8)
+                .unwrap();
         assert!(data.transparent_bundle().is_none());
-        let mapped =
-            data.clone()
-                .map_bundles::<Authorized>(|_| Some(transparent_bundle()), |b| b, |b| b);
+        let mapped = data.clone().map_bundles::<Authorized>(
+            |_| Some(transparent_bundle()),
+            |b| b,
+            |b| b,
+            |b| b,
+        );
         let tried = data
             .clone()
             .try_map_bundles::<Authorized, core::convert::Infallible>(
                 |_| Ok(Some(transparent_bundle())),
+                Ok,
                 Ok,
                 Ok,
             )
@@ -8403,7 +8589,11 @@ mod v7_byte_digests {
     fn retained_v7_digest_errors_name_exact_keys_and_resolve_independently() {
         let key = retained_key();
         let bytes = retained_bytes(key, true);
-        let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
+        let data = TransactionData::<crate::transaction::AllAuthorized>::from_bytes(
+            bytes.clone(),
+            BranchId::Nu8,
+        )
+        .unwrap();
         assert_eq!(
             data.txid_digests(&()).unwrap_err(),
             V7DigestError::MissingEffectsDigest { key },
@@ -8463,7 +8653,11 @@ mod v7_byte_digests {
     fn retained_v7_provider_digests_match_byte_layer_and_do_not_cross_commit() {
         let key = retained_key();
         let bytes = retained_bytes(key, true);
-        let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
+        let data = TransactionData::<crate::transaction::AllAuthorized>::from_bytes(
+            bytes.clone(),
+            BranchId::Nu8,
+        )
+        .unwrap();
         let mut supplied = SuppliedBundleDigests::new();
         supplied.insert_effects(key, test_digest(1)).unwrap();
         supplied.insert_auth(key, test_digest(2)).unwrap();
@@ -8505,7 +8699,11 @@ mod v7_byte_digests {
         let key = retained_key();
         let data = || {
             super::with_test_transparent_auth(
-                TransactionData::from_bytes(retained_bytes(key, true), BranchId::Nu8).unwrap(),
+                TransactionData::<crate::transaction::AllAuthorized>::from_bytes(
+                    retained_bytes(key, true),
+                    BranchId::Nu8,
+                )
+                .unwrap(),
                 vec![Zatoshis::const_from_u64(1000)],
                 vec![::transparent::address::Script::default()],
             )
@@ -8533,7 +8731,11 @@ mod v7_byte_digests {
     fn retained_v7_effect_only_needs_no_authorizing_digest() {
         let key = retained_key();
         let bytes = retained_bytes(key, false);
-        let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
+        let data = TransactionData::<crate::transaction::AllAuthorized>::from_bytes(
+            bytes.clone(),
+            BranchId::Nu8,
+        )
+        .unwrap();
         assert_eq!(data.uninterpreted_bundles().len(), 1);
         assert!(
             data.uninterpreted_bundles()[&key.bundle_type()]
@@ -8636,7 +8838,11 @@ mod v7_byte_digests {
         let key = retained_key();
         for with_auth in [false, true] {
             let bytes = retained_bytes(key, with_auth);
-            let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
+            let data = TransactionData::<crate::transaction::AllAuthorized>::from_bytes(
+                bytes.clone(),
+                BranchId::Nu8,
+            )
+            .unwrap();
             assert_eq!(
                 data.clone().freeze().unwrap_err().kind(),
                 corez::io::ErrorKind::InvalidInput
@@ -9035,7 +9241,11 @@ mod version_consistency {
     ) -> TransactionData<Authorized> {
         TransactionData::from_parts_with_value_pool_deltas(
             version,
-            BranchId::Nu5,
+            if version == TxVersion::V6 {
+                BranchId::Nu6_3
+            } else {
+                BranchId::Nu5
+            },
             0,
             BlockHeight::from_u32(1),
             vp,
@@ -9429,6 +9639,94 @@ mod v7_bundle_versions {
 
     fn assert_invalid(result: io::Result<()>) {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn legacy_orchard_slots_preserve_canonical_roundtrip_txid() {
+        let generated = bundle(BundleVersion::orchard_v3());
+        // These flags have the same wire byte in both pools, so the wire parser
+        // alone cannot distinguish a bundle put in the wrong slot.
+        const SPENDS_AND_OUTPUTS: u8 = 0b11;
+        let in_pool = |version| {
+            orchard::Bundle::try_from_parts(
+                generated.actions().clone(),
+                Flags::from_byte(SPENDS_AND_OUTPUTS, version).unwrap(),
+                *generated.value_balance(),
+                *generated.anchor(),
+                generated.authorization().clone(),
+                version,
+            )
+            .unwrap()
+        };
+        let orchard = in_pool(BundleVersion::orchard_v3());
+        let ironwood = in_pool(BundleVersion::ironwood_v3());
+        assert_eq!(orchard.flag_byte(), ironwood.flag_byte());
+        assert!(matches!(
+            <BlockTxCommitmentDigester as TransactionDigest<Authorized>>::digest_orchard(
+                &BlockTxCommitmentDigester,
+                TxVersion::V5,
+                Some(&ironwood),
+            ),
+            Err(crate::transaction::zip248::V7DigestError::EffectsVersionMismatch)
+        ));
+        let branch = BranchId::Nu6_3;
+        let v5 = |bundle| {
+            TransactionData::<Authorized>::from_parts(
+                TxVersion::V5,
+                branch,
+                0,
+                1.into(),
+                None,
+                None,
+                None,
+                Some(bundle),
+            )
+        };
+        let v6 = |orchard, ironwood| {
+            TransactionData::<Authorized>::from_parts_v6(
+                branch,
+                0,
+                1.into(),
+                None,
+                None,
+                orchard,
+                ironwood,
+            )
+        };
+
+        for valid in [
+            v5(orchard.clone()),
+            v6(Some(orchard.clone()), Some(ironwood.clone())),
+        ] {
+            let tx = valid.freeze().unwrap();
+            let wire = tx_bytes(&tx);
+            let parsed = Transaction::read(&wire[..], BranchId::Sprout).unwrap();
+            assert_eq!(parsed.txid(), tx.txid());
+            assert_eq!(tx_bytes(&parsed), wire);
+        }
+
+        let mut v5_ironwood = v6(None, Some(ironwood.clone()));
+        v5_ironwood.version = TxVersion::V5;
+        for invalid in [
+            v5(ironwood.clone()),
+            v5(in_pool(BundleVersion::orchard_v2())),
+            v5_ironwood,
+            v6(Some(ironwood), None),
+            v6(None, Some(orchard)),
+        ] {
+            assert!(matches!(
+                invalid.txid_digests(&()),
+                Err(crate::transaction::zip248::V7DigestError::EffectsVersionMismatch)
+            ));
+            assert_invalid(invalid.clone().freeze().map(|_| ()));
+            let tx = Transaction {
+                txid: super::super::TxId::from_bytes([0; 32]),
+                data: invalid,
+            };
+            let mut wire = Vec::new();
+            assert_invalid(tx.write(&mut wire));
+            assert!(wire.is_empty());
+        }
     }
 
     #[test]

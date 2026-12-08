@@ -24,6 +24,22 @@ use crate::transaction::bytes::{
     SaplingSpendV4Bytes, V4SaplingBundleBytes,
 };
 use crate::transaction::bytes::{V7SaplingAuthBytes, V7SaplingBundleBytes};
+use crate::transaction::zip248::V7DigestError;
+
+/// Returns the common anchor, allowing effecting-only spends to omit it.
+pub(crate) fn v7_shared_anchor<A: Authorization>(
+    bundle: &Bundle<A, ZatBalance>,
+) -> Result<Option<jubjub::Base>, V7DigestError> {
+    let mut anchors = bundle
+        .shielded_spends()
+        .iter()
+        .map(|spend| (*spend.anchor()).into());
+    let anchor = anchors.next().flatten();
+    if anchors.any(|other| other != anchor) {
+        return Err(V7DigestError::InconsistentSaplingAnchors);
+    }
+    Ok(anchor)
+}
 
 /// The size in bytes of a Sapling spend description in its v4 (pre-NU5) serialized form, as
 /// written by [`SaplingSpendV4Bytes`].
@@ -893,9 +909,13 @@ mod tests {
             let mut wire = Vec::new();
             raw.write(&mut wire).unwrap();
             assert_eq!(
-                Transaction::read(&wire[..], BranchId::Sapling)
-                    .unwrap_err()
-                    .kind(),
+                Transaction::<
+                    crate::transaction::Authorized<
+                        crate::transaction::components::Sapling<::sapling::bundle::Authorized>,
+                    >,
+                >::read(&wire[..], BranchId::Sapling)
+                .unwrap_err()
+                .kind(),
                 io::ErrorKind::InvalidData,
             );
         }

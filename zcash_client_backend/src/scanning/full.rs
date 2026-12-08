@@ -11,7 +11,7 @@ use tracing::{debug, trace, warn};
 use zcash_note_encryption::{Domain, batch};
 use zcash_primitives::{
     block::{Block, BlockHeader},
-    transaction::{Transaction, components::sapling::zip212_enforcement},
+    transaction::{AllTransaction as Transaction, components::sapling::zip212_enforcement},
 };
 use zcash_protocol::{
     ShieldedPool,
@@ -987,7 +987,7 @@ mod tests {
         zcash_keys::keys::transparent::TransparentKeyScope,
         zcash_primitives::{
             block::{Block, BlockHash, BlockHeaderData},
-            transaction::{Authorized, TransactionData, TxVersion},
+            transaction::{AllAuthorized as Authorized, TransactionData, TxVersion},
         },
         zcash_protocol::{
             consensus::{BranchId, MAIN_NETWORK},

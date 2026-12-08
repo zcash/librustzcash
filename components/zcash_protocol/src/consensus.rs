@@ -1097,6 +1097,9 @@ mod tests {
         default_tx_expiry_delta,
     };
 
+    #[cfg(feature = "local-consensus")]
+    use crate::local_consensus::LocalNetwork;
+
     /// Each consensus branch gets the default expiry delta that [ZIP 203] or [ZIP 218] specifies
     /// for it.
     ///
@@ -1129,7 +1132,7 @@ mod tests {
     #[test]
     #[cfg(feature = "local-consensus")]
     fn local_epoch_bounds_match_branch_selection() {
-        use crate::local_consensus::LocalNetwork;
+        // Exercise NU6.3 being skipped, active before NU7, or shadowed by NU7.
         for nu6_3 in [None, Some(BlockHeight(10)), Some(BlockHeight(30))] {
             let network = LocalNetwork {
                 overwinter: None,
@@ -1143,9 +1146,9 @@ mod tests {
                 nu6_2: Some(BlockHeight(5)),
                 nu6_3,
                 nu7: Some(BlockHeight(20)),
-                nu8: Some(BlockHeight(15)),
+                nu8: Some(BlockHeight(25)),
                 #[cfg(zcash_unstable = "nutachyon")]
-                nu_tachyon: Some(BlockHeight(15)),
+                nu_tachyon: Some(BlockHeight(35)),
             };
             for branch in core::iter::once(BranchId::Sprout)
                 .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))

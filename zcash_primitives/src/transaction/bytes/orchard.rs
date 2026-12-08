@@ -413,7 +413,7 @@ impl V7OrchardBundleBytes {
         self.flags
     }
 
-    pub(super) fn validate(&self) -> io::Result<()> {
+    pub(in crate::transaction) fn validate(&self) -> io::Result<()> {
         if self.actions.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -478,6 +478,30 @@ pub struct V7OrchardAuthBytes {
 }
 
 impl V7OrchardAuthBytes {
+    pub(in crate::transaction) fn validate_for(
+        &self,
+        effects: &V7OrchardBundleBytes,
+    ) -> io::Result<()> {
+        let actions = effects.actions().len();
+        let proof_size = expected_proof_size(actions).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Orchard proof size overflows the address space",
+            )
+        })?;
+        if self.anchor().is_none()
+            || self.binding_sig().is_none()
+            || self.spend_auth_sigs().len() != actions
+            || self.proof().len() != proof_size
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Orchard authorizing fields do not correspond to effecting fields",
+            ));
+        }
+        Ok(())
+    }
+
     /// Constructs Orchard-protocol authorizing data from its wire fields.
     ///
     /// The enclosing transaction body checks that these fields correspond to

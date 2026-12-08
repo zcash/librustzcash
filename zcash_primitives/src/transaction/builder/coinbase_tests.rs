@@ -10,7 +10,7 @@ use zcash_protocol::{
 
 use super::{BuildConfig, Builder, Error, V7CoinbaseConfig, tests::nu8_test_network};
 use crate::transaction::{
-    Transaction, TransactionBytes, TxVersion,
+    AllTransaction as Transaction, TransactionBytes, TxVersion,
     fees::zip317,
     sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
     zip248::{

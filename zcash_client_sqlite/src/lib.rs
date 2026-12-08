@@ -84,7 +84,7 @@ use zcash_keys::{
 };
 use zcash_primitives::{
     block::BlockHash,
-    transaction::{Transaction, TxId},
+    transaction::{AllTransaction as Transaction, TxId},
 };
 use zcash_protocol::{
     ShieldedPool,

@@ -126,7 +126,7 @@ use zcash_keys::{
 use zcash_primitives::{
     block::BlockHash,
     merkle_tree::{HashSer, read_commitment_tree},
-    transaction::{Transaction, coinbase::is_coinbase, fees::zip317},
+    transaction::{AllTransaction as Transaction, coinbase::is_coinbase, fees::zip317},
 };
 use zcash_protocol::{
     PoolType, ShieldedPool, TxId,
@@ -6455,7 +6455,7 @@ mod tests {
     use zcash_keys::keys::UnifiedAddressRequest;
     use zcash_primitives::{
         block::BlockHash,
-        transaction::{Transaction, TxVersion, testing::arb_tx},
+        transaction::{AllTransaction as Transaction, TxVersion, testing::arb_tx},
     };
     use zcash_protocol::{
         TxId,

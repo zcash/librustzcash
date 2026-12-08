@@ -139,14 +139,14 @@ pub trait TransparentAuthorizingContext<V> {
     fn input_scriptpubkeys(&self) -> Vec<Script>;
 }
 
-/// Genuine previous outputs used for signing, separate from transaction effects.
+/// Previous outputs spent by transparent inputs, in transaction input order.
 #[derive(Clone, Debug)]
 pub struct TransparentSigningContext<V> {
     inputs: Vec<(OutPoint, TxOut<V>)>,
 }
 
 impl<V> TransparentSigningContext<V> {
-    /// Supplies previous outputs and their identifiers in transaction input order.
+    /// Takes one `(outpoint, previous output)` pair per spent transparent input, in input order.
     pub fn new(inputs: Vec<(OutPoint, TxOut<V>)>) -> Self {
         Self { inputs }
     }
@@ -214,11 +214,30 @@ impl<'a, V> SignableInput<'a, V> {
         script_pubkey: &'a Script,
         value: V,
     ) -> Result<Self, InvalidInputIndex> {
-        if index >= bundle.vin.len() {
-            return Err(InvalidInputIndex {
-                index,
-                input_count: bundle.vin.len(),
-            });
+        Self::from_input_count(
+            bundle.vin.len(),
+            hash_type,
+            index,
+            script_code,
+            script_pubkey,
+            value,
+        )
+    }
+
+    /// Constructs a signable input for an already-inspected transaction.
+    ///
+    /// `input_count` must be the transaction's transparent input count.
+    /// Returns an error if `index` is outside that count.
+    pub fn from_input_count(
+        input_count: usize,
+        hash_type: SighashType,
+        index: usize,
+        script_code: &'a Script,
+        script_pubkey: &'a Script,
+        value: V,
+    ) -> Result<Self, InvalidInputIndex> {
+        if index >= input_count {
+            return Err(InvalidInputIndex { index, input_count });
         }
 
         Ok(Self {
