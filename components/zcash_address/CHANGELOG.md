@@ -10,6 +10,8 @@ workspace.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-07
+
 ### Fixed
 - `zcash_address::unified::Encoding::encode` now encodes a Revision 2
   `unified::Address` that `Encoding::decode` decoded with the prefix of the
