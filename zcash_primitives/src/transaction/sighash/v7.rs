@@ -241,51 +241,23 @@ impl TransparentSigningBundle {
     }
 }
 
-/// Sighash variants for the Spend/action signatures in one shielded bundle.
-///
-/// Positions follow Sapling Spend order or Orchard/Ironwood action order. The
-/// binding signature is not indexed here; it has its own variant in
-/// [`ShieldedSigningBundle`]. Selection checks the index before reading its variant.
-#[derive(Debug)]
-enum IndexedSighashVariants {
-    /// All positions permit variant 0: typed authorization implies it, or byte
-    /// authorization is absent. Only the effect count needs to be stored.
-    ImplicitVariant0(usize),
-    /// Present byte authorization supplies one `sighashInfo` per Spend/action.
-    /// Classifications are stored in effect order, including unrecognized values.
-    Explicit(Vec<SighashVariant>),
-}
-
-impl IndexedSighashVariants {
-    fn count(&self) -> usize {
-        match self {
-            Self::ImplicitVariant0(count) => *count,
-            Self::Explicit(variants) => variants.len(),
-        }
-    }
-
-    /// `index` must have been checked against [`Self::count`].
-    fn variant_at(&self, index: usize) -> SighashVariant {
-        match self {
-            Self::ImplicitVariant0(_) => SighashVariant::Variant0,
-            Self::Explicit(variants) => variants[index],
-        }
-    }
-}
-
 /// A recognized shielded bundle's indexed signatures and separate binding signature.
 #[derive(Debug)]
 struct ShieldedSigningBundle {
     id: BundleId,
-    indexed_signatures: IndexedSighashVariants,
+    /// One sighash variant per Spend/action signature, in Sapling Spend order or
+    /// Orchard/Ironwood action order.
+    indexed_signatures: Vec<SighashVariant>,
     binding_signature: SighashVariant,
 }
 
 impl ShieldedSigningBundle {
+    /// A bundle with `count` Spend/action signatures, all of which use variant 0.
+    /// This applies to typed bundles and to byte bundles without authorization.
     fn implicit_variant0(id: BundleId, count: usize) -> Self {
         Self {
             id,
-            indexed_signatures: IndexedSighashVariants::ImplicitVariant0(count),
+            indexed_signatures: alloc::vec![SighashVariant::Variant0; count],
             binding_signature: SighashVariant::Variant0,
         }
     }
@@ -299,9 +271,7 @@ impl ShieldedSigningBundle {
     ) -> Self {
         Self {
             id,
-            indexed_signatures: IndexedSighashVariants::Explicit(
-                indexed.map(SighashVariant::from_info).collect(),
-            ),
+            indexed_signatures: indexed.map(SighashVariant::from_info).collect(),
             binding_signature: SighashVariant::from_info(binding),
         }
     }
@@ -661,12 +631,14 @@ impl V7SighashData {
             .ok_or(SighashError::MissingBundle(bundle_type))?;
         let context = match index {
             Some(index) => {
-                let checked_index =
-                    checked_v7_index(bundle_type, index, bundle.indexed_signatures.count())?;
-                bundle
-                    .indexed_signatures
-                    .variant_at(index)
-                    .require_variant0(bundle.id)?;
+                let signatures = &bundle.indexed_signatures;
+                let variant = signatures.get(index).ok_or(SighashError::IndexOutOfRange {
+                    bundle_type,
+                    index,
+                    count: signatures.len(),
+                })?;
+                let checked_index = checked_v7_index(bundle_type, index, signatures.len())?;
+                variant.require_variant0(bundle.id)?;
                 SignatureContext::ShieldedIndexed(checked_index)
             }
             None => {
