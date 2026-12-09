@@ -1191,12 +1191,16 @@ mod role_tests {
                         TransactionBalanceError::ValueImbalance
                     )))
                 ));
+                let error = TransactionExtractor::new(tampered(complete.clone()))
+                    .extract(funding.rng())
+                    .unwrap_err();
                 prop_assert!(matches!(
-                    TransactionExtractor::new(tampered(complete.clone())).extract(funding.rng()),
-                    Err(tx_extractor::Error::Extract(
-                        ExtractError::TransactionBalance(TransactionBalanceError::ValueImbalance)
+                    error,
+                    tx_extractor::Error::Extract(ExtractError::TransactionBalance(
+                        TransactionBalanceError::ValueImbalance
                     ))
                 ));
+                prop_assert!(error.is_v7_consensus_violation());
             }
         }
 
