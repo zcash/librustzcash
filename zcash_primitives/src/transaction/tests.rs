@@ -1010,6 +1010,21 @@ fn bundle_with_flags(
     .expect("the flag byte is representable under the bundle version")
 }
 
+/// Returns `bundle` with its value balance replaced by `balance`.
+#[cfg(test)]
+fn sapling_with_balance(
+    bundle: &sapling::Bundle<sapling::bundle::Authorized, ZatBalance>,
+    balance: ZatBalance,
+) -> sapling::Bundle<sapling::bundle::Authorized, ZatBalance> {
+    sapling::Bundle::from_parts(
+        bundle.shielded_spends().to_vec(),
+        bundle.shielded_outputs().to_vec(),
+        balance,
+        *bundle.authorization(),
+    )
+    .expect("a bundle with spends or outputs has a typed representation")
+}
+
 #[cfg(test)]
 fn orchard_with_balance(
     bundle: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
@@ -4877,7 +4892,8 @@ mod zip248_tests {
             zip248::{self, BundleId, BundleType, BundleVariant},
         };
         use super::super::{
-            bundle_with_flags, orchard_with_balance, test_ironwood_bundle, test_orchard_bundle,
+            bundle_with_flags, orchard_with_balance, sapling_with_balance, test_ironwood_bundle,
+            test_orchard_bundle, test_sapling_bundle, test_sapling_output_only_bundle,
         };
         use super::write_framing;
         use alloc::vec;
@@ -5238,6 +5254,107 @@ mod zip248_tests {
             )
             .unwrap();
             check_both(data, V7ConsensusError::CoinbaseOrchardActions);
+        }
+
+        /// From NU8, a coinbase transaction must not contain Sapling outputs, even
+        /// zero-valued ones that leave the Sapling pool balance at zero.
+        #[test]
+        fn coinbase_zero_valued_sapling_outputs_are_rejected() {
+            let mut runner = proptest::test_runner::TestRunner::deterministic();
+            let bundle = test_sapling_output_only_bundle(&mut runner);
+            let output_count = bundle.shielded_outputs().len();
+            let bundle = sapling_with_balance(&bundle, ZatBalance::zero());
+            let mut deltas = zip248::ValuePoolDeltasBuilder::new();
+            for (bundle_type, value) in [
+                (zip248::BundleType::TRANSPARENT, -1000),
+                (zip248::BundleType::COINBASE, 1000),
+            ] {
+                deltas
+                    .set(
+                        zip248::BundleId::new(bundle_type, zip248::BundleVariant::DEFAULT),
+                        ZatBalance::from_i64(value).unwrap(),
+                    )
+                    .unwrap();
+            }
+            let transparent = ::transparent::bundle::Bundle::from_legacy_parts(
+                vec![],
+                vec![::transparent::bundle::TxOut::new(
+                    Zatoshis::const_from_u64(1000),
+                    ::transparent::address::Script::default(),
+                )],
+                ::transparent::bundle::Authorized,
+            );
+            let coinbase = zip248::CoinbaseBundle::from_parts(
+                100.into(),
+                Zatoshis::const_from_u64(1000),
+                vec![],
+                vec![],
+                None,
+            )
+            .unwrap();
+            let data = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                TxVersion::V7,
+                BranchId::Nu8,
+                0,
+                100.into(),
+                deltas.build(),
+                Some(transparent),
+                None,
+                Some(bundle),
+                None,
+                None,
+                Some(coinbase),
+                Default::default(),
+            )
+            .unwrap();
+            check_both(
+                data,
+                V7ConsensusError::CoinbaseSaplingOutputs { output_count },
+            );
+        }
+
+        /// From NU8, the Sapling pool balance must be nonnegative: a zero balance
+        /// is accepted and a balance of -1 zatoshi is rejected.
+        #[test]
+        fn sapling_pool_balance_must_be_nonnegative() {
+            let mut runner = proptest::test_runner::TestRunner::deterministic();
+            let bundle = test_sapling_bundle(&mut runner);
+            let data = |balance: i64| {
+                let balance = ZatBalance::from_i64(balance).unwrap();
+                TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                    TxVersion::V7,
+                    BranchId::Nu8,
+                    0,
+                    100.into(),
+                    vp_with_bundle_entry(zip248::BundleType::SAPLING, balance),
+                    Some(transparent_bundle()),
+                    None,
+                    Some(sapling_with_balance(&bundle, balance)),
+                    None,
+                    None,
+                    None,
+                    Default::default(),
+                )
+                .unwrap()
+            };
+
+            check_both(
+                data(-1),
+                V7ConsensusError::SaplingPoolBalanceNegative {
+                    value: ZatBalance::from_i64(-1).unwrap(),
+                },
+            );
+
+            for balance in [0, 1] {
+                let data = data(balance);
+                assert_eq!(data.check_v7_consensus_rules(), Ok(()));
+                let tx = data.freeze().unwrap();
+                let mut wire = vec![];
+                tx.write(&mut wire).unwrap();
+                let validated = Transaction::read_and_validate_v7(&wire[..])
+                    .expect("a nonnegative Sapling balance must validate");
+                assert_eq!(validated.txid(), tx.txid());
+            }
         }
 
         #[test]
@@ -6122,7 +6239,8 @@ mod zip248_tests {
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(4))]
 
-            /// A Sapling entry balances against the transparent entry.
+            /// A Sapling entry balances against the transparent entry. The
+            /// balance is made nonnegative, as required from NU8.
             #[test]
             fn sapling_delta_balances(
                 bundle in crate::transaction::components::sapling::testing::arb_bundle_for_version(
@@ -6130,6 +6248,8 @@ mod zip248_tests {
                 ).prop_filter("a Sapling bundle is only interesting when present", |b| b.is_some()),
             ) {
                 let bundle = bundle.expect("filtered to Some");
+                let balance = ZatBalance::from_i64(i64::from(*bundle.value_balance()).abs()).unwrap();
+                let bundle = sapling_with_balance(&bundle, balance);
                 let tx = super::super::super::TransactionData::<super::super::super::Authorized>::from_parts_with_value_pool_deltas(
                     crate::transaction::TxVersion::V7,
                     BranchId::Nu8,
@@ -6238,8 +6358,8 @@ mod zip248_tests {
                 prop_assert_eq!(validated.txid(), tx.txid());
             }
 
-            /// The Orchard pool balance must be nonnegative. Sapling and
-            /// Ironwood balances are unrestricted.
+            /// The Orchard pool balance must be nonnegative. The Ironwood
+            /// balance is unrestricted.
             #[test]
             fn orchard_pool_balance_must_be_nonnegative(
                 bundle in crate::transaction::components::orchard::testing::arb_bundle_for_version(
