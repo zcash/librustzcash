@@ -107,8 +107,9 @@ pub type PlacedPrepOutput = (u32, PrepOutput, orchard::note::Note);
 ///
 /// # Errors
 ///
-/// Returns [`BuildError`] if there are no spends or outputs, if the logical action count
-/// (`spends + outputs`) exceeds [`PREP_TX_ACTIONS`], or if the builder/PCZT pipeline fails
+/// Returns [`BuildError`] if there are no spends or outputs, if the spends and outputs do not fit
+/// within the crossing's preparation shape count by count (for Orchard, if `spends + outputs`
+/// exceeds [`PREP_TX_ACTIONS`]), or if the builder/PCZT pipeline fails
 /// (including when the spent notes do not balance the outputs plus the fee, and when
 /// `target_height` precedes NU6.3, whose V6 format is what permits deferring the anchor).
 ///
@@ -190,11 +191,11 @@ where
     if outputs.is_empty() {
         return Err(BuildError::Balance("preparation: no outputs".into()));
     }
-    let logical_actions = C::Source::occupied_shape(spends.len(), outputs.len()).logical_actions();
-    let budget = C::PREPARATION_SHAPE.logical_actions();
-    if logical_actions > budget {
+    let occupied = C::Source::occupied_shape(spends.len(), outputs.len());
+    if !occupied.fits_within(&C::PREPARATION_SHAPE) {
         return Err(BuildError::Balance(format!(
-            "preparation: {logical_actions} logical actions exceed the {budget}-action budget"
+            "preparation: {occupied:?} does not fit within the canonical preparation shape {:?}",
+            C::PREPARATION_SHAPE
         )));
     }
 
