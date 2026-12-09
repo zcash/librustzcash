@@ -1,117 +1,235 @@
-//! Pool-level descriptions of migration transactions, shared by every source and destination
-//! pool a migration can involve.
+//! The value pools a migration moves funds between.
+//!
+//! A [`Crossing`](crossing::Crossing) names a source and a destination pool, and the canonical
+//! shapes of the transactions that move value between them. Every trait here is sealed: the pools
+//! and crossings a migration supports are the ones this crate implements, and the operations its
+//! transaction builders need from them are internal to this crate.
 
-pub(crate) mod crossing;
+pub mod crossing;
 #[cfg(feature = "orchard")]
-pub(crate) mod orchard_family;
-pub(crate) mod shape;
+pub mod orchard_family;
+pub mod shape;
 
-#[cfg(feature = "orchard")]
-use {
-    crate::{build::BuildError, pczt_spends::RealSpendError},
-    alloc::vec::Vec,
-    shape::BundleShape,
-    zcash_primitives::transaction::{
-        builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
-        fees::zip317::FeeError as Zip317FeeError,
-    },
-    zcash_protocol::{
-        consensus::Parameters,
-        value::{BalanceError, Zatoshis},
-    },
-};
+/// Seals the pool and crossing traits, and holds the operations the migration builders need
+/// from them.
+///
+/// Every trait here is public, so the pool and crossing traits can name them as supertraits, but
+/// the module is not reachable from outside this crate, so code there cannot implement the pool
+/// and crossing traits. That alone does not keep it from calling the operations: a generic
+/// `S: Spendable` brings the methods of `Spendable`'s supertraits into scope. Every operation
+/// therefore also takes an [`Internal`](sealed::Internal), which only this crate can construct.
+/// Only the pools' and crossings' names, associated types and constants are public API, and the
+/// operations can change without breaking it.
+pub(crate) mod sealed {
+    #[cfg(feature = "orchard")]
+    use {
+        super::{Pool, Spendable, shape::BundleShape},
+        crate::{build::BuildError, pczt_spends::RealSpendError},
+        alloc::vec::Vec,
+        zcash_keys::keys::UnifiedFullViewingKey,
+        zcash_primitives::transaction::{
+            builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
+            fees::zip317::FeeError as Zip317FeeError,
+        },
+        zcash_protocol::{
+            consensus::{BlockHeight, Parameters},
+            value::{BalanceError, Zatoshis},
+        },
+    };
+
+    /// Implemented only by this crate's pools and crossings.
+    pub trait Sealed {}
+
+    /// The proof that a caller of a pool or crossing operation is this crate: its field is
+    /// private, and [`INTERNAL`] is the only value.
+    #[cfg(feature = "orchard")]
+    #[derive(Clone, Copy, Debug)]
+    pub struct Internal(());
+
+    /// The only [`Internal`].
+    #[cfg(feature = "orchard")]
+    pub(crate) const INTERNAL: Internal = Internal(());
+
+    /// The operations of a [`Pool`].
+    #[cfg(feature = "orchard")]
+    pub trait PoolOps {
+        /// The account's key in this pool, taken from its unified full viewing key, or `None` if
+        /// `ufvk` has no component in this pool.
+        ///
+        /// Both pools of a crossing take their key from the same unified key, so a migration can
+        /// only move value between two pools of one account.
+        fn viewing_key(
+            _: Internal,
+            ufvk: &UnifiedFullViewingKey,
+        ) -> Option<&<Self as Pool>::ViewingKey>
+        where
+            Self: Pool;
+    }
+
+    /// The operations of a [`Spendable`] pool.
+    #[cfg(feature = "orchard")]
+    pub trait SpendableOps {
+        /// The value of `note`.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the value exceeds the valid range of [`Zatoshis`].
+        fn note_value(
+            _: Internal,
+            note: &<Self as Spendable>::Note,
+        ) -> Result<Zatoshis, BalanceError>
+        where
+            Self: Spendable;
+
+        /// Adds to `builder` a spend of `note`, whose witness and anchor are deferred to proving
+        /// time.
+        ///
+        /// # Errors
+        ///
+        /// Returns the builder's error if it rejects the spend.
+        fn add_spend<P>(
+            _: Internal,
+            builder: &mut DeferredPcztBuilder<P>,
+            key: &<Self as Pool>::ViewingKey,
+            note: <Self as Spendable>::Note,
+        ) -> Result<(), BuilderError<Zip317FeeError>>
+        where
+            Self: Spendable,
+            P: Parameters;
+
+        /// Adds to `builder` an output of `value` to the account's internal address in this pool,
+        /// recoverable with its internal outgoing viewing key, as change in a bundle that spends
+        /// from this pool.
+        ///
+        /// # Errors
+        ///
+        /// Returns the builder's error if it rejects the output.
+        fn add_change_output<P>(
+            _: Internal,
+            builder: &mut DeferredPcztBuilder<P>,
+            key: &<Self as Pool>::ViewingKey,
+            value: Zatoshis,
+        ) -> Result<(), BuilderError<Zip317FeeError>>
+        where
+            Self: Spendable,
+            P: Parameters;
+
+        /// The shape a bundle of this pool occupies, before padding, when it holds `spends` spends
+        /// and `change_outputs` change outputs.
+        fn occupied_shape(_: Internal, spends: usize, change_outputs: usize) -> BundleShape;
+
+        /// The notes of the change outputs a built transaction carries in this pool, in the order
+        /// they were added to its builder, each with its index in the built bundle. `values` are
+        /// the outputs' values, in that order.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`BuildError::Build`] if the built bundle does not hold those outputs.
+        fn recover_change_outputs<P>(
+            _: Internal,
+            built: &PcztResult<P>,
+            values: &[Zatoshis],
+        ) -> Result<Vec<(u32, <Self as Spendable>::Note)>, BuildError>
+        where
+            Self: Spendable,
+            P: Parameters;
+
+        /// The nullifiers of `pczt`'s real spends in this pool, the ones whose witness is
+        /// deferred, in bundle order.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`RealSpendError`] if a deferred-witness spend's nullifier is malformed, or if
+        /// there is none.
+        fn real_spend_nullifiers(
+            _: Internal,
+            pczt: &pczt::Pczt,
+        ) -> Result<Vec<[u8; 32]>, RealSpendError>;
+    }
+
+    /// The operations of a [`Receivable`](super::Receivable) pool.
+    #[cfg(feature = "orchard")]
+    pub trait ReceivableOps {
+        /// Adds to `builder` an output of `value` to the account's internal address in this pool,
+        /// recoverable with its internal outgoing viewing key.
+        ///
+        /// # Errors
+        ///
+        /// Returns the builder's error if it rejects the output.
+        fn add_internal_output<P>(
+            _: Internal,
+            builder: &mut DeferredPcztBuilder<P>,
+            key: &<Self as Pool>::ViewingKey,
+            value: Zatoshis,
+        ) -> Result<(), BuilderError<Zip317FeeError>>
+        where
+            Self: Pool,
+            P: Parameters;
+    }
+
+    /// The operations of a [`Crossing`](super::crossing::Crossing).
+    pub trait CrossingOps {
+        /// An empty builder for a transfer expected to be mined at `target_height`, with each
+        /// pool's bundle padded to its part of the crossing's transfer shape.
+        ///
+        /// # Errors
+        ///
+        /// Returns the builder's error if the transaction format in effect at `target_height`
+        /// cannot defer anchors to proving time.
+        #[cfg(feature = "orchard")]
+        fn transfer_builder<P>(
+            _: Internal,
+            params: P,
+            target_height: BlockHeight,
+        ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+        where
+            P: Parameters;
+
+        /// An empty builder for a preparation transaction expected to be mined at
+        /// `target_height`, with its source-pool bundle padded to the crossing's preparation
+        /// shape.
+        ///
+        /// # Errors
+        ///
+        /// Returns the builder's error if the transaction format in effect at `target_height`
+        /// cannot defer anchors to proving time.
+        #[cfg(feature = "orchard")]
+        fn preparation_builder<P>(
+            _: Internal,
+            params: P,
+            target_height: BlockHeight,
+        ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+        where
+            P: Parameters;
+    }
+}
 
 /// A shielded value pool, as the migration builders address it.
 #[cfg(feature = "orchard")]
-pub(crate) trait Pool {
+pub trait Pool: sealed::Sealed + sealed::PoolOps {
     /// The account's key in this pool, from which its internal address and internal outgoing
     /// viewing key derive.
     type ViewingKey;
 }
 
 /// A pool a migration spends from.
+///
+/// Its operations are internal to this crate, even to code generic over it: each takes an
+/// `Internal` token that code outside this crate cannot name or construct.
+///
+/// ```compile_fail,E0603
+/// use zcash_pool_migration::pools::Spendable;
+///
+/// fn occupied<S: Spendable>() {
+///     let _ = S::occupied_shape(zcash_pool_migration::pools::sealed::INTERNAL, 1, 1);
+/// }
+/// ```
 #[cfg(feature = "orchard")]
-pub(crate) trait Spendable: Pool {
+pub trait Spendable: Pool + sealed::SpendableOps {
     /// A note of this pool.
     type Note;
-
-    /// The value of `note`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the value exceeds the valid range of [`Zatoshis`].
-    fn note_value(note: &Self::Note) -> Result<Zatoshis, BalanceError>;
-
-    /// Adds to `builder` a spend of `note`, whose witness and anchor are deferred to proving time.
-    ///
-    /// # Errors
-    ///
-    /// Returns the builder's error if it rejects the spend.
-    fn add_spend<P>(
-        builder: &mut DeferredPcztBuilder<P>,
-        key: &Self::ViewingKey,
-        note: Self::Note,
-    ) -> Result<(), BuilderError<Zip317FeeError>>
-    where
-        P: Parameters;
-
-    /// Adds to `builder` an output of `value` to the account's internal address in this pool,
-    /// recoverable with its internal outgoing viewing key, as change in a bundle that spends
-    /// from this pool.
-    ///
-    /// # Errors
-    ///
-    /// Returns the builder's error if it rejects the output.
-    fn add_change_output<P>(
-        builder: &mut DeferredPcztBuilder<P>,
-        key: &Self::ViewingKey,
-        value: Zatoshis,
-    ) -> Result<(), BuilderError<Zip317FeeError>>
-    where
-        P: Parameters;
-
-    /// The shape a bundle of this pool occupies, before padding, when it holds `spends` spends
-    /// and `change_outputs` change outputs.
-    fn occupied_shape(spends: usize, change_outputs: usize) -> BundleShape;
-
-    /// The notes of the change outputs a built transaction carries in this pool, in the order
-    /// they were added to its builder, each with its index in the built bundle. `values` are the
-    /// outputs' values, in that order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BuildError::Build`] if the built bundle does not hold those outputs.
-    fn recover_change_outputs<P>(
-        built: &PcztResult<P>,
-        values: &[Zatoshis],
-    ) -> Result<Vec<(u32, Self::Note)>, BuildError>
-    where
-        P: Parameters;
-
-    /// The nullifiers of `pczt`'s real spends in this pool, the ones whose witness is deferred,
-    /// in bundle order.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`RealSpendError`] if a deferred-witness spend's nullifier is malformed, or if
-    /// there is none.
-    fn real_spend_nullifiers(pczt: &pczt::Pczt) -> Result<Vec<[u8; 32]>, RealSpendError>;
 }
 
 /// A pool a migration moves value into.
 #[cfg(feature = "orchard")]
-pub(crate) trait Receivable: Pool {
-    /// Adds to `builder` an output of `value` to the account's internal address in this pool,
-    /// recoverable with its internal outgoing viewing key.
-    ///
-    /// # Errors
-    ///
-    /// Returns the builder's error if it rejects the output.
-    fn add_internal_output<P>(
-        builder: &mut DeferredPcztBuilder<P>,
-        key: &Self::ViewingKey,
-        value: Zatoshis,
-    ) -> Result<(), BuilderError<Zip317FeeError>>
-    where
-        P: Parameters;
-}
+pub trait Receivable: Pool + sealed::ReceivableOps {}

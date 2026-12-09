@@ -199,7 +199,8 @@ pub(crate) mod test_util {
     use orchard::keys::FullViewingKey;
 
     pub(crate) use zcash_pool_migration_memory::{
-        TARGET_HEIGHT, regtest_network, shared_anchor_witnesses, single_note_witness, spending_key,
+        TARGET_HEIGHT, orchard_ufvk, regtest_network, shared_anchor_witnesses, single_note_witness,
+        spending_key,
     };
 
     /// An account's Orchard full viewing key (see [`spending_key`]).

@@ -32,8 +32,9 @@ use zcash_protocol::value::Zatoshis;
 
 use super::{AccountDerivation, BuildError, finalize_pczt};
 use crate::pools::{
-    Pool, Receivable, Spendable,
+    Pool, Spendable,
     crossing::{Crossing, OrchardToIronwood},
+    sealed::{INTERNAL, ReceivableOps, SpendableOps},
 };
 
 /// What a transfer does with the value its funding note holds beyond the crossing value and
@@ -141,20 +142,20 @@ where
     P: Parameters + Clone,
     R: Rng + CryptoRng,
 {
-    let mut builder = C::transfer_builder(params.clone(), target_height)
+    let mut builder = C::transfer_builder(INTERNAL, params.clone(), target_height)
         .map_err(|e| BuildError::Build(format!("transfer: builder: {e}")))?
         .with_expiry_height(expiry_height);
 
-    let note_value = C::Source::note_value(&note).map_err(|_| {
+    let note_value = C::Source::note_value(INTERNAL, &note).map_err(|_| {
         BuildError::Balance("transfer: the note's value is not a valid amount".into())
     })?;
-    C::Source::add_spend(&mut builder, source_key, note)
+    C::Source::add_spend(INTERNAL, &mut builder, source_key, note)
         .map_err(|e| BuildError::Build(format!("transfer: add spend: {e}")))?;
 
     // ZIP 318: the destination MUST be the account's own internal (change) address, sent with the
     // internal outgoing viewing key so the wallet can recover the note. The pool derives it from
     // the key, so a caller cannot misdirect the crossing.
-    C::Destination::add_internal_output(&mut builder, destination_key, crossing_value)
+    C::Destination::add_internal_output(INTERNAL, &mut builder, destination_key, crossing_value)
         .map_err(|e| BuildError::Build(format!("transfer: add destination output: {e}")))?;
 
     let source_change = match change {
@@ -179,7 +180,7 @@ where
             } else {
                 // The change output keeps the source bundle at its canonical shape (in Orchard it
                 // pairs with a wallet-controlled zero-valued spend in one action).
-                C::Source::add_change_output(&mut builder, source_key, surplus)
+                C::Source::add_change_output(INTERNAL, &mut builder, source_key, surplus)
                     .map_err(|e| BuildError::Build(format!("transfer: add change output: {e}")))?;
                 Some(surplus)
             }
