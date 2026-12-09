@@ -4,7 +4,7 @@
 use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
 use super::{
-    sealed::{CrossingOps, Internal, Sealed},
+    sealed::{CrossingOps, Sealed},
     shape::{BundleShape, const_count},
 };
 use crate::preparation::PREP_TX_ACTIONS;
@@ -14,6 +14,7 @@ use {
     super::{
         Pool, Receivable, Spendable,
         orchard_family::{Ironwood, Orchard},
+        sealed::Internal,
     },
     zcash_primitives::transaction::{
         builder::{BundlePadding, DeferredPcztBuilder, Error as BuilderError},

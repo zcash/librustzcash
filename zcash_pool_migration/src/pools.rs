@@ -17,9 +17,9 @@ pub mod shape;
 /// the module is not reachable from outside this crate, so code there cannot implement the pool
 /// and crossing traits. That alone does not keep it from calling the operations: a generic
 /// `S: Spendable` brings the methods of `Spendable`'s supertraits into scope. Every operation
-/// therefore also takes an [`Internal`], which only this crate can construct. Only the pools' and
-/// crossings' names, associated types and constants are public API, and the operations can
-/// change without breaking it.
+/// therefore also takes an [`Internal`](sealed::Internal), which only this crate can construct.
+/// Only the pools' and crossings' names, associated types and constants are public API, and the
+/// operations can change without breaking it.
 pub(crate) mod sealed {
     #[cfg(feature = "orchard")]
     use {
@@ -42,10 +42,12 @@ pub(crate) mod sealed {
 
     /// The proof that a caller of a pool or crossing operation is this crate: its field is
     /// private, and [`INTERNAL`] is the only value.
+    #[cfg(feature = "orchard")]
     #[derive(Clone, Copy, Debug)]
     pub struct Internal(());
 
     /// The only [`Internal`].
+    #[cfg(feature = "orchard")]
     pub(crate) const INTERNAL: Internal = Internal(());
 
     /// The operations of a [`Pool`].
@@ -212,13 +214,14 @@ pub trait Pool: sealed::Sealed + sealed::PoolOps {
 
 /// A pool a migration spends from.
 ///
-/// Its operations are internal to this crate, even to code generic over it:
+/// Its operations are internal to this crate, even to code generic over it: each takes an
+/// `Internal` token that code outside this crate cannot name or construct.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0603
 /// use zcash_pool_migration::pools::Spendable;
 ///
 /// fn occupied<S: Spendable>() {
-///     let _ = S::occupied_shape(1, 1);
+///     let _ = S::occupied_shape(zcash_pool_migration::pools::sealed::INTERNAL, 1, 1);
 /// }
 /// ```
 #[cfg(feature = "orchard")]
