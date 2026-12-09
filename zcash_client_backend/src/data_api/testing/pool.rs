@@ -4837,40 +4837,69 @@ where
 #[cfg(feature = "transparent-inputs")]
 const SHIELD_TO_POOL_UTXO_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
 
-/// Shields a transparent UTXO into `to_pool` with `propose_shielding_to_pool`, and checks
-/// that the whole value less the fee lands as a single note in that pool, whichever pool
-/// the account's existing notes are in.
+/// The value of the shielded note that the `shield_transparent_to_pool` tests mine before
+/// shielding, so that the wallet has a scanned chain tip.
 #[cfg(feature = "transparent-inputs")]
-pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
+const SHIELD_TO_POOL_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(50_000);
+
+/// The number of blocks for which the `shield_transparent_to_pool` tests lock inputs.
+#[cfg(feature = "transparent-inputs")]
+const SHIELD_TO_POOL_LOCK_BLOCKS: u32 = 10;
+
+/// The test network with NU6.3 (Ironwood) active from the Sapling activation height.
+#[cfg(feature = "transparent-inputs")]
+fn ironwood_active_network() -> LocalNetwork {
+    let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling;
+    LocalNetwork {
+        nu6: activation,
+        nu6_1: activation,
+        nu6_2: activation,
+        nu6_3: activation,
+        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+    }
+}
+
+/// Builds a wallet on `network` whose account holds one mined shielded note of
+/// [`SHIELD_TO_POOL_NOTE_VALUE`] in `T`'s pool and one transparent UTXO of
+/// [`SHIELD_TO_POOL_UTXO_VALUE`] at its default transparent address, which is returned.
+#[cfg(feature = "transparent-inputs")]
+fn wallet_with_shieldable_utxo<T, Dsf, C>(
     ds_factory: Dsf,
-    cache: impl TestCache,
-    to_pool: ShieldedPool,
-) where
+    cache: C,
+    network: LocalNetwork,
+) -> (TestDsl<TestScenario<T, C, Dsf>>, TransparentAddress)
+where
+    T: ShieldedPoolTester,
     Dsf: DataStoreFactory,
+    C: TestCache,
 {
-    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(ds_factory)
+            .with_block_cache(cache)
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<T>();
 
-    let account = st.test_account().cloned().unwrap();
+    let account_id = st.test_account().unwrap().id();
     let dfvk = T::test_account_fvk(&st);
-    let uaddr = st
+    let taddr = *st
         .wallet()
-        .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+        .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
+        .unwrap()
+        .transparent()
         .unwrap();
-    let taddr = *uaddr.transparent().unwrap();
 
-    let (h, _, _) = st.generate_next_block(
-        &dfvk,
-        AddressType::Internal,
-        Zatoshis::const_from_u64(50_000),
-    );
+    let (h, _, _) = st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
     st.scan_cached_blocks(h, 1);
 
     let utxo = WalletTransparentOutput::from_parts(
         OutPoint::fake(),
         TxOut::new(SHIELD_TO_POOL_UTXO_VALUE, taddr.script().into()),
         Some(h),
-        Some(account.id()),
+        Some(account_id),
         Some(TransparentKeyScope::EXTERNAL),
         None,
     )
@@ -4879,16 +4908,54 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
         .put_received_transparent_utxo(&utxo)
         .unwrap();
 
-    let pool_total = |st: &TestState<_, Dsf::DataStore, _>| {
-        let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
-        let balance = summary.account_balances().get(&account.id()).unwrap();
-        match to_pool {
-            ShieldedPool::Sapling => balance.sapling_balance().total(),
-            ShieldedPool::Orchard => balance.orchard_balance().total(),
-            ShieldedPool::Ironwood => balance.ironwood_balance().total(),
-        }
+    (st, taddr)
+}
+
+/// Returns the total value the account holds in `pool`, according to `summary`.
+#[cfg(feature = "transparent-inputs")]
+fn pool_total<AccountId>(
+    summary: &WalletSummary<AccountId>,
+    account_id: AccountId,
+    pool: ShieldedPool,
+) -> Zatoshis
+where
+    AccountId: std::hash::Hash + Eq,
+{
+    let balance = summary.account_balances().get(&account_id).unwrap();
+    match pool {
+        ShieldedPool::Sapling => balance.sapling_balance().total(),
+        ShieldedPool::Orchard => balance.orchard_balance().total(),
+        ShieldedPool::Ironwood => balance.ironwood_balance().total(),
+    }
+}
+
+/// Shields a transparent UTXO into `to_pool` end to end, and spends the result.
+///
+/// Proposes with `propose_shielding_to_pool`, checks that the whole value less the fee is a
+/// single change note in `to_pool`, builds and mines the transaction, and checks that the
+/// UTXO is spent and the note is in the wallet's `to_pool` balance. It then sends
+/// everything in `to_pool` to an external transparent address, which spends the new note,
+/// and checks that the pool is emptied. Ironwood is exercised on a network where NU6.3 is
+/// active, every other pool on one where it is not.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+    to_pool: ShieldedPool,
+) where
+    Dsf: DataStoreFactory,
+{
+    let network = match to_pool {
+        ShieldedPool::Ironwood => ironwood_active_network(),
+        ShieldedPool::Sapling | ShieldedPool::Orchard => TestBuilder::<(), ()>::DEFAULT_NETWORK,
     };
-    let pool_total_before = pool_total(&st);
+    let (mut st, taddr) = wallet_with_shieldable_utxo::<T, _, _>(ds_factory, cache, network);
+    let account = st.test_account().cloned().unwrap();
+    let pool_total_before = pool_total(
+        &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+        account.id(),
+        to_pool,
+    );
 
     let proposal = st
         .propose_shielding_to_pool(
@@ -4900,6 +4967,7 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
             to_pool,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
+            None,
         )
         .unwrap();
 
@@ -4909,8 +4977,9 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
         panic!("expected a single change output");
     };
     assert_eq!(change.output_pool(), PoolType::Shielded(to_pool));
+    let shielded_value = change.value();
     assert_eq!(
-        Some(change.value()),
+        Some(shielded_value),
         SHIELD_TO_POOL_UTXO_VALUE - balance.fee_required()
     );
 
@@ -4922,18 +4991,89 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
         )
         .unwrap();
     assert_eq!(txids.len(), 1);
+    let shielding_txid = *txids.first();
 
+    let (h, _) = st.generate_next_block_including(shielding_txid);
+    st.scan_cached_blocks(h, 1);
+
+    let tx_summary = st.get_tx_from_history(shielding_txid).unwrap().unwrap();
+    assert!(tx_summary.is_shielding());
+    assert!(tx_summary.has_change());
+    assert_eq!(tx_summary.sent_note_count(), 0);
+
+    let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
+    let account_balance = summary.account_balances().get(&account.id()).unwrap();
+    assert_eq!(account_balance.unshielded_balance().total(), Zatoshis::ZERO);
+    let pool_total_after_shielding = pool_total(
+        &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+        account.id(),
+        to_pool,
+    );
+    assert_eq!(
+        Some(pool_total_after_shielding),
+        pool_total_before + shielded_value
+    );
+
+    // Spend everything in `to_pool`, which includes the note the shielding created.
+    let recipient = Address::Transparent(TransparentAddress::PublicKeyHash([0x5a; 20]))
+        .to_zcash_address(st.network());
+    let network = *st.network();
+    let spend = crate::data_api::wallet::propose_send_max_transfer::<_, _, _, Infallible>(
+        st.wallet_mut(),
+        &network,
+        account.id(),
+        &[to_pool],
+        &StandardFeeRule::Zip317,
+        recipient,
+        None,
+        MaxSpendMode::Everything,
+        ConfirmationsPolicy::MIN,
+        &crate::data_api::wallet::input_selection::LockedInputPolicy::default(),
+        None,
+    )
+    .unwrap();
+    let spend_step = spend.steps().first();
+    let spent_value = spend_step
+        .payment_pools()
+        .keys()
+        .map(|i| {
+            spend_step.transaction_request().payments()[i]
+                .amount()
+                .unwrap()
+        })
+        .sum::<Option<Zatoshis>>()
+        .unwrap();
+    assert_eq!(
+        Some(spent_value),
+        pool_total_after_shielding - spend_step.balance().fee_required()
+    );
+
+    let txids = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &spend,
+        )
+        .unwrap();
     let (h, _) = st.generate_next_block_including(*txids.first());
     st.scan_cached_blocks(h, 1);
 
-    assert_eq!(Some(pool_total(&st)), pool_total_before + change.value());
+    assert_eq!(
+        pool_total(
+            &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+            account.id(),
+            to_pool,
+        ),
+        Zatoshis::ZERO
+    );
 }
 
 /// Checks that `propose_shielding_to_pool` rejects a pool that cannot accept value at the
-/// target height: the Ironwood pool before NU6.3 activation, and the Orchard pool after it.
-#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+/// target height (the Ironwood pool before NU6.3 activation, and the Orchard pool after it)
+/// without locking the inputs it selected, and accepts the pool that can.
 ///
 /// Each case builds a fresh wallet from `ds_factory` and `cache`.
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
 pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTester, Dsf, C>(
     ds_factory: impl Fn() -> Dsf,
     cache: impl Fn() -> C,
@@ -4941,15 +5081,6 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
     Dsf: DataStoreFactory,
     C: TestCache,
 {
-    let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
-
     for (network, to_pool, accepted) in [
         (
             TestBuilder::<(), ()>::DEFAULT_NETWORK,
@@ -4961,59 +5092,27 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
             ShieldedPool::Orchard,
             true,
         ),
-        (ironwood_active_network, ShieldedPool::Orchard, false),
-        (ironwood_active_network, ShieldedPool::Ironwood, true),
+        (ironwood_active_network(), ShieldedPool::Orchard, false),
+        (ironwood_active_network(), ShieldedPool::Ironwood, true),
     ] {
-        let mut st = TestDsl::from(
-            TestBuilder::new()
-                .with_network(network)
-                .with_data_store_factory(ds_factory())
-                .with_block_cache(cache())
-                .with_account_from_sapling_activation(BlockHash([0; 32])),
-        )
-        .build::<T>();
-
-        let account = st.test_account().cloned().unwrap();
-        let dfvk = T::test_account_fvk(&st);
-        let uaddr = st
-            .wallet()
-            .get_last_generated_address_matching(
-                account.id(),
-                UnifiedAddressRequest::AllAvailableKeys,
-            )
-            .unwrap()
-            .unwrap();
-        let taddr = *uaddr.transparent().unwrap();
-
-        let (h, _, _) = st.generate_next_block(
-            &dfvk,
-            AddressType::Internal,
-            Zatoshis::const_from_u64(50_000),
+        let (mut st, taddr) =
+            wallet_with_shieldable_utxo::<T, _, _>(ds_factory(), cache(), network);
+        let account_id = st.test_account().unwrap().id();
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x11; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
         );
-        st.scan_cached_blocks(h, 1);
-
-        let utxo = WalletTransparentOutput::from_parts(
-            OutPoint::fake(),
-            TxOut::new(SHIELD_TO_POOL_UTXO_VALUE, taddr.script().into()),
-            Some(h),
-            Some(account.id()),
-            Some(TransparentKeyScope::EXTERNAL),
-            None,
-        )
-        .unwrap();
-        st.wallet_mut()
-            .put_received_transparent_utxo(&utxo)
-            .unwrap();
 
         let result = st.propose_shielding_to_pool(
             &GreedyInputSelector::new(),
             &StandardFeeRule::Zip317,
             Zatoshis::ZERO,
             &[taddr],
-            account.id(),
+            account_id,
             to_pool,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
+            Some(lock),
         );
 
         if accepted {
@@ -5030,8 +5129,118 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
                 Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(pool)))
                     if pool == to_pool
             );
+            // The rejected proposal locked nothing: the UTXO is still available to a
+            // shielding that can succeed.
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[taddr],
+                account_id,
+                ShieldedPool::Sapling,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                Some(lock),
+            )
+            .unwrap();
         }
     }
+}
+
+/// Checks that `propose_shielding_to_pool` rejects a pool in which the account has no
+/// receiver, rather than shielding into another pool: an account imported from a viewing
+/// key with transparent and Sapling components cannot shield into the Orchard pool, but can
+/// shield into the Sapling pool.
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub fn shield_transparent_to_pool_without_receiver_fails<Dsf, C>(ds_factory: Dsf, cache: C)
+where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(ds_factory)
+        .with_block_cache(cache)
+        .build();
+
+    let birthday = AccountBirthday::from_parts(
+        ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+        None,
+    );
+    let usk =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x2c; 32], zip32::AccountId::ZERO).unwrap();
+    let full_ufvk = usk.to_unified_full_viewing_key();
+    let ufvk = zcash_keys::keys::UnifiedFullViewingKey::new(
+        full_ufvk.p2pkh().cloned(),
+        full_ufvk.sapling().cloned(),
+        None,
+    )
+    .unwrap();
+    let account_id = st
+        .wallet_mut()
+        .import_account_ufvk(
+            "no orchard",
+            &ufvk,
+            &birthday,
+            crate::data_api::AccountPurpose::Spending { derivation: None },
+            None,
+        )
+        .unwrap()
+        .id();
+
+    let dfvk = ufvk.sapling().unwrap().clone();
+    let (h, _, _) = st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
+    st.scan_cached_blocks(h, 1);
+
+    let taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .unwrap();
+    let utxo = WalletTransparentOutput::from_parts(
+        OutPoint::fake(),
+        TxOut::new(SHIELD_TO_POOL_UTXO_VALUE, taddr.script().into()),
+        Some(h),
+        Some(account_id),
+        Some(TransparentKeyScope::EXTERNAL),
+        None,
+    )
+    .unwrap();
+    st.wallet_mut()
+        .put_received_transparent_utxo(&utxo)
+        .unwrap();
+
+    let mut propose = |to_pool| {
+        st.propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[taddr],
+            account_id,
+            to_pool,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            None,
+        )
+    };
+
+    assert_matches!(
+        propose(ShieldedPool::Orchard),
+        Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            ShieldedPool::Orchard
+        )))
+    );
+    let proposal = propose(ShieldedPool::Sapling).unwrap();
+    assert!(
+        proposal
+            .steps()
+            .first()
+            .balance()
+            .proposed_change()
+            .iter()
+            .all(|c| c.output_pool() == PoolType::Shielded(ShieldedPool::Sapling))
+    );
 }
 
 // FIXME: This requires fixes to the test framework.

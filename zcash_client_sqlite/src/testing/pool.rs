@@ -411,6 +411,14 @@ pub(crate) fn shield_transparent_to_pool<T: ShieldedPoolTester>(
 }
 
 #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub(crate) fn shield_transparent_to_pool_without_receiver_fails() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_without_receiver_fails(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
 pub(crate) fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<T, _, _>(
         TestDbFactory::default,

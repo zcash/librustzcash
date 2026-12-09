@@ -1043,6 +1043,20 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_ironwood() {
+        testing::pool::shield_transparent_to_pool::<OrchardPoolTester>(
+            zcash_protocol::ShieldedPool::Ironwood,
+        )
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_pool_without_receiver_fails() {
+        testing::pool::shield_transparent_to_pool_without_receiver_fails()
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
     fn shield_transparent_to_pool_follows_ironwood_activation() {
         testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<OrchardPoolTester>()
     }

@@ -35,7 +35,7 @@ use {
             propose_shielding_to_pool, shield_transparent_funds,
         },
     },
-    crate::{fees::zip317, wallet::TransparentAddressMetadata},
+    crate::{data_api::locking::LockRequest, fees::zip317, wallet::TransparentAddressMetadata},
     ::transparent::{
         address::{Script, TransparentAddress},
         bundle::OutPoint,
@@ -1515,6 +1515,7 @@ where
         to_pool: ShieldedPool,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
+        lock_inputs: Option<LockRequest>,
     ) -> Result<
         Proposal<FeeRuleT, Infallible>,
         super::wallet::ProposeShieldingErrT<
@@ -1541,7 +1542,7 @@ where
             to_pool,
             confirmations_policy,
             output_filter,
-            None,
+            lock_inputs,
         )
     }
 
