@@ -917,7 +917,7 @@ fn pq_output_protocol_assignment_is_checked_at_consensus_boundary() {
     assert_ne!(tx.txid(), assigned.txid());
     let expected = super::V7ConsensusError::UndefinedPqOutputProtocol {
         index: 0,
-        format: pq::Format::SHA256,
+        format: pq::Format::V0,
         scheme: unassigned,
     };
     assert_eq!(tx.check_v7_consensus_rules(), Err(expected.clone()));
@@ -968,7 +968,7 @@ fn pq_output_protocol_assignment_is_checked_at_consensus_boundary() {
         ),
         (
             TransparentOutputValueBytes::from_i64(-1),
-            pq::Format::SHA256,
+            pq::Format::V0,
             super::V7ConsensusError::InvalidPqOutputValue { index: 0 },
         ),
     ] {

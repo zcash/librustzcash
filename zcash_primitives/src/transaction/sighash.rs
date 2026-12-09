@@ -577,7 +577,7 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         message.push(context_len);
         message.extend_from_slice(DOMAIN);
         message.extend_from_slice(network);
-        message.push(pq::Format::SHA256.to_byte());
+        message.push(pq::Format::V0.to_byte());
         message.push(coin.scheme().to_byte());
         message.extend_from_slice(digest.as_ref());
         Ok(PqSigningMessage(message))

@@ -117,7 +117,7 @@ impl From<&pq::Output<Zatoshis>> for PqOutputBytes {
             TransparentOutputValueBytes::from_i64(i64::from_le_bytes(
                 output.value().to_i64_le_bytes(),
             )),
-            pq::Format::SHA256,
+            pq::Format::V0,
             output.scheme(),
             *output.commitment(),
         )
@@ -127,7 +127,7 @@ impl From<&pq::Output<Zatoshis>> for PqOutputBytes {
 impl TryFrom<PqOutputBytes> for pq::Output<Zatoshis> {
     type Error = io::Error;
     fn try_from(output: PqOutputBytes) -> io::Result<Self> {
-        if output.format != pq::Format::SHA256 {
+        if output.format != pq::Format::V0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unsupported PQ commitment format",

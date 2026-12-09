@@ -4309,7 +4309,7 @@ impl<A: Authorization> TransactionData<A> {
         }
         if let Some(bundle) = &self.transparent_bundle {
             for (index, output) in bundle.pq_outputs().iter().enumerate() {
-                check_pq_output_protocol(index, transparent::pq::Format::SHA256, output.scheme())?;
+                check_pq_output_protocol(index, transparent::pq::Format::V0, output.scheme())?;
             }
         }
         if let Some((bundle_type, balance, delta)) = self.v7_shielded_balance_mismatch() {
@@ -4619,7 +4619,7 @@ fn check_pq_output_protocol(
     scheme: transparent::pq::Scheme,
 ) -> Result<(), V7ConsensusError> {
     // Format 0/Bonsai is defined from NU8, the first upgrade with V7.
-    if format == transparent::pq::Format::SHA256 && scheme == transparent::pq::Scheme::BONSAI {
+    if format == transparent::pq::Format::V0 && scheme == transparent::pq::Scheme::BONSAI {
         Ok(())
     } else {
         Err(V7ConsensusError::UndefinedPqOutputProtocol {

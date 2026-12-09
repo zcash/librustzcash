@@ -9,7 +9,7 @@ pub const COMMITMENT_BYTES: usize = 32;
 /// The size of an encoded PQ output.
 pub const OUTPUT_BYTES: usize = 42;
 
-/// The SHA-256 commitment to a PQ spending body.
+/// The commitment of a PQ output to the body that may spend it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Commitment([u8; COMMITMENT_BYTES]);
 
@@ -33,8 +33,11 @@ impl Commitment {
 pub struct Format(u8);
 
 impl Format {
-    /// The format byte for a SHA-256 commitment to a PQ spending body.
-    pub const SHA256: Self = Self(0);
+    /// Format 0, whose commitment is the BLAKE2b-256 hash of the spending body with
+    /// personalization `ZcashIP273Script`, as specified in [ZIP 273].
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    pub const V0: Self = Self(0);
 
     /// Constructs a format from its wire encoding.
     pub const fn from_byte(byte: u8) -> Self {
