@@ -6,6 +6,8 @@ use std::{
 };
 
 use nonempty::NonEmpty;
+#[cfg(feature = "transparent-inputs")]
+use transparent::address::TransparentAddress;
 #[cfg(feature = "orchard")]
 use zcash_primitives::transaction::components::orchard::{
     ACTION_SIZE as ORCHARD_ACTION_SIZE, BUNDLE_OVERHEAD as ORCHARD_BUNDLE_OVERHEAD,
@@ -116,6 +118,17 @@ pub enum ProposalError {
     /// or the Orchard pool after it).
     #[cfg(feature = "transparent-inputs")]
     ShieldingPoolUnavailable(ShieldedPool),
+    /// A shielding proposal was asked to shield the funds of an account, but the wrapped
+    /// source address received funds on behalf of another account.
+    #[cfg(feature = "transparent-inputs")]
+    ShieldingSourceNotOwned(TransparentAddress),
+    /// A shielding proposal was required to spend every transparent output at its source
+    /// addresses, but would leave outputs of the wrapped total value unspent.
+    #[cfg(feature = "transparent-inputs")]
+    ShieldingIncomplete {
+        /// The total value of the outputs the proposal would leave unspent.
+        value_left: Zatoshis,
+    },
     /// The transaction version requested is not compatible with the consensus branch for which the
     /// transaction is intended.
     IncompatibleTxVersion(BranchId),
@@ -279,6 +292,17 @@ impl Display for ProposalError {
             ProposalError::ShieldingPoolUnavailable(pool) => write!(
                 f,
                 "The shielded value cannot be placed in the {pool:?} pool at the target height."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::ShieldingSourceNotOwned(_) => write!(
+                f,
+                "A source address received funds on behalf of another account."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::ShieldingIncomplete { value_left } => write!(
+                f,
+                "The shielding would leave {} zatoshis of transparent outputs unspent.",
+                u64::from(*value_left)
             ),
             #[cfg(feature = "orchard")]
             ProposalError::OrchardPoolValueCreation {

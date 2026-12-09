@@ -1056,6 +1056,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_consolidates_source_addresses() {
+        testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<OrchardPoolTester>(
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_threshold_and_dust() {
+        testing::pool::shield_transparent_to_pool_threshold_and_dust::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_counts_locked_and_unconfirmed() {
+        testing::pool::shield_transparent_to_pool_counts_locked_and_unconfirmed::<OrchardPoolTester>(
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_input_cap() {
+        testing::pool::shield_transparent_to_pool_input_cap::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_rejects_foreign_source() {
+        testing::pool::shield_transparent_to_pool_rejects_foreign_source::<OrchardPoolTester>()
+    }
+
+    #[test]
     #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
     fn shield_transparent_to_pool_follows_ironwood_activation() {
         testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<OrchardPoolTester>()

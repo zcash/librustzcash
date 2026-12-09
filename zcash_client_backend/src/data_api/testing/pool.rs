@@ -4861,13 +4861,19 @@ fn ironwood_active_network() -> LocalNetwork {
 
 /// Builds a wallet on `network` whose account holds one mined shielded note of
 /// [`SHIELD_TO_POOL_NOTE_VALUE`] in `T`'s pool and one transparent UTXO of
-/// [`SHIELD_TO_POOL_UTXO_VALUE`] at its default transparent address, which is returned.
+/// [`SHIELD_TO_POOL_UTXO_VALUE`] at its default transparent address, as the output
+/// `OutPoint::fake()`. Returns the wallet, that address, and the height of the block both
+/// were mined in.
 #[cfg(feature = "transparent-inputs")]
 fn wallet_with_shieldable_utxo<T, Dsf, C>(
     ds_factory: Dsf,
     cache: C,
     network: LocalNetwork,
-) -> (TestDsl<TestScenario<T, C, Dsf>>, TransparentAddress)
+) -> (
+    TestDsl<TestScenario<T, C, Dsf>>,
+    TransparentAddress,
+    BlockHeight,
+)
 where
     T: ShieldedPoolTester,
     Dsf: DataStoreFactory,
@@ -4908,7 +4914,52 @@ where
         .put_received_transparent_utxo(&utxo)
         .unwrap();
 
-    (st, taddr)
+    (st, taddr, h)
+}
+
+/// Records a transparent UTXO of `value` at `taddr`, received by `account_id` in the block at
+/// `height`, as the only output of a fake transaction identified by `n`; returns its
+/// outpoint.
+#[cfg(feature = "transparent-inputs")]
+fn receive_utxo<DbT>(
+    wallet: &mut DbT,
+    account_id: <DbT as WalletRead>::AccountId,
+    taddr: TransparentAddress,
+    value: Zatoshis,
+    height: BlockHeight,
+    n: u32,
+) -> OutPoint
+where
+    DbT: WalletWrite,
+    <DbT as WalletRead>::Error: std::fmt::Debug,
+{
+    let mut txid = [0xa5; 32];
+    txid[..4].copy_from_slice(&n.to_le_bytes());
+    let outpoint = OutPoint::new(txid, 0);
+    let utxo = WalletTransparentOutput::from_parts(
+        outpoint.clone(),
+        TxOut::new(value, taddr.script().into()),
+        Some(height),
+        Some(account_id),
+        Some(TransparentKeyScope::EXTERNAL),
+        None,
+    )
+    .unwrap();
+    wallet.put_received_transparent_utxo(&utxo).unwrap();
+    outpoint
+}
+
+/// Returns the outpoints of the transparent inputs the proposal spends.
+#[cfg(feature = "transparent-inputs")]
+fn proposal_outpoints<FeeRuleT, NoteRef>(
+    proposal: &Proposal<FeeRuleT, NoteRef>,
+) -> BTreeSet<OutPoint> {
+    proposal
+        .steps()
+        .iter()
+        .flat_map(|step| step.transparent_inputs())
+        .map(|utxo| utxo.outpoint().clone())
+        .collect()
 }
 
 /// Returns the total value the account holds in `pool`, according to `summary`.
@@ -4949,7 +5000,7 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
         ShieldedPool::Ironwood => ironwood_active_network(),
         ShieldedPool::Sapling | ShieldedPool::Orchard => TestBuilder::<(), ()>::DEFAULT_NETWORK,
     };
-    let (mut st, taddr) = wallet_with_shieldable_utxo::<T, _, _>(ds_factory, cache, network);
+    let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(ds_factory, cache, network);
     let account = st.test_account().cloned().unwrap();
     let pool_total_before = pool_total(
         &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
@@ -4965,6 +5016,7 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
             &[taddr],
             account.id(),
             to_pool,
+            MaxSpendMode::Everything,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
             None,
@@ -5081,6 +5133,16 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
     Dsf: DataStoreFactory,
     C: TestCache,
 {
+    // The wallet's single block is mined at the Sapling activation height, so every proposal
+    // targets the next height. NU6.3 activating exactly at that target height makes the target
+    // the first Ironwood block; activating one block later leaves it the last Orchard block.
+    let sapling_activation = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap();
+    let target = sapling_activation + 1;
+    let nu6_3_at = |height| LocalNetwork {
+        nu6_3: Some(height),
+        ..ironwood_active_network()
+    };
+
     for (network, to_pool, accepted) in [
         (
             TestBuilder::<(), ()>::DEFAULT_NETWORK,
@@ -5094,8 +5156,12 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
         ),
         (ironwood_active_network(), ShieldedPool::Orchard, false),
         (ironwood_active_network(), ShieldedPool::Ironwood, true),
+        (nu6_3_at(target), ShieldedPool::Orchard, false),
+        (nu6_3_at(target), ShieldedPool::Ironwood, true),
+        (nu6_3_at(target + 1), ShieldedPool::Orchard, true),
+        (nu6_3_at(target + 1), ShieldedPool::Ironwood, false),
     ] {
-        let (mut st, taddr) =
+        let (mut st, taddr, _) =
             wallet_with_shieldable_utxo::<T, _, _>(ds_factory(), cache(), network);
         let account_id = st.test_account().unwrap().id();
         let lock = crate::data_api::locking::LockRequest::new(
@@ -5110,6 +5176,7 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
             &[taddr],
             account_id,
             to_pool,
+            MaxSpendMode::Everything,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
             Some(lock),
@@ -5117,6 +5184,7 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
 
         if accepted {
             let proposal = result.unwrap();
+            assert_eq!(BlockHeight::from(proposal.min_target_height()), target);
             let change = proposal.steps().first().balance().proposed_change();
             assert!(
                 change
@@ -5138,6 +5206,7 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
                 &[taddr],
                 account_id,
                 ShieldedPool::Sapling,
+                MaxSpendMode::Everything,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
                 Some(lock),
@@ -5145,6 +5214,366 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
             .unwrap();
         }
     }
+}
+
+/// Checks that `propose_shielding_to_pool` consolidates every UTXO at every source address
+/// into a single note, and leaves UTXOs at other addresses of the account untouched, also
+/// under [`MaxSpendMode::Everything`].
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_consolidates_source_addresses<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr1, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account = st.test_account().cloned().unwrap();
+    let mut next_taddrs = (0..2).map(|_| {
+        *st.wallet_mut()
+            .get_next_available_address(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+            .unwrap()
+            .unwrap()
+            .0
+            .transparent()
+            .unwrap()
+    });
+    let taddr2 = next_taddrs.next().unwrap();
+    let taddr3 = next_taddrs.next().unwrap();
+    drop(next_taddrs);
+
+    let value1 = Zatoshis::const_from_u64(30_000);
+    let value2 = Zatoshis::const_from_u64(40_000);
+    let untouched_value = Zatoshis::const_from_u64(50_000);
+    let second_at_1 = receive_utxo(st.wallet_mut(), account.id(), taddr1, value1, h, 1);
+    let first_at_2 = receive_utxo(st.wallet_mut(), account.id(), taddr2, value2, h, 2);
+    let untouched = receive_utxo(st.wallet_mut(), account.id(), taddr3, untouched_value, h, 3);
+
+    let proposal = st
+        .propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[taddr1, taddr2],
+            account.id(),
+            T::SHIELDED_PROTOCOL,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            None,
+        )
+        .unwrap();
+
+    let spent = proposal_outpoints(&proposal);
+    assert_eq!(
+        spent,
+        BTreeSet::from([OutPoint::fake(), second_at_1, first_at_2])
+    );
+    assert!(!spent.contains(&untouched));
+    let balance = proposal.steps().first().balance();
+    let [change] = balance.proposed_change() else {
+        panic!("expected a single change output");
+    };
+    let input_total = (SHIELD_TO_POOL_UTXO_VALUE + value1 + value2).unwrap();
+    assert_eq!(Some(change.value()), input_total - balance.fee_required());
+
+    let txids = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap();
+    let (h, _) = st.generate_next_block_including(*txids.first());
+    st.scan_cached_blocks(h, 1);
+
+    let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
+    let account_balance = summary.account_balances().get(&account.id()).unwrap();
+    assert_eq!(
+        account_balance.unshielded_balance().total(),
+        untouched_value
+    );
+}
+
+/// Checks how `propose_shielding_to_pool` treats a small balance: `shielding_threshold` is
+/// compared with the total value of the selected inputs, and a UTXO worth no more than the fee
+/// to spend it is neither spent nor counted by [`MaxSpendMode::Everything`], because the wallet
+/// does not consider it spendable.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_threshold_and_dust<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+    macro_rules! propose {
+        ($threshold:expr, $mode:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                $threshold,
+                &[taddr],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+
+    propose!(SHIELD_TO_POOL_UTXO_VALUE, MaxSpendMode::Everything).unwrap();
+    let above_threshold = (SHIELD_TO_POOL_UTXO_VALUE + Zatoshis::const_from_u64(1)).unwrap();
+    assert_matches!(
+        propose!(above_threshold, MaxSpendMode::Everything),
+        Err(Error::InsufficientFunds { available, required })
+            if available == SHIELD_TO_POOL_UTXO_VALUE && required == above_threshold
+    );
+
+    // Worth less than the ZIP 317 marginal fee its input would add.
+    let dust_value = Zatoshis::const_from_u64(1_000);
+    let dust = receive_utxo(st.wallet_mut(), account_id, taddr, dust_value, h, 1);
+
+    for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
+        let proposal = propose!(Zatoshis::ZERO, mode).unwrap();
+        let spent = proposal_outpoints(&proposal);
+        assert_eq!(spent, BTreeSet::from([OutPoint::fake()]));
+        assert!(!spent.contains(&dust));
+    }
+}
+
+/// Checks that [`MaxSpendMode::Everything`] counts the UTXOs that `propose_shielding_to_pool`
+/// skips because another proposal locked them or because they lack the confirmations the
+/// policy requires, while [`MaxSpendMode::MaxSpendable`] shields the rest.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_counts_locked_and_unconfirmed<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+    let dfvk = T::test_account_fvk(&st);
+    // Two confirmations, with no zero-confirmation shielding: a UTXO mined in the chain tip's
+    // block has one confirmation and is not eligible.
+    let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+    macro_rules! propose {
+        ($mode:expr, $confirmations_policy:expr, $lock_inputs:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[taddr],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                $confirmations_policy,
+                CoinbaseFilter::AllTransparentOutputs,
+                $lock_inputs,
+            )
+        };
+    }
+
+    // Another proposal locks the UTXO the wallet was built with.
+    let lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x22; 32]),
+        SHIELD_TO_POOL_LOCK_BLOCKS,
+    );
+    propose!(
+        MaxSpendMode::MaxSpendable,
+        ConfirmationsPolicy::MIN,
+        Some(lock)
+    )
+    .unwrap();
+
+    let confirmed_value = Zatoshis::const_from_u64(60_000);
+    let confirmed = receive_utxo(st.wallet_mut(), account_id, taddr, confirmed_value, h, 1);
+    let (tip, _, _) =
+        st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
+    st.scan_cached_blocks(tip, 1);
+    let unconfirmed_value = Zatoshis::const_from_u64(70_000);
+    receive_utxo(
+        st.wallet_mut(),
+        account_id,
+        taddr,
+        unconfirmed_value,
+        tip,
+        2,
+    );
+
+    let proposal = propose!(MaxSpendMode::MaxSpendable, two_confirmations, None).unwrap();
+    assert_eq!(proposal_outpoints(&proposal), BTreeSet::from([confirmed]));
+
+    let left = (SHIELD_TO_POOL_UTXO_VALUE + unconfirmed_value).unwrap();
+    assert_matches!(
+        propose!(MaxSpendMode::Everything, two_confirmations, None),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == left
+    );
+}
+
+/// Checks that `propose_shielding_to_pool` spends at most as many UTXOs as fit the input
+/// selector's share of a block, keeping the most valuable, and that
+/// [`MaxSpendMode::Everything`] reports the rest.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_input_cap<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    const BLOCK_SPACE_PERCENT: u32 = 1;
+    let max_inputs = u32::try_from(
+        crate::data_api::wallet::input_selection::shielding_max_inputs(BLOCK_SPACE_PERCENT),
+    )
+    .unwrap();
+
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+
+    // `max_inputs` further UTXOs, so that one more than the cap is available. The least
+    // valuable is the one left unspent.
+    let smallest_value = Zatoshis::const_from_u64(20_000);
+    let mut outpoints = vec![];
+    for n in 1..=max_inputs {
+        let value = (smallest_value + Zatoshis::from_u64(u64::from(n - 1)).unwrap()).unwrap();
+        outpoints.push(receive_utxo(
+            st.wallet_mut(),
+            account_id,
+            taddr,
+            value,
+            h,
+            n,
+        ));
+    }
+    let smallest = outpoints.first().unwrap().clone();
+
+    let input_selector =
+        GreedyInputSelector::new().with_shielding_block_space_percent(BLOCK_SPACE_PERCENT);
+    macro_rules! propose {
+        ($mode:expr) => {
+            st.propose_shielding_to_pool(
+                &input_selector,
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[taddr],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+
+    let proposal = propose!(MaxSpendMode::MaxSpendable).unwrap();
+    let spent = proposal_outpoints(&proposal);
+    assert_eq!(spent.len(), usize::try_from(max_inputs).unwrap());
+    assert!(!spent.contains(&smallest));
+
+    assert_matches!(
+        propose!(MaxSpendMode::Everything),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == smallest_value
+    );
+}
+
+/// Checks that `propose_shielding_to_pool` refuses a source address at which another account
+/// of the wallet received funds, rather than shielding them into `to_account`.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+
+    // Born at the chain tip, so that importing it does not require a rescan.
+    let birthday = AccountBirthday::from_parts(
+        st.latest_cached_block().unwrap().chain_state().clone(),
+        None,
+    );
+    let other_usk =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x2d; 32], zip32::AccountId::ZERO).unwrap();
+    let other_id = st
+        .wallet_mut()
+        .import_account_ufvk(
+            "other",
+            &other_usk.to_unified_full_viewing_key(),
+            &birthday,
+            crate::data_api::AccountPurpose::ViewOnly,
+            None,
+        )
+        .unwrap()
+        .id();
+    let foreign_taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(other_id, UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .unwrap();
+    receive_utxo(
+        st.wallet_mut(),
+        other_id,
+        foreign_taddr,
+        Zatoshis::const_from_u64(80_000),
+        h,
+        1,
+    );
+
+    macro_rules! propose {
+        ($from_addrs:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                $from_addrs,
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+
+    assert_matches!(
+        propose!(&[taddr, foreign_taddr]),
+        Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
+            if address == foreign_taddr
+    );
+    assert_eq!(
+        proposal_outpoints(&propose!(&[taddr]).unwrap()),
+        BTreeSet::from([OutPoint::fake()])
+    );
 }
 
 /// Checks that `propose_shielding_to_pool` rejects a pool in which the account has no
@@ -5219,6 +5648,7 @@ where
             &[taddr],
             account_id,
             to_pool,
+            MaxSpendMode::Everything,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
             None,

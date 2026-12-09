@@ -104,8 +104,8 @@ use {
         wallet::{TransparentAddressMetadata, TransparentAddressSource},
     },
     core::convert::Infallible,
-    input_selection::ShieldingSelector,
-    std::collections::HashMap,
+    input_selection::{LockFilter, ShieldingSelector},
+    std::collections::{BTreeSet, HashMap},
     transparent::bundle::TxOut,
 };
 
@@ -1292,6 +1292,21 @@ where
 /// account has no receiver in `to_pool`, when `to_pool` is the Ironwood pool before NU6.3
 /// activation, and when it is the Orchard pool after it.
 ///
+/// Only funds of `to_account` are shielded: if any output at `from_addrs` that `output_filter`
+/// admits was received on behalf of another account, this returns
+/// [`ProposalError::ShieldingSourceNotOwned`].
+///
+/// Spending outputs from several of `from_addrs` in one transaction links those addresses
+/// on chain. Pass a single address to shield its funds without linking it to the others.
+///
+/// `mode` states what happens to outputs at `from_addrs` that `output_filter` admits but the
+/// proposal does not spend: those that lack the confirmations `confirmations_policy`
+/// requires, those locked by another proposal, and those beyond the number of inputs that
+/// fits in one transaction. [`MaxSpendMode::MaxSpendable`] leaves them unspent;
+/// [`MaxSpendMode::Everything`] returns [`ProposalError::ShieldingIncomplete`] instead. Outputs
+/// that the wallet does not consider spendable at all, such as coinbase outputs that have not
+/// yet matured and outputs worth no more than the fee to spend them, are not counted.
+///
 /// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
 /// `output_filter` and `lock_inputs` have the meaning they have for [`propose_shielding`].
 #[cfg(feature = "transparent-inputs")]
@@ -1306,6 +1321,7 @@ pub fn propose_shielding_to_pool<DbT, ParamsT, InputsT, FeeRuleT, CommitmentTree
     from_addrs: &[TransparentAddress],
     to_account: <DbT as InputSource>::AccountId,
     to_pool: ShieldedPool,
+    mode: MaxSpendMode,
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
     lock_inputs: Option<LockRequest>,
@@ -1345,6 +1361,27 @@ where
         )));
     }
 
+    // Every output at `from_addrs` that `output_filter` admits, whatever its confirmation
+    // depth or lock state: the outputs that ownership and `MaxSpendMode::Everything` are
+    // judged against.
+    let candidate_utxos = wallet_db
+        .get_spendable_transparent_outputs_for_addresses(
+            from_addrs,
+            target_height,
+            ConfirmationsPolicy::MIN,
+            output_filter,
+            LockFilter::Unfiltered,
+        )
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?;
+    if let Some(foreign) = candidate_utxos.iter().find(|utxo| {
+        utxo.recipient_account()
+            .is_some_and(|account| *account != to_account)
+    }) {
+        return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
+            *foreign.recipient_address(),
+        )));
+    }
+
     let change_strategy = zip317::SingleOutputChangeStrategy::<FeeRuleT, DbT>::new(
         fee_rule.clone(),
         None,
@@ -1379,6 +1416,26 @@ where
         return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
             to_pool,
         )));
+    }
+
+    if let MaxSpendMode::Everything = mode {
+        let spent = proposal
+            .steps()
+            .iter()
+            .flat_map(|step| step.transparent_inputs())
+            .map(|utxo| utxo.outpoint())
+            .collect::<BTreeSet<_>>();
+        let value_left = candidate_utxos
+            .iter()
+            .filter(|utxo| !spent.contains(utxo.outpoint()))
+            .map(|utxo| utxo.value())
+            .sum::<Option<Zatoshis>>()
+            .ok_or(Error::BalanceError(BalanceError::Overflow))?;
+        if value_left > Zatoshis::ZERO {
+            return Err(Error::Proposal(ProposalError::ShieldingIncomplete {
+                value_left,
+            }));
+        }
     }
 
     proposal.check_transaction_size()?;

@@ -895,7 +895,7 @@ impl<DbT> GreedyInputSelector<DbT> {
 /// inputs may occupy. Used to bound both shielding transactions and the transparent gather
 /// for general (non-shielding) transfers.
 #[cfg(feature = "transparent-inputs")]
-fn shielding_max_inputs(block_space_percent: u32) -> usize {
+pub(crate) fn shielding_max_inputs(block_space_percent: u32) -> usize {
     (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100) / P2PKH_STANDARD_INPUT_SIZE
 }
 
