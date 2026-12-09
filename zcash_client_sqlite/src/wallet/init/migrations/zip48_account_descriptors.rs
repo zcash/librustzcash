@@ -6,7 +6,7 @@ use std::{collections::HashSet, io::Cursor};
 use rusqlite::named_params;
 use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
-use zcash_address::unified::{Container as _, Encoding as _, Ivk, Uitem, Uivk};
+use zcash_address::unified::{Container as _, Encoding as _, Fvk, Ivk, Ufvk, Uitem, Uivk};
 use zcash_encoding::CompactSize;
 
 use crate::{AccountUuid, wallet::init::WalletMigrationError};
@@ -60,14 +60,30 @@ impl RusqliteMigration for Migration {
         // their viewing keys, and a lookup of the item does not find them.
         //
         // Earlier versions also accepted an item that holds the same public key more than
-        // once. This version cannot decode such a viewing key, so the migration fails with an
-        // error that names the account, instead of leaving an account that fails on each read.
+        // once, in either viewing key. This version cannot decode such a viewing key, so the
+        // migration fails with an error that names the account, instead of leaving an account
+        // that fails on each read. The two items are checked separately, because a full
+        // viewing key item that repeats a public key under distinct chain codes derives an
+        // incoming viewing key item whose public keys are distinct.
         let mut p2sh_items = vec![];
-        let mut stmt = transaction.prepare("SELECT id, uuid, uivk FROM accounts ORDER BY id")?;
+        let mut stmt =
+            transaction.prepare("SELECT id, uuid, ufvk, uivk FROM accounts ORDER BY id")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let account_id: i64 = row.get("id")?;
             let account_uuid = AccountUuid::from_uuid(row.get("uuid")?);
+            let ufvk: Option<String> = row.get("ufvk")?;
+            if let Some(ufvk) = ufvk {
+                let (_, _, ufvk) = Ufvk::decode(&ufvk)
+                    .map_err(|e| WalletMigrationError::UnparsableViewingKey(account_uuid, e))?;
+                for item in ufvk.items_as_parsed() {
+                    if let Uitem::Data(Fvk::P2sh(data)) = item
+                        && has_repeated_public_key(data)
+                    {
+                        return Err(WalletMigrationError::RepeatedP2shPublicKey(account_uuid));
+                    }
+                }
+            }
             let uivk: String = row.get("uivk")?;
             let (_, _, uivk) = Uivk::decode(&uivk)
                 .map_err(|e| WalletMigrationError::UnparsableViewingKey(account_uuid, e))?;
@@ -130,8 +146,9 @@ fn p2sh_item_keys_start(item: &[u8]) -> Option<usize> {
     Some(keys_start)
 }
 
-/// Returns whether the key information vector of the P2SH viewing key item `item` holds the
-/// same public key more than once. Returns `false` if the item is not well formed.
+/// Returns whether the key information vector of the P2SH viewing key item `item`, of either a
+/// full or an incoming viewing key, holds the same public key more than once. Returns `false`
+/// if the item is not well formed.
 fn has_repeated_public_key(item: &[u8]) -> bool {
     p2sh_item_keys_start(item).is_some_and(|keys_start| {
         let mut pubkeys = HashSet::new();
@@ -172,7 +189,9 @@ mod tests {
 
     #[cfg(feature = "zip-48")]
     use {
-        super::{DEPENDENCIES, P2SH_KEY_ENCODING_LEN, P2SH_KEY_PUBKEY_OFFSET},
+        super::{
+            DEPENDENCIES, P2SH_KEY_ENCODING_LEN, P2SH_KEY_PUBKEY_OFFSET, has_repeated_public_key,
+        },
         crate::{
             AccountRef, GapLimits, WalletDb,
             testing::db::{test_clock, test_rng},
@@ -190,7 +209,8 @@ mod tests {
         uuid::Uuid,
         zcash_address::unified::{Container as _, Encoding as _, Fvk, Ivk, MetadataItem, Ufvk, Uitem, Uivk},
         zcash_keys::keys::{
-            UnifiedAddressRequest, UnifiedFullViewingKey, transparent::TransparentKeyScope,
+            UnifiedAddressRequest, UnifiedFullViewingKey,
+            transparent::{NonHardenedChildIndex, TransparentKeyScope, zip48::P2shKey},
         },
         zcash_protocol::consensus::{Network, NetworkType},
     };
@@ -504,6 +524,20 @@ mod tests {
         assert_eq!(address_count(second), 0);
     }
 
+    /// Returns `item` with the public key of the first entry of its key information vector,
+    /// of which there are `n_keys`, copied into the second entry. The second entry keeps its
+    /// chain code.
+    #[cfg(feature = "zip-48")]
+    fn repeat_first_public_key(item: &[u8], n_keys: usize) -> Vec<u8> {
+        let mut item = item.to_vec();
+        let first = item.len() - n_keys * P2SH_KEY_ENCODING_LEN;
+        let second = first + P2SH_KEY_ENCODING_LEN;
+        let pubkey = item[first + P2SH_KEY_PUBKEY_OFFSET..second].to_vec();
+        item[second + P2SH_KEY_PUBKEY_OFFSET..second + P2SH_KEY_ENCODING_LEN]
+            .copy_from_slice(&pubkey);
+        item
+    }
+
     #[cfg(feature = "zip-48")]
     #[test]
     fn migrate_rejects_a_p2sh_item_with_a_repeated_public_key() {
@@ -512,8 +546,6 @@ mod tests {
         let n_keys = ufvk.p2sh().unwrap().key_info().len();
         let uivk = ufvk.to_unified_incoming_viewing_key();
 
-        // Copy the public key of the first entry into the second entry, and keep the chain
-        // code of the second entry.
         let (_, revision, raw_uivk) = Uivk::decode(&uivk.encode(&network).unwrap()).unwrap();
         let raw_uivk = Uivk::try_from_items(
             revision,
@@ -522,13 +554,7 @@ mod tests {
                 .iter()
                 .map(|item| match item {
                     Uitem::Data(Ivk::P2sh(data)) => {
-                        let mut data = data.clone();
-                        let first = data.len() - n_keys * P2SH_KEY_ENCODING_LEN;
-                        let second = first + P2SH_KEY_ENCODING_LEN;
-                        let pubkey = data[first + P2SH_KEY_PUBKEY_OFFSET..second].to_vec();
-                        data[second + P2SH_KEY_PUBKEY_OFFSET..second + P2SH_KEY_ENCODING_LEN]
-                            .copy_from_slice(&pubkey);
-                        Uitem::Data(Ivk::P2sh(data))
+                        Uitem::Data(Ivk::P2sh(repeat_first_public_key(data, n_keys)))
                     }
                     item => item.clone(),
                 })
@@ -540,6 +566,94 @@ mod tests {
         let (_, result) = migrate_with_accounts(&[AccountRow {
             uuid: account_uuid,
             ufvk: None,
+            uivk: raw_uivk.encode(&NetworkType::Test),
+        }]);
+        assert_matches!(
+            result,
+            Err(MigratorError::Migration {
+                error: WalletMigrationError::RepeatedP2shPublicKey(uuid),
+                ..
+            }) if uuid.expose_uuid() == account_uuid
+        );
+    }
+
+    #[cfg(feature = "zip-48")]
+    #[test]
+    fn migrate_rejects_a_full_viewing_key_p2sh_item_with_a_repeated_public_key() {
+        let network = Network::TestNetwork;
+        let ufvk = p2sh_only_ufvk();
+        let n_keys = ufvk.p2sh().unwrap().key_info().len();
+
+        let (_, revision, raw_ufvk) = Ufvk::decode(&ufvk.encode(&network).unwrap()).unwrap();
+        let mut fvk_item = None;
+        let raw_ufvk = Ufvk::try_from_items(
+            revision,
+            raw_ufvk
+                .items_as_parsed()
+                .iter()
+                .map(|item| match item {
+                    Uitem::Data(Fvk::P2sh(data)) => {
+                        let data = repeat_first_public_key(data, n_keys);
+                        fvk_item = Some(data.clone());
+                        Uitem::Data(Fvk::P2sh(data))
+                    }
+                    item => item.clone(),
+                })
+                .collect(),
+        )
+        .unwrap();
+        let fvk_item = fvk_item.unwrap();
+
+        // The UIVK that an earlier version derived from this UFVK: the item holds the external
+        // child of each entry, in canonical order. The two entries that share a public key
+        // have distinct chain codes, so their children are distinct.
+        let fvk_keys_start = fvk_item.len() - n_keys * P2SH_KEY_ENCODING_LEN;
+        let mut ivk_keys = fvk_item[fvk_keys_start..]
+            .as_chunks::<P2SH_KEY_ENCODING_LEN>()
+            .0
+            .iter()
+            .map(|entry| {
+                P2shKey::from_bytes(entry)
+                    .unwrap()
+                    .derive_child(NonHardenedChildIndex::ZERO)
+                    .unwrap()
+                    .to_bytes()
+            })
+            .collect::<Vec<_>>();
+        ivk_keys.sort_unstable();
+        let uivk = ufvk.to_unified_incoming_viewing_key();
+        let (_, revision, raw_uivk) = Uivk::decode(&uivk.encode(&network).unwrap()).unwrap();
+        let raw_uivk = Uivk::try_from_items(
+            revision,
+            raw_uivk
+                .items_as_parsed()
+                .iter()
+                .map(|item| match item {
+                    Uitem::Data(Ivk::P2sh(data)) => {
+                        let ivk_keys_start = data.len() - n_keys * P2SH_KEY_ENCODING_LEN;
+                        Uitem::Data(Ivk::P2sh(
+                            [&data[..ivk_keys_start], ivk_keys.as_flattened()].concat(),
+                        ))
+                    }
+                    item => item.clone(),
+                })
+                .collect(),
+        )
+        .unwrap();
+        let ivk_item = raw_uivk
+            .items_as_parsed()
+            .iter()
+            .find_map(|item| match item {
+                Uitem::Data(Ivk::P2sh(data)) => Some(data.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!has_repeated_public_key(&ivk_item));
+
+        let account_uuid = Uuid::from_u128(0xAAAA);
+        let (_, result) = migrate_with_accounts(&[AccountRow {
+            uuid: account_uuid,
+            ufvk: Some(raw_ufvk.encode(&NetworkType::Test)),
             uivk: raw_uivk.encode(&NetworkType::Test),
         }]);
         assert_matches!(
