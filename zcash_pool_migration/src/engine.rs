@@ -64,27 +64,28 @@ use zcash_protocol::{
     TxId,
     consensus::BlockHeight,
     value::{BalanceError, Zatoshis},
-    zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
 };
 
-use zcash_primitives::transaction::fees::{FeeRule as _, transparent, zip317};
+use zcash_primitives::transaction::fees::zip317;
 
-#[cfg(feature = "orchard")]
-use crate::satisfiability::{DuenessTargets, UnsatisfiableCause};
 use crate::{
     denomination::{
         DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, balance_has_canonical_split,
         plan_denominations,
     },
-    preparation::{
-        PREP_TX_ACTIONS, PrepError, PrepInput, PrepOutput, PreparationPlan, plan_preparation_with,
-    },
+    pools::shape::{ORCHARD_IRONWOOD_TRANSFER_SHAPE, ORCHARD_PREPARATION_SHAPE},
+    preparation::{PrepError, PrepInput, PrepOutput, PreparationPlan, plan_preparation_with},
     satisfiability::{ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableKind},
     scheduling::{self, Schedule},
     signing_rounds::{
         MinRounds, PlannedSigningRound, PlannedTx, RunShape, RunSigningCapacity,
         SigningRoundBudget, SigningRoundStrategy, largest_run_size_within, min_budget_for_rounds,
     },
+};
+#[cfg(feature = "orchard")]
+use {
+    crate::satisfiability::{DuenessTargets, UnsatisfiableCause},
+    zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
 };
 
 /// The estimated number of blocks for a preparation layer's LAST scheduled transaction to mine and
@@ -1527,23 +1528,13 @@ impl<E: core::error::Error + 'static> core::error::Error for MigrationError<E> {
     }
 }
 
-/// The fee of the canonical transfer — [`CROSSING_SOURCE_ACTIONS`] Orchard actions and
-/// [`CROSSING_DESTINATION_ACTIONS`] Ironwood actions — under the standard ZIP 317 rule for a
-/// transaction expected to be mined at `target_height`.
+/// The fee of the canonical transfer, of shape [`ORCHARD_IRONWOOD_TRANSFER_SHAPE`], under the
+/// standard ZIP 317 rule for a transaction expected to be mined at `target_height`.
 pub(crate) fn canonical_transfer_fee<P: zcash_protocol::consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
 ) -> Result<Zatoshis, zip317::FeeError> {
-    zip317::FeeRule::standard().fee_required(
-        params,
-        target_height,
-        core::iter::empty::<transparent::InputSize>(),
-        core::iter::empty::<usize>(),
-        0,
-        0,
-        CROSSING_SOURCE_ACTIONS,
-        CROSSING_DESTINATION_ACTIONS,
-    )
+    ORCHARD_IRONWOOD_TRANSFER_SHAPE.zip317_fee(params, target_height)
 }
 
 /// The two canonical ZIP-317 fees of a migration, computed from the canonical transaction shapes:
@@ -1554,17 +1545,7 @@ fn canonical_fees<P: zcash_protocol::consensus::Parameters>(
     params: &P,
     height: BlockHeight,
 ) -> Result<(Zatoshis, Zatoshis), zip317::FeeError> {
-    let fee_rule = zip317::FeeRule::standard();
-    let prep_tx_fee = fee_rule.fee_required(
-        params,
-        height,
-        core::iter::empty::<transparent::InputSize>(),
-        core::iter::empty::<usize>(),
-        0,
-        0,
-        PREP_TX_ACTIONS,
-        0,
-    )?;
+    let prep_tx_fee = ORCHARD_PREPARATION_SHAPE.zip317_fee(params, height)?;
     let transfer_fee_buffer = canonical_transfer_fee(params, height)?;
     Ok((prep_tx_fee, transfer_fee_buffer))
 }
