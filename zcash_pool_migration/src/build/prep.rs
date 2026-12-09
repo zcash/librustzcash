@@ -69,6 +69,7 @@ use crate::{
     pools::{
         Pool, Spendable,
         crossing::{Crossing, OrchardToIronwood},
+        sealed::{INTERNAL, SpendableOps},
     },
     preparation::PrepOutput,
 };
@@ -191,7 +192,7 @@ where
     if outputs.is_empty() {
         return Err(BuildError::Balance("preparation: no outputs".into()));
     }
-    let occupied = C::Source::occupied_shape(spends.len(), outputs.len());
+    let occupied = C::Source::occupied_shape(INTERNAL, spends.len(), outputs.len());
     if !occupied.fits_within(&C::PREPARATION_SHAPE) {
         return Err(BuildError::Balance(format!(
             "preparation: {occupied:?} does not fit within the canonical preparation shape {:?}",
@@ -199,17 +200,17 @@ where
         )));
     }
 
-    let mut builder = C::preparation_builder(params.clone(), target_height)
+    let mut builder = C::preparation_builder(INTERNAL, params.clone(), target_height)
         .map_err(|e| BuildError::Build(format!("preparation: builder: {e}")))?
         .with_expiry_height(expiry_height);
 
     for note in spends {
-        C::Source::add_spend(&mut builder, source_key, note)
+        C::Source::add_spend(INTERNAL, &mut builder, source_key, note)
             .map_err(|e| BuildError::Build(format!("preparation: add spend: {e}")))?;
     }
 
     for output in outputs {
-        C::Source::add_change_output(&mut builder, source_key, output.value())
+        C::Source::add_change_output(INTERNAL, &mut builder, source_key, output.value())
             .map_err(|e| BuildError::Build(format!("preparation: add output: {e}")))?;
     }
 
@@ -220,7 +221,7 @@ where
     // Un-shuffle and recover: each requested output's index in the built bundle (padding
     // occupies the rest) and its note, which the engine signs this output's future spender with.
     let values: Vec<Zatoshis> = outputs.iter().map(|o| o.value()).collect();
-    let placed = C::Source::recover_change_outputs(&build_result, &values)?
+    let placed = C::Source::recover_change_outputs(INTERNAL, &build_result, &values)?
         .into_iter()
         .zip(outputs)
         .map(|((index, note), &output)| (index, output, note))

@@ -33,6 +33,8 @@ use orchard::value::NoteValue;
 use orchard::{Anchor, NOTE_COMMITMENT_TREE_DEPTH};
 use rand_chacha::ChaCha8Rng;
 use rand_core::{Rng, SeedableRng};
+use zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem};
+use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::local_consensus::LocalNetwork;
@@ -56,6 +58,16 @@ fn draw_bytes(rng: &mut ChaCha8Rng) -> [u8; 32] {
     let mut bytes = [0u8; 32];
     rng.fill_bytes(&mut bytes);
     bytes
+}
+
+/// The unified full viewing key of an account whose only key is the Orchard key `fvk`.
+pub fn orchard_ufvk(fvk: &FullViewingKey) -> UnifiedFullViewingKey {
+    let ufvk = Ufvk::try_from_items(
+        Revision::R0,
+        vec![Uitem::Data(Fvk::Orchard(fvk.to_bytes()))],
+    )
+    .expect("an Orchard key alone forms a valid unified full viewing key");
+    UnifiedFullViewingKey::parse(&ufvk).expect("a valid Orchard key parses")
 }
 
 /// An account's Orchard spending key, derived from `seed` so tests can vary the account across
@@ -422,6 +434,8 @@ pub struct CommitMock {
     pub wallet_notes: Vec<Note>,
     /// The account's Orchard full viewing key.
     pub fvk: FullViewingKey,
+    /// The account's unified full viewing key, holding [`Self::fvk`] as its only component.
+    pub ufvk: UnifiedFullViewingKey,
     /// The account's Orchard spend-authorizing key. The mock does NOT sign with it: the engine
     /// takes the spend authority as an argument to the calls that sign, so a test passes this to
     /// `commit_preparation` / `rebuild_expired_transfer` (and uses it to play the external signer)
@@ -460,6 +474,7 @@ impl CommitMock {
             .collect();
         CommitMock {
             wallet_notes,
+            ufvk: orchard_ufvk(&fvk),
             fvk,
             ask: SpendAuthorizingKey::from(&sk),
             account_derivation: Some(account_derivation(seed)),
@@ -572,12 +587,8 @@ impl PoolMigrationWrite for CommitMock {
 }
 
 impl MigrationCrypto for CommitMock {
-    fn source_key(&self) -> Option<&FullViewingKey> {
-        Some(&self.fvk)
-    }
-
-    fn destination_key(&self) -> Option<&FullViewingKey> {
-        Some(&self.fvk)
+    fn ufvk(&self) -> &UnifiedFullViewingKey {
+        &self.ufvk
     }
 
     fn account_derivation(&self) -> Result<Option<AccountDerivation>, Self::Error> {

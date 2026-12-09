@@ -142,7 +142,7 @@ where
     /// constructing an adapter asks nothing of the key: an account whose unified key has no
     /// Orchard component is a real account, and the fact that this crate cannot serve it is
     /// reported by the operation that needs the Orchard key, not by the act of naming the account
-    /// (see [`MigrationCrypto::source_key`]).
+    /// (see [`MigrationCrypto::ufvk`]).
     ufvk: UnifiedFullViewingKey,
     store: St,
     /// The inter-arrival delays to schedule under, or `None` to derive them from the wallet's own
@@ -324,17 +324,10 @@ where
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationRead,
 {
-    /// The Orchard component of the key the adapter was constructed with — never re-read from the
-    /// account record, so a migration is built against exactly the key its caller named.
-    ///
-    /// `None` for a unified key that carries no Orchard component: such an account holds no notes
-    /// this crate can migrate, which each engine entry point reports for itself.
-    fn source_key(&self) -> Option<&FullViewingKey> {
-        self.ufvk.orchard()
-    }
-
-    fn destination_key(&self) -> Option<&FullViewingKey> {
-        self.ufvk.orchard()
+    /// The key the adapter was constructed with. It is never re-read from the account record, so
+    /// a migration is built against exactly the key its caller named.
+    fn ufvk(&self) -> &UnifiedFullViewingKey {
+        &self.ufvk
     }
 
     /// The account's derivation as the wallet records it, or `None` for an account the wallet
@@ -1040,9 +1033,9 @@ mod tests {
         let adapter = WalletMigration::new(&wallet, 0, usk.to_unified_full_viewing_key(), NoStore);
 
         assert_eq!(
-            adapter.source_key(),
+            adapter.ufvk().orchard(),
             Some(&expected),
-            "the adapter extracts the Orchard component of the key it was given",
+            "the adapter serves the key it was given",
         );
     }
 

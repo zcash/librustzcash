@@ -4,7 +4,7 @@
 use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
 use super::{
-    sealed::Sealed,
+    sealed::{CrossingOps, Internal, Sealed},
     shape::{BundleShape, const_count},
 };
 use crate::preparation::PREP_TX_ACTIONS;
@@ -24,7 +24,7 @@ use {
 
 /// A pair of pools a migration moves value between, from its source pool to its destination
 /// pool.
-pub trait Crossing: Sealed {
+pub trait Crossing: Sealed + CrossingOps {
     /// The shape of a canonical transfer: one funding note spent in the source pool, one
     /// denomination output in the destination pool, padding included.
     const TRANSFER_SHAPE: BundleShape;
@@ -40,36 +40,6 @@ pub trait Crossing: Sealed {
     /// The pool value moves into.
     #[cfg(feature = "orchard")]
     type Destination: Receivable;
-
-    /// An empty builder for a transfer expected to be mined at `target_height`, with each pool's
-    /// bundle padded to its part of [`Self::TRANSFER_SHAPE`].
-    ///
-    /// # Errors
-    ///
-    /// Returns the builder's error if the transaction format in effect at `target_height` cannot
-    /// defer anchors to proving time.
-    #[cfg(feature = "orchard")]
-    fn transfer_builder<P>(
-        params: P,
-        target_height: BlockHeight,
-    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
-    where
-        P: Parameters;
-
-    /// An empty builder for a preparation transaction expected to be mined at `target_height`,
-    /// with its source-pool bundle padded to [`Self::PREPARATION_SHAPE`].
-    ///
-    /// # Errors
-    ///
-    /// Returns the builder's error if the transaction format in effect at `target_height` cannot
-    /// defer anchors to proving time.
-    #[cfg(feature = "orchard")]
-    fn preparation_builder<P>(
-        params: P,
-        target_height: BlockHeight,
-    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
-    where
-        P: Parameters;
 }
 
 /// A note of the source pool of the crossing `C`.
@@ -105,9 +75,12 @@ impl Crossing for OrchardToIronwood {
 
     #[cfg(feature = "orchard")]
     type Destination = Ironwood;
+}
 
+impl CrossingOps for OrchardToIronwood {
     #[cfg(feature = "orchard")]
     fn transfer_builder<P>(
+        _: Internal,
         params: P,
         target_height: BlockHeight,
     ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
@@ -126,6 +99,7 @@ impl Crossing for OrchardToIronwood {
     /// Ironwood pool, so no Ironwood bundle is emitted.
     #[cfg(feature = "orchard")]
     fn preparation_builder<P>(
+        _: Internal,
         params: P,
         target_height: BlockHeight,
     ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>

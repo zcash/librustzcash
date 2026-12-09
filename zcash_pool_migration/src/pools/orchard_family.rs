@@ -13,7 +13,13 @@ use zcash_protocol::{
     value::{BalanceError, Zatoshis},
 };
 
-use super::{Pool, Receivable, Spendable, sealed::Sealed, shape::BundleShape};
+use zcash_keys::keys::UnifiedFullViewingKey;
+
+use super::{
+    Pool, Receivable, Spendable,
+    sealed::{Internal, PoolOps, ReceivableOps, Sealed, SpendableOps},
+    shape::BundleShape,
+};
 use crate::{
     build::{BuildError, output_action_index},
     pczt_spends::RealSpendError,
@@ -44,17 +50,26 @@ impl Pool for Orchard {
     type ViewingKey = FullViewingKey;
 }
 
+impl PoolOps for Orchard {
+    fn viewing_key(_: Internal, ufvk: &UnifiedFullViewingKey) -> Option<&FullViewingKey> {
+        ufvk.orchard()
+    }
+}
+
 impl Spendable for Orchard {
     type Note = orchard::Note;
+}
 
-    fn note_value(note: &Self::Note) -> Result<Zatoshis, BalanceError> {
+impl SpendableOps for Orchard {
+    fn note_value(_: Internal, note: &orchard::Note) -> Result<Zatoshis, BalanceError> {
         Zatoshis::from_u64(note.value().inner())
     }
 
     fn add_spend<P>(
+        _: Internal,
         builder: &mut DeferredPcztBuilder<P>,
         key: &FullViewingKey,
-        note: Self::Note,
+        note: orchard::Note,
     ) -> Result<(), BuilderError<Zip317FeeError>>
     where
         P: Parameters,
@@ -63,6 +78,7 @@ impl Spendable for Orchard {
     }
 
     fn add_change_output<P>(
+        _: Internal,
         builder: &mut DeferredPcztBuilder<P>,
         key: &FullViewingKey,
         value: Zatoshis,
@@ -81,7 +97,7 @@ impl Spendable for Orchard {
 
     /// Each spend and each change output occupies an action of its own: a change output pairs
     /// with a fabricated zero-valued spend.
-    fn occupied_shape(spends: usize, change_outputs: usize) -> BundleShape {
+    fn occupied_shape(_: Internal, spends: usize, change_outputs: usize) -> BundleShape {
         let actions = spends.saturating_add(change_outputs);
         BundleShape::orchard(u32::try_from(actions).unwrap_or(u32::MAX))
     }
@@ -89,9 +105,10 @@ impl Spendable for Orchard {
     /// An Orchard output note is fixed at build time: its recipient and rseed are in the output,
     /// and its rho is the nullifier of the action's spend. Mining only assigns its tree position.
     fn recover_change_outputs<P>(
+        _: Internal,
         built: &PcztResult<P>,
         values: &[Zatoshis],
-    ) -> Result<Vec<(u32, Self::Note)>, BuildError>
+    ) -> Result<Vec<(u32, orchard::Note)>, BuildError>
     where
         P: Parameters,
     {
@@ -137,7 +154,10 @@ impl Spendable for Orchard {
             .collect()
     }
 
-    fn real_spend_nullifiers(pczt: &pczt::Pczt) -> Result<Vec<[u8; 32]>, RealSpendError> {
+    fn real_spend_nullifiers(
+        _: Internal,
+        pczt: &pczt::Pczt,
+    ) -> Result<Vec<[u8; 32]>, RealSpendError> {
         Ok(crate::pczt_spends::real_spend_nullifiers(pczt)?
             .into_iter()
             .map(|(_, nf)| nf.to_bytes())
@@ -149,8 +169,19 @@ impl Pool for Ironwood {
     type ViewingKey = FullViewingKey;
 }
 
-impl Receivable for Ironwood {
+/// Ironwood shares Orchard keys, so an account's Ironwood key is the Orchard component of its
+/// unified key.
+impl PoolOps for Ironwood {
+    fn viewing_key(_: Internal, ufvk: &UnifiedFullViewingKey) -> Option<&FullViewingKey> {
+        ufvk.orchard()
+    }
+}
+
+impl Receivable for Ironwood {}
+
+impl ReceivableOps for Ironwood {
     fn add_internal_output<P>(
+        _: Internal,
         builder: &mut DeferredPcztBuilder<P>,
         key: &FullViewingKey,
         value: Zatoshis,
@@ -164,5 +195,24 @@ impl Receivable for Ironwood {
             value,
             MemoBytes::empty(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ironwood, Orchard};
+    use crate::{
+        build::test_util::{account, orchard_ufvk},
+        pools::sealed::{INTERNAL, PoolOps},
+    };
+
+    /// Both pools of the Orchard -> Ironwood crossing take their key from the one unified key, so
+    /// a migration pays the destination address of the account whose notes it spends.
+    #[test]
+    fn both_pools_take_the_orchard_component_of_one_unified_key() {
+        let fvk = account(7);
+        let ufvk = orchard_ufvk(&fvk);
+        assert_eq!(Orchard::viewing_key(INTERNAL, &ufvk), Some(&fvk));
+        assert_eq!(Ironwood::viewing_key(INTERNAL, &ufvk), Some(&fvk));
     }
 }

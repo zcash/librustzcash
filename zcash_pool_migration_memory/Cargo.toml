@@ -27,6 +27,9 @@ orchard = { workspace = true }
 pczt = { workspace = true }
 # Constructs the `AccountDerivation` the crypto mock reports.
 zip32 = { workspace = true }
+# Construct the unified full viewing key the crypto mock reports, from its Orchard key alone.
+zcash_address = { workspace = true }
+zcash_keys = { workspace = true, features = ["orchard"] }
 rand_chacha.workspace = true
 rand_core.workspace = true
 incrementalmerkletree.workspace = true

@@ -85,13 +85,15 @@ use crate::{
 #[cfg(feature = "orchard")]
 use crate::{
     pools::{
-        Spendable,
-        crossing::{DestinationKey, SourceKey, SourceNote},
+        crossing::SourceNote,
+        sealed::{INTERNAL, PoolOps, SpendableOps},
         shape::to_usize,
     },
     satisfiability::{DuenessTargets, UnsatisfiableCause},
     signing_rounds::{PREPARATION_ACTIONS, TRANSFER_ACTIONS},
 };
+#[cfg(feature = "orchard")]
+use zcash_keys::keys::UnifiedFullViewingKey;
 
 /// The estimated number of blocks for a preparation layer's LAST scheduled transaction to mine and
 /// become spendable: mining latency plus the wallet's witness-sync and next-broadcast turnaround, a
@@ -2391,20 +2393,17 @@ fn source_pool_notes_after_run(
 /// [ZIP 374]: https://zips.z.cash/zip-0374
 #[cfg(feature = "orchard")]
 pub trait MigrationCrypto: MigrationBackend {
-    /// The account's key in the crossing's source pool, or `None` if the account has none.
+    /// The account's unified full viewing key.
     ///
-    /// Infallible, because a backend is HANDED this key (or the unified key holding it) rather than
-    /// going to look for one: producing it does no work that can fail. `None` is the account whose
-    /// unified key carries no component in that pool: nothing this crate does can serve such an
-    /// account, and each entry point that needs the key reports that in its own error WHERE IT
-    /// NEEDS IT, rather than making every holder of a key prove up front that it has one.
-    fn source_key(&self) -> Option<&SourceKey<Self::Crossing>>;
-
-    /// The account's key in the crossing's destination pool, or `None` if the account has none.
+    /// The crossing takes the account's key in each of its two pools from this one key, so a
+    /// migration can only spend the account's notes and pay the account's own internal address in
+    /// the destination pool: there is no way to name a key of another account for either side.
     ///
-    /// Infallible for the reason [`Self::source_key`] is. The crossing's outputs are sent to the
-    /// account's internal address derived from this key.
-    fn destination_key(&self) -> Option<&DestinationKey<Self::Crossing>>;
+    /// Infallible, because a backend is HANDED this key rather than going to look for one:
+    /// producing it does no work that can fail. A key with no component in one of the crossing's
+    /// pools is an account nothing this crate does can serve; each entry point that needs that
+    /// component reports its absence in its own error WHERE IT NEEDS IT.
+    fn ufvk(&self) -> &UnifiedFullViewingKey;
 
     /// The ZIP 32 account the migration's notes belong to, or `None` if the account has no known
     /// derivation (an imported viewing key, say).
@@ -2657,15 +2656,16 @@ pub enum CommitError<E> {
     /// NOT signing: the spend authority is the caller's argument, not the backend's, so a failed
     /// signature is a [`Build`](Self::Build).
     Backend(E),
-    /// The backend reports no key for the account in the crossing's source pool
-    /// ([`MigrationCrypto::source_key`]), so there is nothing to build a migration against: every
-    /// transaction of a run spends notes of that pool.
+    /// The account's unified key ([`MigrationCrypto::ufvk`]) has no component in the crossing's
+    /// source pool, so there is nothing to build a migration against: every transaction of a run
+    /// spends notes of that pool.
     NoSourceViewingKey,
-    /// The backend reports no key for the account in the crossing's destination pool
-    /// ([`MigrationCrypto::destination_key`]), so no transfer can be built.
+    /// The account's unified key ([`MigrationCrypto::ufvk`]) has no component in the crossing's
+    /// destination pool, so no transfer can be built.
     NoDestinationViewingKey,
     /// The spending key passed to this call is not the account's: the full viewing key it derives
-    /// to is not the one the backend reports ([`MigrationCrypto::source_key`]).
+    /// to is not the source-pool component of the account's unified key
+    /// ([`MigrationCrypto::ufvk`]).
     ///
     /// Refused BEFORE anything is built, because signing cannot catch it. A migration PCZT
     /// contains spends this account's key is not meant to authorize — the padding dummies the
@@ -3264,11 +3264,11 @@ pub enum RebuildError<E> {
     /// the spend authority is the caller's argument, not the backend's, so a failed signature is a
     /// [`Build`](Self::Build).
     Backend(E),
-    /// The backend reports no key for the account in the crossing's source pool
-    /// ([`MigrationCrypto::source_key`]), so the replacement transfer cannot be built.
+    /// The account's unified key ([`MigrationCrypto::ufvk`]) has no component in the crossing's
+    /// source pool, so the replacement transfer cannot be built.
     NoSourceViewingKey,
-    /// The backend reports no key for the account in the crossing's destination pool
-    /// ([`MigrationCrypto::destination_key`]), so the replacement transfer cannot be built.
+    /// The account's unified key ([`MigrationCrypto::ufvk`]) has no component in the crossing's
+    /// destination pool, so the replacement transfer cannot be built.
     NoDestinationViewingKey,
     /// The spending key passed to this call is not the account's, so the rebuilt transfer would be
     /// stored as signed while carrying no signature — see [`CommitError::WrongSpendAuthority`] for
@@ -3569,14 +3569,13 @@ where
     // The exact note must still be among the wallet's spendable notes; if it is gone (spent
     // outside the migration), the remaining balance must be re-planned rather than this part
     // rebuilt, so a different note of coincidentally equal value is deliberately NOT substituted.
-    let fvk = backend
-        .source_key()
+    let fvk = <OrchardToIronwood as Crossing>::Source::viewing_key(INTERNAL, backend.ufvk())
         .cloned()
         .ok_or(RebuildError::NoSourceViewingKey)?;
-    let destination_fvk = backend
-        .destination_key()
-        .cloned()
-        .ok_or(RebuildError::NoDestinationViewingKey)?;
+    let destination_fvk =
+        <OrchardToIronwood as Crossing>::Destination::viewing_key(INTERNAL, backend.ufvk())
+            .cloned()
+            .ok_or(RebuildError::NoDestinationViewingKey)?;
     // Before the replacement is built or signed: the key that will sign must be the account's own
     // (see `RebuildError::WrongSpendAuthority`).
     if let Signing::InProcess(sk) = signing
@@ -3662,7 +3661,7 @@ where
     // Refresh the nullifier cache from the rebuilt PCZT, for uniformity with the commit path; the
     // rebuild spends the same funding note, so the cached value is in fact stable.
     let spend_nullifiers: Vec<[u8; 32]> =
-        <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(&pczt)
+        <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(INTERNAL, &pczt)
             .map_err(RebuildError::RealSpends)?;
     // The rebuilt transaction's own id, derived before signing consumes the PCZT (signing does
     // not affect it — see `crate::pczt_txid`).
@@ -4159,14 +4158,13 @@ where
             return Err(CommitError::MigrationInProgress);
         }
 
-        let fvk = backend
-            .source_key()
+        let fvk = <OrchardToIronwood as Crossing>::Source::viewing_key(INTERNAL, backend.ufvk())
             .cloned()
             .ok_or(CommitError::NoSourceViewingKey)?;
-        let destination_fvk = backend
-            .destination_key()
-            .cloned()
-            .ok_or(CommitError::NoDestinationViewingKey)?;
+        let destination_fvk =
+            <OrchardToIronwood as Crossing>::Destination::viewing_key(INTERNAL, backend.ufvk())
+                .cloned()
+                .ok_or(CommitError::NoDestinationViewingKey)?;
         // Before ANYTHING is built or signed: the key that will sign must be the account's own.
         // See `CommitError::WrongSpendAuthority` for why this cannot be left to signing time.
         if let Signing::InProcess(sk) = signing
@@ -4381,7 +4379,7 @@ where
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
             let spend_nullifiers =
-                <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(&pczt)
+                <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(INTERNAL, &pczt)
                     .map_err(CommitError::RealSpends)?;
             let (bytes, txid, tx_state) = finish_built_pczt(&mut *self.rng, pczt, self.signing)?;
             if matches!(self.signing, Signing::External) {
@@ -4577,7 +4575,7 @@ where
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
             let spend_nullifiers =
-                <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(&pczt)
+                <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(INTERNAL, &pczt)
                     .map_err(CommitError::RealSpends)?;
             let (bytes, txid, tx_state) = finish_built_pczt(&mut *self.rng, pczt, self.signing)?;
             if matches!(self.signing, Signing::External) {
@@ -5550,7 +5548,8 @@ mod commit_tests {
             sign_pczt,
             test_util::{
                 TARGET_HEIGHT, account_derivation, assert_every_spend_is_identifiable,
-                regtest_network, single_note_witness, spend_signability, spending_key,
+                orchard_ufvk, regtest_network, single_note_witness, spend_signability,
+                spending_key,
             },
         },
         denomination::DenominationPlan,
@@ -5586,6 +5585,7 @@ mod commit_tests {
     struct CommitMock {
         wallet_notes: Vec<orchard::note::Note>,
         fvk: FullViewingKey,
+        ufvk: UnifiedFullViewingKey,
         ask: SpendAuthorizingKey,
         account_derivation: Option<AccountDerivation>,
         stored: Option<MigrationState>,
@@ -5608,6 +5608,7 @@ mod commit_tests {
                 .collect();
             CommitMock {
                 wallet_notes,
+                ufvk: orchard_ufvk(&fvk),
                 fvk,
                 ask: SpendAuthorizingKey::from(&sk),
                 account_derivation: Some(account_derivation(seed)),
@@ -5699,12 +5700,8 @@ mod commit_tests {
     }
 
     impl MigrationCrypto for CommitMock {
-        fn source_key(&self) -> Option<&FullViewingKey> {
-            Some(&self.fvk)
-        }
-
-        fn destination_key(&self) -> Option<&FullViewingKey> {
-            Some(&self.fvk)
+        fn ufvk(&self) -> &UnifiedFullViewingKey {
+            &self.ufvk
         }
 
         fn account_derivation(&self) -> Result<Option<AccountDerivation>, Self::Error> {
@@ -7112,6 +7109,7 @@ mod commit_tests {
 
         let mut backend = CommitMock {
             wallet_notes: vec![single_note_witness(&fvk, whale, seed).0],
+            ufvk: orchard_ufvk(&fvk),
             fvk,
             ask: SpendAuthorizingKey::from(&sk),
             account_derivation: Some(account_derivation(seed)),

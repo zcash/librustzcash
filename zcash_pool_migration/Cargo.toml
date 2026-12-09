@@ -41,10 +41,12 @@ pczt = { workspace = true, optional = true, features = [
     "zcp-builder",
 ] }
 
+# Enabled by the `orchard` feature: `MigrationCrypto` hands the engine the account's unified full
+# viewing key, from which the crossing takes its key in each pool.
+zcash_keys = { workspace = true, optional = true, features = ["orchard"] }
 # Enabled by the `wallet` feature: the wallet-backed adapter, sourcing the migration's cryptographic
 # ingredients from a `zcash_client_backend` wallet instead of a hand-written `MigrationCrypto`.
 zcash_client_backend = { workspace = true, optional = true, features = ["orchard"] }
-zcash_keys = { workspace = true, optional = true, features = ["orchard"] }
 shardtree = { workspace = true, optional = true }
 incrementalmerkletree = { workspace = true, optional = true }
 blake2b_simd = { workspace = true, optional = true }
@@ -55,13 +57,12 @@ pczt = { workspace = true, features = ["orchard", "tx-extractor"] }
 proptest.workspace = true
 rand_chacha.workspace = true
 shardtree.workspace = true
-# Solely for `test-dependencies`, which exposes the `AnchorRetentionInterval::custom` constructor
-# that the `wallet`-gated conversion test uses; the crate itself reaches this dependency through the
-# `wallet` feature. It deliberately does NOT ask for `orchard`: that would force
-# `zcash_client_backend/orchard` on in every workspace build that includes dev-dependencies, while
-# `zcash_client_sqlite`'s matching feature stayed off, leaving its storage-trait impls compiled out
-# of traits that had grown Orchard and Ironwood methods.
-zcash_client_backend = { workspace = true, features = ["test-dependencies"] }
+# For `test-dependencies`, which exposes the `AnchorRetentionInterval::custom` constructor that the
+# `wallet`-gated conversion test uses; the crate itself reaches this dependency through the `wallet`
+# feature. It asks for `orchard` because the test mocks enable this crate's `orchard` feature, and so
+# `zcash_keys/orchard`: `zcash_client_backend` passes Orchard arguments to `zcash_keys` under its own
+# `orchard` feature, so it does not build with that feature off while `zcash_keys`'s is on.
+zcash_client_backend = { workspace = true, features = ["test-dependencies", "orchard"] }
 
 # The `local-consensus` feature exposes `LocalNetwork`, used to build the migration transactions
 # against regtest params with the relevant network upgrades (including NU6.3) active.
@@ -78,7 +79,7 @@ zcash_pool_migration_memory = { path = "../zcash_pool_migration_memory" }
 ## the cryptographic ingredients a wallet supplies into an unproven migration PCZT. Requires the
 ## Orchard pool; pulls in `orchard` and `pczt`. The caller supplies the RNG, so no `rand` dependency
 ## is added.
-orchard = ["dep:orchard", "dep:pczt", "dep:zip32"]
+orchard = ["dep:orchard", "dep:pczt", "dep:zip32", "dep:zcash_keys"]
 ## Builds the wallet-backed adapter (`wallet` module): a `WalletMigration` that implements the
 ## engine's backend/crypto/store traits over a `zcash_client_backend` wallet, so any such wallet is a
 ## migration wallet with no hand-wired crypto. Implies `orchard`.
