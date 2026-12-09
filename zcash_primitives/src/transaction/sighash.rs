@@ -2,7 +2,10 @@ use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
 use ::sapling::bundle::GrothProofBytes;
-use ::transparent::sighash::{SighashType, SignableInput as TransparentInput};
+use ::transparent::{
+    bundle::pq,
+    sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
+};
 use blake2b_simd::Hash as Blake2bHash;
 use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
 
@@ -10,7 +13,6 @@ use super::{
     Authorization, TransactionData, TxDigests, TxId, TxVersion,
     bytes::V7EffectBundleBytes,
     coinbase::transparent_bundle_is_coinbase,
-    components::transparent::pq,
     sighash_v4::{v4_signature_hash, zip143_digests},
     sighash_v5::{TransparentInputsDigests, v5_signature_hash},
     sighash_v6::v6_signature_hash,
@@ -18,8 +20,6 @@ use super::{
     txid::{TxIdDigester, to_txid_v7},
     zip248::{BundleDigestProvider, BundleId, BundleType, V7DigestError},
 };
-
-pub use ::transparent::sighash::{TransparentAuthorizingContext, TransparentSigningContext};
 
 /// The input or bundle signature for which to compute a transaction digest.
 #[derive(Debug)]
@@ -577,7 +577,7 @@ impl<A: Authorization> PrecomputedSighashData<A> {
         message.push(context_len);
         message.extend_from_slice(DOMAIN);
         message.extend_from_slice(network);
-        message.push(pq::SHA256_FORMAT);
+        message.push(pq::Format::SHA256.to_byte());
         message.push(coin.scheme().to_byte());
         message.extend_from_slice(digest.as_ref());
         Ok(PqSigningMessage(message))
@@ -739,11 +739,10 @@ impl<A: Authorization> core::error::Error for Zip244Error<A> {}
 
 #[cfg(test)]
 mod context_tests {
-    use crate::transaction::components::transparent::{Bundle, pq};
     use alloc::{vec, vec::Vec};
     use transparent::{
         address::Script,
-        bundle::{OutPoint, TxIn},
+        bundle::{Bundle, OutPoint, TxIn, pq},
         sighash::{SighashType, SignableInput as TransparentInput},
     };
     use zcash_protocol::{consensus::BranchId, value::Zatoshis};
@@ -919,7 +918,7 @@ mod context_tests {
             PrecomputedSighashData::new_zip244_with_context(
                 unrecognized_tx::<crate::transaction::EffectsOnly>(),
                 &provider,
-                &crate::transaction::sighash::TransparentSigningContext::new(vec![], vec![])
+                &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
             )
             .is_ok()
         );
@@ -1040,7 +1039,7 @@ mod context_tests {
             Default::default(),
         )
         .unwrap();
-        let context = crate::transaction::sighash::TransparentSigningContext::new(
+        let context = ::transparent::sighash::TransparentSigningContext::new(
             vec![(
                 outpoint,
                 transparent::bundle::TxOut::new(Zatoshis::ZERO, script.clone()),

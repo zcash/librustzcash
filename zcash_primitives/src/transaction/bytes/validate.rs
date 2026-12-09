@@ -18,7 +18,6 @@ use crate::transaction::{
     Transaction, TxVersion, V7BundleMap, V7ConsensusError, V7ValidationError,
     bytes::{TransactionBytes, V7TransactionBodyBytes},
     check_pq_output_protocol,
-    components::transparent::pq,
     zip248::{self, BundleType, BundleVariant},
 };
 
@@ -125,12 +124,8 @@ impl TransactionBytes {
 
         if let Some(transparent) = body.transparent() {
             for (index, output) in transparent.pq_outputs().iter().enumerate() {
-                check_pq_output_protocol(
-                    index,
-                    output.format(),
-                    pq::Scheme::from_byte(output.scheme()),
-                )
-                .map_err(V7ValidationError::Consensus)?;
+                check_pq_output_protocol(index, output.format(), output.scheme())
+                    .map_err(V7ValidationError::Consensus)?;
                 Zatoshis::from_nonnegative_i64_le_bytes(output.value().to_i64().to_le_bytes())
                     .map_err(|_| {
                         V7ValidationError::Consensus(V7ConsensusError::InvalidPqOutputValue {

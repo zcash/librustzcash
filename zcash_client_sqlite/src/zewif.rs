@@ -2496,16 +2496,14 @@ mod tests {
             BranchId::for_height(&TEST_NETWORK, height),
             0,
             height + 100,
-            Some(
-                zcash_primitives::transaction::components::transparent::Bundle::from_legacy_parts(
-                    vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                    vec![TxOut::new(
-                        Zatoshis::const_from_u64(value),
-                        to.script().into(),
-                    )],
-                    Authorized,
-                ),
-            ),
+            Some(transparent::bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                vec![TxOut::new(
+                    Zatoshis::const_from_u64(value),
+                    to.script().into(),
+                )],
+                Authorized,
+            )),
             None,
             None,
             None,
@@ -2531,18 +2529,16 @@ mod tests {
             BranchId::for_height(&TEST_NETWORK, height),
             0,
             height + 100,
-            Some(
-                zcash_primitives::transaction::components::transparent::Bundle::from_legacy_parts(
-                    vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                    outputs
-                        .iter()
-                        .map(|(to, value)| {
-                            TxOut::new(Zatoshis::const_from_u64(*value), to.script().into())
-                        })
-                        .collect(),
-                    Authorized,
-                ),
-            ),
+            Some(transparent::bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                outputs
+                    .iter()
+                    .map(|(to, value)| {
+                        TxOut::new(Zatoshis::const_from_u64(*value), to.script().into())
+                    })
+                    .collect(),
+                Authorized,
+            )),
             None,
             None,
             None,
@@ -2773,16 +2769,14 @@ mod tests {
             BranchId::for_height(params, height),
             0,
             consensus::BlockHeight::from(0),
-            Some(
-                zcash_primitives::transaction::components::transparent::Bundle::from_legacy_parts(
-                    vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                    vec![TxOut::new(
-                        Zatoshis::const_from_u64(value),
-                        to.script().into(),
-                    )],
-                    Authorized,
-                ),
-            ),
+            Some(transparent::bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                vec![TxOut::new(
+                    Zatoshis::const_from_u64(value),
+                    to.script().into(),
+                )],
+                Authorized,
+            )),
             None,
             None,
             None,

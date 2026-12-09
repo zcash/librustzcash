@@ -8,8 +8,6 @@ use super::{Authorization, OutPoint, TxIn};
 pub const COMMITMENT_BYTES: usize = 32;
 /// The size of an encoded PQ output.
 pub const OUTPUT_BYTES: usize = 42;
-/// The format byte for a SHA-256 commitment to a PQ spending body.
-pub const SHA256_FORMAT: u8 = 0;
 
 /// The SHA-256 commitment to a PQ spending body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,10 +25,32 @@ impl Commitment {
     }
 }
 
+/// The commitment format byte of a PQ output.
+///
+/// This can represent unassigned formats. The transaction's consensus rules
+/// check assignment and activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Format(u8);
+
+impl Format {
+    /// The format byte for a SHA-256 commitment to a PQ spending body.
+    pub const SHA256: Self = Self(0);
+
+    /// Constructs a format from its wire encoding.
+    pub const fn from_byte(byte: u8) -> Self {
+        Self(byte)
+    }
+
+    /// Returns the wire encoding.
+    pub const fn to_byte(self) -> u8 {
+        self.0
+    }
+}
+
 /// A signature scheme byte within PQ output format 0.
 ///
-/// This can represent unassigned schemes. Assignment and activation are
-/// checked by the transaction's consensus rules.
+/// This can represent unassigned schemes. The transaction's consensus rules
+/// check assignment and activation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Scheme(u8);
 
@@ -180,7 +200,7 @@ pub mod testing {
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use super::{COMMITMENT_BYTES, Commitment, Input, Output, Scheme};
+    use super::{COMMITMENT_BYTES, Commitment, Format, Input, Output, Scheme};
     use crate::{
         address::Script,
         bundle::{Authorization, Authorized, Bundle, EffectsOnly, OutPoint, TxIn, TxOut},
@@ -245,6 +265,13 @@ mod tests {
         assert_eq!(mapped.output_values().collect::<Vec<_>>(), vec![1, 2]);
         assert_eq!((mapped.input_count(), mapped.output_count()), (2, 2));
         assert_eq!(mapped.pq_output_index(0), Some(1));
+    }
+
+    #[test]
+    fn all_format_bytes_round_trip() {
+        for format in u8::MIN..=u8::MAX {
+            assert_eq!(Format::from_byte(format).to_byte(), format);
+        }
     }
 
     #[test]

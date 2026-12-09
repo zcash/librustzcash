@@ -12,7 +12,7 @@ use zcash_primitives::transaction::{
     sighash::{PrecomputedSighashData, SignableInput},
 };
 
-use zcash_primitives::transaction::sighash::TransparentAuthorizingContext;
+use ::transparent::sighash::TransparentAuthorizingContext;
 
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 

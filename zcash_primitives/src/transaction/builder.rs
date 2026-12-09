@@ -35,11 +35,13 @@ use std::sync::mpsc::Sender;
 use {
     crate::transaction::{
         Authorization, Coinbase, TransactionData, Unauthorized,
-        components::transparent::Bundle as TransactionTransparentBundle,
-        sighash::{PrecomputedSighashData, SignableInput, TransparentAuthorizingContext},
+        sighash::{PrecomputedSighashData, SignableInput},
     },
     ::sapling::prover::{OutputProver, SpendProver},
-    ::transparent::builder::TransparentSigningSet,
+    ::transparent::{
+        builder::TransparentSigningSet, bundle::Bundle as TransactionTransparentBundle,
+        sighash::TransparentAuthorizingContext,
+    },
     alloc::vec::Vec,
 };
 
@@ -1729,9 +1731,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         build_transparent: impl FnOnce(
             TransparentBuilder<Zatoshis>,
         ) -> Result<
-            Option<
-                crate::transaction::components::transparent::Bundle<A::TransparentAuth, Zatoshis>,
-            >,
+            Option<::transparent::bundle::Bundle<A::TransparentAuth, Zatoshis>>,
             Error<FE>,
         >,
         authorize_transparent: impl FnOnce(

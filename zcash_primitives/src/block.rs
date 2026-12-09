@@ -581,10 +581,9 @@ mod tests {
     mod nu8 {
         use alloc::vec::Vec;
 
-        use crate::transaction::components::transparent::Bundle;
         use ::transparent::{
             address::Script,
-            bundle::{Authorized as TransparentAuthorized, OutPoint, TxIn, TxOut},
+            bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxIn, TxOut},
         };
         use zcash_encoding::CompactSize;
         use zcash_protocol::{

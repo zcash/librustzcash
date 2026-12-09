@@ -23,10 +23,9 @@ use zcash_encoding::Vector;
 use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::script;
 
-use crate::transaction::components::transparent::{Bundle, pq};
 use ::transparent::{
     address::Script,
-    bundle::{Authorization, Authorized, OutPoint, TxIn, TxOut},
+    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut, pq},
 };
 
 use super::read_vector;
@@ -47,8 +46,8 @@ const VALUE_BYTE_SIZE: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PqOutputBytes {
     value: TransparentOutputValueBytes,
-    format: u8,
-    scheme: u8,
+    format: pq::Format,
+    scheme: pq::Scheme,
     commitment: pq::Commitment,
 }
 
@@ -56,8 +55,8 @@ impl PqOutputBytes {
     /// Constructs a wire output, including unassigned format/scheme pairs.
     pub fn from_parts(
         value: TransparentOutputValueBytes,
-        format: u8,
-        scheme: u8,
+        format: pq::Format,
+        scheme: pq::Scheme,
         commitment: pq::Commitment,
     ) -> Self {
         Self {
@@ -72,12 +71,12 @@ impl PqOutputBytes {
     pub fn value(&self) -> TransparentOutputValueBytes {
         self.value
     }
-    /// Returns the format byte.
-    pub fn format(&self) -> u8 {
+    /// Returns the commitment format.
+    pub fn format(&self) -> pq::Format {
         self.format
     }
-    /// Returns the scheme byte.
-    pub fn scheme(&self) -> u8 {
+    /// Returns the signature scheme.
+    pub fn scheme(&self) -> pq::Scheme {
         self.scheme
     }
     /// Returns the body commitment.
@@ -96,8 +95,8 @@ impl PqOutputBytes {
         reader.read_exact(&mut commitment)?;
         Ok(Self::from_parts(
             value,
-            protocol[0],
-            protocol[1],
+            pq::Format::from_byte(protocol[0]),
+            pq::Scheme::from_byte(protocol[1]),
             pq::Commitment::from_bytes(commitment),
         ))
     }
@@ -107,7 +106,7 @@ impl PqOutputBytes {
     /// Returns an error if the writer fails.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.value.write(&mut writer)?;
-        writer.write_all(&[self.format, self.scheme])?;
+        writer.write_all(&[self.format.to_byte(), self.scheme.to_byte()])?;
         writer.write_all(self.commitment.as_bytes())
     }
 }
@@ -118,8 +117,8 @@ impl From<&pq::Output<Zatoshis>> for PqOutputBytes {
             TransparentOutputValueBytes::from_i64(i64::from_le_bytes(
                 output.value().to_i64_le_bytes(),
             )),
-            pq::SHA256_FORMAT,
-            output.scheme().to_byte(),
+            pq::Format::SHA256,
+            output.scheme(),
             *output.commitment(),
         )
     }
@@ -128,7 +127,7 @@ impl From<&pq::Output<Zatoshis>> for PqOutputBytes {
 impl TryFrom<PqOutputBytes> for pq::Output<Zatoshis> {
     type Error = io::Error;
     fn try_from(output: PqOutputBytes) -> io::Result<Self> {
-        if output.format != pq::SHA256_FORMAT {
+        if output.format != pq::Format::SHA256 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unsupported PQ commitment format",
@@ -136,7 +135,7 @@ impl TryFrom<PqOutputBytes> for pq::Output<Zatoshis> {
         }
         Ok(Self::new(
             output_value_from_bytes(output.value)?,
-            pq::Scheme::from_byte(output.scheme),
+            output.scheme,
             output.commitment,
         ))
     }
@@ -1277,10 +1276,9 @@ mod tests {
     use zcash_protocol::value::Zatoshis;
     use zcash_script::script;
 
-    use crate::transaction::components::transparent::Bundle;
     use ::transparent::{
         address::Script,
-        bundle::{Authorized, OutPoint, TxIn, TxOut},
+        bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
     };
 
     use super::*;

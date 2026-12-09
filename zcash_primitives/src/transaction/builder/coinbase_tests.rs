@@ -284,7 +284,7 @@ fn v7_coinbase_builder_splits_payout_between_transparent_and_sapling() {
     let prepared = PrecomputedSighashData::new_zip244_with_context(
         tx.clone().into_data(),
         &(),
-        &crate::transaction::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
+        &::transparent::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
     )
     .unwrap();
     let digest = prepared
@@ -337,7 +337,7 @@ fn v7_coinbase_builder_signs_and_proves_an_ironwood_payout() {
     let prepared = PrecomputedSighashData::new_zip244_with_context(
         tx.clone().into_data(),
         &(),
-        &crate::transaction::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
+        &::transparent::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
     )
     .unwrap();
     for (index, action) in bundle.actions().iter().enumerate() {

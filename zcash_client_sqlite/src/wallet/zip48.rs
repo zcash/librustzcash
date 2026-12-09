@@ -130,6 +130,7 @@ pub(crate) mod tests {
     use assert_matches::assert_matches;
     use sapling::zip32::ExtendedSpendingKey;
     use secrecy::Secret;
+    use transparent::bundle::Bundle;
     use uuid::Uuid;
     use zcash_address::unified::{Encoding as _, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk};
     use zcash_client_backend::{
@@ -169,7 +170,6 @@ pub(crate) mod tests {
             transparent::gap_limits::GapLimits as KeysGapLimits,
         },
     };
-    use zcash_primitives::transaction::components::transparent::Bundle;
     use zcash_primitives::{
         block::BlockHash,
         transaction::{

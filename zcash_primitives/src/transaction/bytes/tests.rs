@@ -636,7 +636,7 @@ fn transparent_only_typed_v5_round_trip() {
 #[test]
 fn cached_effects_versions_access_and_authorized_defaults() {
     for version in [TxVersion::V5, TxVersion::V6] {
-        let transparent = crate::transaction::components::transparent::Bundle::from_legacy_parts(
+        let transparent = ::transparent::bundle::Bundle::from_legacy_parts(
             vec![::transparent::bundle::TxIn::from_parts(
                 ::transparent::bundle::OutPoint::new([1; 32], 2),
                 (),
@@ -679,13 +679,11 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         let other = Transaction::from_effects(data, &()).unwrap();
         assert_eq!(other.txid(), expected);
         let mut empty = other.into_data();
-        empty.transparent_bundle = Some(
-            crate::transaction::components::transparent::Bundle::from_legacy_parts(
-                vec![],
-                vec![],
-                ::transparent::bundle::EffectsOnly,
-            ),
-        );
+        empty.transparent_bundle = Some(::transparent::bundle::Bundle::from_legacy_parts(
+            vec![],
+            vec![],
+            ::transparent::bundle::EffectsOnly,
+        ));
         assert!(matches!(
             Transaction::from_effects(empty, &()),
             Err(EffectsTransactionError::InconsistentData(_))
@@ -1971,10 +1969,7 @@ mod v7 {
                     crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
                         data,
                         &supplied,
-                        &crate::transaction::sighash::TransparentSigningContext::new(
-                            vec![],
-                            vec![]
-                        )
+                        &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
                     )
                     .is_ok()
                 );
@@ -2156,7 +2151,7 @@ mod v7 {
             crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
                 data,
                 &(),
-                &crate::transaction::sighash::TransparentSigningContext::new(vec![], vec![])
+                &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
             )
             .is_ok()
         );
@@ -2237,7 +2232,7 @@ mod v7 {
                 crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
                     data,
                     &(),
-                    &crate::transaction::sighash::TransparentSigningContext::new(vec![], vec![])
+                    &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
                 )
                 .is_ok()
             );

@@ -12,9 +12,10 @@ use proptest::{
 };
 use transparent::{
     address::{Script, TransparentAddress},
-    bundle::{Authorized as TransparentAuthorized, OutPoint, TxIn, TxOut},
+    bundle::{
+        Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, TxIn, TxOut,
+    },
 };
-use zcash_primitives::transaction::components::transparent::Bundle as TransparentBundle;
 use zcash_primitives::transaction::{
     Transaction, TransactionData, TxVersion,
     bytes::TransactionBytes,

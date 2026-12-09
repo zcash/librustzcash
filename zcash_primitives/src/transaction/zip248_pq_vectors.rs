@@ -5,7 +5,7 @@ use alloc::{format, vec::Vec};
 use transparent::{
     address::Script,
     bundle::TxOut,
-    sighash::{SighashType, SignableInput as TransparentInput},
+    sighash::{SighashType, SignableInput as TransparentInput, TransparentSigningContext},
 };
 use zcash_protocol::{
     consensus::{BranchId, NetworkType},
@@ -16,9 +16,7 @@ use zcash_script::script;
 use super::{
     Transaction, TransactionBytes,
     bytes::PqOutputBytes,
-    sighash::{
-        PrecomputedSighashData, SignableInput, TransparentSigningContext, V7SignatureContext,
-    },
+    sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
 };
 
 #[path = "tests/data/zip_0248/zakura_pq/zip_0248_pq.rs"]
@@ -171,7 +169,7 @@ fn check_signatures(vector: &corpus::TestVector, tx: Transaction) {
         // pinned digest with the specified length, domain and spent-coin protocol.
         let mut expected_message = b"\x16ZCASH/PQ/OUT/regtest".to_vec();
         let coin = PqOutputBytes::read(&coin[..]).unwrap();
-        expected_message.extend_from_slice(&[coin.format(), coin.scheme()]);
+        expected_message.extend_from_slice(&[coin.format().to_byte(), coin.scheme().to_byte()]);
         expected_message.extend_from_slice(expected_digest);
         assert_eq!(
             prepared

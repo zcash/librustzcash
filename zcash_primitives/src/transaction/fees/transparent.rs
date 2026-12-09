@@ -5,14 +5,13 @@ use core::convert::Infallible;
 
 use transparent::{
     address::Script,
-    bundle::{Authorized, OutPoint, TxOut},
+    bundle::{Authorized, OutPoint, TxOut, pq},
 };
 use zcash_protocol::value::Zatoshis;
 use zcash_script::{script, solver};
 
 use crate::transaction::{
-    components::transparent::{pq, script_serialized_size},
-    fees::zip317::P2PKH_STANDARD_INPUT_SIZE,
+    components::transparent::script_serialized_size, fees::zip317::P2PKH_STANDARD_INPUT_SIZE,
     zip248::V7_SIGHASH_V0_INFO_WIRE,
 };
 

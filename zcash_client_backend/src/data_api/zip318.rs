@@ -137,10 +137,9 @@ fn sole_destination_value<AccountId>(
 mod tests {
     use transparent::{
         address::Script,
-        bundle::{Authorized, OutPoint},
+        bundle::{Authorized, Bundle, OutPoint, pq},
     };
     use zcash_primitives::transaction::TransactionData;
-    use zcash_primitives::transaction::components::transparent::{Bundle, pq};
     use zcash_protocol::{
         consensus::{BlockHeight, BranchId},
         value::{ZatBalance, Zatoshis},

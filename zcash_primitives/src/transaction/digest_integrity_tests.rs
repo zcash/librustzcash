@@ -1,8 +1,6 @@
 use alloc::vec;
 
-use ::transparent::address::Script;
-
-use crate::transaction::{components::transparent as bundle, sighash::TransparentSigningContext};
+use ::transparent::{address::Script, bundle, sighash::TransparentSigningContext};
 use blake2b_simd::{Hash, Params};
 use proptest::test_runner::TestRunner;
 use zcash_encoding::CompactSize;

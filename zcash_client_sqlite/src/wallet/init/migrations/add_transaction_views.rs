@@ -422,7 +422,7 @@ mod tests {
             BranchId::Canopy,
             0,
             BlockHeight::from(3),
-            Some(zcash_primitives::transaction::components::transparent::Bundle::from_legacy_parts(
+            Some(transparent::bundle::Bundle::from_legacy_parts(
                 vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
                 vec![TxOut::new(
                     Zatoshis::const_from_u64(1100000000),

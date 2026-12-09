@@ -398,7 +398,7 @@ mod tests {
             BranchId::Nu5,
             0,
             12345678.into(),
-            Some(zcash_primitives::transaction::components::transparent::Bundle::from_legacy_parts(
+            Some(transparent::bundle::Bundle::from_legacy_parts(
                 vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
                 vec![TxOut::new(
                     Zatoshis::const_from_u64(10_000),

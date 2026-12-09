@@ -679,7 +679,10 @@ pub(crate) mod tests {
     use assert_matches::assert_matches;
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
     use rusqlite::named_params;
-    use transparent::builder::TransparentSigningSet;
+    use transparent::{
+        builder::TransparentSigningSet,
+        bundle::{Bundle, pq},
+    };
     use zcash_client_backend::{
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, SentTransaction, WalletWrite,
@@ -699,7 +702,6 @@ pub(crate) mod tests {
         encoding::AddressCodec,
         keys::{UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedSpendingKey},
     };
-    use zcash_primitives::transaction::components::transparent::{Bundle, pq};
     use zcash_primitives::{
         block::BlockHash,
         transaction::{

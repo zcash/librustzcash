@@ -11,10 +11,9 @@
 
 use alloc::{vec, vec::Vec};
 
-use crate::transaction::components::transparent::Bundle as TransparentBundle;
 use ::transparent::{
     address::Script,
-    bundle::{Authorized as TransparentAuthorized, TxIn, TxOut},
+    bundle::{Authorized as TransparentAuthorized, Bundle as TransparentBundle, TxIn, TxOut},
 };
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},

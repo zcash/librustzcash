@@ -5,7 +5,9 @@ use core::fmt;
 
 use ::transparent::{
     address::Script,
-    bundle::{Authorization as TransparentAuthorization, Authorized, MapAuth, OutPoint, TxIn},
+    bundle::{
+        Authorization as TransparentAuthorization, Authorized, Bundle, MapAuth, OutPoint, TxIn,
+    },
     sighash::TransparentAuthorizingContext,
 };
 use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
@@ -16,9 +18,7 @@ use zcash_script::{
     script::{self, Evaluable as _},
 };
 
-use crate::transaction::{
-    Authorization, TransactionData, TxVersion, components::transparent::Bundle,
-};
+use crate::transaction::{Authorization, TransactionData, TxVersion};
 
 #[cfg(feature = "circuits")]
 use ::transparent::builder::TransparentBuilder;
@@ -262,10 +262,9 @@ pub(crate) fn build_transparent_bundle(
 mod tests {
     use alloc::vec::Vec;
 
-    use crate::transaction::components::transparent::Bundle;
     use ::transparent::{
         address::Script,
-        bundle::{Authorized, OutPoint, TxIn},
+        bundle::{Authorized, Bundle, OutPoint, TxIn},
     };
     use assert_matches::assert_matches;
     use zcash_protocol::{

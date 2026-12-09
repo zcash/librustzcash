@@ -2,7 +2,7 @@ use blake2b_simd::Hash as Blake2bHash;
 use corez::io::Write;
 use zcash_encoding::CompactSize;
 #[cfg(test)]
-use {crate::transaction::sighash::TransparentAuthorizingContext, zcash_protocol::value::Zatoshis};
+use {::transparent::sighash::TransparentAuthorizingContext, zcash_protocol::value::Zatoshis};
 
 use crate::transaction::{
     Authorization, TransactionData, TxId,

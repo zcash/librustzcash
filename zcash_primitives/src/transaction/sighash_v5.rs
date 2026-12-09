@@ -4,8 +4,11 @@ use blake2b_simd::{Hash as Blake2bHash, Params};
 use corez::io::Write;
 
 use ::transparent::{
-    bundle::TxOut,
-    sighash::{SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE},
+    bundle::{self as transparent, TxOut},
+    sighash::{
+        SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE,
+        TransparentAuthorizingContext,
+    },
 };
 use zcash_encoding::Array;
 use zcash_protocol::value::Zatoshis;
@@ -15,8 +18,8 @@ use crate::{
     transaction::{
         Authorization, TransactionData, TransparentDigests, TxVersion, Zip244Digests,
         coinbase::transparent_bundle_is_coinbase,
-        components::transparent::{self, write_outpoint, write_script},
-        sighash::{SignableInput, TransparentAuthorizingContext},
+        components::transparent::{write_outpoint, write_script},
+        sighash::SignableInput,
         txid::{
             ZCASH_TRANSPARENT_HASH_PERSONALIZATION, hash_transparent_txid_data, to_hash,
             transparent_outputs_hash, transparent_prevout_hash, transparent_sequence_hash,

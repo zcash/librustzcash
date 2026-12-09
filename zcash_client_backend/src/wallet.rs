@@ -1585,10 +1585,9 @@ mod output_ref_tests {
 mod transparent_observation_tests {
     use ::transparent::{
         address::{Script, TransparentAddress},
-        bundle::{Authorized as TransparentAuthorized, OutPoint, TxIn, TxOut},
+        bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxIn, TxOut},
         util::hash160,
     };
-    use zcash_primitives::transaction::components::transparent::Bundle;
     use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion};
     use zcash_protocol::{
         consensus::{BlockHeight, BranchId},

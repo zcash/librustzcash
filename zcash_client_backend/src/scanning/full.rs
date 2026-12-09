@@ -982,14 +982,12 @@ mod tests {
         std::convert::Infallible,
         transparent::{
             address::{Script, TransparentAddress},
-            bundle::{Authorized as TransparentAuthorized, OutPoint, TxIn, TxOut},
+            bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxIn, TxOut},
         },
         zcash_keys::keys::transparent::TransparentKeyScope,
         zcash_primitives::{
             block::{Block, BlockHash, BlockHeaderData},
-            transaction::{
-                Authorized, TransactionData, TxVersion, components::transparent::Bundle,
-            },
+            transaction::{Authorized, TransactionData, TxVersion},
         },
         zcash_protocol::{
             consensus::{BranchId, MAIN_NETWORK},

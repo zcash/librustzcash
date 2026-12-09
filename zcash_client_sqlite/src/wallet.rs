@@ -6460,7 +6460,7 @@ mod tests {
     use secrecy::{ExposeSecret, Secret, SecretVec};
     use transparent::{
         address::Script,
-        bundle::{Authorized as TransparentAuthorized, OutPoint},
+        bundle::{Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, pq},
     };
     use uuid::Uuid;
     use zcash_client_backend::{
@@ -6480,7 +6480,6 @@ mod tests {
         wallet::OvkPolicy,
     };
     use zcash_keys::keys::UnifiedAddressRequest;
-    use zcash_primitives::transaction::components::transparent::{Bundle as TransparentBundle, pq};
     use zcash_primitives::{
         block::BlockHash,
         transaction::{Transaction, TransactionData, TxVersion, testing::arb_tx},

@@ -6,7 +6,7 @@ use ::orchard::{
     bundle::{self as orchard, TxVersion as OrchardTxVersion},
 };
 use ::sapling::bundle::OutputDescription;
-use ::transparent::bundle::{TxIn, TxOut};
+use ::transparent::bundle::{self as transparent, TxIn, TxOut};
 use blake2b_simd::{Hash as Blake2bHash, Params};
 use corez::io::Write;
 use ff::PrimeField;
@@ -24,7 +24,7 @@ use super::{
         V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, ValuePoolDeltaBytes,
         transparent::TransparentEffectsBytes,
     },
-    components::transparent::{self, write_outpoint, write_script, write_txout},
+    components::transparent::{write_outpoint, write_script, write_txout},
     uninterpreted,
     zip248::{
         BUNDLE_DIGEST_LENGTH, BundleDigestProvider, BundleId, BundleType, BundleVariant,
@@ -760,9 +760,12 @@ fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardAction
 
 /// Implements [ZIP 248 §A.1.0](https://zips.z.cash/zip-0248#a-1-0-transparent-auth-digest).
 ///
-/// Hashes, for each transparent input, the `TransparentSighashInfo` field
+/// Hashes, for each legacy transparent input, the `TransparentSighashInfo` field
 /// encoding followed by the `scriptSig` field encoding (a `compactSize`-
-/// prefixed byte array). When there are no transparent inputs, returns
+/// prefixed byte array). When either input list is nonempty, the hash input then
+/// ends with `pq_auth_digest` (A.1.0c). That digest is a BLAKE2b-256 hash, with
+/// personalization `ZTxAuthPqTrnHash`, of the same two field encodings for each
+/// PQ input. When there are no transparent inputs, this function returns
 /// `BLAKE2b-256("ZTxAuthTransHash", [])`.
 ///
 /// The `sighashInfo` prefix (`[0x01, 0x00]`) is
@@ -1922,10 +1925,9 @@ mod tests {
 mod digest_path_tests {
     use alloc::{collections::BTreeMap, vec, vec::Vec};
 
-    use crate::transaction::components::transparent::Bundle;
     use ::transparent::{
         address::Script,
-        bundle::{OutPoint, TxIn, TxOut},
+        bundle::{Bundle, OutPoint, TxIn, TxOut},
     };
     use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 

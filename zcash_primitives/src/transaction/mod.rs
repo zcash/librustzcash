@@ -40,7 +40,7 @@ use alloc::{
 };
 use core::{convert::TryFrom, fmt, ops::Deref};
 
-use ::transparent::bundle::OutPoint;
+use ::transparent::bundle::{self as transparent, OutPoint};
 use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, Read, Write};
 // `valid_in_branch` matches on every branch by bare name.
@@ -64,9 +64,7 @@ use self::{
         V7EffectBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
         ValuePoolDeltaConversionError, transparent::TransparentBundleBytes,
     },
-    components::{
-        orchard as orchard_serialization, sapling as sapling_serialization, sprout, transparent,
-    },
+    components::{orchard as orchard_serialization, sapling as sapling_serialization, sprout},
     txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid},
     util::sha256d::{HashReader, HashWriter},
     zip248::{
@@ -378,9 +376,9 @@ impl Authorization for Authorized {
 /// computed with a [`zip248::BundleDigestProvider`]:
 ///
 /// ```
+/// use transparent::sighash::TransparentSigningContext;
 /// use zcash_primitives::transaction::{
-///     EffectsOnly, TransactionData,
-///     sighash::{PrecomputedSighashData, TransparentSigningContext},
+///     EffectsOnly, TransactionData, sighash::PrecomputedSighashData,
 /// };
 ///
 /// fn digests(tx: TransactionData<EffectsOnly>, context: &TransparentSigningContext<zcash_protocol::value::Zatoshis>) {
@@ -3841,7 +3839,7 @@ pub enum V7ConsensusError {
         /// The index within the PQ output list.
         index: usize,
         /// The encoded commitment format.
-        format: u8,
+        format: transparent::pq::Format,
         /// The encoded scheme.
         scheme: transparent::pq::Scheme,
     },
@@ -4031,7 +4029,8 @@ impl core::fmt::Display for V7ConsensusError {
             } => {
                 write!(
                     f,
-                    "PQ output {index} uses undefined format {format}, scheme {}",
+                    "PQ output {index} uses undefined format {}, scheme {}",
+                    format.to_byte(),
                     scheme.to_byte()
                 )
             }
@@ -4310,7 +4309,7 @@ impl<A: Authorization> TransactionData<A> {
         }
         if let Some(bundle) = &self.transparent_bundle {
             for (index, output) in bundle.pq_outputs().iter().enumerate() {
-                check_pq_output_protocol(index, transparent::pq::SHA256_FORMAT, output.scheme())?;
+                check_pq_output_protocol(index, transparent::pq::Format::SHA256, output.scheme())?;
             }
         }
         if let Some((bundle_type, balance, delta)) = self.v7_shielded_balance_mismatch() {
@@ -4616,11 +4615,11 @@ impl<A: Authorization> TransactionData<A> {
 
 fn check_pq_output_protocol(
     index: usize,
-    format: u8,
+    format: transparent::pq::Format,
     scheme: transparent::pq::Scheme,
 ) -> Result<(), V7ConsensusError> {
     // Format 0/Bonsai is defined from NU8, the first upgrade with V7.
-    if format == transparent::pq::SHA256_FORMAT && scheme == transparent::pq::Scheme::BONSAI {
+    if format == transparent::pq::Format::SHA256 && scheme == transparent::pq::Scheme::BONSAI {
         Ok(())
     } else {
         Err(V7ConsensusError::UndefinedPqOutputProtocol {

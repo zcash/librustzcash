@@ -267,7 +267,6 @@ pub struct TxIn<A: Authorization> {
 
 #[allow(deprecated)]
 impl<A: Authorization> TxIn<A> {
-    #[allow(deprecated)]
     /// Maps the input script, preserving its outpoint and sequence.
     pub fn map_script_sig<B: Authorization>(
         self,

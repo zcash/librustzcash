@@ -887,8 +887,8 @@ fn pq_byte_layer_preserves_invalid_output_fields_but_typed_conversion_rejects_th
     ] {
         let raw = PqOutputBytes::from_parts(
             TransparentOutputValueBytes::from_i64(value),
-            format,
-            scheme,
+            pq::Format::from_byte(format),
+            pq::Scheme::from_byte(scheme),
             pq::Commitment::from_bytes([0; pq::COMMITMENT_BYTES]),
         );
         let mut encoded = Vec::new();
@@ -917,7 +917,7 @@ fn pq_output_protocol_assignment_is_checked_at_consensus_boundary() {
     assert_ne!(tx.txid(), assigned.txid());
     let expected = super::V7ConsensusError::UndefinedPqOutputProtocol {
         index: 0,
-        format: pq::SHA256_FORMAT,
+        format: pq::Format::SHA256,
         scheme: unassigned,
     };
     assert_eq!(tx.check_v7_consensus_rules(), Err(expected.clone()));
@@ -955,7 +955,7 @@ fn pq_output_protocol_assignment_is_checked_at_consensus_boundary() {
         .unwrap()
     };
     let original = PqOutputBytes::from(&coin(7000, 0x66));
-    let unknown_format = 0x33;
+    let unknown_format = pq::Format::from_byte(0x33);
     for (value, format, expected) in [
         (
             original.value(),
@@ -968,7 +968,7 @@ fn pq_output_protocol_assignment_is_checked_at_consensus_boundary() {
         ),
         (
             TransparentOutputValueBytes::from_i64(-1),
-            pq::SHA256_FORMAT,
+            pq::Format::SHA256,
             super::V7ConsensusError::InvalidPqOutputValue { index: 0 },
         ),
     ] {

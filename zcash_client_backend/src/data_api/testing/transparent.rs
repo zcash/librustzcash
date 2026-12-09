@@ -10,7 +10,7 @@ use sapling::zip32::ExtendedSpendingKey;
 use subtle::ConditionallySelectable;
 use transparent::{
     address::{Script, TransparentAddress},
-    bundle::{Authorized, OutPoint, TxIn, TxOut},
+    bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
 };
 use zcash_keys::{
     address::Address,
@@ -19,7 +19,6 @@ use zcash_keys::{
         transparent::{NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits},
     },
 };
-use zcash_primitives::transaction::components::transparent::Bundle;
 use zcash_primitives::{
     block::{Block, BlockHash, BlockHeaderData},
     transaction::{Transaction, TransactionData, TxVersion, fees::zip317},

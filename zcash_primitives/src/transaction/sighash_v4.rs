@@ -4,7 +4,7 @@ use ff::PrimeField;
 
 use ::sapling::bundle::{GrothProofBytes, OutputDescription, SpendDescription};
 use ::transparent::{
-    bundle::{TxIn, TxOut},
+    bundle::{self as transparent, TxIn, TxOut},
     sighash::{SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE},
 };
 use zcash_protocol::{consensus::BranchId, value::Zatoshis};
@@ -14,7 +14,7 @@ use super::{
     Authorization, TransactionData, TransparentDigests, Zip143Digests,
     components::{
         sprout::JsDescription,
-        transparent::{self, write_outpoint, write_script, write_txout},
+        transparent::{write_outpoint, write_script, write_txout},
     },
     sighash::SignableInput,
 };

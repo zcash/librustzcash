@@ -3,7 +3,10 @@
 
 use corez::io::{self, Read, Write};
 
-use ::transparent::address::Script;
+use ::transparent::{
+    address::Script,
+    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut},
+};
 use zcash_encoding::Vector;
 use zcash_protocol::value::{BalanceError, ZatBalance, Zatoshis};
 use zcash_script::script;
@@ -11,10 +14,6 @@ use zcash_script::script;
 use crate::transaction::bytes::{
     LegacyTransparentInputBytes, TransparentOutPointBytes, TransparentOutputBytes,
     TransparentOutputValueBytes,
-};
-
-pub use ::transparent::bundle::{
-    Authorization, Authorized, Bundle, EffectsOnly, MapAuth, OutPoint, TxIn, TxOut, pq,
 };
 
 /// The length of a transaction ID in the transaction encoding.
@@ -164,11 +163,10 @@ mod tests {
     use corez::io;
     use proptest::prelude::*;
 
-    use crate::transaction::components::transparent::Bundle;
     use ::transparent::{
         address::Script,
         bundle::{
-            Authorized, OutPoint, TxIn, TxOut,
+            Authorized, Bundle, OutPoint, TxIn, TxOut,
             testing::{arb_outpoint, arb_script_pubkey, arb_txin, arb_txout},
         },
     };
