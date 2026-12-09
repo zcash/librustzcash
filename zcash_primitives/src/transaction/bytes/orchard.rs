@@ -485,6 +485,21 @@ pub struct V7OrchardAuthBytes {
 }
 
 impl V7OrchardAuthBytes {
+    pub(super) fn validate_for(&self, effects: &V7OrchardBundleBytes) -> io::Result<()> {
+        let actions = effects.actions().len();
+        if self.anchor.is_none()
+            || self.binding_sig.is_none()
+            || self.spend_auth_sigs.len() != actions
+            || Some(self.proof.len()) != expected_proof_size(actions)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Orchard authorizing fields do not correspond to effecting fields",
+            ));
+        }
+        Ok(())
+    }
+
     /// Constructs Orchard-protocol authorizing data from its wire fields.
     ///
     /// The enclosing transaction body checks that these fields correspond to

@@ -61,6 +61,7 @@ use super::{
 
 mod coinbase;
 mod orchard;
+mod parts;
 mod sapling;
 mod sprout;
 pub mod transparent;
@@ -76,6 +77,7 @@ pub(crate) use self::v7::{
 pub use self::{
     coinbase::CoinbaseBundleBytes,
     orchard::{OrchardSignatureBytes, V7OrchardAuthBytes, V7OrchardBundleBytes},
+    parts::{CheckedShieldedBundle, CheckedTransparentBundle},
     sapling::{SaplingSignatureBytes, SighashInfo, V7SaplingAuthBytes, V7SaplingBundleBytes},
     transparent::{
         TransparentAuthBytes, TransparentBundleBytes, TransparentEffectsBytes,

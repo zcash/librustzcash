@@ -985,6 +985,21 @@ pub struct V7SaplingAuthBytes {
 }
 
 impl V7SaplingAuthBytes {
+    pub(super) fn validate_for(&self, effects: &V7SaplingBundleBytes) -> io::Result<()> {
+        if effects.spends().is_empty() != self.anchor.is_none()
+            || self.spend_proofs.len() != effects.spends().len()
+            || self.spend_auth_sigs.len() != effects.spends().len()
+            || self.output_proofs.len() != effects.outputs().len()
+            || self.binding_sig.is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Sapling authorizing fields do not correspond to effecting fields",
+            ));
+        }
+        Ok(())
+    }
+
     /// Constructs Sapling authorizing data from its wire fields.
     ///
     /// The enclosing transaction body checks that these fields correspond to

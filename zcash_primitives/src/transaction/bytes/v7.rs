@@ -1318,7 +1318,7 @@ pub(in crate::transaction) fn check_v7_typed_effect_payload_sizes<A: Authorizati
     Ok(())
 }
 
-fn check_effect_payload_size(
+pub(super) fn check_effect_payload_size(
     key: BundleId,
     measure: impl FnOnce(&mut PayloadCounter) -> io::Result<()>,
 ) -> Result<(), V7DigestError> {
