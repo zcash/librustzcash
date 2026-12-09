@@ -81,15 +81,21 @@ jobs:
             find target/criterion -type d \( -name new -o -name change \) -prune -exec rm -rf {} +
           fi
       # `--bench '*'` selects only `[[bench]]` targets. The library targets use
-      # the libtest harness, which rejects criterion's arguments. Criterion
-      # compares each result with the restored `main` baseline before it
-      # replaces it.
+      # the libtest harness, which rejects criterion's arguments. Each line of
+      # the package list names a package followed by the features that its
+      # `[[bench]]` targets require, without which Cargo refuses to build them.
+      # Criterion compares each result with the restored `main` baseline before
+      # it replaces it.
       - name: Run benchmarks
         if: steps.select.outputs.any == 'true'
         run: |
           package_args=()
-          while read -r package; do
+          while read -r -a fields; do
+            package="${fields[0]}"
             package_args+=(-p "$package")
+            for feature in "${fields[@]:1}"; do
+              package_args+=(--features "$package/$feature")
+            done
           done < "$RUNNER_TEMP/benchmark-packages"
           cargo bench "${package_args[@]}" --bench '*' -- --save-baseline main
       - name: Report changes
