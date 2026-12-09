@@ -42,15 +42,20 @@
 
 use alloc::vec::Vec;
 
+use ::transparent::sighash::TransparentAuthorizingContext;
 use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, Read, Write};
 use zcash_encoding::{Array, Vector};
-use zcash_protocol::consensus::{BlockHeight, BranchId};
+use zcash_protocol::{
+    consensus::{BlockHeight, BranchId},
+    value::Zatoshis,
+};
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
 use super::{
     TxId, TxVersion, Zip244Digests,
+    sighash::V7SighashData,
     zip248::{BundleDigestProvider, BundleId, V7DigestError},
 };
 
@@ -644,6 +649,29 @@ impl TransactionBytes {
         let digests = self.v7_txid_digests(provider)?;
         let consensus_branch_id = self.raw_consensus_branch_id().ok_or(V7DigestError::NotV7)?;
         Ok(super::txid::to_txid_v7(consensus_branch_id, &digests))
+    }
+
+    /// Precomputes [ZIP 248] variant-0 signature commitments without interpreting
+    /// the branch ID or decoding shielded cryptographic fields.
+    ///
+    /// `spent_outputs` supplies one outpoint-bound coin for each decoded legacy and
+    /// PQ input, in each list's wire order. The coins and any effecting digests from
+    /// `provider` are trusted. This does not perform consensus validation. See
+    /// [`Self::v7_txid`] for digest resolution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this is not a version 7 transaction, an opaque effecting
+    /// digest is unavailable, transparent effects are opaque, or spent outputs are incomplete,
+    /// mismatched, or unencodable.
+    ///
+    /// [ZIP 248]: https://zips.z.cash/zip-0248#variant-0-signature-digest
+    pub fn v7_sighash_data(
+        &self,
+        provider: &impl BundleDigestProvider,
+        spent_outputs: &impl TransparentAuthorizingContext<Zatoshis>,
+    ) -> Result<V7SighashData, V7DigestError> {
+        V7SighashData::from_bytes(self, provider, spent_outputs)
     }
 
     /// Computes the [ZIP 248 §A.1](https://zips.z.cash/zip-0248#a-1-auth_bundles_digest)

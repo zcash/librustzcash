@@ -131,7 +131,7 @@ fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Tra
     if name == "MIXED" {
         let missing = TransparentSigningContext::new(legacy.clone(), vec![]);
         assert!(matches!(
-            V7SighashData::from_transaction(&tx, &(), &missing),
+            raw.v7_sighash_data(&(), &missing),
             Err(V7DigestError::MissingPqInputContext {
                 expected: 2,
                 actual: 0
@@ -140,15 +140,15 @@ fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Tra
         let mut reversed = pq.clone();
         reversed.reverse();
         assert!(matches!(
-            V7SighashData::from_transaction(
-                &tx,
+            raw.v7_sighash_data(
                 &(),
                 &TransparentSigningContext::new(legacy.clone(), reversed)
             ),
             Err(V7DigestError::MismatchedPqInputContext { index: 0 })
         ));
     }
-    let context = TransparentSigningContext::new(legacy, pq);
+    let context = TransparentSigningContext::new(legacy.clone(), pq);
+    let byte_sighash = raw.v7_sighash_data(&(), &context).unwrap();
     let prepared = V7SighashData::from_transaction(&tx, &(), &context)
         .unwrap_or_else(|err| panic!("{name}: {err:?}"));
 
@@ -159,6 +159,14 @@ fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Tra
             .signature_hash(&V7SignatureContext::Transparent { index })
             .unwrap_or_else(|err| panic!("{name} {label}: {err:?}"));
         assert_eq!(digest.as_ref(), expected_digest, "{name} {label}");
+        assert_eq!(
+            byte_sighash
+                .signature_hash(&V7SignatureContext::Transparent { index })
+                .unwrap()
+                .as_ref(),
+            expected_digest,
+            "{name} {label}: bytes",
+        );
     }
     for index in 0..vector.pq_spent_outputs.len() {
         let label = format!("pq {index}");
@@ -168,6 +176,14 @@ fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Tra
             .signature_hash(&V7SignatureContext::Pq { index })
             .unwrap_or_else(|err| panic!("{name} {label}: {err:?}"));
         assert_eq!(digest.as_ref(), expected_digest, "{name} {label}");
+        assert_eq!(
+            byte_sighash
+                .signature_hash(&V7SignatureContext::Pq { index })
+                .unwrap()
+                .as_ref(),
+            expected_digest,
+            "{name} {label}: bytes",
+        );
     }
     assert_eq!(labels.next(), None, "{name}");
 
@@ -195,14 +211,17 @@ fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Tra
             .unwrap(),
         )
         .unwrap();
-        let typed = TransactionData::<Authorized>::from_bytes(modified, BranchId::Nu8).unwrap();
+        let typed =
+            TransactionData::<Authorized>::from_bytes(modified.clone(), BranchId::Nu8).unwrap();
         assert!(typed.transparent_bundle().is_none());
         let unsupported = SighashError::UnsupportedSighashInfo {
             bundle: V7EffectBundleBytes::TRANSPARENT_ID,
             index: Some(0),
         };
-        {
-            let cache = V7SighashData::from_transaction(&typed, &(), &context).unwrap();
+        for cache in [
+            modified.v7_sighash_data(&(), &context).unwrap(),
+            V7SighashData::from_transaction(&typed, &(), &context).unwrap(),
+        ] {
             assert_eq!(
                 cache
                     .signature_hash(&V7SignatureContext::Pq { index: 0 })

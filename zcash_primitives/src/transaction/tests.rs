@@ -2721,12 +2721,17 @@ mod v7_signature_digest_vectors {
     use alloc::vec;
     use alloc::vec::Vec;
 
+    use ::transparent::sighash::TransparentSigningContext;
     use blake2b_simd::Params;
     use corez::io::Write;
 
     use super::{
         super::{
-            bytes::{OpaqueEffectBundleBytes, V7EffectBundleBytes},
+            bytes::{
+                OpaqueEffectBundleBytes, TransactionBytes, V7EffectBundleBytes,
+                V7OrchardBundleBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
+                transparent::TransparentEffectsBytes,
+            },
             sighash::{V7SighashData, V7SignatureContext},
             transparent::OutPoint,
             txid::{TxIdDigester, to_txid_v7},
@@ -3067,7 +3072,74 @@ mod v7_signature_digest_vectors {
         let expected =
             include_str!("tests/data/zip_0248/signature_effects.txt").replace("\r\n", "\n");
         assert_eq!(fixture, expected);
+        let mut effect_payloads = expected.lines().map(|line| {
+            let (_, payload) = line.split_once('=').unwrap();
+            hex::decode(payload).unwrap()
+        });
+        let transparent = tx.transparent_bundle().unwrap();
+        let bytes = TransactionBytes::from_v7_parts(
+            BranchId::Nu8.into(),
+            tx.expiry_height(),
+            V7TransactionBodyBytes::from_parts(
+                tx.value_pool_deltas()
+                    .iter()
+                    .map(|(&bundle_type, &(variant, delta))| {
+                        crate::transaction::bytes::ValuePoolDeltaBytes::from_parts(
+                            bundle_type,
+                            variant,
+                            i64::from(delta),
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+                vec![
+                    V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
+                        transparent.vin().iter().map(Into::into).collect(),
+                        transparent.vout().iter().map(Into::into).collect(),
+                        vec![],
+                        vec![],
+                        tx.lock_time(),
+                    )),
+                    V7EffectBundleBytes::Sapling(
+                        V7SaplingBundleBytes::read(&effect_payloads.next().unwrap()).unwrap(),
+                    ),
+                    V7EffectBundleBytes::Orchard(
+                        V7OrchardBundleBytes::read(&effect_payloads.next().unwrap()).unwrap(),
+                    ),
+                    V7EffectBundleBytes::Ironwood(
+                        V7OrchardBundleBytes::read(&effect_payloads.next().unwrap()).unwrap(),
+                    ),
+                ],
+                vec![],
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let scripts = scripts();
+        let spent_outputs: Vec<_> = transparent
+            .vin()
+            .iter()
+            .zip(VALUE)
+            .zip(&scripts)
+            .map(|((input, amount), script)| {
+                (
+                    input.prevout().clone(),
+                    transparent::TxOut::new(Zatoshis::const_from_u64(amount), script.clone()),
+                )
+            })
+            .collect();
+        let byte_sighash = bytes
+            .v7_sighash_data(
+                &(),
+                &TransparentSigningContext::new(spent_outputs.clone(), vec![]),
+            )
+            .unwrap();
+        let mut reversed = spent_outputs;
+        reversed.reverse();
+        assert!(matches!(
+            bytes.v7_sighash_data(&(), &TransparentSigningContext::new(reversed, vec![])),
+            Err(zip248::V7DigestError::MismatchedTransparentInputContext { index: 0 }),
+        ));
         let parts = tx.digest(TxIdDigester, &()).unwrap();
         let txid = to_txid_v7(tx.consensus_branch_id.into(), &parts);
         let (amounts, scripts_digest) = input_digests();
@@ -3097,6 +3169,8 @@ mod v7_signature_digest_vectors {
             // The digest is a wrapping signature digest, not the txid.
             assert_ne!(expected, *txid.as_ref(), "{name} must not be the txid");
 
+            let from_bytes = byte_sighash.signature_hash(&context).unwrap();
+            assert_eq!(from_bytes.as_ref(), &expected, "{name}: effects only");
             let actual = sighash_data.signature_hash(&context).unwrap();
             assert_eq!(actual.as_ref(), &expected, "{name}");
         }
@@ -8003,7 +8077,7 @@ mod v7_byte_digests {
                 .collect(),
             vec![],
         );
-        let baseline = V7SighashData::from_transaction(&typed, &(), &spent_outputs).unwrap();
+        let baseline = original.v7_sighash_data(&(), &spent_outputs).unwrap();
 
         for (_, info) in rejected_sighash_infos() {
             for auth in body.auth_bundles() {
@@ -8111,9 +8185,10 @@ mod v7_byte_digests {
                         full.uninterpreted_bundles()[&bundle_type].auth(),
                         Some(&modified)
                     );
+                    let byte_cache = parsed_bytes.v7_sighash_data(&(), &spent_outputs).unwrap();
                     let typed_cache =
                         V7SighashData::from_transaction(&full, &(), &spent_outputs).unwrap();
-                    assert_eq!(typed_cache.txid(), original_txid);
+                    assert_eq!(byte_cache.txid(), typed_cache.txid());
                     for context in [
                         V7SignatureContext::Transparent { index: 0 },
                         V7SignatureContext::SaplingSpend { index: 0 },
@@ -8133,12 +8208,12 @@ mod v7_byte_digests {
                         } else {
                             baseline.signature_hash(&context).map(|hash| *hash.as_ref())
                         };
-                        assert_eq!(
-                            typed_cache
-                                .signature_hash(&context)
-                                .map(|hash| *hash.as_ref()),
-                            expected,
-                        );
+                        for prepared in [&byte_cache, &typed_cache] {
+                            assert_eq!(
+                                prepared.signature_hash(&context).map(|hash| *hash.as_ref()),
+                                expected,
+                            );
+                        }
                     }
                     let owned = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
                     let borrowed = Transaction::from_v7_body_ref(

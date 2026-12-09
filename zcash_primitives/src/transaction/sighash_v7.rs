@@ -12,7 +12,7 @@ use zcash_protocol::value::Zatoshis;
 use crate::transaction::{
     Authorization, TransactionData, TxId, TxVersion,
     bytes::{
-        OrchardSignatureBytes, PqOutputBytes, SaplingSignatureBytes, SighashInfo,
+        OrchardSignatureBytes, PqOutputBytes, SaplingSignatureBytes, SighashInfo, TransactionBytes,
         TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentOutPointBytes,
         V7AuthBundleBytes, V7EffectBundleBytes,
     },
@@ -42,7 +42,7 @@ const PQ_SPENT_OUTPUTS_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
 
 /// Owned [ZIP 248] variant-0 signature commitments and signing metadata.
 ///
-/// Construct this cache with [`Self::from_transaction`] or [`Self::from_authorizing_context`].
+/// Construct this cache from typed effects or with [`TransactionBytes::v7_sighash_data`].
 /// Construction is linear in the size of the effecting data and spent outputs; no proofs,
 /// authorizing anchors, or shielded cryptographic decoding are needed.
 ///
@@ -301,6 +301,36 @@ impl V7SighashData {
                 BundleType::IRONWOOD,
                 tx.ironwood_bundle().map(|b| b.actions().len()),
             ),
+        )
+    }
+
+    pub(super) fn from_bytes(
+        tx: &TransactionBytes,
+        provider: &impl BundleDigestProvider,
+        spent_outputs: &impl TransparentAuthorizingContext<Zatoshis>,
+    ) -> Result<Self, V7DigestError> {
+        let body = tx.body().as_v7().ok_or(V7DigestError::NotV7)?;
+        let transparent = body
+            .effect_bundle(BundleType::TRANSPARENT)
+            .map(|effects| {
+                TransparentSigningData::from_effects(
+                    effects,
+                    body.auth_bundle(BundleType::TRANSPARENT),
+                )
+            })
+            .transpose()?;
+        let shielded = |bundle_type| {
+            body.effect_bundle(bundle_type).map(|effects| {
+                ShieldedSigningData::from_effects(effects, body.auth_bundle(bundle_type))
+            })
+        };
+        Self::prepare(
+            || tx.v7_txid(provider),
+            spent_outputs,
+            transparent,
+            shielded(BundleType::SAPLING),
+            shielded(BundleType::ORCHARD),
+            shielded(BundleType::IRONWOOD),
         )
     }
 

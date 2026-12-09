@@ -850,7 +850,7 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
 mod v7 {
     use alloc::collections::BTreeMap;
 
-    use ::transparent::sighash::TransparentSigningContext;
+    use ::transparent::{address::Script, bundle::TxOut, sighash::TransparentSigningContext};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
 
@@ -2002,6 +2002,18 @@ mod v7 {
         ] {
             let expected = effect.digest_key();
             let bytes = v7_tx(v7_body(vec![], vec![effect]));
+            let sighash = bytes
+                .v7_sighash_data(&(), &TransparentSigningContext::new(vec![], vec![]))
+                .unwrap();
+            let context = match expected.bundle_type() {
+                BundleType::SAPLING => Some(V7SignatureContext::SaplingBinding),
+                BundleType::ORCHARD => Some(V7SignatureContext::OrchardBinding),
+                BundleType::IRONWOOD => Some(V7SignatureContext::IronwoodBinding),
+                _ => None,
+            };
+            if let Some(context) = context {
+                assert!(sighash.signature_hash(&context).is_ok());
+            }
             let result = TransactionData::<EffectsOnly>::from_effects_bytes(bytes);
             assert!(
                 matches!(
@@ -2016,7 +2028,80 @@ mod v7 {
     }
 
     #[test]
-    fn v7_typed_sighash_distinguishes_opaque_targets_from_unrelated_effects() {
+    fn v7_byte_sighash_handles_unknown_branch_and_input_bounds() {
+        const UNKNOWN_BRANCH: u32 = 0x1234_5678;
+        let fixture = v7_transparent_effect_only();
+        let input = &fixture.effects().inputs()[0];
+        let spent = TransparentSigningContext::new(
+            vec![(
+                (*input.prevout()).into(),
+                TxOut::new(Zatoshis::ZERO, Script::default()),
+            )],
+            vec![],
+        );
+        let body = v7_body(
+            vec![],
+            vec![V7EffectBundleBytes::Transparent(fixture.effects().clone())],
+        );
+        let known = v7_tx(body.clone());
+        let unknown =
+            TransactionBytes::from_v7_parts(UNKNOWN_BRANCH, known.expiry_height(), body).unwrap();
+        assert!(matches!(
+            unknown.v7_sighash_data(&(), &TransparentSigningContext::new(vec![], vec![])),
+            Err(V7DigestError::MissingTransparentInputContext {
+                expected: 1,
+                actual: 0
+            }),
+        ));
+        let sighash = unknown.v7_sighash_data(&(), &spent).unwrap();
+        assert_ne!(
+            sighash
+                .signature_hash(&V7SignatureContext::Transparent { index: 0 })
+                .unwrap()
+                .as_ref(),
+            known
+                .v7_sighash_data(&(), &spent)
+                .unwrap()
+                .signature_hash(&V7SignatureContext::Transparent { index: 0 })
+                .unwrap()
+                .as_ref(),
+        );
+        assert_eq!(
+            sighash
+                .signature_hash(&V7SignatureContext::Transparent { index: usize::MAX })
+                .unwrap_err(),
+            SighashError::IndexOutOfRange {
+                bundle_type: BundleType::TRANSPARENT,
+                index: usize::MAX,
+                count: 1
+            },
+        );
+        assert_eq!(
+            sighash
+                .signature_hash(&V7SignatureContext::Pq { index: 0 })
+                .unwrap_err(),
+            SighashError::IndexOutOfRange {
+                bundle_type: BundleType::TRANSPARENT,
+                index: 0,
+                count: 0
+            },
+        );
+        assert_eq!(
+            sighash
+                .signature_hash(&V7SignatureContext::SaplingBinding)
+                .unwrap_err(),
+            SighashError::MissingBundle(BundleType::SAPLING),
+        );
+        assert!(matches!(
+            TransactionData::<EffectsOnly>::from_effects_bytes(unknown),
+            Err(EffectsBytesError::UnrecognizedBranchId {
+                branch_id: UNKNOWN_BRANCH
+            }),
+        ));
+    }
+
+    #[test]
+    fn v7_byte_sighash_distinguishes_opaque_targets_from_unrelated_effects() {
         let spent = TransparentSigningContext::new(vec![], vec![]);
         let mut runner = proptest::test_runner::TestRunner::deterministic();
         let sapling =
@@ -2048,33 +2133,43 @@ mod v7 {
                     .unwrap();
                 provider
             };
-            let typed = TransactionData::<EffectsOnly>::from_effects_bytes(bytes).unwrap();
+            let typed = TransactionData::<EffectsOnly>::from_effects_bytes(bytes.clone()).unwrap();
             let provider = supply(b"first");
             if bundle_type == BundleType::TRANSPARENT {
-                assert_eq!(
-                    V7SighashData::from_transaction(&typed, &provider, &spent).unwrap_err(),
-                    V7DigestError::OpaqueTransparentEffects(key)
-                );
+                for result in [
+                    bytes.v7_sighash_data(&provider, &spent),
+                    V7SighashData::from_transaction(&typed, &provider, &spent),
+                ] {
+                    assert_eq!(
+                        result.unwrap_err(),
+                        V7DigestError::OpaqueTransparentEffects(key)
+                    );
+                }
                 continue;
             }
             assert!(matches!(
-                V7SighashData::from_transaction(&typed, &(), &spent),
+                bytes.v7_sighash_data(&(), &spent),
                 Err(V7DigestError::MissingEffectsDigest { key: actual }) if actual == key,
             ));
-            let first = V7SighashData::from_transaction(&typed, &provider, &spent).unwrap();
+            let first = bytes.v7_sighash_data(&provider, &spent).unwrap();
+            let typed = V7SighashData::from_transaction(&typed, &provider, &spent).unwrap();
             let sapling = V7SignatureContext::SaplingBinding;
-            let second =
-                V7SighashData::from_transaction(&typed, &supply(b"second"), &spent).unwrap();
+            assert_eq!(
+                first.signature_hash(&sapling).unwrap().as_ref(),
+                typed.signature_hash(&sapling).unwrap().as_ref(),
+            );
+            let second = bytes.v7_sighash_data(&supply(b"second"), &spent).unwrap();
             assert_ne!(
                 first.signature_hash(&sapling).unwrap().as_ref(),
                 second.signature_hash(&sapling).unwrap().as_ref()
             );
-            assert_eq!(
-                first
-                    .signature_hash(&V7SignatureContext::OrchardBinding)
-                    .unwrap_err(),
-                SighashError::OpaqueSigningBundle(key)
-            );
+            for data in [first, typed] {
+                assert_eq!(
+                    data.signature_hash(&V7SignatureContext::OrchardBinding)
+                        .unwrap_err(),
+                    SighashError::OpaqueSigningBundle(key)
+                );
+            }
         }
     }
 
@@ -2092,6 +2187,10 @@ mod v7 {
             )),
         )
         .unwrap();
+        assert!(matches!(
+            legacy.v7_sighash_data(&(), &TransparentSigningContext::new(vec![], vec![])),
+            Err(V7DigestError::NotV7),
+        ));
         assert!(matches!(
             TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(legacy),
             Err(EffectsBytesError::UnsupportedVersion(TxVersion::V5))
