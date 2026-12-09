@@ -362,6 +362,8 @@ impl MigrationBackend for MockBackend {
 impl PoolMigrationRead for MockBackend {
     type Error = core::convert::Infallible;
 
+    type Crossing = OrchardToIronwood;
+
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         // Pending-only, per the trait contract: a terminal state is history.
         Ok(self.stored.clone().filter(|s| !s.is_terminal()))
@@ -528,6 +530,8 @@ impl MigrationBackend for CommitMock {
 
 impl PoolMigrationRead for CommitMock {
     type Error = core::convert::Infallible;
+
+    type Crossing = OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         // Pending-only, per the trait contract: a terminal state is history.

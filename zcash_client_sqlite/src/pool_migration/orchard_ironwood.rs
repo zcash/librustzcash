@@ -19,6 +19,7 @@ use zcash_pool_migration::engine::{
     MigrationState, MigrationTransaction, MigrationTransferId, MigrationTxState, PoolMigrationRead,
     PoolMigrationWrite,
 };
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
@@ -343,6 +344,8 @@ where
 
 impl<C: Borrow<Connection>, P, CL> PoolMigrationRead for PoolMigrations<C, P, CL> {
     type Error = Error;
+
+    type Crossing = OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         self.store.get_migration()
@@ -1785,6 +1788,7 @@ mod check_step_satisfiability {
 #[cfg(all(test, feature = "orchard"))]
 mod mined_height {
     use rusqlite::named_params;
+    use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 
     use core::convert::Infallible;
 
@@ -1812,6 +1816,8 @@ mod mined_height {
 
     impl PoolMigrationRead for NoStore {
         type Error = Infallible;
+
+        type Crossing = OrchardToIronwood;
 
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             panic!("the mining comparison reads no migration")
