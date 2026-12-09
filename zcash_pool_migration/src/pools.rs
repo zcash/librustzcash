@@ -33,7 +33,7 @@ pub(crate) mod sealed {
         },
         zcash_protocol::{
             consensus::{BlockHeight, Parameters},
-            value::{BalanceError, Zatoshis},
+            value::{BalanceError, ZatBalance, Zatoshis},
         },
     };
 
@@ -64,6 +64,18 @@ pub(crate) mod sealed {
         ) -> Option<&<Self as Pool>::ViewingKey>
         where
             Self: Pool;
+
+        /// The shape of `pczt`'s bundle in this pool, padding included; [`BundleShape::EMPTY`] if
+        /// it has none.
+        fn bundle_shape(_: Internal, pczt: &pczt::Pczt) -> BundleShape;
+
+        /// The net value `pczt`'s bundle in this pool releases: the value of its spends minus the
+        /// value of its outputs.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the value exceeds the valid range of [`ZatBalance`].
+        fn value_balance(_: Internal, pczt: &pczt::Pczt) -> Result<ZatBalance, BalanceError>;
     }
 
     /// The operations of a [`Spendable`] pool.
