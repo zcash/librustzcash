@@ -1056,6 +1056,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
+    fn shield_transparent_to_orchard_via_pczt() {
+        testing::pool::shield_transparent_to_pool_via_pczt::<OrchardPoolTester>(
+            zcash_protocol::ShieldedPool::Orchard,
+        )
+    }
+
+    #[test]
+    #[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
+    fn shield_transparent_to_ironwood_via_pczt() {
+        testing::pool::shield_transparent_to_pool_via_pczt::<OrchardPoolTester>(
+            zcash_protocol::ShieldedPool::Ironwood,
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_with_custom_fee_rule() {
+        testing::pool::shield_transparent_to_pool_with_custom_fee_rule::<OrchardPoolTester>()
+    }
+
+    #[test]
     #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_consolidates_source_addresses() {
         testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<OrchardPoolTester>(

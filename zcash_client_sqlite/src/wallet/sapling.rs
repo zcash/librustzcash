@@ -735,6 +735,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
+    fn shield_transparent_to_sapling_via_pczt() {
+        testing::pool::shield_transparent_to_pool_via_pczt::<SaplingPoolTester>(
+            zcash_protocol::ShieldedPool::Sapling,
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_with_custom_fee_rule() {
+        testing::pool::shield_transparent_to_pool_with_custom_fee_rule::<SaplingPoolTester>()
+    }
+
+    #[test]
     #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_consolidates_source_addresses() {
         testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<SaplingPoolTester>(
