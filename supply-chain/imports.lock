@@ -135,8 +135,8 @@ user-login = "str4d"
 user-name = "Jack Grigg"
 
 [[publisher.incrementalmerkletree]]
-version = "0.9.0"
-when = "2026-09-30"
+version = "0.9.2"
+when = "2026-12-08"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
@@ -163,8 +163,8 @@ user-login = "str4d"
 user-name = "Jack Grigg"
 
 [[publisher.orchard]]
-version = "0.16.0"
-when = "2026-09-30"
+version = "0.17.0-pre.0"
+when = "2026-12-09"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
@@ -205,22 +205,22 @@ user-login = "conradoplg"
 user-name = "Conrado"
 
 [[publisher.sapling-crypto]]
-version = "0.9.0"
-when = "2026-09-30"
+version = "0.10.0-pre.0"
+when = "2026-12-09"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
 
 [[publisher.shardtree]]
-version = "0.8.0"
-when = "2026-09-30"
+version = "0.8.2"
+when = "2026-12-08"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
 
 [[publisher.sinsemilla]]
-version = "0.2.0"
-when = "2026-09-25"
+version = "0.2.1"
+when = "2026-11-26"
 user-id = 6289
 user-login = "str4d"
 user-name = "Jack Grigg"

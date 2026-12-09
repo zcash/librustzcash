@@ -560,14 +560,20 @@ jobs:
             echo '[patch.crates-io]'
             sed -n '/^\[patch.crates-io\]/,$p' "$CRATES/Cargo.toml" | tail -n +2
           } >> "$FIXTURE/Cargo.toml"
+          # Use the workspace's requirements on the shielded protocol crates, so
+          # that the fixture resolves the same versions as `zcash_primitives`.
+          sapling_req=$(sed -n 's/^sapling = { package = "sapling-crypto", version = "\([^"]*\)".*/\1/p' "$CRATES/Cargo.toml")
+          orchard_req=$(sed -n 's/^orchard = { version = "\([^"]*\)".*/\1/p' "$CRATES/Cargo.toml")
+          : "${sapling_req:?Cargo.toml has no sapling-crypto requirement}"
+          : "${orchard_req:?Cargo.toml has no orchard requirement}"
           cd "$FIXTURE"
           cargo add --path "$CRATES/zcash_primitives" --no-default-features
           cargo add --path "$CRATES/components/zcash_protocol" --no-default-features
           cargo add rand_core@0.10 --no-default-features
-          cargo add sapling-crypto@0.9 \
+          cargo add "sapling-crypto@$sapling_req" \
             --no-default-features --rename sapling \
             --features test-dependencies
-          cargo add orchard@0.16 \
+          cargo add "orchard@$orchard_req" \
             --no-default-features
           cat >> Cargo.toml <<'TOML'
 

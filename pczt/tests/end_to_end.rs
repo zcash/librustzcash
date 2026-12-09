@@ -557,7 +557,7 @@ fn v7_extractor_rejects_oversized_import() {
                 vec![],
                 vec![],
                 0,
-                sapling::Anchor::empty_tree().to_bytes(),
+                Some(sapling::Anchor::empty_tree().to_bytes()),
                 Some([0; 32]),
             )
             .unwrap(),

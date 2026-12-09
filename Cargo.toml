@@ -59,7 +59,7 @@ groth16 = { version = "0.2", default-features = false }
 ff = { version = "0.14", default-features = false }
 group = "0.14"
 incrementalmerkletree = { version = "0.9", default-features = false }
-shardtree = "0.8"
+shardtree = "0.8.2"
 tempfile = "3.5.0"
 zcash_spec = "0.2"
 
@@ -70,10 +70,10 @@ blake2s_simd = { version = "1", default-features = false }
 bls12_381 = "0.9"
 jubjub = "0.11"
 redjubjub = { version = "0.9", default-features = false }
-sapling = { package = "sapling-crypto", version = "0.9", default-features = false }
+sapling = { package = "sapling-crypto", version = "=0.10.0-pre.0", default-features = false }
 
 # - Orchard
-orchard = { version = "0.16", default-features = false }
+orchard = { version = "=0.17.0-pre.0", default-features = false }
 pasta_curves = "0.6"
 
 # - Transparent
@@ -232,8 +232,3 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(zcash_unstable, values("nutachyon", "zip233"))',
   'cfg(live_network_tests)',
 ] }
-
-[patch.crates-io]
-# Companion revisions pending publication.
-sapling-crypto = { git = "https://github.com/zcash/sapling-crypto", rev = "c870a25ab3323d4c113105f48be959dd7d142995" }
-orchard = { git = "https://github.com/zcash/orchard", rev = "413c112358751f77439410d5ecd69d665d48e777" }

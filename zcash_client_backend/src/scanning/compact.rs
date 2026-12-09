@@ -726,8 +726,8 @@ impl PositionTracker {
                         || {
                             // If we're below the protocol's activation height, or it is
                             // not set, the tree size is zero.
-                            params.activation_height(activation_nu).map_or_else(
-                                || Ok(0),
+                            params.activation_height(activation_nu).map_or(
+                                Ok(0),
                                 |activation_height| {
                                     if at_height < activation_height {
                                         Ok(0)
