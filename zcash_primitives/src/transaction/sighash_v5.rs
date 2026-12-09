@@ -76,7 +76,7 @@ impl TransparentInputsDigests {
     /// the context. An unencodable legacy script or a count or outpoint mismatch
     /// is an error.
     pub(crate) fn for_outpoints(
-        inputs: impl ExactSizeIterator<Item = impl Borrow<OutPoint>>,
+        legacy_outpoints: impl ExactSizeIterator<Item = impl Borrow<OutPoint>>,
         pq_outpoints: impl ExactSizeIterator<Item = impl Borrow<OutPoint>>,
         context: &impl TransparentAuthorizingContext<Zatoshis>,
     ) -> Result<Self, V7DigestError> {
@@ -90,29 +90,35 @@ impl TransparentInputsDigests {
             });
         }
         let mut pq_digest = hasher(ZCASH_PQ_SPENT_OUTPUTS_PERSONALIZATION);
-        for (index, ((outpoint, coin), input)) in pq_inputs.iter().zip(pq_outpoints).enumerate() {
-            if outpoint != input.borrow() {
+        for (index, ((outpoint, coin), expected_outpoint)) in
+            pq_inputs.iter().zip(pq_outpoints).enumerate()
+        {
+            if outpoint != expected_outpoint.borrow() {
                 return Err(V7DigestError::MismatchedPqInputContext { index });
             }
             super::bytes::PqOutputBytes::from(coin)
                 .write(&mut pq_digest)
                 .expect("writing to a hasher is infallible");
         }
-        if input_amounts.len() != inputs.len() || input_scripts.len() != inputs.len() {
+        if input_amounts.len() != legacy_outpoints.len()
+            || input_scripts.len() != legacy_outpoints.len()
+        {
             return Err(V7DigestError::MissingTransparentInputContext {
-                expected: inputs.len(),
+                expected: legacy_outpoints.len(),
                 amounts: input_amounts.len(),
                 scripts: input_scripts.len(),
             });
         }
         if let Some(outpoints) = context.input_outpoints() {
-            if outpoints.len() != inputs.len() {
+            if outpoints.len() != legacy_outpoints.len() {
                 return Err(V7DigestError::MismatchedTransparentInputContext {
-                    index: outpoints.len().min(inputs.len()),
+                    index: outpoints.len().min(legacy_outpoints.len()),
                 });
             }
-            for (index, (outpoint, input)) in outpoints.iter().zip(inputs).enumerate() {
-                if outpoint != input.borrow() {
+            for (index, (outpoint, expected_outpoint)) in
+                outpoints.iter().zip(legacy_outpoints).enumerate()
+            {
+                if outpoint != expected_outpoint.borrow() {
                     return Err(V7DigestError::MismatchedTransparentInputContext { index });
                 }
             }

@@ -1,21 +1,28 @@
 //! Owned ZIP 248 signature-hash precomputation.
 //!
-//! The byte and typed transaction paths project effects and authorization into the same
-//! owned [`V7SighashData`] cache. The transaction ID and the legacy amount, legacy
-//! scriptPubKey, and PQ spent-output digests are shared by all signatures. A signature
-//! request selects a bundle and position, checks that position, and passes the corresponding
-//! per-signature context to the ZIP 248 encoder. The legacy and PQ input lists belong to
-//! the same transparent bundle but have independent, zero-based index spaces.
+//! Both byte and typed transactions populate [`V7SighashData`] with two kinds of data:
+//!
+//! - Shared commitments: the transaction ID and digests of all spent transparent outputs
+//!   (legacy amounts, legacy scriptPubKeys, and PQ coins).
+//! - Signature layout: transparent outpoints and sequences, shielded Spend/action counts,
+//!   and the sighash variant for each signature. Legacy and PQ inputs belong to the same
+//!   transparent bundle but have independent, zero-based index spaces.
+//!
+//! Construction binds previous-output context to those input lists. The source byte body
+//! or retained bundle already ensures that effects and authorization have matching kinds
+//! and counts. Typed authorization implies variant 0; byte authorization is classified
+//! without rejecting unrecognized `sighashInfo`. Absent authorization permits an explicit
+//! variant-0 request, so digests can be computed for unsigned or pruned transactions.
+//!
+//! Signature selection checks the requested position and only that signature's variant.
+//! It then borrows the corresponding context from the cache for the ZIP 248 encoder.
+//! Unrecognized `sighashInfo` elsewhere does not prevent computing the selected digest.
 //!
 //! Every signature, including shielded and binding signatures, commits to all spent
 //! transparent outputs. If the transparent effects are opaque or the previous outputs
 //! are unavailable, the cache can hold the transaction ID but cannot produce any signature
 //! digest. Retaining a recognized effect bundle as bytes does not make it opaque: its
 //! signing layout is still known, unlike that of an unrecognized effects variant.
-//!
-//! Typed bundles imply variant 0. For byte bundles, including retained recognized bundles,
-//! absent authorization permits explicit variant-0 digest computation. If authorization is
-//! present, only the selected signature's `sighashInfo` is checked for variant-0 support.
 
 use alloc::{collections::BTreeMap, vec::Vec};
 
@@ -32,8 +39,8 @@ use super::{
 use crate::transaction::{
     Authorization, TransactionData, TxId,
     bytes::{
-        SighashInfo, TransparentEffectsBytes, V7AuthBundleBytes as AuthBytes,
-        V7EffectBundleBytes as EffectBytes, V7TransactionBodyBytes,
+        SighashInfo, V7AuthBundleBytes as AuthBytes, V7EffectBundleBytes as EffectBytes,
+        V7TransactionBodyBytes,
         transparent::{TransparentInputAuthBytes, TransparentInputEffectingBytes},
     },
     sighash_v5::TransparentInputsDigests,
@@ -103,44 +110,50 @@ impl From<&V7SignatureContext<'_>> for V7SignatureSelector {
     }
 }
 
-/// Whether an explicit variant-0 request can use a signature position.
+/// The digest algorithm selected by a signature's `sighashInfo`.
+///
+/// Typed authorization implies variant 0. When byte authorization is absent, the
+/// cache also uses `Variant0` to permit an explicit variant-0 request.
 #[derive(Clone, Copy, Debug)]
-enum SighashSupport {
+enum SighashVariant {
+    /// Sighash variant 0, from `SighashInfo::V0` or implied.
     Variant0,
-    Unsupported,
+    /// A nonzero sighash variant, which this crate does not implement.
+    ///
+    /// Cached without the raw bytes; rejected only if this signature is selected.
+    Unrecognized,
 }
 
-impl SighashSupport {
-    fn from_variant0(is_v0: bool) -> Self {
-        if is_v0 {
-            Self::Variant0
-        } else {
-            Self::Unsupported
+impl SighashVariant {
+    fn from_info(info: &SighashInfo) -> Self {
+        match info {
+            SighashInfo::V0 => Self::Variant0,
+            SighashInfo::Unrecognized { .. } => Self::Unrecognized,
         }
     }
 
     fn require_variant0(self, id: BundleId) -> Result<(), SighashError> {
         match self {
             Self::Variant0 => Ok(()),
-            Self::Unsupported => Err(SighashError::UnsupportedV7SighashInfo(id)),
+            Self::Unrecognized => Err(SighashError::UnsupportedV7SighashInfo(id)),
         }
     }
 }
 
-/// Effect fields and variant-0 support for a single input, without its authorization bytes.
+/// One legacy or PQ input's signing fields, without proof or signature bytes.
 #[derive(Debug)]
-struct CachedInput {
+struct TransparentSigningInput {
     outpoint: OutPoint,
     sequence: u32,
-    sighash_support: SighashSupport,
+    sighash_variant: SighashVariant,
 }
 
-impl CachedInput {
+impl TransparentSigningInput {
     fn from_typed(outpoint: &OutPoint, sequence: u32) -> Self {
         Self {
             outpoint: outpoint.clone(),
             sequence,
-            sighash_support: SighashSupport::Variant0,
+            sighash_variant: SighashVariant::Variant0,
         }
     }
 
@@ -156,22 +169,22 @@ impl CachedInput {
             .map(|(index, input)| Self {
                 outpoint: OutPoint::from(*input.prevout()),
                 sequence: input.sequence(),
-                sighash_support: auth.map_or(SighashSupport::Variant0, |auth| {
-                    SighashSupport::from_variant0(matches!(
-                        auth[index].sighash_info(),
-                        SighashInfo::V0
-                    ))
+                sighash_variant: auth.map_or(SighashVariant::Variant0, |auth| {
+                    SighashVariant::from_info(auth[index].sighash_info())
                 }),
             })
             .collect()
     }
 }
 
-/// The legacy and PQ input lists have independent indices and previous-output lists.
+/// Signing layout of a recognized transparent bundle.
+///
+/// Each list preserves its effect order. A legacy index selects a legacy previous
+/// output; a PQ index selects a PQ coin. The lists are never concatenated.
 #[derive(Debug)]
 struct TransparentSigningBundle {
-    legacy_inputs: Vec<CachedInput>,
-    pq_inputs: Vec<CachedInput>,
+    legacy_inputs: Vec<TransparentSigningInput>,
+    pq_inputs: Vec<TransparentSigningInput>,
 }
 
 impl TransparentSigningBundle {
@@ -181,29 +194,46 @@ impl TransparentSigningBundle {
             legacy_inputs: bundle
                 .vin()
                 .iter()
-                .map(|input| CachedInput::from_typed(input.prevout(), input.sequence()))
+                .map(|input| TransparentSigningInput::from_typed(input.prevout(), input.sequence()))
                 .collect(),
             pq_inputs: bundle
                 .pq_inputs()
                 .iter()
-                .map(|input| CachedInput::from_typed(input.prevout(), input.sequence()))
+                .map(|input| TransparentSigningInput::from_typed(input.prevout(), input.sequence()))
                 .collect(),
         }
     }
 
-    /// Projects a recognized pair. The validated byte body or retained bundle
-    /// establishes the kind and count of each authorization list; position in
-    /// its own list determines which effect each entry authorizes.
-    fn from_bytes(effects: &TransparentEffectsBytes, auth: Option<&AuthBytes>) -> Self {
+    /// Extracts input layout from the transparent slot's validated effects/auth pair.
+    ///
+    /// Recognized effects expose both input lists even when retained as bytes.
+    /// An opaque effects variant has an unknown layout, so previous-output
+    /// commitments cannot be computed, even with a supplied effects digest.
+    fn from_bytes(
+        effects: &EffectBytes,
+        auth: Option<&AuthBytes>,
+    ) -> Result<Self, TransparentInputsUnavailable> {
+        let effects = match effects {
+            EffectBytes::Transparent(effects) => effects,
+            EffectBytes::Opaque(_) => return Err(TransparentInputsUnavailable::OpaqueEffects),
+            _ => unreachable!("only transparent or opaque effects occupy the transparent slot"),
+        };
         let auth = match auth {
             None => None,
             Some(AuthBytes::Transparent(auth)) => Some(auth),
             Some(_) => unreachable!("validated transparent effects/auth pair has matching kinds"),
         };
-        Self {
-            legacy_inputs: CachedInput::from_bytes(effects.inputs(), auth.map(|a| a.inputs())),
-            pq_inputs: CachedInput::from_bytes(effects.pq_inputs(), auth.map(|a| a.pq_inputs())),
-        }
+        // The byte body or retained bundle validates counts separately for each list.
+        Ok(Self {
+            legacy_inputs: TransparentSigningInput::from_bytes(
+                effects.inputs(),
+                auth.map(|a| a.inputs()),
+            ),
+            pq_inputs: TransparentSigningInput::from_bytes(
+                effects.pq_inputs(),
+                auth.map(|a| a.pq_inputs()),
+            ),
+        })
     }
 
     fn has_inputs(&self) -> bool {
@@ -211,58 +241,57 @@ impl TransparentSigningBundle {
     }
 }
 
+/// Sighash variants for the Spend/action signatures in one shielded bundle.
+///
+/// Positions follow Sapling Spend order or Orchard/Ironwood action order. The
+/// binding signature is not indexed here; it has its own variant in
+/// [`ShieldedSigningBundle`]. Selection checks the index before reading its variant.
 #[derive(Debug)]
-struct AllVariant0 {
-    count: usize,
+enum IndexedSighashVariants {
+    /// All positions permit variant 0: typed authorization implies it, or byte
+    /// authorization is absent. Only the effect count needs to be stored.
+    ImplicitVariant0(usize),
+    /// Present byte authorization supplies one `sighashInfo` per Spend/action.
+    /// Classifications are stored in effect order, including unrecognized values.
+    Explicit(Vec<SighashVariant>),
 }
 
-#[derive(Debug)]
-struct PerSignature {
-    support: Vec<SighashSupport>,
-}
-
-#[derive(Debug)]
-enum IndexedSighashSupport {
-    /// Typed data or absent authorization.
-    AllVariant0(AllVariant0),
-    /// Present authorization supplies one entry per indexed effect, in effect order.
-    PerSignature(PerSignature),
-}
-
-impl IndexedSighashSupport {
+impl IndexedSighashVariants {
     fn count(&self) -> usize {
         match self {
-            Self::AllVariant0(all) => all.count,
-            Self::PerSignature(per) => per.support.len(),
+            Self::ImplicitVariant0(count) => *count,
+            Self::Explicit(variants) => variants.len(),
         }
     }
 
     /// `index` must have been checked against [`Self::count`].
-    fn at(&self, index: usize) -> SighashSupport {
+    fn variant_at(&self, index: usize) -> SighashVariant {
         match self {
-            Self::AllVariant0(_) => SighashSupport::Variant0,
-            Self::PerSignature(per) => per.support[index],
+            Self::ImplicitVariant0(_) => SighashVariant::Variant0,
+            Self::Explicit(variants) => variants[index],
         }
     }
 }
 
-/// A recognized bundle's signing positions, with separate support for its binding signature.
+/// A recognized shielded bundle's indexed signatures and separate binding signature.
 #[derive(Debug)]
 struct ShieldedSigningBundle {
     id: BundleId,
-    indexed_signatures: IndexedSighashSupport,
-    binding_signature: SighashSupport,
+    indexed_signatures: IndexedSighashVariants,
+    binding_signature: SighashVariant,
 }
 
 impl ShieldedSigningBundle {
     fn implicit_variant0(id: BundleId, count: usize) -> Self {
         Self {
             id,
-            indexed_signatures: IndexedSighashSupport::AllVariant0(AllVariant0 { count }),
-            binding_signature: SighashSupport::Variant0,
+            indexed_signatures: IndexedSighashVariants::ImplicitVariant0(count),
+            binding_signature: SighashVariant::Variant0,
         }
     }
 
+    /// Classifies present authorization without retaining signature or `sighashInfo` bytes.
+    /// Unrecognized variants are rejected at selection, not during construction.
     fn with_auth<'a>(
         id: BundleId,
         indexed: impl Iterator<Item = &'a SighashInfo>,
@@ -270,12 +299,10 @@ impl ShieldedSigningBundle {
     ) -> Self {
         Self {
             id,
-            indexed_signatures: IndexedSighashSupport::PerSignature(PerSignature {
-                support: indexed
-                    .map(|info| SighashSupport::from_variant0(matches!(info, SighashInfo::V0)))
-                    .collect(),
-            }),
-            binding_signature: SighashSupport::from_variant0(matches!(binding, SighashInfo::V0)),
+            indexed_signatures: IndexedSighashVariants::Explicit(
+                indexed.map(SighashVariant::from_info).collect(),
+            ),
+            binding_signature: SighashVariant::from_info(binding),
         }
     }
 
@@ -327,7 +354,9 @@ impl ShieldedSigningBundle {
 /// Why the shared spent-output digests cannot be computed, independently of the txid.
 #[derive(Debug)]
 enum TransparentInputsUnavailable {
+    /// An unrecognized transparent effects variant does not expose its input lists.
     OpaqueEffects,
+    /// Recognized retained inputs exist, but the typed caller supplied no previous outputs.
     MissingPreviousOutputs,
 }
 
@@ -346,8 +375,11 @@ enum TransparentInputsUnavailable {
 #[derive(Debug)]
 pub struct V7SighashData {
     txid: TxId,
-    inputs: Result<TransparentInputsDigests, TransparentInputsUnavailable>,
+    /// Shared commitments and previous outputs, required by every signature.
+    spent_outputs: Result<TransparentInputsDigests, TransparentInputsUnavailable>,
+    /// Input layout only; previous outputs are stored in `spent_outputs`.
     transparent: Option<TransparentSigningBundle>,
+    /// Recognized shielded layouts, whether sourced from typed or byte bundles.
     shielded: BTreeMap<BundleType, ShieldedSigningBundle>,
 }
 
@@ -367,11 +399,15 @@ impl V7SighashData {
         let transparent = body
             .effect_bundle(BundleType::TRANSPARENT)
             .map(|effects| {
-                Self::byte_transparent(effects, body.auth_bundle(BundleType::TRANSPARENT))
+                TransparentSigningBundle::from_bytes(
+                    effects,
+                    body.auth_bundle(BundleType::TRANSPARENT),
+                )
             })
             .transpose();
-        let (transparent, inputs) = match transparent {
+        let (transparent, spent_outputs) = match transparent {
             Ok(transparent) => {
+                // An absent bundle has two known-empty lists; context must still match.
                 let (legacy, pq): (&[_], &[_]) = match &transparent {
                     Some(bundle) => (&bundle.legacy_inputs, &bundle.pq_inputs),
                     None => (&[], &[]),
@@ -395,7 +431,7 @@ impl V7SighashData {
             .collect();
         Ok(Self {
             txid,
-            inputs,
+            spent_outputs,
             transparent,
             shielded,
         })
@@ -404,7 +440,7 @@ impl V7SighashData {
     /// `txid` must identify `tx`. If supplied, `inputs` contains validated previous
     /// outputs and commitments for the legacy and PQ lists in their respective orders.
     ///
-    /// Typed effects imply variant 0; retained effect/auth pairs satisfy the same
+    /// Typed authorization implies variant 0; retained effect/auth pairs satisfy the same
     /// correspondence as a byte body through `uninterpreted::Bundle::from_parts`.
     /// `TransactionData` rejects typed/retained collisions for any bundle type.
     /// Missing `inputs` is usable only when both input lists are known to be empty.
@@ -418,11 +454,13 @@ impl V7SighashData {
             Some(bundle) => Ok(Some(TransparentSigningBundle::from_typed(bundle))),
             None => retained
                 .get(&BundleType::TRANSPARENT)
-                .map(|bundle| Self::byte_transparent(bundle.effects(), bundle.auth()))
+                .map(|bundle| TransparentSigningBundle::from_bytes(bundle.effects(), bundle.auth()))
                 .transpose(),
         };
-        let (transparent, inputs) = match transparent {
+        let (transparent, spent_outputs) = match transparent {
             Ok(transparent) => {
+                // Previous outputs were validated by the typed precomputation path.
+                // Without them, only two known-empty input lists can be committed to.
                 let inputs = match inputs {
                     Some(inputs) => Ok(inputs),
                     None if transparent
@@ -438,6 +476,8 @@ impl V7SighashData {
             Err(reason) => (None, Err(reason)),
         };
 
+        // Typed layouts supply counts and implicit variant 0. Retained layouts use
+        // the same byte projection as `from_bytes`, including per-signature variants.
         let typed_shielded = [
             (
                 EffectBytes::SAPLING_ID,
@@ -465,29 +505,15 @@ impl V7SighashData {
             .collect();
         Self {
             txid,
-            inputs,
+            spent_outputs,
             transparent,
             shielded,
         }
     }
 
-    /// `effects` occupies the transparent bundle slot, and `auth` (if any) is paired with it.
-    fn byte_transparent(
-        effects: &EffectBytes,
-        auth: Option<&AuthBytes>,
-    ) -> Result<TransparentSigningBundle, TransparentInputsUnavailable> {
-        match effects {
-            EffectBytes::Transparent(effects) => {
-                Ok(TransparentSigningBundle::from_bytes(effects, auth))
-            }
-            EffectBytes::Opaque(_) => Err(TransparentInputsUnavailable::OpaqueEffects),
-            _ => unreachable!("only transparent or opaque effects occupy the transparent slot"),
-        }
-    }
-
     /// Returns complete commitments or the public signing error for unavailable inputs.
     pub(super) fn inputs(&self) -> Result<&TransparentInputsDigests, SighashError> {
-        self.inputs.as_ref().map_err(|reason| match reason {
+        self.spent_outputs.as_ref().map_err(|reason| match reason {
             TransparentInputsUnavailable::OpaqueEffects
             | TransparentInputsUnavailable::MissingPreviousOutputs => {
                 SighashError::RetainedTransparentInputs
@@ -539,7 +565,7 @@ impl V7SighashData {
                     checked_v7_index(BundleType::TRANSPARENT, index, bundle.pq_inputs.len())?;
                 let input = &bundle.pq_inputs[index];
                 let id = EffectBytes::TRANSPARENT_ID;
-                input.sighash_support.require_variant0(id)?;
+                input.sighash_variant.require_variant0(id)?;
                 let coin = inputs
                     .pq_coin(index)
                     .ok_or(SighashError::MissingTransparentInputContext)?;
@@ -582,6 +608,8 @@ impl V7SighashData {
             .ok_or(SighashError::MissingBundle(BundleType::TRANSPARENT))
     }
 
+    /// Selects a legacy input and its bound previous output. Typed requests also
+    /// carry input data, which must match the cache before encoding the context.
     fn legacy_context<'a>(
         &'a self,
         inputs: &'a TransparentInputsDigests,
@@ -609,7 +637,7 @@ impl V7SighashData {
         }
         let checked_index = checked_v7_index(bundle_type, index, legacy.len())?;
         input
-            .sighash_support
+            .sighash_variant
             .require_variant0(EffectBytes::TRANSPARENT_ID)?;
         Ok(SignatureContext::LegacyTransparent(
             LegacyTransparentContext {
@@ -621,6 +649,7 @@ impl V7SighashData {
         ))
     }
 
+    /// `Some(index)` selects a Spend/action; `None` selects the binding signature.
     fn shielded_context(
         &self,
         bundle_type: BundleType,
@@ -636,7 +665,7 @@ impl V7SighashData {
                     checked_v7_index(bundle_type, index, bundle.indexed_signatures.count())?;
                 bundle
                     .indexed_signatures
-                    .at(index)
+                    .variant_at(index)
                     .require_variant0(bundle.id)?;
                 SignatureContext::ShieldedIndexed(checked_index)
             }
@@ -648,6 +677,8 @@ impl V7SighashData {
         Ok((bundle.id, context))
     }
 
+    /// Adapts the typed API without losing its legacy hash-type and input checks.
+    /// Other signature kinds need only the position carried by the selector.
     pub(super) fn signature_hash_context(
         &self,
         context: &V7SignatureContext<'_>,

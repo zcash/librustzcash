@@ -24,6 +24,10 @@ const V7_SIGHASH_VARIANT: u8 = 0x00;
 /// Domain separator for the 100-byte PQ input context.
 const PQ_SIGNATURE_CONTEXT: &[u8; 16] = b"ZTxPqSigContext_";
 
+/// Validated per-signature S.7 data borrowed from the owned signing cache.
+///
+/// Shared commitments are supplied separately to [`v7_signature_hash_core`].
+/// Each index is local to its legacy input, PQ input, Spend, or action list.
 pub(super) enum SignatureContext<'a> {
     LegacyTransparent(LegacyTransparentContext<'a>),
     Pq(PqContext<'a>),
@@ -31,6 +35,7 @@ pub(super) enum SignatureContext<'a> {
     Binding,
 }
 
+/// A legacy input paired with its bound previous output and checked index.
 pub(super) struct LegacyTransparentContext<'a> {
     pub(super) outpoint: &'a OutPoint,
     pub(super) sequence: u32,
@@ -38,6 +43,7 @@ pub(super) struct LegacyTransparentContext<'a> {
     pub(super) index: u16,
 }
 
+/// A PQ input paired with its outpoint-bound spent coin and checked PQ-list index.
 pub(super) struct PqContext<'a> {
     pub(super) outpoint: &'a OutPoint,
     pub(super) sequence: u32,

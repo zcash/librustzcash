@@ -250,6 +250,7 @@ pub struct PrecomputedSighashData<A: Authorization> {
     tx_digests: TxDigests<Blake2bHash>,
     /// The transparent input digests for pre-V7 ZIP 244 transactions.
     transparent_inputs_digests: Option<TransparentInputsDigests>,
+    /// V7's shared commitments and signature layout, including retained byte bundles.
     v7: Option<V7SighashData>,
 }
 
@@ -375,6 +376,8 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             {
                 match tx.uninterpreted_bundles()[&BundleType::TRANSPARENT].effects() {
                     V7EffectBundleBytes::Transparent(effects) => {
+                        // Recognized retained effects expose both input lists without
+                        // typed authorization. Bind each list to its own previous outputs.
                         TransparentInputsDigests::for_outpoints(
                             effects.inputs().iter().map(|input| {
                                 ::transparent::bundle::OutPoint::from(*input.prevout())
