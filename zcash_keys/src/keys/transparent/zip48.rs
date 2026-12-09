@@ -579,7 +579,10 @@ impl FullViewingKey {
         let script_pubkey = sh(&redeem_script);
 
         // Extract the address from the script.
-        let addr = TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid");
+        let addr = TransparentAddress::from_script_pubkey(
+            &script_pubkey.expect("the redeem script fits in a push"),
+        )
+        .expect("valid");
 
         (addr, redeem_script)
     }
@@ -1050,7 +1053,10 @@ fn derive_p2sh_address(
     let script_pubkey = sh(&redeem_script);
 
     (
-        TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid"),
+        TransparentAddress::from_script_pubkey(
+            &script_pubkey.expect("the redeem script fits in a push"),
+        )
+        .expect("valid"),
         redeem_script,
     )
 }
@@ -1385,7 +1391,8 @@ mod tests {
             }),
         )
         .unwrap();
-        let crafted_address = TransparentAddress::from_script_pubkey(&sh(&crafted)).unwrap();
+        let crafted_address =
+            TransparentAddress::from_script_pubkey(&sh(&crafted).unwrap()).unwrap();
         assert_eq!(
             derive(zip32::Scope::External, &crafted_address, &crafted.weaken()),
             Err(CosignerDerivationError::NotDerivedAddress)
