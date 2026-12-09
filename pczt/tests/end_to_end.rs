@@ -3170,7 +3170,8 @@ fn builder_can_defer_anchors_until_proving() {
         ..
     } = builder
         .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
-        .unwrap();
+        .unwrap()
+        .into();
     // The Creator strips the builder's internal placeholders: both anchors and the real
     // spend's witness are ABSENT. The fabricated dummy spends keep their (dummy) witnesses:
     // the prover needs a path for every spend, and any path is valid for a zero-valued

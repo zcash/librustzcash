@@ -4,7 +4,7 @@ use core::num::NonZeroU8;
 use transparent::sighash::TransparentSigningContext;
 use zcash_protocol::consensus::BranchId;
 
-use super::{ShieldedSigningData, TransparentSigningData, V7SighashData};
+use super::{ShieldedSigningData, SighashVariant, TransparentSigningData, V7SighashData};
 use crate::transaction::{
     TxId, TxVersion,
     bytes::{
@@ -67,8 +67,14 @@ fn checked_transparent_keeps_the_two_signing_declaration_lists_separate() {
     let data = TransparentSigningData::from_part::<ByteTransparent>(&bundle).unwrap();
     assert_eq!(data.legacy, [input(0), input(1)]);
     assert_eq!(data.pq, [input(2), input(3)]);
-    assert_eq!(data.unsupported_legacy, [false, true]);
-    assert_eq!(data.unsupported_pq, [true]);
+    assert_eq!(
+        data.legacy_variants,
+        [SighashVariant::Variant0, SighashVariant::Unrecognized]
+    );
+    assert_eq!(
+        data.pq_variants,
+        [SighashVariant::Unrecognized, SighashVariant::Variant0]
+    );
 }
 
 struct Declarations<const LEGACY: usize, const PQ: usize>;
@@ -157,8 +163,8 @@ fn transparent_signing_rejects_short_and_long_declaration_lists_before_pairing()
     assert_eq!(explicit.legacy, bundle.0);
     assert_eq!(implicit.legacy, bundle.0);
     assert_eq!(implicit.pq, bundle.1);
-    assert!(implicit.unsupported_legacy.is_empty());
-    assert!(implicit.unsupported_pq.is_empty());
+    assert_eq!(implicit.legacy_variants, [SighashVariant::Variant0]);
+    assert_eq!(implicit.pq_variants, [SighashVariant::Variant0]);
 }
 
 #[test]
@@ -228,8 +234,8 @@ fn raw_transparent_signing_checks_present_auth_cardinality_but_allows_implicit_d
     let implicit = TransparentSigningData::from_effects(&effects, None).unwrap();
     assert_eq!(implicit.legacy.len(), 1);
     assert_eq!(implicit.pq.len(), 1);
-    assert!(implicit.unsupported_legacy.is_empty());
-    assert!(implicit.unsupported_pq.is_empty());
+    assert_eq!(implicit.legacy_variants, [SighashVariant::Variant0]);
+    assert_eq!(implicit.pq_variants, [SighashVariant::Variant0]);
 }
 
 #[test]

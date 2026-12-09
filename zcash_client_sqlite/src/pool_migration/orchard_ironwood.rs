@@ -37,6 +37,7 @@ use {
         decrypt_transaction,
         wallet::{Note, Recipient},
     },
+    zcash_primitives::transaction::{Authorized, Transaction, parts::NativeBundles},
     zcash_protocol::value::Zatoshis,
 };
 
@@ -476,7 +477,7 @@ where
         rng: R,
         state: &MigrationState,
         proved: MigrationTransferId,
-    ) -> Result<zcash_primitives::transaction::Transaction, Error> {
+    ) -> Result<Transaction<NativeBundles<Authorized>>, Error> {
         let row = state
             .transactions()
             .iter()

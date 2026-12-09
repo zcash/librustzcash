@@ -1,30 +1,29 @@
 use alloc::{collections::BTreeMap, vec::Vec};
-use core::{borrow::Borrow, convert::TryFrom};
+use core::convert::TryFrom;
 
-use ::orchard::{
-    ValuePool,
-    bundle::{self as orchard, TxVersion as OrchardTxVersion},
-};
-use ::sapling::bundle::OutputDescription;
-use ::transparent::bundle::{self as transparent, TxIn, TxOut};
+use ::transparent::bundle as transparent;
 use blake2b_simd::{Hash as Blake2bHash, Params};
 use corez::io::Write;
-use ff::PrimeField;
 use zcash_encoding::CompactSize;
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
-    value::{ZatBalance, Zatoshis},
+    value::Zatoshis,
 };
 
 use super::{
-    Authorization, Authorized, TransactionDigest, TransparentDigests, TxId, TxVersion,
-    Zip244Digests,
+    IronwoodBundle, OrchardBundle, SaplingBundle, TransactionDigest, TransparentBundle,
+    TransparentDigests, TxId, TxVersion, Zip244Digests,
     bytes::{
-        CoinbaseBundleBytes, OrchardActionBytes, TransparentAuthBytes, V7OrchardAuthBytes,
-        V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, ValuePoolDeltaBytes,
-        transparent::TransparentEffectsBytes,
+        CoinbaseBundleBytes, LegacyTransparentBundleBytes, OrchardActionBytes, OrchardBundleBytes,
+        SaplingBundleBytes, SaplingOutputBytes, TransparentAuthBytes, TransparentOutputBytes,
+        TransparentOutputValueBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
+        V7SaplingBundleBytes, ValuePoolDeltaBytes, transparent::TransparentEffectsBytes,
     },
-    components::transparent::{write_outpoint, write_script, write_txout},
+    components::transparent::write_script,
+    parts::{
+        AuthDigest, BundleContext, Bundles, ShieldedEffectDigest, Transparent,
+        TransparentEffectDigest, TransparentEffects,
+    },
     uninterpreted,
     zip248::{
         BUNDLE_DIGEST_LENGTH, BundleDigestProvider, BundleId, BundleType, BundleVariant,
@@ -33,8 +32,19 @@ use super::{
 };
 use crate::encoding::{StateWrite, WriteBytesExt};
 
-#[cfg(test)]
+#[cfg(feature = "orchard")]
+use ::orchard::{
+    ValuePool,
+    bundle::{self as orchard, TxVersion as OrchardTxVersion},
+};
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
 use ::sapling::bundle::SpendDescription;
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+use zcash_protocol::value::ZatBalance;
+#[cfg(feature = "sapling")]
+use {::sapling::bundle::OutputDescription, ff::PrimeField};
+
+mod bundle_digests;
 
 /// TxId tree root personalization
 const ZCASH_TX_PERSONALIZATION_PREFIX: &[u8; 12] = b"ZcashTxHash_";
@@ -45,13 +55,13 @@ pub(crate) const ZCASH_TRANSPARENT_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdTran
 const ZCASH_SAPLING_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSaplingHash";
 
 // TxId transparent level 2 node personalization
-const ZCASH_PREVOUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdPrevoutHash";
+pub(crate) const ZCASH_PREVOUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdPrevoutHash";
 /// ZIP 248 commitment to the serialized PQ effecting lists.
 const ZCASH_PQ_EFFECTS_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash";
 /// ZIP 248 commitment to the PQ authorizing records.
 const ZCASH_PQ_AUTH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthPqTrnHash";
-const ZCASH_SEQUENCE_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSequencHash";
-const ZCASH_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOutputsHash";
+pub(crate) const ZCASH_SEQUENCE_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSequencHash";
+pub(crate) const ZCASH_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOutputsHash";
 
 // TxId sapling level 2 node personalization
 const ZCASH_SAPLING_SPENDS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSSpendsHash";
@@ -114,6 +124,7 @@ fn sapling_auth_includes_anchor(version: TxVersion) -> bool {
 /// transaction version. The value pool here is only used for empty-bundle
 /// commitments (which hash no flags); present bundles compute their commitments
 /// from the `BundleVersion` each bundle carries.
+#[cfg(feature = "orchard")]
 fn orchard_commitment_domain(version: TxVersion) -> (ValuePool, OrchardTxVersion) {
     match version {
         TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 | TxVersion::V5 => {
@@ -124,6 +135,7 @@ fn orchard_commitment_domain(version: TxVersion) -> (ValuePool, OrchardTxVersion
     }
 }
 
+#[cfg(feature = "orchard")]
 fn ironwood_v6_domain() -> (ValuePool, OrchardTxVersion) {
     (ValuePool::Ironwood, OrchardTxVersion::V6)
 }
@@ -177,44 +189,6 @@ pub(crate) fn tx_hash_personalization_raw(consensus_branch_id: u32) -> [u8; 16] 
         .write_u32_le(consensus_branch_id)
         .unwrap();
     personal
-}
-
-/// Sequentially append the serialized value of each transparent input
-/// to a hash personalized by ZCASH_PREVOUTS_HASH_PERSONALIZATION.
-/// In the case that no inputs are provided, this produces a default
-/// hash from just the personalization string.
-pub(crate) fn transparent_prevout_hash<TransparentAuth: transparent::Authorization>(
-    vin: &[TxIn<TransparentAuth>],
-) -> Blake2bHash {
-    let mut h = hasher(ZCASH_PREVOUTS_HASH_PERSONALIZATION);
-    for t_in in vin {
-        write_outpoint(&mut h, t_in.prevout()).unwrap();
-    }
-    h.finalize()
-}
-
-/// Hash of the little-endian u32 interpretation of the
-/// `sequence` values for each TxIn record passed in vin.
-pub(crate) fn transparent_sequence_hash<TransparentAuth: transparent::Authorization>(
-    vin: &[TxIn<TransparentAuth>],
-) -> Blake2bHash {
-    let mut h = hasher(ZCASH_SEQUENCE_HASH_PERSONALIZATION);
-    for t_in in vin {
-        h.write_u32_le(t_in.sequence()).unwrap();
-    }
-    h.finalize()
-}
-
-/// Sequentially append the full serialized value of each transparent output
-/// to a hash personalized by ZCASH_OUTPUTS_HASH_PERSONALIZATION.
-/// In the case that no outputs are provided, this produces a default
-/// hash from just the personalization string.
-pub(crate) fn transparent_outputs_hash<T: Borrow<TxOut<Zatoshis>>>(vout: &[T]) -> Blake2bHash {
-    let mut h = hasher(ZCASH_OUTPUTS_HASH_PERSONALIZATION);
-    for t_out in vout {
-        write_txout(&mut h, t_out.borrow()).unwrap();
-    }
-    h.finalize()
 }
 
 /// The fields of a Sapling spend that the effects digest commits to.
@@ -278,7 +252,7 @@ pub(crate) fn hash_sapling_spends_parts(
     Ok(h.finalize())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
 pub(crate) fn hash_sapling_spends<A: sapling::bundle::Authorization>(
     version: TxVersion,
     shielded_spends: &[SpendDescription<A>],
@@ -344,7 +318,8 @@ pub(crate) fn hash_sapling_outputs_parts(
     h.finalize()
 }
 
-pub(crate) fn sapling_output_parts<A>(s_out: &OutputDescription<A>) -> SaplingOutputDigestParts {
+#[cfg(feature = "sapling")]
+fn sapling_output_parts<A>(s_out: &OutputDescription<A>) -> SaplingOutputDigestParts {
     SaplingOutputDigestParts {
         cv: s_out.cv().to_bytes(),
         cmu: s_out.cmu().to_bytes(),
@@ -359,10 +334,31 @@ pub(crate) fn sapling_output_parts<A>(s_out: &OutputDescription<A>) -> SaplingOu
 fn transparent_digests<A: transparent::Authorization>(
     bundle: &transparent::Bundle<A, Zatoshis>,
 ) -> TransparentDigests<Blake2bHash> {
+    transparent_digests_from_effects::<Transparent<A>>(bundle)
+}
+
+fn transparent_digests_from_effects<P: TransparentEffects>(
+    bundle: &P::Bundle,
+) -> TransparentDigests<Blake2bHash> {
+    let mut prevouts = hasher(ZCASH_PREVOUTS_HASH_PERSONALIZATION);
+    let mut sequences = hasher(ZCASH_SEQUENCE_HASH_PERSONALIZATION);
+    for input in P::legacy_input_effects(bundle) {
+        input.prevout().write(&mut prevouts).unwrap();
+        sequences.write_u32_le(input.sequence()).unwrap();
+    }
+    let mut outputs = hasher(ZCASH_OUTPUTS_HASH_PERSONALIZATION);
+    for (value, script) in P::legacy_outputs(bundle) {
+        TransparentOutputBytes::write_components(
+            &mut outputs,
+            TransparentOutputValueBytes::from_i64(i64::from_le_bytes(value.to_i64_le_bytes())),
+            script,
+        )
+        .expect("validated transparent output encodes to the hasher");
+    }
     TransparentDigests::from_parts(
-        transparent_prevout_hash(bundle.vin()),
-        transparent_sequence_hash(bundle.vin()),
-        transparent_outputs_hash(bundle.vout()),
+        prevouts.finalize(),
+        sequences.finalize(),
+        outputs.finalize(),
     )
 }
 
@@ -401,13 +397,14 @@ pub(crate) fn hash_transparent_txid_data(
 /// Implements [ZIP 244 section T.3](https://zips.z.cash/zip-0244#t-3-sapling-digest);
 /// for v6 transactions the Sapling digest follows
 /// [ZIP 229](https://zips.z.cash/zip-0229).
+#[cfg(feature = "sapling")]
 pub(crate) fn hash_sapling_txid_data<A: sapling::bundle::Authorization>(
     version: TxVersion,
     bundle: &sapling::Bundle<A, ZatBalance>,
 ) -> Result<Blake2bHash, V7DigestError> {
     hash_sapling_effects_parts(
         version,
-        *bundle.value_balance(),
+        i64::from(*bundle.value_balance()),
         bundle
             .shielded_spends()
             .iter()
@@ -523,12 +520,13 @@ fn hash_v7_coinbase_fields(bundle: &super::bytes::CoinbaseBundleBytes) -> Blake2
 /// authorizing data in v7 and is committed by [`hash_v7_sapling_auth`]. Nor
 /// does the per-spend non-compact digest hash it, since v7 adopts the v6 form
 /// (see [`hash_sapling_spends_parts`]).
-pub(crate) fn hash_v7_sapling_effects<A: sapling::bundle::Authorization>(
+#[cfg(feature = "sapling")]
+fn hash_v7_sapling_effects<A: sapling::bundle::Authorization>(
     bundle: &sapling::Bundle<A, ZatBalance>,
 ) -> Blake2bHash {
     hash_sapling_effects_parts(
         TxVersion::V7,
-        *bundle.value_balance(),
+        i64::from(*bundle.value_balance()),
         bundle
             .shielded_spends()
             .iter()
@@ -545,7 +543,7 @@ pub(crate) fn hash_v7_sapling_effects<A: sapling::bundle::Authorization>(
 
 pub(crate) fn hash_sapling_effects_parts(
     version: TxVersion,
-    value_balance: ZatBalance,
+    value_balance: i64,
     spends: impl IntoIterator<Item = SaplingSpendDigestParts>,
     outputs: impl IntoIterator<Item = SaplingOutputDigestParts>,
 ) -> Result<Blake2bHash, V7DigestError> {
@@ -564,7 +562,7 @@ pub(crate) fn hash_sapling_effects_parts(
         h.write_all(hash_sapling_outputs_parts(outputs).as_bytes())
             .unwrap();
         if !is_v7 {
-            h.write_all(&value_balance.to_i64_le_bytes()).unwrap();
+            h.write_all(&value_balance.to_le_bytes()).unwrap();
         }
     }
     Ok(h.finalize())
@@ -591,7 +589,8 @@ pub(crate) fn hash_sapling_effects_parts(
 /// Instead we re-derive the per-action sub-hashes inline using the same
 /// BLAKE2b personalizations so the sub-digests are byte-identical to
 /// ZIP 244 -- only the final composition differs (no value balance appended).
-pub(crate) fn hash_v7_orchard_effects(
+#[cfg(feature = "orchard")]
+fn hash_v7_orchard_effects(
     bundle: &orchard::Bundle<impl orchard::Authorization, ZatBalance>,
 ) -> Blake2bHash {
     hash_v7_orchard_protocol_effects(bundle, &ORCHARD_POOL_PERSONALIZATIONS)
@@ -604,6 +603,7 @@ pub(crate) fn hash_v7_orchard_effects(
 /// with each personalization string replaced by its Ironwood counterpart.
 /// The strings differ so that the digest of a bundle acting on one pool
 /// cannot be reused as the digest of a bundle acting on the other.
+#[cfg(feature = "orchard")]
 pub(crate) fn hash_v7_ironwood_effects(
     bundle: &orchard::Bundle<impl orchard::Authorization, ZatBalance>,
 ) -> Blake2bHash {
@@ -646,6 +646,32 @@ const IRONWOOD_POOL_PERSONALIZATIONS: OrchardPoolPersonalizations = OrchardPoolP
     auth: ZCASH_V7_IRONWOOD_AUTH_HASH_PERSONALIZATION,
 };
 
+const ORCHARD_V5_PERSONALIZATIONS: OrchardPoolPersonalizations = OrchardPoolPersonalizations {
+    effects: b"ZTxIdOrchardHash",
+    auth: b"ZTxAuthOrchaHash",
+    ..ORCHARD_POOL_PERSONALIZATIONS
+};
+
+const ORCHARD_V6_PERSONALIZATIONS: OrchardPoolPersonalizations = OrchardPoolPersonalizations {
+    effects: b"ZTxIdOrchardH_v6",
+    auth: b"ZTxAuthOrchaH_v6",
+    ..ORCHARD_POOL_PERSONALIZATIONS
+};
+
+const IRONWOOD_V6_PERSONALIZATIONS: OrchardPoolPersonalizations = OrchardPoolPersonalizations {
+    effects: b"ZTxIdIronwd_H_v6",
+    auth: b"ZTxAuthIrnwdH_v6",
+    ..IRONWOOD_POOL_PERSONALIZATIONS
+};
+
+fn orchard_personalizations(version: TxVersion) -> &'static OrchardPoolPersonalizations {
+    match version {
+        TxVersion::V7 => &ORCHARD_POOL_PERSONALIZATIONS,
+        TxVersion::V6 => &ORCHARD_V6_PERSONALIZATIONS,
+        _ => &ORCHARD_V5_PERSONALIZATIONS,
+    }
+}
+
 /// The fields of an Orchard-protocol action that the effects digest commits to.
 pub(crate) struct OrchardActionDigestParts {
     pub cv: [u8; 32],
@@ -661,7 +687,7 @@ fn hash_orchard_actions_parts(
     actions: impl IntoIterator<Item = OrchardActionDigestParts>,
     flags: u8,
     personalizations: &OrchardPoolPersonalizations,
-) -> Blake2bHash {
+) -> StateWrite {
     let mut h = hasher(personalizations.effects);
 
     // Per ZIP 248 §T.3.3: the three sub-hashes partition each action's fields
@@ -705,9 +731,10 @@ fn hash_orchard_actions_parts(
         // The flags byte follows the three sub-digests.
         h.write_all(&[flags]).unwrap();
     }
-    h.finalize()
+    h
 }
 
+#[cfg(feature = "orchard")]
 fn hash_v7_orchard_protocol_effects(
     bundle: &orchard::Bundle<impl orchard::Authorization, ZatBalance>,
     personalizations: &OrchardPoolPersonalizations,
@@ -717,8 +744,10 @@ fn hash_v7_orchard_protocol_effects(
         bundle.flag_byte(),
         personalizations,
     )
+    .finalize()
 }
 
+#[cfg(feature = "orchard")]
 pub(crate) fn hash_orchard_txid_data(
     version: TxVersion,
     pool: ValuePool,
@@ -746,6 +775,7 @@ pub(crate) fn hash_orchard_txid_data(
         })
 }
 
+#[cfg(feature = "orchard")]
 fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardActionDigestParts {
     OrchardActionDigestParts {
         cv: action.cv_net().to_bytes(),
@@ -760,12 +790,9 @@ fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardAction
 
 /// Implements [ZIP 248 §A.1.0](https://zips.z.cash/zip-0248#a-1-0-transparent-auth-digest).
 ///
-/// Hashes, for each legacy transparent input, the `TransparentSighashInfo` field
+/// Hashes, for each transparent input, the `TransparentSighashInfo` field
 /// encoding followed by the `scriptSig` field encoding (a `compactSize`-
-/// prefixed byte array). When either input list is nonempty, the hash input then
-/// ends with `pq_auth_digest` (A.1.0c). That digest is a BLAKE2b-256 hash, with
-/// personalization `ZTxAuthPqTrnHash`, of the same two field encodings for each
-/// PQ input. When there are no transparent inputs, this function returns
+/// prefixed byte array). When there are no transparent inputs, returns
 /// `BLAKE2b-256("ZTxAuthTransHash", [])`.
 ///
 /// The `sighashInfo` prefix (`[0x01, 0x00]`) is
@@ -810,7 +837,8 @@ pub(crate) fn hash_v7_transparent_auth(
 /// Grouping proofs separately from signatures allows a verifier to batch-
 /// verify all Groth16 proofs in one pass without interleaving signature
 /// checks -- a significant performance win for nodes processing blocks.
-pub(crate) fn hash_v7_sapling_auth(
+#[cfg(feature = "sapling")]
+fn hash_v7_sapling_auth(
     sapling_bundle: Option<&sapling::Bundle<sapling::bundle::Authorized, ZatBalance>>,
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_V7_SAPLING_AUTH_HASH_PERSONALIZATION);
@@ -858,7 +886,8 @@ pub(crate) fn hash_v7_sapling_auth(
 /// `OrchardSignature`, then the binding signature (also as an
 /// `OrchardSignature`). When there are no actions, returns
 /// `BLAKE2b-256("ZTxAuthOrchaH_v7", [])`.
-pub(crate) fn hash_v7_orchard_auth(
+#[cfg(feature = "orchard")]
+fn hash_v7_orchard_auth(
     orchard_bundle: Option<&orchard::Bundle<orchard::Authorized, ZatBalance>>,
 ) -> Blake2bHash {
     hash_v7_orchard_protocol_auth(orchard_bundle, &ORCHARD_POOL_PERSONALIZATIONS)
@@ -869,12 +898,14 @@ pub(crate) fn hash_v7_orchard_auth(
 /// Computed over the Ironwood bundle's authorizing data exactly as
 /// `orchard_auth_digest` is, including its commitment to the anchor, with the
 /// `ZTxAuthIrnwdHash` personalization in place of `ZTxAuthOrchaH_v7`.
-pub(crate) fn hash_v7_ironwood_auth(
+#[cfg(feature = "orchard")]
+fn hash_v7_ironwood_auth(
     ironwood_bundle: Option<&orchard::Bundle<orchard::Authorized, ZatBalance>>,
 ) -> Blake2bHash {
     hash_v7_orchard_protocol_auth(ironwood_bundle, &IRONWOOD_POOL_PERSONALIZATIONS)
 }
 
+#[cfg(feature = "orchard")]
 fn hash_v7_orchard_protocol_auth(
     orchard_bundle: Option<&orchard::Bundle<orchard::Authorized, ZatBalance>>,
     personalizations: &OrchardPoolPersonalizations,
@@ -1012,6 +1043,35 @@ pub(crate) fn transparent_digests_bytes(
     )
 }
 
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+fn legacy_transparent_digests_bytes(
+    bundle: &LegacyTransparentBundleBytes,
+) -> TransparentDigests<Blake2bHash> {
+    let mut prevouts = hasher(ZCASH_PREVOUTS_HASH_PERSONALIZATION);
+    let mut sequences = hasher(ZCASH_SEQUENCE_HASH_PERSONALIZATION);
+    for input in bundle.inputs() {
+        input.prevout().write(&mut prevouts).unwrap();
+        sequences.write_u32_le(input.sequence()).unwrap();
+    }
+    let mut outputs = hasher(ZCASH_OUTPUTS_HASH_PERSONALIZATION);
+    for output in bundle.outputs() {
+        output.write(&mut outputs).unwrap();
+    }
+    TransparentDigests::from_parts(
+        prevouts.finalize(),
+        sequences.finalize(),
+        outputs.finalize(),
+    )
+}
+
+fn legacy_transparent_auth_bytes(bundle: &LegacyTransparentBundleBytes) -> Blake2bHash {
+    let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
+    for input in bundle.inputs() {
+        input.script_sig().write(&mut h).unwrap();
+    }
+    h.finalize()
+}
+
 /// [ZIP 248 §T.3.0](https://zips.z.cash/zip-0248#t-3-0-transparent_effects_digest)
 /// over a byte-layer transparent bundle.
 pub(crate) fn hash_v7_transparent_effects_bytes(bundle: &TransparentEffectsBytes) -> Blake2bHash {
@@ -1047,7 +1107,7 @@ pub(crate) fn hash_v7_coinbase_effects_bytes(bundle: &CoinbaseBundleBytes) -> Bl
 pub(crate) fn hash_v7_sapling_effects_bytes(bundle: &V7SaplingBundleBytes) -> Blake2bHash {
     hash_sapling_effects_parts(
         TxVersion::V7,
-        ZatBalance::zero(),
+        0,
         bundle.spends().iter().map(|spend| SaplingSpendDigestParts {
             cv: *spend.cv(),
             nullifier: *spend.nullifier(),
@@ -1056,18 +1116,58 @@ pub(crate) fn hash_v7_sapling_effects_bytes(bundle: &V7SaplingBundleBytes) -> Bl
             anchor: None,
             rk: *spend.rk(),
         }),
-        bundle
-            .outputs()
-            .iter()
-            .map(|output| SaplingOutputDigestParts {
-                cv: *output.cv(),
-                cmu: *output.cmu(),
-                ephemeral_key: *output.ephemeral_key(),
-                enc_ciphertext: *output.enc_ciphertext(),
-                out_ciphertext: *output.out_ciphertext(),
-            }),
+        bundle.outputs().iter().map(sapling_output_parts_bytes),
     )
     .expect("version 7 does not commit to anchors")
+}
+
+fn sapling_output_parts_bytes(output: &SaplingOutputBytes) -> SaplingOutputDigestParts {
+    SaplingOutputDigestParts {
+        cv: *output.cv(),
+        cmu: *output.cmu(),
+        ephemeral_key: *output.ephemeral_key(),
+        enc_ciphertext: *output.enc_ciphertext(),
+        out_ciphertext: *output.out_ciphertext(),
+    }
+}
+
+fn legacy_sapling_effects_bytes(
+    version: TxVersion,
+    bundle: &SaplingBundleBytes,
+) -> Result<Blake2bHash, V7DigestError> {
+    hash_sapling_effects_parts(
+        version,
+        bundle.value_balance(),
+        bundle.spends().iter().map(|spend| SaplingSpendDigestParts {
+            cv: *spend.cv(),
+            nullifier: *spend.nullifier(),
+            anchor: bundle.anchor().copied(),
+            rk: *spend.rk(),
+        }),
+        bundle.outputs().iter().map(sapling_output_parts_bytes),
+    )
+}
+
+fn legacy_sapling_auth_bytes(version: TxVersion, bundle: &SaplingBundleBytes) -> Blake2bHash {
+    let mut h = hasher(sapling_auth_personalization(version));
+    for proof in bundle.spend_proofs() {
+        h.write_all(proof).unwrap();
+    }
+    for sig in bundle.spend_auth_sigs() {
+        h.write_all(sig).unwrap();
+    }
+    for proof in bundle.output_proofs() {
+        h.write_all(proof).unwrap();
+    }
+    if let Some(sig) = bundle.binding_sig() {
+        h.write_all(sig).unwrap();
+    }
+    if sapling_auth_includes_anchor(version)
+        && let Some(anchor) = bundle.anchor()
+    {
+        h.write_all(anchor).unwrap();
+    }
+    h.finalize()
 }
 
 /// [ZIP 248 §T.3.3](https://zips.z.cash/zip-0248#t-3-3-orchard-effects-digest)
@@ -1078,6 +1178,7 @@ pub(crate) fn hash_v7_orchard_effects_bytes(bundle: &V7OrchardBundleBytes) -> Bl
         bundle.flags(),
         &ORCHARD_POOL_PERSONALIZATIONS,
     )
+    .finalize()
 }
 
 /// [ZIP 248 §T.3.4](https://zips.z.cash/zip-0248#t-3-4-ironwood-effects-digest)
@@ -1088,6 +1189,51 @@ pub(crate) fn hash_v7_ironwood_effects_bytes(bundle: &V7OrchardBundleBytes) -> B
         bundle.flags(),
         &IRONWOOD_POOL_PERSONALIZATIONS,
     )
+    .finalize()
+}
+
+fn legacy_orchard_effects_bytes(
+    version: TxVersion,
+    ironwood: bool,
+    bundle: &OrchardBundleBytes,
+) -> Blake2bHash {
+    let personalizations = if ironwood {
+        &IRONWOOD_V6_PERSONALIZATIONS
+    } else {
+        orchard_personalizations(version)
+    };
+    let mut h = hash_orchard_actions_parts(
+        bundle.actions().iter().map(orchard_action_parts),
+        bundle.flags(),
+        personalizations,
+    );
+    h.write_all(&bundle.value_balance().to_le_bytes()).unwrap();
+    if version == TxVersion::V5 {
+        h.write_all(bundle.anchor()).unwrap();
+    }
+    h.finalize()
+}
+
+fn legacy_orchard_auth_bytes(
+    version: TxVersion,
+    ironwood: bool,
+    bundle: &OrchardBundleBytes,
+) -> Blake2bHash {
+    let personalizations = if ironwood {
+        &IRONWOOD_V6_PERSONALIZATIONS
+    } else {
+        orchard_personalizations(version)
+    };
+    let mut h = hasher(personalizations.auth);
+    h.write_all(bundle.proof()).unwrap();
+    for sig in bundle.spend_auth_sigs() {
+        h.write_all(sig).unwrap();
+    }
+    h.write_all(bundle.binding_sig()).unwrap();
+    if version == TxVersion::V6 {
+        h.write_all(bundle.anchor()).unwrap();
+    }
+    h.finalize()
 }
 
 fn orchard_action_parts(action: &OrchardActionBytes) -> OrchardActionDigestParts {
@@ -1220,7 +1366,13 @@ fn hash_v7_orchard_protocol_auth_bytes(
 /// [ZIP 248]: https://zips.z.cash/zip-0248#txid-digest
 pub struct TxIdDigester;
 
-impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
+impl<B: Bundles> TransactionDigest<B> for TxIdDigester
+where
+    B::Transparent: TransparentEffectDigest,
+    B::Sapling: ShieldedEffectDigest<SaplingBundle<B>>,
+    B::Orchard: ShieldedEffectDigest<OrchardBundle<B>>,
+    B::Ironwood: ShieldedEffectDigest<IronwoodBundle<B>>,
+{
     type HeaderDigest = Blake2bHash;
     type TransparentDigest = Option<TransparentDigests<Blake2bHash>>;
     type SaplingDigest = Option<Blake2bHash>;
@@ -1247,67 +1399,41 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
 
     fn digest_transparent(
         &self,
-        version: TxVersion,
-        transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth, Zatoshis>>,
-        lock_time: u32,
-    ) -> Self::TransparentDigest {
-        transparent_bundle.map(|bundle| {
-            let digests = transparent_digests(bundle);
-            if version == TxVersion::V7 {
-                let mut pq = hasher(ZCASH_PQ_EFFECTS_PERSONALIZATION);
-                zcash_encoding::Vector::write(&mut pq, bundle.pq_inputs(), |mut w, input| {
-                    write_outpoint(&mut w, input.prevout())?;
-                    w.write_all(&input.sequence().to_le_bytes())
-                })
-                .expect("writing to a hasher is infallible");
-                zcash_encoding::Vector::write(&mut pq, bundle.pq_outputs(), |w, output| {
-                    super::bytes::PqOutputBytes::from(output).write(w)
-                })
-                .expect("writing to a hasher is infallible");
-                return TransparentDigests::from_v7_parts(
-                    digests.prevouts_digest,
-                    digests.sequence_digest,
-                    digests.outputs_digest,
-                    pq.finalize(),
-                    bundle.has_inputs().then_some(lock_time),
-                );
-            }
-            digests
-        })
+        context: BundleContext,
+        transparent_bundle: Option<&TransparentBundle<B>>,
+    ) -> Result<Self::TransparentDigest, V7DigestError> {
+        transparent_bundle
+            .map(|bundle| B::Transparent::effect_digest(bundle, context))
+            .transpose()
     }
 
     fn digest_sapling(
         &self,
-        version: TxVersion,
-        sapling_bundle: Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>>,
+        context: BundleContext,
+        sapling_bundle: Option<&SaplingBundle<B>>,
     ) -> Result<Self::SaplingDigest, V7DigestError> {
         sapling_bundle
-            .map(|bundle| {
-                if version == TxVersion::V7 {
-                    return Ok(hash_v7_sapling_effects(bundle));
-                }
-                hash_sapling_txid_data(version, bundle)
-            })
+            .map(|bundle| B::Sapling::effect_digest(bundle, context))
             .transpose()
     }
 
     fn digest_orchard(
         &self,
-        version: TxVersion,
-        orchard_bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        context: BundleContext,
+        orchard_bundle: Option<&OrchardBundle<B>>,
     ) -> Result<Self::OrchardDigest, V7DigestError> {
         orchard_bundle
-            .map(|bundle| hash_orchard_txid_data(version, ValuePool::Orchard, bundle))
+            .map(|bundle| B::Orchard::effect_digest(bundle, context))
             .transpose()
     }
 
     fn digest_ironwood(
         &self,
-        version: TxVersion,
-        ironwood_bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        context: BundleContext,
+        ironwood_bundle: Option<&IronwoodBundle<B>>,
     ) -> Result<Self::IronwoodDigest, V7DigestError> {
         ironwood_bundle
-            .map(|bundle| hash_orchard_txid_data(version, ValuePool::Ironwood, bundle))
+            .map(|bundle| B::Ironwood::effect_digest(bundle, context))
             .transpose()
     }
 
@@ -1387,13 +1513,12 @@ pub(crate) fn to_hash(
             .as_bytes(),
     )
     .unwrap();
-    let empty_orchard_digest = {
-        let (value_pool, tx_version) = orchard_commitment_domain(txversion);
-        orchard::commitments::hash_bundle_txid_empty(value_pool, tx_version)
-            .expect("empty Orchard bundle txid commitment is valid for its tx format")
-    };
-    h.write_all(orchard_digest.unwrap_or(empty_orchard_digest).as_bytes())
-        .unwrap();
+    h.write_all(
+        orchard_digest
+            .unwrap_or_else(|| hasher(orchard_personalizations(txversion).effects).finalize())
+            .as_bytes(),
+    )
+    .unwrap();
 
     h.finalize()
 }
@@ -1421,20 +1546,18 @@ pub(crate) fn to_hash_v6(
             .as_bytes(),
     )
     .unwrap();
-    let (empty_orchard_digest, empty_ironwood_digest) = {
-        let (orchard_pool, orchard_version) = orchard_commitment_domain(TxVersion::V6);
-        let (ironwood_pool, ironwood_version) = ironwood_v6_domain();
-        (
-            orchard::commitments::hash_bundle_txid_empty(orchard_pool, orchard_version)
-                .expect("empty Orchard bundle txid commitment is valid for its tx format"),
-            orchard::commitments::hash_bundle_txid_empty(ironwood_pool, ironwood_version)
-                .expect("empty Ironwood bundle txid commitment is valid"),
-        )
-    };
-    h.write_all(orchard_digest.unwrap_or(empty_orchard_digest).as_bytes())
-        .unwrap();
-    h.write_all(ironwood_digest.unwrap_or(empty_ironwood_digest).as_bytes())
-        .unwrap();
+    h.write_all(
+        orchard_digest
+            .unwrap_or_else(|| hasher(ORCHARD_V6_PERSONALIZATIONS.effects).finalize())
+            .as_bytes(),
+    )
+    .unwrap();
+    h.write_all(
+        ironwood_digest
+            .unwrap_or_else(|| hasher(IRONWOOD_V6_PERSONALIZATIONS.effects).finalize())
+            .as_bytes(),
+    )
+    .unwrap();
 
     h.finalize()
 }
@@ -1616,10 +1739,7 @@ pub(crate) fn v7_bundle_digest_entries<'a>(
 /// bundle-tagged auth map. For earlier versions it produces the [ZIP 244] or
 /// [ZIP 229] witness commitment.
 ///
-/// With NU8 enabled, the transparent callback carries both digest forms because
-/// it does not receive the transaction version. Shielded callbacks compute only
-/// the version's digest; their second tuple element is present only for a
-/// present v7 bundle.
+/// The digester requires an authorizing digest capability in each applicable slot.
 ///
 /// [ZIP 229]: https://zips.z.cash/zip-0229
 /// [ZIP 244]: https://zips.z.cash/zip-0244
@@ -1642,6 +1762,7 @@ fn transparent_witness_digest(
 
 /// The pre-v7 Sapling witness digest: proofs, spend auth sigs, and binding sig,
 /// followed by the anchor from v6 onward.
+#[cfg(feature = "sapling")]
 fn sapling_witness_digest(
     version: TxVersion,
     sapling_bundle: Option<&sapling::Bundle<sapling::bundle::Authorized, ZatBalance>>,
@@ -1672,52 +1793,21 @@ fn sapling_witness_digest(
     h.finalize()
 }
 
-/// The pre-v7 Orchard witness digest.
-fn orchard_witness_digest(
-    version: TxVersion,
-    orchard_bundle: Option<&orchard::Bundle<orchard::Authorized, ZatBalance>>,
-) -> Blake2bHash {
-    let (value_pool, tx_version) = orchard_commitment_domain(version);
-    orchard_bundle.map_or_else(
-        || {
-            orchard::commitments::hash_bundle_auth_empty(value_pool, tx_version)
-                .expect("empty Orchard bundle auth commitment is valid for its tx format")
-        },
-        |b| {
-            b.authorizing_commitment(tx_version)
-                .expect("Orchard bundle flags must be representable in their tx format")
-                .0
-        },
-    )
-}
-
-/// The pre-v7 Ironwood witness digest.
-fn ironwood_witness_digest(
-    ironwood_bundle: Option<&orchard::Bundle<orchard::Authorized, ZatBalance>>,
-) -> Blake2bHash {
-    let (value_pool, tx_version) = ironwood_v6_domain();
-    ironwood_bundle.map_or_else(
-        || {
-            orchard::commitments::hash_bundle_auth_empty(value_pool, tx_version)
-                .expect("empty Ironwood bundle auth commitment is valid")
-        },
-        |b| {
-            b.authorizing_commitment(tx_version)
-                .expect("Ironwood bundle flags must be representable")
-                .0
-        },
-    )
-}
-
-impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
+impl<B: Bundles> TransactionDigest<B> for BlockTxCommitmentDigester
+where
+    B::Transparent: AuthDigest<TransparentBundle<B>>,
+    B::Sapling: AuthDigest<SaplingBundle<B>>,
+    B::Orchard: AuthDigest<OrchardBundle<B>>,
+    B::Ironwood: AuthDigest<IronwoodBundle<B>>,
+{
     /// We use the header digest to pass the transaction version and consensus
     /// branch ID into where they need to be used for personalization string
     /// construction.
     type HeaderDigest = (TxVersion, BranchId);
-    type TransparentDigest = (Blake2bHash, Option<Blake2bHash>);
-    type SaplingDigest = (Blake2bHash, Option<Blake2bHash>);
-    type OrchardDigest = (Blake2bHash, Option<Blake2bHash>);
-    type IronwoodDigest = (Blake2bHash, Option<Blake2bHash>);
+    type TransparentDigest = Option<Blake2bHash>;
+    type SaplingDigest = Option<Blake2bHash>;
+    type OrchardDigest = Option<Blake2bHash>;
+    type IronwoodDigest = Option<Blake2bHash>;
 
     type Digest = Blake2bHash;
     /// The coinbase bundle has no authorizing data, so it contributes no entry.
@@ -1737,61 +1827,46 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
 
     fn digest_transparent(
         &self,
-        version: TxVersion,
-        transparent_bundle: Option<&transparent::Bundle<transparent::Authorized, Zatoshis>>,
-        _lock_time: u32,
-    ) -> Self::TransparentDigest {
-        // Only inputs are authorized, so an outputs-only bundle has no entry.
-        if version == TxVersion::V7 {
-            let digest = hash_v7_transparent_auth(transparent_bundle);
-            (
-                digest,
-                transparent_bundle
-                    .filter(|b| b.has_inputs())
-                    .map(|_| digest),
-            )
-        } else {
-            (transparent_witness_digest(transparent_bundle), None)
-        }
+        context: BundleContext,
+        transparent_bundle: Option<&TransparentBundle<B>>,
+    ) -> Result<Self::TransparentDigest, V7DigestError> {
+        transparent_bundle
+            .map(|bundle| B::Transparent::auth_digest(bundle, context))
+            .transpose()
+            .map(Option::flatten)
     }
 
     fn digest_sapling(
         &self,
-        version: TxVersion,
-        sapling_bundle: Option<&sapling::Bundle<sapling::bundle::Authorized, ZatBalance>>,
+        context: BundleContext,
+        sapling_bundle: Option<&SaplingBundle<B>>,
     ) -> Result<Self::SaplingDigest, V7DigestError> {
-        if version == TxVersion::V7 {
-            let digest = hash_v7_sapling_auth(sapling_bundle);
-            Ok((digest, sapling_bundle.map(|_| digest)))
-        } else {
-            Ok((sapling_witness_digest(version, sapling_bundle), None))
-        }
+        sapling_bundle
+            .map(|bundle| B::Sapling::auth_digest(bundle, context))
+            .transpose()
+            .map(Option::flatten)
     }
 
     fn digest_orchard(
         &self,
-        version: TxVersion,
-        orchard_bundle: Option<&orchard::Bundle<orchard::Authorized, ZatBalance>>,
+        context: BundleContext,
+        orchard_bundle: Option<&OrchardBundle<B>>,
     ) -> Result<Self::OrchardDigest, V7DigestError> {
-        if version == TxVersion::V7 {
-            let digest = hash_v7_orchard_auth(orchard_bundle);
-            Ok((digest, orchard_bundle.map(|_| digest)))
-        } else {
-            Ok((orchard_witness_digest(version, orchard_bundle), None))
-        }
+        orchard_bundle
+            .map(|bundle| B::Orchard::auth_digest(bundle, context))
+            .transpose()
+            .map(Option::flatten)
     }
 
     fn digest_ironwood(
         &self,
-        version: TxVersion,
-        ironwood_bundle: Option<&orchard::Bundle<orchard::Authorized, ZatBalance>>,
+        context: BundleContext,
+        ironwood_bundle: Option<&IronwoodBundle<B>>,
     ) -> Result<Self::IronwoodDigest, V7DigestError> {
-        if version == TxVersion::V7 {
-            let digest = hash_v7_ironwood_auth(ironwood_bundle);
-            Ok((digest, ironwood_bundle.map(|_| digest)))
-        } else {
-            Ok((ironwood_witness_digest(ironwood_bundle), None))
-        }
+        ironwood_bundle
+            .map(|bundle| B::Ironwood::auth_digest(bundle, context))
+            .transpose()
+            .map(Option::flatten)
     }
 
     fn digest_coinbase(
@@ -1837,18 +1912,13 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         if txversion == TxVersion::V7 {
             // ZIP 248 §A.1: tagged bundle entries under the auth-bundles
             // personalization, then the branch-personalized outer hash.
-            let (_, transparent_v7) = transparent_digest;
-            let (_, sapling_v7) = sapling_digest;
-            let (_, orchard_v7) = orchard_digest;
-            let (_, ironwood_v7) = ironwood_digest;
-
             let auth_bundles_digest = hash_v7_auth_bundles(v7_bundle_digest_entries(
-                transparent_v7.as_ref(),
+                transparent_digest.as_ref(),
                 // The coinbase bundle has no authorizing data.
                 None,
-                sapling_v7.as_ref(),
-                orchard_v7.as_ref(),
-                ironwood_v7.as_ref(),
+                sapling_digest.as_ref(),
+                orchard_digest.as_ref(),
+                ironwood_digest.as_ref(),
                 &unrecognized_bundle_digest,
             ));
 
@@ -1871,12 +1941,34 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
             .unwrap();
 
         let mut h = hasher(&personal);
-        h.write_all(transparent_digest.0.as_bytes()).unwrap();
-        h.write_all(sapling_digest.0.as_bytes()).unwrap();
-        h.write_all(orchard_digest.0.as_bytes()).unwrap();
+        h.write_all(
+            transparent_digest
+                .unwrap_or_else(|| {
+                    hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION).finalize()
+                })
+                .as_bytes(),
+        )
+        .unwrap();
+        h.write_all(
+            sapling_digest
+                .unwrap_or_else(|| hasher(sapling_auth_personalization(txversion)).finalize())
+                .as_bytes(),
+        )
+        .unwrap();
+        h.write_all(
+            orchard_digest
+                .unwrap_or_else(|| hasher(orchard_personalizations(txversion).auth).finalize())
+                .as_bytes(),
+        )
+        .unwrap();
 
         if txversion.has_ironwood() {
-            h.write_all(ironwood_digest.0.as_bytes()).unwrap();
+            h.write_all(
+                ironwood_digest
+                    .unwrap_or_else(|| hasher(IRONWOOD_V6_PERSONALIZATIONS.auth).finalize())
+                    .as_bytes(),
+            )
+            .unwrap();
         }
 
         h.finalize()
@@ -1891,6 +1983,37 @@ mod tests {
         sapling_spends_noncompact_personalization,
     };
     use crate::transaction::TxVersion;
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn orchard_empty_domains_match_native_commitments() {
+        for (pool, version, domains) in [
+            (
+                super::ValuePool::Orchard,
+                super::OrchardTxVersion::V5,
+                &super::ORCHARD_V5_PERSONALIZATIONS,
+            ),
+            (
+                super::ValuePool::Orchard,
+                super::OrchardTxVersion::V6,
+                &super::ORCHARD_V6_PERSONALIZATIONS,
+            ),
+            (
+                super::ValuePool::Ironwood,
+                super::OrchardTxVersion::V6,
+                &super::IRONWOOD_V6_PERSONALIZATIONS,
+            ),
+        ] {
+            assert_eq!(
+                super::hasher(domains.effects).finalize(),
+                super::orchard::commitments::hash_bundle_txid_empty(pool, version).unwrap(),
+            );
+            assert_eq!(
+                super::hasher(domains.auth).finalize(),
+                super::orchard::commitments::hash_bundle_auth_empty(pool, version).unwrap(),
+            );
+        }
+    }
 
     /// [ZIP 248 §T.3.2a.ii] hashes `cv || rk` per spend under ZIP 229's
     /// `ZTxIdSSpendNH_v6` personalization. Only v5 and earlier hash
@@ -1921,14 +2044,14 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
 mod digest_path_tests {
     use alloc::{collections::BTreeMap, vec, vec::Vec};
-    use core::num::NonZeroU8;
 
+    use ::transparent::bundle::Bundle;
     use ::transparent::{
         address::Script,
-        bundle::{Bundle, OutPoint, TxIn, TxOut},
+        bundle::{OutPoint, TxIn, TxOut},
     };
     use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
@@ -1938,19 +2061,145 @@ mod digest_path_tests {
         transparent_witness_digest,
     };
     use crate::transaction::{
-        Authorized, Transaction, TransactionData, TransactionDigest, TxVersion,
+        Authorized, Transaction, TransactionData, TransactionDigest, TxVersion, V7ValidationError,
         bytes::{
-            OrchardActionBytes, OrchardSignatureBytes, SaplingSignatureBytes, SaplingSpendBytes,
-            SighashInfo, TransactionBytes, TransparentEffectsBytes, TransparentOutputBytes,
-            TransparentOutputValueBytes, TransparentScriptBytes, V7AuthBundleBytes,
-            V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
-            V7SaplingBundleBytes, V7TransactionBodyBytes,
+            OrchardActionBytes, OrchardBundleBytes, OrchardSignatureBytes, SaplingSignatureBytes,
+            SaplingSpendBytes, SighashInfo, TransactionBytes, TransparentEffectsBytes,
+            TransparentOutputBytes, TransparentOutputValueBytes, TransparentScriptBytes,
+            V7AuthBundleBytes, V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes,
+            V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
         },
         components::GROTH_PROOF_SIZE,
+        parts::{BundleContext, NativeBundles},
         tests::data::zip_0244,
         uninterpreted,
         zip248::{SuppliedBundleDigests, ValuePoolDeltas},
     };
+
+    fn context(version: TxVersion, slot: super::BundleType) -> BundleContext {
+        BundleContext::new(
+            version,
+            BranchId::Nu8,
+            super::BundleId::new(slot, super::BundleVariant::DEFAULT),
+            0,
+        )
+    }
+
+    #[test]
+    fn v7_orchard_protocol_commitments_do_not_require_an_active_branch() {
+        let branch = BranchId::Nu5;
+        let fixture = zip_0244::make_test_vectors()
+            .into_iter()
+            .find_map(|vector| {
+                TransactionBytes::read(&vector.tx[..])
+                    .unwrap()
+                    .body()
+                    .as_v5()
+                    .unwrap()
+                    .orchard()
+                    .cloned()
+            })
+            .unwrap();
+        let wire = OrchardBundleBytes::from_parts(
+            vec![fixture.actions()[0].clone()],
+            fixture.flags(),
+            0,
+            *fixture.anchor(),
+            vec![0; ::orchard::Proof::expected_proof_size(1)],
+            vec![[0; 64]],
+            [0; 64],
+        )
+        .unwrap();
+        let orchard = wire
+            .to_authorized(Some(::orchard::bundle::BundleVersion::orchard_v3()))
+            .unwrap();
+        let ironwood = wire
+            .to_authorized(Some(::orchard::bundle::BundleVersion::ironwood_v3()))
+            .unwrap();
+        let native =
+            TransactionData::<NativeBundles<Authorized>>::from_parts_with_value_pool_deltas(
+                TxVersion::V7,
+                branch,
+                0,
+                0.into(),
+                ValuePoolDeltas::empty(),
+                None,
+                None,
+                None,
+                Some(orchard),
+                Some(ironwood),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        let bytes = native.to_bytes().unwrap();
+        let effect_digests = native.txid_digests(&()).unwrap();
+        assert_eq!(
+            to_txid_v7(branch.into(), &effect_digests),
+            bytes.v7_txid(&()).unwrap(),
+        );
+        assert_eq!(
+            native.digest(BlockTxCommitmentDigester, &()).unwrap(),
+            bytes.v7_auth_commitment(&()).unwrap(),
+        );
+        assert!(matches!(
+            bytes.validate_v7(),
+            Err(V7ValidationError::NotActivated { branch_id }) if branch_id == branch
+        ));
+    }
+
+    #[test]
+    fn legacy_byte_leaves_match_native_zip244_vectors() {
+        let mut checked = [false; 3];
+        for vector in zip_0244::make_test_vectors() {
+            let tx = Transaction::<NativeBundles<Authorized>>::read(&vector.tx[..], BranchId::Nu5)
+                .unwrap();
+            let raw = TransactionBytes::read(&vector.tx[..]).unwrap();
+            let wire = raw.body().as_v5().unwrap();
+            if let Some(bundle) = tx.transparent_bundle() {
+                let expected = super::transparent_digests(bundle);
+                let actual = super::legacy_transparent_digests_bytes(wire.transparent());
+                assert_eq!(expected.prevouts_digest, actual.prevouts_digest);
+                assert_eq!(expected.sequence_digest, actual.sequence_digest);
+                assert_eq!(expected.outputs_digest, actual.outputs_digest);
+                assert_eq!(
+                    transparent_witness_digest(Some(bundle)),
+                    super::legacy_transparent_auth_bytes(wire.transparent()),
+                );
+                checked[0] = true;
+            }
+            if let (Some(bundle), Some(bytes)) = (tx.sapling_bundle(), wire.sapling()) {
+                for version in [TxVersion::V5, TxVersion::V6] {
+                    assert_eq!(
+                        super::hash_sapling_txid_data(version, bundle).unwrap(),
+                        super::legacy_sapling_effects_bytes(version, bytes).unwrap(),
+                    );
+                    assert_eq!(
+                        super::sapling_witness_digest(version, Some(bundle)),
+                        super::legacy_sapling_auth_bytes(version, bytes),
+                    );
+                }
+                checked[1] = true;
+            }
+            if let (Some(bundle), Some(bytes)) = (tx.orchard_bundle(), wire.orchard()) {
+                for (version, orchard_version) in [
+                    (TxVersion::V5, super::OrchardTxVersion::V5),
+                    (TxVersion::V6, super::OrchardTxVersion::V6),
+                ] {
+                    assert_eq!(
+                        bundle.commitment(orchard_version).unwrap().0,
+                        super::legacy_orchard_effects_bytes(version, false, bytes),
+                    );
+                    assert_eq!(
+                        bundle.authorizing_commitment(orchard_version).unwrap().0,
+                        super::legacy_orchard_auth_bytes(version, false, bytes),
+                    );
+                }
+                checked[2] = true;
+            }
+        }
+        assert!(checked.into_iter().all(core::convert::identity));
+    }
 
     #[test]
     fn transparent_auth_digest_selects_only_the_transaction_version() {
@@ -1964,16 +2213,24 @@ mod digest_path_tests {
             ::transparent::bundle::Authorized,
         );
         for version in [TxVersion::V5, TxVersion::V6] {
-            let (legacy, v7) =
-                BlockTxCommitmentDigester.digest_transparent(version, Some(&bundle), 0);
-            assert_eq!(legacy, transparent_witness_digest(Some(&bundle)));
-            assert!(v7.is_none());
+            let legacy = <BlockTxCommitmentDigester as TransactionDigest<
+                NativeBundles<Authorized>,
+            >>::digest_transparent(
+                &BlockTxCommitmentDigester,
+                context(version, super::BundleType::TRANSPARENT),
+                Some(&bundle),
+            )
+            .unwrap();
+            assert_eq!(legacy, Some(transparent_witness_digest(Some(&bundle))));
         }
-        let (digest, v7) =
-            BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, Some(&bundle), 0);
-        assert_eq!(digest, hash_v7_transparent_auth(Some(&bundle)));
-        assert_eq!(v7, Some(digest));
-        let (_, absent) = BlockTxCommitmentDigester.digest_transparent(TxVersion::V7, None, 0);
+        let context = context(TxVersion::V7, super::BundleType::TRANSPARENT);
+        let digest = <BlockTxCommitmentDigester as TransactionDigest<NativeBundles<Authorized>>>::digest_transparent(
+            &BlockTxCommitmentDigester, context, Some(&bundle),
+        ).unwrap();
+        assert_eq!(digest, Some(hash_v7_transparent_auth(Some(&bundle))));
+        let absent = <BlockTxCommitmentDigester as TransactionDigest<NativeBundles<Authorized>>>::digest_transparent(
+            &BlockTxCommitmentDigester, context, None,
+        ).unwrap();
         assert!(absent.is_none());
     }
     #[test]
@@ -2041,7 +2298,7 @@ mod digest_path_tests {
     #[test]
     fn v7_retained_shielded_byte_digests_merge_with_typed_effects_without_provider() {
         let info = SighashInfo::Unrecognized {
-            variant: NonZeroU8::new(1).unwrap(),
+            variant: core::num::NonZeroU8::MIN,
             associated_data: vec![],
         };
         let sapling_signature = SaplingSignatureBytes::from_parts(info.clone(), [0; 64]);
@@ -2091,15 +2348,18 @@ mod digest_path_tests {
             .collect();
 
         let effect_digests =
-            <TxIdDigester as TransactionDigest<Authorized>>::digest_unrecognized_bundles(
+            <TxIdDigester as TransactionDigest<NativeBundles<Authorized>>>::digest_unrecognized_bundles(
                 &TxIdDigester,
                 &retained,
                 &(),
             )
             .unwrap();
-        let auth_digests = BlockTxCommitmentDigester
-            .digest_unrecognized_bundles(&retained, &())
-            .unwrap();
+        let auth_digests = <BlockTxCommitmentDigester as TransactionDigest<
+            NativeBundles<Authorized>,
+        >>::digest_unrecognized_bundles(
+            &BlockTxCommitmentDigester, &retained, &()
+        )
+        .unwrap();
         assert_eq!(effect_digests.len(), effects.len());
         assert_eq!(auth_digests.len(), auth.len());
         for (entry, (key, digest)) in effects.iter().zip(effect_digests) {
@@ -2134,7 +2394,7 @@ mod digest_path_tests {
             .unwrap(),
         )
         .unwrap();
-        let data = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+        let data = TransactionData::<NativeBundles<Authorized>>::from_parts_with_value_pool_deltas(
             TxVersion::V7,
             BranchId::Nu8,
             0,
@@ -2167,31 +2427,34 @@ mod digest_path_tests {
     fn shielded_auth_callbacks_select_only_the_transaction_version() {
         for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
             {
-                let (_, v7) =
-                    <BlockTxCommitmentDigester as TransactionDigest<Authorized>>::digest_sapling(
-                        &BlockTxCommitmentDigester,
-                        version,
-                        None,
-                    )
-                    .unwrap();
+                let v7 = <BlockTxCommitmentDigester as TransactionDigest<
+                    NativeBundles<Authorized>,
+                >>::digest_sapling(
+                    &BlockTxCommitmentDigester,
+                    context(version, super::BundleType::SAPLING),
+                    None,
+                )
+                .unwrap();
                 assert!(v7.is_none(), "absent bundles have no tagged auth entry");
             }
             {
-                let (_, v7) =
-                    <BlockTxCommitmentDigester as TransactionDigest<Authorized>>::digest_orchard(
-                        &BlockTxCommitmentDigester,
-                        version,
-                        None,
-                    )
-                    .unwrap();
+                let v7 = <BlockTxCommitmentDigester as TransactionDigest<
+                    NativeBundles<Authorized>,
+                >>::digest_orchard(
+                    &BlockTxCommitmentDigester,
+                    context(version, super::BundleType::ORCHARD),
+                    None,
+                )
+                .unwrap();
                 assert!(v7.is_none(), "absent bundles have no tagged auth entry");
-                let (_, v7) =
-                    <BlockTxCommitmentDigester as TransactionDigest<Authorized>>::digest_ironwood(
-                        &BlockTxCommitmentDigester,
-                        version,
-                        None,
-                    )
-                    .unwrap();
+                let v7 = <BlockTxCommitmentDigester as TransactionDigest<
+                    NativeBundles<Authorized>,
+                >>::digest_ironwood(
+                    &BlockTxCommitmentDigester,
+                    context(version, super::BundleType::IRONWOOD),
+                    None,
+                )
+                .unwrap();
                 assert!(v7.is_none(), "absent bundles have no tagged auth entry");
             }
             let _ = version;
@@ -2202,24 +2465,25 @@ mod digest_path_tests {
     fn present_sapling_auth_callback_selects_only_the_transaction_version() {
         let mut checked = false;
         for vector in zip_0244::make_test_vectors() {
-            let tx = Transaction::read(&vector.tx[..], BranchId::Nu5).unwrap();
+            let tx = Transaction::<NativeBundles<Authorized>>::read(&vector.tx[..], BranchId::Nu5)
+                .unwrap();
             if let Some(bundle) = tx.sapling_bundle() {
                 for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
-                    let (selected, v7) = <BlockTxCommitmentDigester as TransactionDigest<
-                        Authorized,
+                    let selected = <BlockTxCommitmentDigester as TransactionDigest<
+                        NativeBundles<Authorized>,
                     >>::digest_sapling(
-                        &BlockTxCommitmentDigester, version, Some(bundle)
+                        &BlockTxCommitmentDigester,
+                        context(version, super::BundleType::SAPLING),
+                        Some(bundle),
                     )
                     .unwrap();
                     if version == TxVersion::V7 {
-                        assert_eq!(selected, super::hash_v7_sapling_auth(Some(bundle)));
-                        assert_eq!(v7, Some(selected));
+                        assert_eq!(selected, Some(super::hash_v7_sapling_auth(Some(bundle))));
                     } else {
                         assert_eq!(
                             selected,
-                            super::sapling_witness_digest(version, Some(bundle))
+                            Some(super::sapling_witness_digest(version, Some(bundle)))
                         );
-                        assert!(v7.is_none());
                     }
                 }
                 checked = true;

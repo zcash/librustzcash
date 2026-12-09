@@ -17,7 +17,7 @@ use super::{
 };
 
 use crate::transaction::{
-    Authorized, EffectsOnly, EffectsTransactionError, Transaction, TransactionData, TxVersion,
+    Authorized, EffectsTransactionError, TransactionData, TxVersion,
     bytes::{
         OpaqueAuthBundleBytes, OpaqueEffectBundleBytes, SaplingOutputBytes, TransactionBytes,
         TransparentEffectsBytes, TransparentOutputBytes, TransparentOutputValueBytes,
@@ -64,7 +64,7 @@ fn v7_typed_effect_payload_size_boundary() {
         );
         // Construct the effects directly so projection does not check the
         // size before we exercise the cache boundary.
-        let effects = TransactionData::<EffectsOnly>::from_parts_with_value_pool_deltas(
+        let effects = TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_parts_with_value_pool_deltas(
             TxVersion::V7,
             BranchId::Nu8,
             0,
@@ -93,7 +93,7 @@ fn v7_typed_effect_payload_size_boundary() {
             assert!(encoded.len() > MAX_BLOCK_BYTES);
             assert_eq!(tx.txid(), txid);
             assert_eq!(
-                Transaction::from_effects(effects.clone(), &())
+                crate::transaction::Transaction::from_effects(effects.clone(), &())
                     .unwrap()
                     .txid(),
                 txid
@@ -105,7 +105,7 @@ fn v7_typed_effect_payload_size_boundary() {
             assert!(data.freeze().is_err());
             assert_eq!(effects.txid_digests(&()).unwrap_err(), expected);
             assert!(matches!(
-                Transaction::from_effects(effects.clone(), &()),
+                crate::transaction::Transaction::from_effects(effects.clone(), &()),
                 Err(EffectsTransactionError::InconsistentData(_))
             ));
             assert!(matches!(
@@ -137,7 +137,9 @@ fn v7_effect_payload_limit_does_not_require_serializable_authorization() {
     assert!(data.clone().freeze().is_err());
     let effects = data.into_effects().unwrap();
     assert_eq!(
-        Transaction::from_effects(effects, &()).unwrap().txid(),
+        crate::transaction::Transaction::from_effects(effects, &())
+            .unwrap()
+            .txid(),
         txid
     );
 }
@@ -159,7 +161,7 @@ fn v7_recognized_retained_effect_payload_size_boundary() {
             vec![],
             0,
         ));
-        let data = TransactionData::<EffectsOnly>::from_parts_with_value_pool_deltas(
+        let data = TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_parts_with_value_pool_deltas(
             TxVersion::V7,
             BranchId::Nu8,
             0,
@@ -179,7 +181,7 @@ fn v7_recognized_retained_effect_payload_size_boundary() {
         )
         .unwrap();
         if excess == 0 {
-            assert!(Transaction::from_effects(data, &()).is_ok());
+            assert!(crate::transaction::Transaction::from_effects(data, &()).is_ok());
         } else {
             assert_eq!(
                 data.txid_digests(&()).unwrap_err(),
@@ -303,7 +305,7 @@ fn v7_digest_rejects_distinct_sapling_anchors_but_accepts_pruned_anchors() {
             .iter()
             .all(|spend| spend.anchor().is_none())
     );
-    let tx = Transaction::<EffectsOnly>::from_effects(effects.clone(), &()).unwrap();
+    let tx = crate::transaction::Transaction::<crate::transaction::parts::NativeEffectsBundles>::from_effects(effects.clone(), &()).unwrap();
     assert_eq!(tx.txid(), expected);
     let context = TransparentSigningContext::<Zatoshis>::new(vec![], vec![]);
     assert!(V7SighashData::from_transaction(&effects, &(), &context).is_ok());
@@ -321,7 +323,7 @@ fn v7_digest_checks_branch_encoding_not_activation() {
         V7DigestError::ZeroConsensusBranchId
     );
     assert!(matches!(
-        Transaction::from_effects(effects, &()),
+        crate::transaction::Transaction::from_effects(effects, &()),
         Err(EffectsTransactionError::InconsistentData(_))
     ));
 }
@@ -344,7 +346,11 @@ fn v7_rejects_wrong_digest_lengths_from_custom_provider() {
     let auth = V7AuthBundleBytes::Opaque(OpaqueAuthBundleBytes::from_parts(key, vec![2]).unwrap());
     let body = V7TransactionBodyBytes::from_parts(vec![], vec![effects], vec![auth]).unwrap();
     let bytes = TransactionBytes::from_v7_parts(BranchId::Nu8.into(), 1.into(), body).unwrap();
-    let data = TransactionData::<Authorized>::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
+    let data = TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_bytes(
+        bytes.clone(),
+        BranchId::Nu8,
+    )
+    .unwrap();
 
     for actual in [16, 64] {
         let provider = Provider {

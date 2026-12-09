@@ -6,6 +6,9 @@ use zcash_protocol::value::Zatoshis;
 use super::{Absent, Transparent, TransparentAccounting, TransparentPart, TransparentSigningPart};
 use crate::transaction::bytes::TransparentInputEffectingBytes;
 
+#[cfg(test)]
+mod tests;
+
 /// Canonical transparent input effects, independent of authorization and spent coins.
 ///
 /// Each list is in wire order and agrees with the representation's codecs,

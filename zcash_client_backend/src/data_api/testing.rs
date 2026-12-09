@@ -59,7 +59,10 @@ use zcash_keys::{
 use zcash_note_encryption::Domain;
 use zcash_primitives::{
     block::BlockHash,
-    transaction::{Transaction, TxId, components::sapling::zip212_enforcement, fees::FeeRule},
+    transaction::{
+        Authorized, Transaction, TxId, components::sapling::zip212_enforcement, fees::FeeRule,
+        parts::NativeBundles,
+    },
 };
 #[cfg(feature = "pczt")]
 use zcash_proofs::prover::LocalTxProver;
@@ -1028,7 +1031,7 @@ where
     pub fn generate_next_block_from_tx(
         &mut self,
         tx_index: usize,
-        tx: &Transaction,
+        tx: &Transaction<NativeBundles<Authorized>>,
     ) -> (BlockHeight, Cache::InsertResult) {
         let prior_cached_block = self
             .latest_cached_block()
@@ -2928,7 +2931,7 @@ fn fake_compact_block_from_tx(
     height: BlockHeight,
     prev_hash: BlockHash,
     tx_index: usize,
-    tx: &Transaction,
+    tx: &Transaction<NativeBundles<Authorized>>,
     initial_sapling_tree_size: u32,
     initial_orchard_tree_size: u32,
     initial_ironwood_tree_size: u32,
@@ -3481,7 +3484,10 @@ impl WalletRead for MockWalletDb {
         Ok(None)
     }
 
-    fn get_transaction(&self, _txid: TxId) -> Result<Option<Transaction>, Self::Error> {
+    fn get_transaction(
+        &self,
+        _txid: TxId,
+    ) -> Result<Option<Transaction<NativeBundles<Authorized>>>, Self::Error> {
         Ok(None)
     }
 
@@ -3755,7 +3761,10 @@ impl WalletWrite for MockWalletDb {
 
     fn store_decrypted_tx(
         &mut self,
-        _received_tx: DecryptedTransaction<Transaction, <Self as WalletRead>::AccountId>,
+        _received_tx: DecryptedTransaction<
+            Transaction<NativeBundles<Authorized>>,
+            <Self as WalletRead>::AccountId,
+        >,
     ) -> Result<(), <Self as WalletRead>::Error> {
         Ok(())
     }

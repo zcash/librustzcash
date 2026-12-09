@@ -36,7 +36,6 @@ zip32 = { workspace = true, optional = true }
 pczt = { workspace = true, optional = true, features = [
     "io-finalizer",
     "orchard",
-    "prover",
     "signer",
     "zcp-builder",
 ] }
@@ -77,9 +76,16 @@ zcash_pool_migration_memory = { path = "../zcash_pool_migration_memory" }
 [features]
 ## Builds the pure PCZT transaction builder (the `build` module), which turns a note-split plan and
 ## the cryptographic ingredients a wallet supplies into an unproven migration PCZT. Requires the
-## Orchard pool; pulls in `orchard` and `pczt`. The caller supplies the RNG, so no `rand` dependency
-## is added.
-orchard = ["dep:orchard", "dep:pczt", "dep:zip32", "dep:zcash_keys"]
+## Orchard pool; pulls in `orchard` and `pczt` without their proving circuits. The caller supplies
+## the RNG, so no `rand` dependency is added.
+orchard = [
+    "dep:orchard",
+    "dep:pczt",
+    "dep:zip32",
+    "dep:zcash_keys",
+    "zcash_primitives/orchard",
+    "zcash_primitives/sapling",
+]
 ## Builds the wallet-backed adapter (`wallet` module): a `WalletMigration` that implements the
 ## engine's backend/crypto/store traits over a `zcash_client_backend` wallet, so any such wallet is a
 ## migration wallet with no hand-wired crypto. Implies `orchard`.
@@ -90,13 +96,15 @@ wallet = [
     "dep:zcash_keys",
     "dep:shardtree",
     "dep:incrementalmerkletree",
+    "pczt/prover",
+    "zcash_primitives/circuits",
+    "zcash_primitives/std",
 ]
 ## Exposes the `testing` module: reusable `proptest` strategies for the engine's persisted types and
 ## a backend-agnostic conformance suite for the `PoolMigrationRead` / `PoolMigrationWrite` store
 ## traits. A downstream store crate enables it as a dev-dependency feature to reuse them.
 test-dependencies = [
     "dep:proptest",
-    "zcash_primitives/test-dependencies",
     "zcash_protocol/test-dependencies",
 ]
 

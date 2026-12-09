@@ -10,17 +10,18 @@ use zcash_encoding::CompactSize;
 use zcash_protocol::value::Zatoshis;
 
 use crate::transaction::{
-    Authorization, TransactionData, TxId, TxVersion,
+    Bundles, IronwoodBundle, OrchardBundle, SaplingBundle, TransactionData, TransactionDigest,
+    TransparentBundle, TxId, TxVersion, Zip244Digests,
     bytes::{
         OrchardSignatureBytes, PqOutputBytes, SaplingSignatureBytes, SighashInfo, TransactionBytes,
         TransparentInputEffectingBytes, TransparentOutPointBytes, V7AuthBundleBytes,
         V7EffectBundleBytes,
     },
     components::transparent::write_script,
-    parts::{Ironwood, Orchard, Sapling, Transparent},
-    sighash::{SighashError, SignatureHash, V7SignatureContext},
+    parts::{CheckV7Effects, ShieldedBalance, TransparentAccounting},
+    sighash::{EmbeddedTransparentSigningPart, SighashError, SignatureHash, V7SignatureContext},
     sighash_v5::TransparentInputsDigests,
-    txid::{hasher, to_txid_v7},
+    txid::{TxIdDigester, hasher, to_txid_v7},
     zip248::{BundleDigestProvider, BundleId, BundleType, V7DigestError},
 };
 
@@ -28,7 +29,7 @@ mod bundle_views;
 
 pub use bundle_views::{V7ShieldedSigningPart, V7SigningInput, V7TransparentSigningPart};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
 use crate::transaction::zip248::BundleVariant;
 
 #[cfg(test)]
@@ -123,7 +124,8 @@ impl TransparentSigningData {
         fn collect_inputs<'a>(
             inputs: impl ExactSizeIterator<Item = TransparentInputEffectingBytes>,
             info: impl ExactSizeIterator<Item = Option<&'a SighashInfo>>,
-        ) -> Result<(Vec<TransparentInputEffectingBytes>, Vec<SighashVariant>), V7DigestError> {
+        ) -> Result<(Vec<TransparentInputEffectingBytes>, Vec<SighashVariant>), V7DigestError>
+        {
             if inputs.len() != info.len() {
                 return Err(V7DigestError::InvalidAuthEncoding {
                     key: V7EffectBundleBytes::TRANSPARENT_ID,
@@ -266,15 +268,30 @@ impl V7SighashData {
     /// Returns the errors of [`Self::from_transaction`]. If the transaction stores
     /// transparent effects as a retained bundle, supply the coins separately with
     /// [`Self::from_transaction`].
-    pub fn from_authorizing_context<A: Authorization>(
-        tx: &TransactionData<A>,
+    pub fn from_authorizing_context<B: Bundles>(
+        tx: &TransactionData<B>,
         provider: &impl BundleDigestProvider,
     ) -> Result<Self, V7DigestError>
     where
-        A::TransparentAuth: TransparentAuthorizingContext<Zatoshis>,
+        B::Transparent: EmbeddedTransparentSigningPart
+            + V7TransparentSigningPart
+            + TransparentAccounting
+            + CheckV7Effects<TransparentBundle<B>>,
+        B::Sapling: V7ShieldedSigningPart<SaplingBundle<B>>
+            + ShieldedBalance<SaplingBundle<B>>
+            + CheckV7Effects<SaplingBundle<B>>,
+        B::Orchard: V7ShieldedSigningPart<OrchardBundle<B>>
+            + ShieldedBalance<OrchardBundle<B>>
+            + CheckV7Effects<OrchardBundle<B>>,
+        B::Ironwood: V7ShieldedSigningPart<IronwoodBundle<B>>
+            + ShieldedBalance<IronwoodBundle<B>>
+            + CheckV7Effects<IronwoodBundle<B>>,
+        TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
     {
         match tx.transparent_bundle() {
-            Some(bundle) => Self::from_transaction(tx, provider, bundle.authorization()),
+            Some(bundle) => {
+                Self::from_transaction(tx, provider, B::Transparent::embedded_context(bundle))
+            }
             None => Self::from_transaction(
                 tx,
                 provider,
@@ -293,11 +310,25 @@ impl V7SighashData {
     ///
     /// Returns an error for another transaction version, opaque transparent effects,
     /// invalid or unresolved effecting data, or missing, mismatched or unencodable coins.
-    pub fn from_transaction<A: Authorization>(
-        tx: &TransactionData<A>,
+    pub fn from_transaction<B: Bundles>(
+        tx: &TransactionData<B>,
         provider: &impl BundleDigestProvider,
         spent_outputs: &impl TransparentAuthorizingContext<Zatoshis>,
-    ) -> Result<Self, V7DigestError> {
+    ) -> Result<Self, V7DigestError>
+    where
+        B::Transparent:
+            V7TransparentSigningPart + TransparentAccounting + CheckV7Effects<TransparentBundle<B>>,
+        B::Sapling: V7ShieldedSigningPart<SaplingBundle<B>>
+            + ShieldedBalance<SaplingBundle<B>>
+            + CheckV7Effects<SaplingBundle<B>>,
+        B::Orchard: V7ShieldedSigningPart<OrchardBundle<B>>
+            + ShieldedBalance<OrchardBundle<B>>
+            + CheckV7Effects<OrchardBundle<B>>,
+        B::Ironwood: V7ShieldedSigningPart<IronwoodBundle<B>>
+            + ShieldedBalance<IronwoodBundle<B>>
+            + CheckV7Effects<IronwoodBundle<B>>,
+        TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
+    {
         if tx.version() != TxVersion::V7 {
             return Err(V7DigestError::NotV7);
         }
@@ -312,7 +343,7 @@ impl V7SighashData {
             )?),
             None => tx
                 .transparent_bundle()
-                .map(TransparentSigningData::from_part::<Transparent<A::TransparentAuth>>)
+                .map(TransparentSigningData::from_part::<B::Transparent>)
                 .transpose()?,
         };
         let shielded =
@@ -337,17 +368,17 @@ impl V7SighashData {
             shielded(
                 BundleType::SAPLING,
                 tx.sapling_bundle()
-                    .map(ShieldedSigningData::from_part::<Sapling<A::SaplingAuth>, _>),
+                    .map(ShieldedSigningData::from_part::<B::Sapling, _>),
             )?,
             shielded(
                 BundleType::ORCHARD,
                 tx.orchard_bundle()
-                    .map(ShieldedSigningData::from_part::<Orchard<A::OrchardAuth>, _>),
+                    .map(ShieldedSigningData::from_part::<B::Orchard, _>),
             )?,
             shielded(
                 BundleType::IRONWOOD,
                 tx.ironwood_bundle()
-                    .map(ShieldedSigningData::from_part::<Ironwood<A::OrchardAuth>, _>),
+                    .map(ShieldedSigningData::from_part::<B::Ironwood, _>),
             )?,
         )
     }
@@ -415,7 +446,7 @@ impl V7SighashData {
         self.txid
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sapling", feature = "orchard"))]
     pub(super) fn spent_outputs(&self) -> &V7SpentOutputs {
         &self.spent_outputs
     }
@@ -638,9 +669,9 @@ pub(super) fn v7_signature_hash_precomputed(
 }
 
 /// Computes uncached digests for direct digest-vector tests.
-#[cfg(test)]
-pub(crate) fn v7_signature_hash<A: Authorization>(
-    tx: &TransactionData<A>,
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+pub(crate) fn v7_signature_hash<B: Bundles>(
+    tx: &TransactionData<B>,
     context: &V7SignatureContext,
     txid_parts: &crate::transaction::Zip244Digests<Blake2bHash>,
 ) -> Blake2bHash {
@@ -677,13 +708,15 @@ mod transparent_variant_tests {
 
     use super::{
         BundleType, SighashError, SighashInfo, SighashVariant, TransactionBytes, TransactionData,
-        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentOutPointBytes,
-        TransparentSigningContext, TxId, V7AuthBundleBytes, V7EffectBundleBytes, V7SighashData,
-        V7SignatureContext,
+        TransparentInputEffectingBytes, TransparentOutPointBytes, TransparentSigningContext, TxId,
+        V7AuthBundleBytes, V7EffectBundleBytes, V7SighashData, V7SignatureContext,
     };
     use crate::transaction::{
-        EffectsOnly,
-        bytes::{TransparentAuthBytes, TransparentEffectsBytes, V7TransactionBodyBytes},
+        bytes::{
+            TransparentAuthBytes, TransparentEffectsBytes, TransparentInputAuthBytes,
+            V7TransactionBodyBytes,
+        },
+        parts::{Absent, BundleSet, Transparent},
     };
 
     const LEGACY_COUNT: usize = 5;
@@ -779,7 +812,15 @@ mod transparent_variant_tests {
     #[test]
     fn typed_and_absent_auth_store_one_variant_per_transparent_input() {
         let effects = effects();
-        let tx = TransactionData::<EffectsOnly>::from_parts_v7(
+        let tx = TransactionData::<
+            BundleSet<
+                Transparent<transparent::bundle::EffectsOnly>,
+                Absent,
+                Absent,
+                Absent,
+                Absent,
+            >,
+        >::from_parts_v7(
             BranchId::Nu8,
             0,
             BlockHeight::from_u32(100),

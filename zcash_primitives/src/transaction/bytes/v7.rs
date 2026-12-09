@@ -13,8 +13,11 @@ use super::{
     V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes,
 };
 use crate::transaction::{
-    Authorization, TransactionData, txid,
-    zip248::{self, BUNDLE_DIGEST_LENGTH, BundleId, BundleType, BundleVariant, V7DigestError},
+    txid,
+    zip248::{
+        self, BUNDLE_DIGEST_LENGTH, BundleId, BundleType, BundleVariant, CoinbaseBundle,
+        V7DigestError,
+    },
 };
 
 /// The size in bytes of a value pool delta.
@@ -670,11 +673,6 @@ impl V7TransactionBodyBytes {
         &self.effect_bundles
     }
 
-    /// Moves the effecting entries out, discarding the remaining maps.
-    pub(crate) fn into_effect_bundles(self) -> Vec<V7EffectBundleBytes> {
-        self.effect_bundles
-    }
-
     /// Moves both bundle maps out, discarding the value pool deltas.
     pub(crate) fn into_bundles(self) -> (Vec<V7EffectBundleBytes>, Vec<V7AuthBundleBytes>) {
         (self.effect_bundles, self.auth_bundles)
@@ -705,28 +703,6 @@ impl V7TransactionBodyBytes {
             .binary_search_by_key(&bundle_type, V7AuthBundleBytes::bundle_type)
             .ok()
             .map(|index| &self.auth_bundles[index])
-    }
-
-    /// Removes an effecting entry, preserving the order of the remaining entries.
-    pub(crate) fn take_effect_bundle(
-        &mut self,
-        bundle_type: BundleType,
-    ) -> Option<V7EffectBundleBytes> {
-        self.effect_bundles
-            .binary_search_by_key(&bundle_type, V7EffectBundleBytes::bundle_type)
-            .ok()
-            .map(|index| self.effect_bundles.remove(index))
-    }
-
-    /// Removes an authorizing entry, preserving the order of the remaining entries.
-    pub(crate) fn take_auth_bundle(
-        &mut self,
-        bundle_type: BundleType,
-    ) -> Option<V7AuthBundleBytes> {
-        self.auth_bundles
-            .binary_search_by_key(&bundle_type, V7AuthBundleBytes::bundle_type)
-            .ok()
-            .map(|index| self.auth_bundles.remove(index))
     }
 
     /// Returns transparent effecting data, if present.
@@ -1281,41 +1257,14 @@ fn check_digest_payload(
     }
 }
 
-/// Checks the payload size of each present typed V7 effect entry.
-pub(in crate::transaction) fn check_v7_typed_effect_payload_sizes<A: Authorization>(
-    data: &TransactionData<A>,
+/// Checks the payload size of a V7 coinbase effecting entry.
+pub(in crate::transaction) fn check_v7_coinbase_effect_payload_size(
+    bundle: &CoinbaseBundle,
 ) -> Result<(), V7DigestError> {
-    let key = |bundle_type| BundleId::new(bundle_type, BundleVariant::DEFAULT);
-    if let Some(bundle) = data.transparent_bundle() {
-        check_effect_payload_size(key(BundleType::TRANSPARENT), |counter| {
-            TransparentEffectsBytes::write_from_bundle(counter, bundle, data.lock_time())
-        })?;
-    }
-    if let Some(bundle) = data.coinbase_bundle() {
-        check_effect_payload_size(key(BundleType::COINBASE), |counter| {
-            CoinbaseBundleBytes::write_from_bundle(counter, bundle)
-        })?;
-    }
-    if let Some(bundle) = data.sapling_bundle() {
-        check_effect_payload_size(key(BundleType::SAPLING), |counter| {
-            V7SaplingBundleBytes::count_effects(
-                counter,
-                bundle.shielded_spends().len(),
-                bundle.shielded_outputs().len(),
-            )
-        })?;
-    }
-    for (bundle_type, bundle) in [
-        (BundleType::ORCHARD, data.orchard_bundle()),
-        (BundleType::IRONWOOD, data.ironwood_bundle()),
-    ] {
-        if let Some(bundle) = bundle {
-            check_effect_payload_size(key(bundle_type), |counter| {
-                V7OrchardBundleBytes::count_effects(counter, bundle.actions().len())
-            })?;
-        }
-    }
-    Ok(())
+    check_effect_payload_size(
+        BundleId::new(BundleType::COINBASE, BundleVariant::DEFAULT),
+        |counter| CoinbaseBundleBytes::write_from_bundle(counter, bundle),
+    )
 }
 
 pub(super) fn check_effect_payload_size(

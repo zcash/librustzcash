@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     convert::Infallible,
 };
+use zcash_primitives::transaction::parts::NativeBundles;
 
 use assert_matches::assert_matches;
 
@@ -21,7 +22,7 @@ use zcash_keys::{
 };
 use zcash_primitives::{
     block::{Block, BlockHash, BlockHeaderData},
-    transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
+    transaction::{AllNativeTransaction, TransactionData, TxVersion, fees::zip317},
 };
 use zcash_protocol::{
     consensus::{
@@ -927,7 +928,7 @@ fn fake_transparent_coinbase_tx(
     lock_time: u32,
     value: Zatoshis,
     taddr: &TransparentAddress,
-) -> Transaction {
+) -> AllNativeTransaction {
     let coinbase_bundle = Bundle::from_legacy_parts(
         vec![TxIn::from_parts(
             OutPoint::NULL,
@@ -938,7 +939,7 @@ fn fake_transparent_coinbase_tx(
         Authorized,
     );
 
-    TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
+    TransactionData::<NativeBundles<zcash_primitives::transaction::Authorized>>::from_parts(
         TxVersion::V5,
         BranchId::Nu5,
         lock_time,
@@ -2611,7 +2612,7 @@ fn fake_transparent_payment_tx(
     vin: &[OutPoint],
     value: Zatoshis,
     taddr: &TransparentAddress,
-) -> Transaction {
+) -> AllNativeTransaction {
     let bundle = Bundle::from_legacy_parts(
         if vin.is_empty() {
             vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)]
@@ -2624,7 +2625,7 @@ fn fake_transparent_payment_tx(
         Authorized,
     );
 
-    TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
+    TransactionData::<NativeBundles<zcash_primitives::transaction::Authorized>>::from_parts(
         TxVersion::V5,
         BranchId::Nu5,
         lock_time,

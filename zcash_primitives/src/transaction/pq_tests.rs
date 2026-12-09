@@ -1,4 +1,4 @@
-//! Transaction-layer PQ regression tests. Scripts are opaque authorizing fixtures.
+//! AllNativeTransaction-layer PQ regression tests. Scripts are opaque authorizing fixtures.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU8;
@@ -20,7 +20,8 @@ use zcash_protocol::{
 use zcash_script::script;
 
 use super::{
-    Authorized, Transaction, TransactionBytes, TransactionData, TxVersion, V7ValidationError,
+    AllNativeTransaction, Authorized, TransactionBytes, TransactionData, TxVersion,
+    V7ValidationError,
     bytes::{
         LegacyTransparentBundleBytes, PqOutputBytes, TransparentAuthBytes, TransparentBundleBytes,
         TransparentEffectsBytes, TransparentInputAuthBytes, TransparentInputEffectingBytes,
@@ -144,7 +145,7 @@ fn pq_authorization_changes_auth_but_not_effects() {
         .write(&mut encoded)
         .unwrap();
     assert_eq!(
-        Transaction::read(&encoded[..], BranchId::Nu8)
+        AllNativeTransaction::read(&encoded[..], BranchId::Nu8)
             .unwrap()
             .transparent_bundle(),
         Some(&large_bundle),
@@ -172,7 +173,7 @@ proptest! {
         let mut wire = Vec::new();
         tx.write(&mut wire).unwrap();
         let bytes = TransactionBytes::read(&wire[..]).unwrap();
-        let parsed = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
+        let parsed = AllNativeTransaction::read(&wire[..], BranchId::Nu8).unwrap();
         prop_assert_eq!(parsed.transparent_bundle(), Some(&bundle));
         prop_assert_eq!(parsed.lock_time(), lock_time);
         prop_assert_eq!(bytes.v7_txid(&()).unwrap(), tx.txid());
@@ -274,20 +275,21 @@ fn mixed_bundle_accounting_orders_legacy_then_pq() {
     assert_eq!(encoded.auth().unwrap().input_count(), bundle.input_count());
 
     for (index, missing) in prevouts.iter().enumerate() {
-        let err = TransactionData::<Authorized>::from_parts_v7(
-            BranchId::Nu8,
-            0,
-            100.into(),
-            Zatoshis::ZERO.into(),
-            |prevout| (prevout != missing).then_some(Zatoshis::ZERO),
-            Zatoshis::ZERO,
-            Zatoshis::ZERO,
-            Some(bundle.clone()),
-            None,
-            None,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                100.into(),
+                Zatoshis::ZERO.into(),
+                |prevout| (prevout != missing).then_some(Zatoshis::ZERO),
+                Zatoshis::ZERO,
+                Zatoshis::ZERO,
+                Some(bundle.clone()),
+                None,
+                None,
+                None,
+            )
+            .unwrap_err();
         assert_eq!(
             err,
             super::TransactionBalanceError::UnknownTransparentInput { index }
@@ -307,7 +309,9 @@ fn context(coins: [pq::Output<Zatoshis>; 2]) -> TransparentSigningContext<Zatosh
         ],
     )
 }
-fn data(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> TransactionData<Authorized> {
+fn data(
+    bundle: Bundle<TransparentAuthorized, Zatoshis>,
+) -> TransactionData<crate::transaction::parts::NativeBundles<Authorized>> {
     let mut vp = ValuePoolDeltasBuilder::new();
     vp.set(
         BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
@@ -315,7 +319,7 @@ fn data(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> TransactionData<Auth
     )
     .unwrap();
     vp.set_fee(amount(1000)).unwrap();
-    TransactionData::from_parts_with_value_pool_deltas(
+    TransactionData::<crate::transaction::parts::NativeBundles<crate::transaction::Authorized>>::from_parts_with_value_pool_deltas(
         TxVersion::V7,
         BranchId::Nu8,
         8,
@@ -333,7 +337,7 @@ fn data(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> TransactionData<Auth
 }
 
 fn check_local_rules(
-    tx: TransactionData<Authorized>,
+    tx: TransactionData<crate::transaction::parts::NativeBundles<Authorized>>,
     expected: Result<(), super::V7ConsensusError>,
 ) {
     assert_eq!(tx.check_v7_consensus_rules(), expected);
@@ -766,20 +770,21 @@ fn pq_accounting_constructors_include_pq_inputs_and_outputs() {
         } else {
             Zatoshis::ZERO
         };
-        let explicit = TransactionData::<Authorized>::from_parts_v7(
-            BranchId::Nu8,
-            0,
-            BlockHeight::from_u32(100),
-            balance.into(),
-            |outpoint| (outpoint == &OutPoint::fake()).then_some(amount(8000)),
-            Zatoshis::ZERO,
-            balance,
-            Some(bundle.clone()),
-            None,
-            None,
-            None,
-        );
-        let balanced = TransactionData::<Authorized>::from_parts_v7_balanced(
+        let explicit =
+            TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(100),
+                balance.into(),
+                |outpoint| (outpoint == &OutPoint::fake()).then_some(amount(8000)),
+                Zatoshis::ZERO,
+                balance,
+                Some(bundle.clone()),
+                None,
+                None,
+                None,
+            );
+        let balanced = TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts_v7_balanced(
             BranchId::Nu8,
             0,
             BlockHeight::from_u32(100),
@@ -870,7 +875,7 @@ fn pq_output_protocol_assignment_is_checked_at_consensus_boundary() {
     assert_eq!(tx.check_v7_consensus_rules(), Err(expected.clone()));
     let mut wire = Vec::new();
     tx.write(&mut wire).unwrap();
-    let parsed = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
+    let parsed = AllNativeTransaction::read(&wire[..], BranchId::Nu8).unwrap();
     assert_eq!(parsed.txid(), tx.txid());
     assert_eq!(
         parsed.transparent_bundle().unwrap().pq_outputs()[0].scheme(),
@@ -1076,8 +1081,8 @@ fn pq_unsupported_sighash_info_is_retained_for_inspection() {
             ));
 
             for parsed in [
-                Transaction::read(&encoded[..], BranchId::Nu8).unwrap(),
-                Transaction::from_v7_body_ref(
+                AllNativeTransaction::read(&encoded[..], BranchId::Nu8).unwrap(),
+                AllNativeTransaction::from_v7_body_ref(
                     parsed_bytes.body().as_v7().unwrap(),
                     BranchId::Nu8,
                     parsed_bytes.lock_time(),

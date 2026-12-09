@@ -26,13 +26,13 @@ use crate::transaction::{
         ByteTransparent, CheckV7Effects, DecodeBundle, DecodeSprout, EncodeBundle, EncodeSprout,
         LegacySproutContext, OrchardWire, SaplingWire, ShieldedBalance, Sprout, SproutBalance,
         Transparent, TransparentEffects, TransparentInputEffects, TransparentPqOutput,
-        TransparentWire, UnsupportedSighashInfoPolicy, V7ByteIronwoodEffects, V7ByteOrchardEffects,
-        V7ByteSaplingEffects, V7ByteTransparentEffects, V7ShieldedEffects, WriteBundle,
-        WriteSprout, WriteV4Sapling,
+        TransparentWire, V7ByteIronwoodEffects, V7ByteOrchardEffects, V7ByteSaplingEffects,
+        V7ByteTransparentEffects, V7ShieldedEffects, WriteBundle, WriteSprout, WriteV4Sapling,
     },
     zip248::V7DigestError,
 };
 
+#[cfg(feature = "sapling")]
 use {
     super::{SaplingBundleBytes, V4SaplingBundleBytes, V7SaplingAuthBytes},
     crate::transaction::{components::sapling as sapling_codec, parts::Sapling},
@@ -43,6 +43,7 @@ use {
     zcash_encoding::Vector,
 };
 
+#[cfg(feature = "orchard")]
 use {
     crate::transaction::{
         components::orchard as orchard_codec,
@@ -758,9 +759,6 @@ fn bounded_balance(value: i64) -> Result<ZatBalance, BundleCodecError> {
 }
 
 impl DecodeBundle<TransparentWire, Bundle<Authorized, Zatoshis>> for Transparent<Authorized> {
-    const UNSUPPORTED_SIGHASH_INFO: UnsupportedSighashInfoPolicy =
-        UnsupportedSighashInfoPolicy::Retain;
-
     fn decode_bundle(
         wire: TransparentWire,
         context: BundleContext,
@@ -878,12 +876,10 @@ impl WriteSprout for Sprout {
     }
 }
 
+#[cfg(feature = "sapling")]
 impl DecodeBundle<SaplingWire, SaplingBundle<SaplingAuthorized, ZatBalance>>
     for Sapling<SaplingAuthorized>
 {
-    const UNSUPPORTED_SIGHASH_INFO: UnsupportedSighashInfoPolicy =
-        UnsupportedSighashInfoPolicy::Retain;
-
     fn decode_bundle(
         wire: SaplingWire,
         context: BundleContext,
@@ -901,6 +897,7 @@ impl DecodeBundle<SaplingWire, SaplingBundle<SaplingAuthorized, ZatBalance>>
     }
 }
 
+#[cfg(feature = "sapling")]
 impl EncodeBundle<SaplingWire, SaplingBundle<SaplingAuthorized, ZatBalance>>
     for Sapling<SaplingAuthorized>
 {
@@ -972,6 +969,7 @@ impl WriteV4Sapling<SaplingBundle<SaplingAuthorized, ZatBalance>> for Sapling<Sa
     }
 }
 
+#[cfg(feature = "sapling")]
 fn check_shared_sapling_anchors(
     bundle: &SaplingBundle<SaplingAuthorized, ZatBalance>,
 ) -> io::Result<()> {
@@ -989,6 +987,7 @@ fn check_shared_sapling_anchors(
     Ok(())
 }
 
+#[cfg(feature = "sapling")]
 impl
     DecodeBundle<V7ShieldedEffects<V7SaplingBundleBytes>, SaplingBundle<SaplingEffects, ZatBalance>>
     for Sapling<SaplingEffects>
@@ -1007,6 +1006,7 @@ impl
     }
 }
 
+#[cfg(feature = "sapling")]
 impl<A: SaplingAuthorization> CheckV7Effects<SaplingBundle<A, ZatBalance>> for Sapling<A> {
     fn check_v7_effects(
         bundle: &SaplingBundle<A, ZatBalance>,
@@ -1030,14 +1030,12 @@ impl<A: SaplingAuthorization> CheckV7Effects<SaplingBundle<A, ZatBalance>> for S
     }
 }
 
+#[cfg(feature = "orchard")]
 macro_rules! impl_orchard_codecs {
     ($part:ident, $pool:ident, $v7_version:ident) => {
         impl DecodeBundle<OrchardWire, OrchardBundle<OrchardAuthorized, ZatBalance>>
             for $part<OrchardAuthorized>
         {
-            const UNSUPPORTED_SIGHASH_INFO: UnsupportedSighashInfoPolicy =
-                UnsupportedSighashInfoPolicy::Retain;
-
             fn decode_bundle(
                 wire: OrchardWire,
                 context: BundleContext,
@@ -1141,10 +1139,13 @@ macro_rules! impl_orchard_codecs {
     };
 }
 
+#[cfg(feature = "orchard")]
 impl_orchard_codecs!(Orchard, Orchard, orchard_v3);
 
+#[cfg(feature = "orchard")]
 impl_orchard_codecs!(Ironwood, Ironwood, ironwood_v3);
 
+#[cfg(feature = "orchard")]
 fn check_native_orchard_slot(version: BundleVersion, pool: ValuePool) -> io::Result<()> {
     if version.value_pool() != pool {
         return Err(io::Error::new(

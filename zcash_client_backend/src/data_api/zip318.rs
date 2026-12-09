@@ -17,7 +17,7 @@
 //! [`classify`]: zcash_protocol::zip318::classify
 //! [`Zip318Evidence::source_is_send_to_self`]: zcash_protocol::zip318::Zip318Evidence::source_is_send_to_self
 
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllNativeTransaction;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::{PoolMigrationConstants, Zip318Classification, Zip318Evidence};
 
@@ -33,7 +33,7 @@ use crate::decrypt::{DecryptedOutput, TransferType};
 /// [`DecryptedTransaction`]: crate::data_api::DecryptedTransaction
 #[cfg(feature = "orchard")]
 pub fn classify_decrypted_tx<AccountId, C>(
-    tx: &Transaction,
+    tx: &AllNativeTransaction,
     orchard_outputs: &[DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>],
     ironwood_outputs: &[DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>],
     constants: &C,
@@ -50,7 +50,7 @@ where
 /// The evidence behind [`classify_decrypted_tx`].
 #[cfg(feature = "orchard")]
 fn evidence_from_decrypted_tx<AccountId, C>(
-    tx: &Transaction,
+    tx: &AllNativeTransaction,
     orchard_outputs: &[DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>],
     ironwood_outputs: &[DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>],
     constants: &C,
@@ -83,7 +83,7 @@ where
 /// Whether the transaction carries a transparent or Sapling bundle. No ZIP 318 transaction carries
 /// either, so this is a refutation on its own.
 #[cfg(feature = "orchard")]
-fn other_bundles_present(tx: &Transaction) -> bool {
+fn other_bundles_present(tx: &AllNativeTransaction) -> bool {
     tx.transparent_bundle().is_some_and(|b| !b.is_empty())
         || tx
             .sapling_bundle()

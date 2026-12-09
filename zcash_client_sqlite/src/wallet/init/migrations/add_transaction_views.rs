@@ -5,7 +5,7 @@ use rusqlite::{self, OptionalExtension, params, types::ToSql};
 use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
 
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllNativeTransaction;
 use zcash_protocol::{
     consensus::BranchId,
     value::{BalanceError, Zatoshis},
@@ -78,7 +78,7 @@ impl RusqliteMigration for Migration {
             // If only transaction metadata has been stored, and not transaction data, the fee
             // information will eventually be set when the full transaction data is inserted.
             if let Some(tx_bytes) = tx_bytes {
-                let tx = Transaction::read(
+                let tx = AllNativeTransaction::read(
                     &tx_bytes[..],
                     // The consensus branch ID is unused in determining the fee paid, so
                     // just pass Nu5 as a dummy value since we know that parsing both v4
@@ -417,7 +417,7 @@ mod tests {
             .unwrap();
 
         // create a UTXO to spend
-        let tx = TransactionData::from_parts(
+        let tx: zcash_primitives::transaction::AllNativeTransaction = TransactionData::from_parts(
             TxVersion::V4,
             BranchId::Canopy,
             0,

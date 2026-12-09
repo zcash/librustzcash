@@ -1,22 +1,27 @@
 use core::{convert::Infallible, iter};
 
 use transparent::bundle::Authorization;
-use zcash_protocol::value::ZatBalance;
 
 use crate::transaction::{
     bytes::{
-        ByteShieldedBundle, OrchardSignatureBytes, SaplingSignatureBytes, SighashInfo,
+        CheckedShieldedBundle, OrchardSignatureBytes, SaplingSignatureBytes, SighashInfo,
         TransparentInputAuthBytes, TransparentInputEffectingBytes, V7OrchardBundleBytes,
         V7SaplingBundleBytes,
     },
     parts::{
-        Absent, ByteIronwood, ByteOrchard, ByteSapling, ByteTransparent, Ironwood, Orchard,
-        OrchardWire, Sapling, SaplingWire, Transparent, TransparentInputEffects, TransparentWire,
-        V7ByteIronwoodEffects, V7ByteOrchardEffects, V7ByteSaplingEffects,
-        V7ByteTransparentEffects, V7ShieldedEffects,
+        Absent, ByteIronwood, ByteOrchard, ByteSapling, ByteTransparent, OrchardWire, SaplingWire,
+        Transparent, TransparentInputEffects, TransparentWire, V7ByteIronwoodEffects,
+        V7ByteOrchardEffects, V7ByteSaplingEffects, V7ByteTransparentEffects, V7ShieldedEffects,
     },
     zip248::V7DigestError,
 };
+
+#[cfg(feature = "sapling")]
+use crate::transaction::parts::Sapling;
+#[cfg(feature = "orchard")]
+use crate::transaction::parts::{Ironwood, Orchard};
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+use zcash_protocol::value::ZatBalance;
 
 /// A V7 input's effecting fields and its explicit signature-hash declaration, if present.
 pub type V7SigningInput<'a> = (TransparentInputEffectingBytes, Option<&'a SighashInfo>);
@@ -116,6 +121,7 @@ impl V7ShieldedSigningPart<Infallible> for Absent {
     }
 }
 
+#[cfg(feature = "sapling")]
 impl<A: sapling::bundle::Authorization> V7ShieldedSigningPart<sapling::Bundle<A, ZatBalance>>
     for Sapling<A>
 {
@@ -130,6 +136,7 @@ impl<A: sapling::bundle::Authorization> V7ShieldedSigningPart<sapling::Bundle<A,
     }
 }
 
+#[cfg(feature = "orchard")]
 macro_rules! impl_orchard_signing_info {
     ($slot:ident) => {
         impl<A: orchard::bundle::Authorization>
@@ -148,14 +155,16 @@ macro_rules! impl_orchard_signing_info {
     };
 }
 
+#[cfg(feature = "orchard")]
 impl_orchard_signing_info!(Orchard);
+#[cfg(feature = "orchard")]
 impl_orchard_signing_info!(Ironwood);
 
 macro_rules! impl_byte_shielded_signing_info {
     ($slot:ident, $wire:ident, $signature:ident) => {
-        impl V7ShieldedSigningPart<ByteShieldedBundle<$wire>> for $slot {
+        impl V7ShieldedSigningPart<CheckedShieldedBundle<$wire>> for $slot {
             fn v7_spend_signing_info(
-                bundle: &ByteShieldedBundle<$wire>,
+                bundle: &CheckedShieldedBundle<$wire>,
             ) -> Result<impl ExactSizeIterator<Item = Option<&SighashInfo>>, V7DigestError> {
                 let $wire::V7(_, auth) = bundle.wire() else {
                     return Err(V7DigestError::EffectsVersionMismatch);
@@ -166,7 +175,9 @@ macro_rules! impl_byte_shielded_signing_info {
                     .map(|sig| Some(sig.sighash_info())))
             }
 
-            fn v7_binding_signing_info(bundle: &ByteShieldedBundle<$wire>) -> Option<&SighashInfo> {
+            fn v7_binding_signing_info(
+                bundle: &CheckedShieldedBundle<$wire>,
+            ) -> Option<&SighashInfo> {
                 match bundle.wire() {
                     $wire::V7(_, auth) => auth.binding_sig().map($signature::sighash_info),
                     _ => None,

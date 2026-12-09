@@ -188,7 +188,7 @@ impl Signer {
             orchard,
             ironwood,
             tx_data,
-        } = pczt.extract_tx_data(
+        } = pczt.extract_tx_data::<crate::EffectsOnly, ExtractError>(
             anchor_requirement,
             |t| {
                 t.extract_effects()

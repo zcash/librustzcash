@@ -10,9 +10,10 @@ use zcash_protocol::{
 
 use super::{BuildConfig, Builder, Error, V7CoinbaseConfig, tests::nu8_test_network};
 use crate::transaction::{
-    Transaction, TransactionBytes, TxVersion,
+    AllNativeTransaction, TransactionBytes, TxVersion,
     fees::zip317,
     sighash::{V7SighashData, V7SignatureContext},
+    tests::native_field_validators,
     zip248::{
         BundleType, CoinbaseBundle, LevelOfSupport, LockboxId, MAX_EXPIRY_HEIGHT, MinerSignal,
         MinerSignals, POLL_DIGEST_SIZE, PollDigest, SignalCode,
@@ -62,7 +63,7 @@ fn builder(
 
 fn build<P: zcash_protocol::consensus::Parameters>(
     builder: Builder<P, ()>,
-) -> Result<Transaction, Error<zip317::FeeError>> {
+) -> Result<AllNativeTransaction, Error<zip317::FeeError>> {
     builder
         .mock_build(&TransparentSigningSet::new(), &[], &[], UnwrapErr(SysRng))
         .map(|result| result.transaction)
@@ -135,7 +136,8 @@ fn v7_coinbase_builder_preserves_both_lockbox_deposits() {
     assert_eq!(tx.coinbase_bundle(), Some(&bundle));
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    let decoded = Transaction::read_and_validate_v7(&wire[..]).unwrap();
+    let decoded =
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap();
     assert_eq!(decoded.coinbase_bundle(), Some(&bundle));
     assert_eq!(decoded.txid(), tx.txid());
 }
@@ -168,7 +170,10 @@ fn v7_coinbase_builder_preserves_miner_signals_and_elides_zero_deltas() {
     assert!(tx.value_pool_deltas().is_empty());
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);
+    assert_eq!(
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap(),
+        tx
+    );
 }
 
 #[test]
@@ -194,8 +199,8 @@ fn v7_coinbase_builder_rejects_inconsistent_heights_and_versions() {
         builder.propose_version::<Infallible>(TxVersion::V6),
         Err(Error::TargetIncompatible(..))
     ));
-    builder.target_height = (HEIGHT + 1).into();
-    builder.expiry_height = builder.target_height;
+    builder.common.target_height = (HEIGHT + 1).into();
+    builder.common.expiry_height = builder.common.target_height;
     assert!(matches!(
         build(builder),
         Err(Error::CoinbaseBlockHeightMismatch { .. })
@@ -211,8 +216,8 @@ fn v7_coinbase_builder_rejects_inconsistent_heights_and_versions() {
 #[test]
 fn v7_coinbase_builder_rejects_pczt_and_orchard_outputs() {
     let mut builder = builder(config(HEIGHT, 1, 0, 0), 1);
-    assert!(builder.orchard_builder.is_none());
-    assert!(builder.ironwood_builder.is_some());
+    assert!(builder.orchard.orchard.is_none());
+    assert!(builder.orchard.ironwood.is_some());
     assert!(matches!(
         builder.propose_version::<Infallible>(TxVersion::V7),
         Ok(())
@@ -230,7 +235,7 @@ fn v7_coinbase_builder_rejects_transparent_inputs() {
     let pubkey = secp256k1::PublicKey::from_secret_key(
         &secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap(),
     );
-    builder.transparent_builder.add_input(
+    builder.common.transparent.add_input(
         transparent::builder::TransparentInputInfo::from_parts(
             transparent::bundle::OutPoint::new([1; 32], 0),
             transparent::bundle::TxOut::new(
@@ -252,7 +257,7 @@ fn v7_coinbase_builder_rejects_transparent_inputs() {
 #[test]
 fn v7_coinbase_builder_rejects_sapling_outputs() {
     let mut builder = builder(config(HEIGHT, 100, 20, 10), 84);
-    assert!(builder.sapling_builder.is_none());
+    assert!(builder.sapling.builder.is_none());
     let extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32]).unwrap();
     // Even a zero-valued Sapling output is forbidden in a coinbase transaction.
     for value in [Zatoshis::ZERO, Zatoshis::const_from_u64(1)] {
@@ -321,7 +326,10 @@ fn v7_coinbase_builder_splits_payout_between_transparent_and_ironwood() {
     tx.check_v7_consensus_rules().unwrap();
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);
+    assert_eq!(
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap(),
+        tx
+    );
 }
 
 #[test]
@@ -375,5 +383,8 @@ fn v7_coinbase_builder_signs_and_proves_an_ironwood_payout() {
     bundle.verify_proof(&key).unwrap();
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);
+    assert_eq!(
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap(),
+        tx
+    );
 }

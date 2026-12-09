@@ -5,23 +5,18 @@ use zcash_protocol::{consensus::BranchId, value::MAX_MONEY};
 use super::*;
 use crate::transaction::{
     bytes::{
-        OrchardActionBytes, OrchardSignatureBytes, SaplingOutputBytes, SaplingOutputV4Bytes,
-        SaplingSignatureBytes, SighashInfo, TransparentAuthBytes, TransparentInputAuthBytes,
-        TransparentInputEffectingBytes, TransparentOutPointBytes, TransparentOutputValueBytes,
-        TransparentScriptBytes, TransparentSighashInfo, V4SaplingBundleBytes, V7OrchardAuthBytes,
-        V7SaplingAuthBytes, orchard::expected_proof_size,
+        LegacyTransactionBodyBytes, LegacyTransparentBundleBytes, OrchardActionBytes,
+        OrchardSignatureBytes, SaplingOutputBytes, SaplingOutputV4Bytes, SaplingSignatureBytes,
+        SighashInfo, TransactionBodyBytes, TransactionBytes, TransparentAuthBytes,
+        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentOutPointBytes,
+        TransparentOutputValueBytes, TransparentScriptBytes, TransparentSighashInfo,
+        V4SaplingBundleBytes, V5TransactionBodyBytes, V7OrchardAuthBytes, V7SaplingAuthBytes,
+        orchard::expected_proof_size,
     },
     components::GROTH_PROOF_SIZE,
-    zip248::{BundleId, BundleType, BundleVariant},
-};
-
-use crate::transaction::{
-    bytes::{
-        LegacyTransactionBodyBytes, LegacyTransparentBundleBytes, TransactionBodyBytes,
-        TransactionBytes, V5TransactionBodyBytes,
-    },
     parts::{DecodeSprout, EncodeSprout, LegacySproutContext},
-    tests::data::{tx_read_write::TX_READ_WRITE, zip_0243, zip_0244},
+    representation_tests::data::{tx_read_write::TX_READ_WRITE, zip_0243, zip_0244},
+    zip248::{BundleId, BundleType, BundleVariant},
 };
 
 fn context(version: TxVersion, branch: BranchId, slot: BundleType) -> BundleContext {
@@ -256,6 +251,7 @@ fn byte_parts_v7_sapling_checks_auth_shape_without_interpreting_fields() {
             let checked = checked.unwrap();
             assert_eq!(checked.value_balance(), effects.value_balance());
             assert_eq!(ByteSapling::encode_bundle(&checked, context).unwrap(), wire);
+            #[cfg(feature = "sapling")]
             assert!(Sapling::<SaplingAuthorized>::decode_bundle(wire, context).is_err());
         } else {
             assert!(matches!(checked, Err(BundleCodecError::InvalidEncoding(_))));

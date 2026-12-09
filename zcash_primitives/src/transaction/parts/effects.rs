@@ -25,7 +25,9 @@ use super::{Ironwood, Orchard};
 /// Implementations must not encode proofs, signatures, or other authorizing
 /// fields. Native Sprout does not satisfy this contract.
 pub trait EffectsOnlyPart {
-    /// Returns the formats in which this slot can preserve effect commitments.
+    /// Returns whether a present slot can preserve effect commitments in `version`.
+    ///
+    /// An empty slot does not require this capability for its transaction's format.
     fn supports_effects_version(version: TxVersion) -> bool;
 }
 
@@ -44,6 +46,30 @@ where
             && Sa::supports_effects_version(version)
             && O::supports_effects_version(version)
             && I::supports_effects_version(version)
+    }
+
+    fn supports_effects(data: &TransactionData<Self>) -> bool {
+        Self::supports_effects_in(data)
+    }
+}
+
+impl<T, Sp, Sa, O, I> BundleSet<T, Sp, Sa, O, I>
+where
+    T: TransparentPart + EffectsOnlyPart,
+    Sp: SproutPart + EffectsOnlyPart,
+    Sa: SaplingPart + EffectsOnlyPart,
+    O: OrchardPart + EffectsOnlyPart,
+    I: IronwoodPart + EffectsOnlyPart,
+{
+    // Projection preserves slot presence while changing the selected representations.
+    fn supports_effects_in<B: Bundles>(data: &TransactionData<B>) -> bool {
+        let version = data.version;
+        matches!(version, TxVersion::V5 | TxVersion::V6 | TxVersion::V7)
+            && (data.transparent_bundle.is_none() || T::supports_effects_version(version))
+            && (data.sprout_bundle.is_none() || Sp::supports_effects_version(version))
+            && (data.sapling_bundle.is_none() || Sa::supports_effects_version(version))
+            && (data.orchard_bundle.is_none() || O::supports_effects_version(version))
+            && (data.ironwood_bundle.is_none() || I::supports_effects_version(version))
     }
 }
 
@@ -140,7 +166,8 @@ projection_role!(ProjectIronwoodEffects, IronwoodPart, BundleContext);
 ///
 /// Implementations preserve headers, slot presence, balances, coinbase data, and
 /// retained effects. They reject unsupported declarations before discarding
-/// selected or retained authorization. Byte effects restrict a composition to V7.
+/// selected or retained authorization. Present byte effects require V7; empty
+/// byte-backed slots do not restrict the transaction format.
 pub trait ProjectEffectsBundles: Bundles {
     /// The resulting effect-only selection.
     type Effects: EffectsOnlyBundles;
@@ -181,7 +208,7 @@ where
     fn project_effects(
         data: TransactionData<Self>,
     ) -> Result<TransactionData<Self::Effects>, EffectsTransactionError> {
-        if !<Self::Effects as EffectsOnlyBundles>::supports_effects_version(data.version) {
+        if !Self::Effects::supports_effects_in(&data) {
             return Err(EffectsTransactionError::UnsupportedVersion(data.version));
         }
         if data.version == TxVersion::V7 {

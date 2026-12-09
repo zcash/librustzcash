@@ -17,7 +17,9 @@ use sapling::{
 };
 use zcash_client_backend::data_api::SAPLING_SHARD_HEIGHT;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_primitives::transaction::{Transaction, components::sapling::zip212_enforcement};
+use zcash_primitives::transaction::{
+    Authorized, Transaction, components::sapling::zip212_enforcement, parts::NativeBundles,
+};
 use zcash_protocol::{
     consensus::{self, BlockHeight, BranchId},
     value::Zatoshis,
@@ -185,7 +187,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
             // We previously set the default to external scope, so we now verify whether the output
             // is decryptable using the intenally-scoped IVK and, if so, mark it as such.
             if let Some(tx_data) = tx_data_opt {
-                let tx = Transaction::read(&tx_data[..], BranchId::Canopy).map_err(|e| {
+                let tx = Transaction::<NativeBundles<Authorized>>::read(&tx_data[..], BranchId::Canopy).map_err(|e| {
                     WalletMigrationError::CorruptedData(format!(
                         "Unable to parse raw transaction: {e:?}"
                     ))
@@ -300,9 +302,10 @@ mod tests {
     use zcash_primitives::{
         block::BlockHash,
         transaction::{
-            Transaction,
+            Authorized, Transaction,
             builder::{BuildConfig, BuildResult, Builder, BundlePadding},
             fees::fixed,
+            parts::NativeBundles,
         },
     };
     use zcash_proofs::prover::LocalTxProver;
@@ -487,7 +490,7 @@ mod tests {
     /// of the creation of this migration.
     fn put_tx_data(
         conn: &rusqlite::Connection,
-        tx: &Transaction,
+        tx: &Transaction<NativeBundles<Authorized>>,
         fee: Option<Zatoshis>,
         created_at: Option<time::OffsetDateTime>,
     ) -> Result<TxRef, SqliteClientError> {

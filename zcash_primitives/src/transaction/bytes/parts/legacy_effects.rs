@@ -12,8 +12,10 @@ use super::{
 };
 use crate::transaction::parts::CheckLegacyEffects;
 
+#[cfg(feature = "sapling")]
 use super::{Sapling, SaplingAuthorization, SaplingBundle};
 
+#[cfg(feature = "orchard")]
 use super::{BundleVersion, Ironwood, Orchard, OrchardAuthorization, OrchardBundle, ValuePool};
 
 fn invalid_effects(message: &'static str) -> io::Error {
@@ -157,6 +159,7 @@ impl CheckLegacyEffects<CheckedShieldedBundle<SaplingWire>> for ByteSapling {
     }
 }
 
+#[cfg(feature = "sapling")]
 impl<A: SaplingAuthorization> CheckLegacyEffects<SaplingBundle<A, ZatBalance>> for Sapling<A> {
     fn check_legacy_effects(
         bundle: &SaplingBundle<A, ZatBalance>,
@@ -226,6 +229,7 @@ impl_byte_orchard_legacy_effects!(
 );
 impl_byte_orchard_legacy_effects!(ByteIronwood, LEGACY_IRONWOOD_FLAGS_MASK, TxVersion::V6);
 
+#[cfg(feature = "orchard")]
 impl<A: OrchardAuthorization> CheckLegacyEffects<OrchardBundle<A, ZatBalance>> for Orchard<A> {
     fn check_legacy_effects(
         bundle: &OrchardBundle<A, ZatBalance>,
@@ -247,6 +251,7 @@ impl<A: OrchardAuthorization> CheckLegacyEffects<OrchardBundle<A, ZatBalance>> f
     }
 }
 
+#[cfg(feature = "orchard")]
 impl<A: OrchardAuthorization> CheckLegacyEffects<OrchardBundle<A, ZatBalance>> for Ironwood<A> {
     fn check_legacy_effects(
         bundle: &OrchardBundle<A, ZatBalance>,
@@ -312,6 +317,7 @@ mod tests {
         zip248::{BundleId, BundleType, BundleVariant},
     };
 
+    #[cfg(feature = "orchard")]
     use {
         super::{BundleVersion, Ironwood, Orchard},
         crate::transaction::components::orchard::effects_from_v7_bytes,
@@ -464,6 +470,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "orchard")]
     fn v6_native_orchard_and_ironwood_require_the_exact_domain_but_not_anchors() {
         let mut scalar = [0; 32];
         scalar[0] = 1;

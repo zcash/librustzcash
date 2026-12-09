@@ -1,26 +1,166 @@
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-use ::sapling::bundle::GrothProofBytes;
-use ::transparent::sighash::{
-    SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext,
+use ::transparent::{
+    address::Script,
+    bundle::{Authorization as TransparentAuthorization, Bundle, EffectsOnly, OutPoint, TxIn},
+    sighash::{
+        SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext,
+        TransparentSigningContext,
+    },
 };
 use blake2b_simd::Hash as Blake2bHash;
-use zcash_protocol::value::Zatoshis;
+use corez::io::Write;
+use zcash_protocol::value::{ZatBalance, Zatoshis};
 
 use super::{
-    Authorization, TransactionData, TxDigests, TxVersion,
-    coinbase::transparent_bundle_is_coinbase,
-    sighash_v4::{v4_signature_hash, zip143_digests},
-    sighash_v5::{TransparentInputsDigests, v5_signature_hash},
-    sighash_v6::v6_signature_hash,
-    txid::TxIdDigester,
+    Bundles, IronwoodBundle, OrchardBundle, SaplingBundle, SproutBundle, TransactionData,
+    TransactionDigest, TransparentBundle, TxDigests, TxVersion, Zip244Digests,
+    bytes::{TransparentInputEffectingBytes, V7EffectBundleBytes, transparent::write_script_bytes},
+    parts::{
+        CheckLegacyEffects, SaplingV4SigningPart, ShieldedBalance, SproutPart, Transparent,
+        TransparentAccounting, TransparentSigningPart,
+    },
+    sighash_v4::{
+        V4_OUTPUTS_PERSONALIZATION, v4_signature_hash_precomputed, zip143_digests_precomputed,
+    },
+    sighash_v5::{TransparentInputsDigests, v5_signature_hash_precomputed},
+    sighash_v6::v6_signature_hash_precomputed,
+    txid::{TxIdDigester, ZCASH_OUTPUTS_HASH_PERSONALIZATION, hasher},
     zip248::{BundleDigestProvider, BundleId, BundleType, V7DigestError},
 };
 
 pub use super::sighash_v7::{
     V7ShieldedSigningPart, V7SighashData, V7SigningInput, V7TransparentSigningPart,
 };
+
+mod bundle_views;
+
+#[cfg(test)]
+mod legacy_tests;
+
+/// A transparent slot which carries its own spent-output context.
+pub trait EmbeddedTransparentSigningPart: super::parts::TransparentPart {
+    /// The authorization or other stored source of spent outputs.
+    type Context: TransparentAuthorizingContext<Zatoshis>;
+
+    /// Returns the context attached to this present bundle.
+    fn embedded_context(bundle: &Self::Bundle) -> &Self::Context;
+}
+
+impl<A: TransparentAuthorization + TransparentAuthorizingContext<Zatoshis>>
+    EmbeddedTransparentSigningPart for Transparent<A>
+{
+    type Context = A;
+
+    fn embedded_context(bundle: &Self::Bundle) -> &A {
+        bundle.authorization()
+    }
+}
+
+impl EmbeddedTransparentSigningPart for super::parts::Absent {
+    type Context = TransparentSigningContext<Zatoshis>;
+
+    fn embedded_context(bundle: &Self::Bundle) -> &Self::Context {
+        match *bundle {}
+    }
+}
+
+/// Sprout fields committed to by ZIP 143 and ZIP 243 signature hashing.
+pub trait SproutV3SigningPart: SproutPart {
+    /// Returns the digest of JoinSplit descriptions and their public key.
+    ///
+    /// Returns `None` if there are no JoinSplits, or an error if their fields cannot
+    /// be encoded for `branch`.
+    fn joinsplit_sighash_digest(
+        bundle: &Self::Bundle,
+        branch: zcash_protocol::consensus::BranchId,
+    ) -> Result<Option<Blake2bHash>, V7DigestError>;
+}
+
+#[derive(Debug)]
+pub(crate) struct TransparentSigningData {
+    input_effects: Bundle<EffectsOnly, Zatoshis>,
+    single_outputs: Vec<Blake2bHash>,
+    legacy_outputs: Option<Blake2bHash>,
+}
+
+pub(super) fn is_legacy_coinbase<A: TransparentAuthorization>(inputs: &[TxIn<A>]) -> bool {
+    matches!(inputs, [input] if *input.prevout() == OutPoint::NULL)
+}
+
+impl TransparentSigningData {
+    pub(crate) fn new<P: TransparentSigningPart>(
+        bundle: &P::Bundle,
+        version: TxVersion,
+    ) -> Result<Self, V7DigestError> {
+        let input_effects = signing_input_effects(P::legacy_input_effects(bundle));
+        let v4_or_earlier = is_legacy(version);
+        let personal = if v4_or_earlier {
+            V4_OUTPUTS_PERSONALIZATION
+        } else {
+            ZCASH_OUTPUTS_HASH_PERSONALIZATION
+        };
+        let mut legacy_outputs = v4_or_earlier.then(|| hasher(personal));
+        let mut single_outputs = Vec::new();
+        for (value, script) in P::signing_outputs(bundle) {
+            let value = value.to_i64_le_bytes();
+            let mut single = hasher(personal);
+            let write_output = |writer: &mut crate::encoding::StateWrite| {
+                writer.write_all(&value)?;
+                write_script_bytes(writer, script)
+            };
+            let invalid = |_| V7DigestError::InvalidEffectsEncoding {
+                key: V7EffectBundleBytes::TRANSPARENT_ID,
+            };
+            write_output(&mut single).map_err(invalid)?;
+            if let Some(legacy) = &mut legacy_outputs {
+                write_output(legacy).map_err(invalid)?;
+            }
+            single_outputs.push(single.finalize());
+        }
+        Ok(Self {
+            input_effects,
+            single_outputs,
+            legacy_outputs: legacy_outputs.map(|h| h.finalize()),
+        })
+    }
+
+    pub(crate) fn inputs(&self) -> &[TxIn<EffectsOnly>] {
+        self.input_effects.vin()
+    }
+
+    pub(crate) fn single_output(&self, index: usize) -> Option<Blake2bHash> {
+        self.single_outputs.get(index).copied()
+    }
+
+    pub(crate) fn legacy_outputs(&self) -> Option<Blake2bHash> {
+        self.legacy_outputs
+    }
+
+    pub(crate) fn is_legacy_coinbase(&self) -> bool {
+        is_legacy_coinbase(self.inputs())
+    }
+}
+
+fn signing_input_effects(
+    inputs: impl Iterator<Item = TransparentInputEffectingBytes>,
+) -> Bundle<EffectsOnly, Zatoshis> {
+    Bundle::from_legacy_parts(
+        inputs
+            .map(|input| TxIn::from_parts((*input.prevout()).into(), (), input.sequence()))
+            .collect(),
+        Vec::new(),
+        EffectsOnly,
+    )
+}
+
+fn is_legacy(version: TxVersion) -> bool {
+    matches!(
+        version,
+        TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4
+    )
+}
 
 /// The input for which to compute a pre-V7 transaction signature digest.
 #[derive(Debug)]
@@ -251,22 +391,34 @@ impl AsRef<[u8; 32]> for SignatureHash {
 /// it, [`PrecomputedSighashData::signature_hash`] computes the signature hash of an input
 /// in time independent of the number of inputs and outputs, so computing the signature
 /// hashes of all inputs of a transaction takes linear time in total.
-#[derive(Debug)]
-pub struct PrecomputedSighashData<A: Authorization> {
-    tx: TransactionData<A>,
+pub struct PrecomputedSighashData<B: Bundles> {
+    tx: TransactionData<B>,
     tx_digests: TxDigests<Blake2bHash>,
+    transparent: Option<TransparentSigningData>,
     transparent_inputs_digests: Option<TransparentInputsDigests>,
+    legacy_sapling_balance: ZatBalance,
 }
 
-impl<TA, SA, A> PrecomputedSighashData<A>
+impl<B: Bundles> fmt::Debug for PrecomputedSighashData<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PrecomputedSighashData")
+            .field("version", &self.tx.version())
+            .field("tx_digests", &self.tx_digests)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<B: Bundles> PrecomputedSighashData<B>
 where
-    TA: transparent::bundle::Authorization + TransparentAuthorizingContext<Zatoshis>,
-    SA: sapling::bundle::Authorization<
-            Anchor = jubjub::Base,
-            SpendProof = GrothProofBytes,
-            OutputProof = GrothProofBytes,
-        >,
-    A: Authorization<SaplingAuth = SA, TransparentAuth = TA>,
+    B::Transparent:
+        TransparentAccounting + TransparentSigningPart + CheckLegacyEffects<TransparentBundle<B>>,
+    B::Sprout: SproutV3SigningPart + CheckLegacyEffects<SproutBundle<B>>,
+    B::Sapling: SaplingV4SigningPart
+        + ShieldedBalance<SaplingBundle<B>>
+        + CheckLegacyEffects<SaplingBundle<B>>,
+    B::Orchard: CheckLegacyEffects<OrchardBundle<B>> + ShieldedBalance<OrchardBundle<B>>,
+    B::Ironwood: CheckLegacyEffects<IronwoodBundle<B>> + ShieldedBalance<IronwoodBundle<B>>,
+    TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
 {
     /// Computes the digests for `tx`.
     ///
@@ -274,47 +426,108 @@ where
     /// the transaction is V7 or contains PQ data, or previous-output context is
     /// incomplete, mismatched, or unencodable.
     pub fn new(
-        tx: TransactionData<A>,
+        tx: TransactionData<B>,
         provider: &impl BundleDigestProvider,
-    ) -> Result<Self, V7DigestError> {
-        if tx.version == TxVersion::V7 || tx.transparent_bundle().is_some_and(|b| b.has_pq()) {
+    ) -> Result<Self, V7DigestError>
+    where
+        B::Transparent: EmbeddedTransparentSigningPart,
+    {
+        if tx.version == TxVersion::V7 {
             return Err(V7DigestError::EffectsVersionMismatch);
         }
-        let tx_digests = match tx.version {
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
-                TxDigests::Zip143(zip143_digests(&tx))
-            }
-            _ => TxDigests::Zip244(tx.digest(TxIdDigester, provider)?),
-        };
-        let inputs = Self::legacy_input_digests(&tx)?;
+        if !is_legacy(tx.version) {
+            let transparent = Self::transparent_views(&tx)?;
+            let inputs = Self::embedded_digests(&tx, transparent.as_ref())?;
+            return Self::from_zip244_digests(tx, provider, transparent, inputs);
+        }
+        Self::from_legacy(tx)
+    }
+}
+
+impl<B: Bundles> PrecomputedSighashData<B>
+where
+    B::Transparent:
+        TransparentAccounting + TransparentSigningPart + CheckLegacyEffects<TransparentBundle<B>>,
+    B::Sprout: SproutV3SigningPart + CheckLegacyEffects<SproutBundle<B>>,
+    B::Sapling: SaplingV4SigningPart
+        + ShieldedBalance<SaplingBundle<B>>
+        + CheckLegacyEffects<SaplingBundle<B>>,
+    B::Orchard: CheckLegacyEffects<OrchardBundle<B>> + ShieldedBalance<OrchardBundle<B>>,
+    B::Ironwood: CheckLegacyEffects<IronwoodBundle<B>> + ShieldedBalance<IronwoodBundle<B>>,
+{
+    /// Computes ZIP 143 or ZIP 243 signature commitments for a V3 or V4 transaction.
+    ///
+    /// Previous outputs are supplied per input through [`Self::transparent_input`];
+    /// no embedded previous-output context or bundle digest provider is required.
+    ///
+    /// Returns [`V7DigestError::EffectsVersionMismatch`] for any other version or
+    /// incompatible effects, or an encoding error for fields that cannot be encoded.
+    pub fn new_legacy(tx: TransactionData<B>) -> Result<Self, V7DigestError> {
+        if !matches!(tx.version, TxVersion::V3 | TxVersion::V4) {
+            return Err(V7DigestError::EffectsVersionMismatch);
+        }
+        Self::from_legacy(tx)
+    }
+
+    fn from_legacy(tx: TransactionData<B>) -> Result<Self, V7DigestError> {
+        Self::check_pre_v7_effects(&tx)?;
+        let transparent = Self::transparent_views(&tx)?;
+        let tx_digests = TxDigests::Zip143(zip143_digests_precomputed(&tx, transparent.as_ref())?);
+        let legacy_sapling_balance = tx.sapling_value_balance();
         Ok(Self {
             tx,
             tx_digests,
-            transparent_inputs_digests: inputs,
+            transparent,
+            transparent_inputs_digests: None,
+            legacy_sapling_balance,
         })
     }
 }
 
-impl<TA, A> PrecomputedSighashData<A>
+impl<B: Bundles> PrecomputedSighashData<B>
 where
-    TA: transparent::bundle::Authorization + TransparentAuthorizingContext<Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
+    B::Transparent:
+        TransparentAccounting + TransparentSigningPart + CheckLegacyEffects<TransparentBundle<B>>,
+    B::Sprout: CheckLegacyEffects<SproutBundle<B>>,
+    B::Sapling: CheckLegacyEffects<SaplingBundle<B>> + ShieldedBalance<SaplingBundle<B>>,
+    B::Orchard: CheckLegacyEffects<OrchardBundle<B>> + ShieldedBalance<OrchardBundle<B>>,
+    B::Ironwood: CheckLegacyEffects<IronwoodBundle<B>> + ShieldedBalance<IronwoodBundle<B>>,
+    TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
 {
-    fn legacy_input_digests(
-        tx: &TransactionData<A>,
-    ) -> Result<Option<TransparentInputsDigests>, V7DigestError> {
-        if matches!(
-            tx.version,
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4
-        ) {
-            return Ok(None);
+    fn embedded_digests(
+        tx: &TransactionData<B>,
+        transparent: Option<&TransparentSigningData>,
+    ) -> Result<Option<TransparentInputsDigests>, V7DigestError>
+    where
+        B::Transparent: EmbeddedTransparentSigningPart,
+    {
+        match tx.transparent_bundle() {
+            Some(bundle) => {
+                Self::spent_output_digests(transparent, B::Transparent::embedded_context(bundle))
+            }
+            None => Ok(None),
         }
-        tx.transparent_bundle()
-            .map(|bundle| {
-                TransparentInputsDigests::for_bundle(Some(bundle), bundle.authorization())
-            })
-            .transpose()
-            .map(Option::flatten)
+    }
+
+    fn spent_output_digests(
+        transparent: Option<&TransparentSigningData>,
+        context: &impl TransparentAuthorizingContext<Zatoshis>,
+    ) -> Result<Option<TransparentInputsDigests>, V7DigestError> {
+        let inputs = transparent
+            .filter(|bundle| !bundle.is_legacy_coinbase())
+            .map_or(&[][..], TransparentSigningData::inputs);
+        let pq_coins = context.spent_pq_outputs().len();
+        if pq_coins != 0 {
+            return Err(V7DigestError::MissingPqInputContext {
+                expected: 0,
+                actual: pq_coins,
+            });
+        }
+        TransparentInputsDigests::for_inputs(
+            inputs.iter().map(|input| input.prevout().into()),
+            context.spent_outputs(),
+        )
+        .map(|digests| (!inputs.is_empty()).then_some(digests))
     }
 
     /// Computes the digests for a V5 or V6 transaction.
@@ -324,54 +537,85 @@ where
     /// Returns [`Zip244Error::NotZip244`] for any other version or
     /// [`Zip244Error::Digest`] for unresolved effects or invalid previous outputs.
     pub fn new_zip244(
-        tx: TransactionData<A>,
+        tx: TransactionData<B>,
         provider: &impl BundleDigestProvider,
-    ) -> Result<Self, Zip244Error<A>> {
+    ) -> Result<Self, Zip244Error<B>>
+    where
+        B::Transparent: EmbeddedTransparentSigningPart,
+    {
         if !matches!(tx.version, TxVersion::V5 | TxVersion::V6) {
             return Err(Zip244Error::NotZip244(Box::new(tx)));
         }
-        let inputs = Self::legacy_input_digests(&tx).map_err(Zip244Error::Digest)?;
-        Self::from_zip244_digests(tx, provider, inputs)
+        let transparent = Self::transparent_views(&tx).map_err(Zip244Error::Digest)?;
+        let inputs =
+            Self::embedded_digests(&tx, transparent.as_ref()).map_err(Zip244Error::Digest)?;
+        Self::from_zip244_digests(tx, provider, transparent, inputs).map_err(Zip244Error::Digest)
     }
-}
 
-impl<A: Authorization> PrecomputedSighashData<A> {
     /// Computes V5 or V6 signature commitments with separate previous-output context.
     ///
     /// Context entries must follow transaction input order. Returns
     /// [`Zip244Error::NotZip244`] for any other version or [`Zip244Error::Digest`]
     /// for unresolved effects or missing, mismatched, or unencodable previous outputs.
     pub fn new_zip244_with_context(
-        tx: TransactionData<A>,
+        tx: TransactionData<B>,
         provider: &impl BundleDigestProvider,
         context: &impl TransparentAuthorizingContext<Zatoshis>,
-    ) -> Result<Self, Zip244Error<A>> {
+    ) -> Result<Self, Zip244Error<B>> {
         if !matches!(tx.version, TxVersion::V5 | TxVersion::V6) {
             return Err(Zip244Error::NotZip244(Box::new(tx)));
         }
-        let inputs = TransparentInputsDigests::for_bundle(tx.transparent_bundle(), context)
+        let transparent = Self::transparent_views(&tx).map_err(Zip244Error::Digest)?;
+        let inputs = Self::spent_output_digests(transparent.as_ref(), context)
             .map_err(Zip244Error::Digest)?;
-        Self::from_zip244_digests(tx, provider, inputs)
+        Self::from_zip244_digests(tx, provider, transparent, inputs).map_err(Zip244Error::Digest)
     }
 
     fn from_zip244_digests(
-        tx: TransactionData<A>,
+        tx: TransactionData<B>,
         provider: &impl BundleDigestProvider,
+        transparent: Option<TransparentSigningData>,
         transparent_inputs_digests: Option<TransparentInputsDigests>,
-    ) -> Result<Self, Zip244Error<A>> {
-        let tx_digests = TxDigests::Zip244(
-            tx.digest(TxIdDigester, provider)
-                .map_err(Zip244Error::Digest)?,
-        );
+    ) -> Result<Self, V7DigestError> {
+        Self::check_pre_v7_effects(&tx)?;
+        let tx_digests = TxDigests::Zip244(tx.digest_representable(TxIdDigester, provider)?);
         Ok(Self {
             tx,
             tx_digests,
+            transparent,
             transparent_inputs_digests,
+            legacy_sapling_balance: ZatBalance::zero(),
         })
+    }
+}
+
+impl<B: Bundles> PrecomputedSighashData<B> {
+    fn check_pre_v7_effects(tx: &TransactionData<B>) -> Result<(), V7DigestError>
+    where
+        B::Transparent: TransparentAccounting + CheckLegacyEffects<TransparentBundle<B>>,
+        B::Sprout: CheckLegacyEffects<SproutBundle<B>>,
+        B::Sapling: CheckLegacyEffects<SaplingBundle<B>> + ShieldedBalance<SaplingBundle<B>>,
+        B::Orchard: CheckLegacyEffects<OrchardBundle<B>> + ShieldedBalance<OrchardBundle<B>>,
+        B::Ironwood: CheckLegacyEffects<IronwoodBundle<B>> + ShieldedBalance<IronwoodBundle<B>>,
+    {
+        tx.validate_effects_version_consistency(tx.version())
+            .and_then(|()| tx.check_legacy_bundle_effects())
+            .map_err(|_| V7DigestError::EffectsVersionMismatch)
+    }
+
+    fn transparent_views(
+        tx: &TransactionData<B>,
+    ) -> Result<Option<TransparentSigningData>, V7DigestError>
+    where
+        B::Transparent: TransparentSigningPart,
+    {
+        tx.transparent_bundle()
+            .map(|bundle| TransparentSigningData::new::<B::Transparent>(bundle, tx.version()))
+            .transpose()
     }
 
     /// Returns the transaction.
-    pub fn tx(&self) -> &TransactionData<A> {
+    pub fn tx(&self) -> &TransactionData<B> {
         &self.tx
     }
 
@@ -381,8 +625,40 @@ impl<A: Authorization> PrecomputedSighashData<A> {
     }
 
     /// Returns the transaction, discarding the digests.
-    pub fn into_tx(self) -> TransactionData<A> {
+    pub fn into_tx(self) -> TransactionData<B> {
         self.tx
+    }
+
+    /// Selects a legacy transparent input without converting its original bundle.
+    ///
+    /// Returns an error if the transparent bundle or the selected input is absent.
+    pub fn transparent_input<'a>(
+        &self,
+        hash_type: SighashType,
+        index: usize,
+        script_code: &'a Script,
+        script_pubkey: &'a Script,
+        value: Zatoshis,
+    ) -> Result<SignableInput<'a>, SighashError> {
+        let bundle_type = BundleType::TRANSPARENT;
+        let bundle = self
+            .transparent
+            .as_ref()
+            .ok_or(SighashError::MissingBundle(bundle_type))?;
+        TransparentInput::from_inputs(
+            bundle.inputs(),
+            hash_type,
+            index,
+            script_code,
+            script_pubkey,
+            value,
+        )
+        .map(SignableInput::Transparent)
+        .map_err(|err| SighashError::IndexOutOfRange {
+            bundle_type,
+            index,
+            count: err.input_count,
+        })
     }
 
     /// Computes the signature hash for an input to the transaction.
@@ -407,21 +683,38 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             self.check_transparent_input(input)?;
         }
         if matches!(&self.tx_digests, TxDigests::Zip244(_))
-            && self.tx.transparent_bundle().is_some_and(|bundle| {
-                !bundle.vin().is_empty() && !transparent_bundle_is_coinbase(bundle)
-            })
+            && self
+                .transparent
+                .as_ref()
+                .is_some_and(|bundle| !bundle.inputs().is_empty() && !bundle.is_legacy_coinbase())
             && inputs_digests.is_none()
         {
             return Err(SighashError::MissingTransparentInputContext);
         }
         Ok(SignatureHash(match &self.tx_digests {
-            TxDigests::Zip143(digests) => v4_signature_hash(&self.tx, signable_input, digests),
+            TxDigests::Zip143(digests) => v4_signature_hash_precomputed(
+                &self.tx,
+                signable_input,
+                digests,
+                self.transparent.as_ref(),
+                self.legacy_sapling_balance,
+            ),
             TxDigests::Zip244(txid_parts) if version.has_ironwood() => {
-                v6_signature_hash(&self.tx, signable_input, txid_parts, inputs_digests)
+                v6_signature_hash_precomputed(
+                    &self.tx,
+                    signable_input,
+                    txid_parts,
+                    inputs_digests,
+                    self.transparent.as_ref(),
+                )
             }
-            TxDigests::Zip244(txid_parts) => {
-                v5_signature_hash(&self.tx, signable_input, txid_parts, inputs_digests)
-            }
+            TxDigests::Zip244(txid_parts) => v5_signature_hash_precomputed(
+                &self.tx,
+                signable_input,
+                txid_parts,
+                inputs_digests,
+                self.transparent.as_ref(),
+            ),
         }))
     }
 
@@ -431,19 +724,19 @@ impl<A: Authorization> PrecomputedSighashData<A> {
     ) -> Result<(), SighashError> {
         let bundle_type = BundleType::TRANSPARENT;
         let bundle = self
-            .tx
-            .transparent_bundle()
+            .transparent
+            .as_ref()
             .ok_or(SighashError::MissingBundle(bundle_type))?;
         let index = *input.index();
         let txin = bundle
-            .vin()
+            .inputs()
             .get(index)
             .ok_or(SighashError::IndexOutOfRange {
                 bundle_type,
                 index,
-                count: bundle.vin().len(),
+                count: bundle.inputs().len(),
             })?;
-        if transparent_bundle_is_coinbase(bundle) {
+        if bundle.is_legacy_coinbase() {
             return Err(SighashError::CoinbaseInput);
         }
         if input.prevout() != txin.prevout() || *input.sequence() != txin.sequence() {
@@ -457,7 +750,7 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             if matches!(
                 hash_type,
                 SighashType::SINGLE | SighashType::SINGLE_ANYONECANPAY
-            ) && index >= bundle.vout().len()
+            ) && bundle.single_output(index).is_none()
             {
                 return Err(SighashError::MissingSighashSingleOutput { index });
             }
@@ -482,14 +775,14 @@ impl<A: Authorization> PrecomputedSighashData<A> {
 
 /// An error returned by V5 and V6 signature-hash precomputation.
 #[non_exhaustive]
-pub enum Zip244Error<A: Authorization> {
+pub enum Zip244Error<B: Bundles> {
     /// Effects could not be digested or previous-output context was invalid.
     Digest(V7DigestError),
     /// The transaction is not V5 or V6. This holds the transaction, unchanged.
-    NotZip244(Box<TransactionData<A>>),
+    NotZip244(Box<TransactionData<B>>),
 }
 
-impl<A: Authorization> fmt::Debug for Zip244Error<A> {
+impl<B: Bundles> fmt::Debug for Zip244Error<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Zip244Error::Digest(error) => f.debug_tuple("Digest").field(error).finish(),
@@ -501,7 +794,7 @@ impl<A: Authorization> fmt::Debug for Zip244Error<A> {
     }
 }
 
-impl<A: Authorization> fmt::Display for Zip244Error<A> {
+impl<B: Bundles> fmt::Display for Zip244Error<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Zip244Error::Digest(error) => {
@@ -514,9 +807,9 @@ impl<A: Authorization> fmt::Display for Zip244Error<A> {
     }
 }
 
-impl<A: Authorization> core::error::Error for Zip244Error<A> {}
+impl<B: Bundles> core::error::Error for Zip244Error<B> {}
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
 mod context_tests {
     use alloc::{vec, vec::Vec};
     use transparent::{
@@ -536,7 +829,9 @@ mod context_tests {
         zip248::{BundleType, V7DigestError, ValuePoolDeltas},
     };
 
-    fn empty_tx(version: TxVersion) -> TransactionData<TestUnauthorized> {
+    fn empty_tx(
+        version: TxVersion,
+    ) -> TransactionData<crate::transaction::parts::NativeBundles<TestUnauthorized>> {
         TransactionData::from_parts_with_value_pool_deltas(
             version,
             BranchId::Nu8,
@@ -611,7 +906,7 @@ mod context_tests {
                 );
                 let pq_inputs = pq_input.then_some(input).into_iter().collect();
                 let pq_outputs = (!pq_input).then_some(output).into_iter().collect();
-                let tx = TransactionData::<Authorized>::from_parts(
+                let tx = TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts(
                     version,
                     BranchId::Nu8,
                     0,
@@ -659,7 +954,7 @@ mod context_tests {
         const LENGTH: usize = zcash_encoding::MAX_COMPACT_SIZE as usize + 1;
         let outpoint = OutPoint::new([1; 32], 0);
         let script = Script(zcash_script::script::Code(vec![0; LENGTH]));
-        let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+        let tx = TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts_with_value_pool_deltas(
             TxVersion::V5,
             BranchId::Nu6,
             0,
@@ -738,7 +1033,7 @@ mod context_tests {
             (TxVersion::V5, BranchId::Nu6),
             (TxVersion::V6, BranchId::Nu7),
         ] {
-            let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+            let tx = TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts_with_value_pool_deltas(
                 version,
                 branch,
                 0,
@@ -806,7 +1101,7 @@ mod context_tests {
             Vec::new(),
             transparent::bundle::Authorized,
         );
-        let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+        let tx = TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts_with_value_pool_deltas(
             TxVersion::V5,
             BranchId::Nu6,
             0,
@@ -928,7 +1223,7 @@ mod context_tests {
         let sighash =
             crate::transaction::zip248_vectors::hex("signature-null-prevout.sapling-binding");
 
-        let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+        let tx = TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts_with_value_pool_deltas(
             TxVersion::V7,
             BranchId::Nu8,
             0,

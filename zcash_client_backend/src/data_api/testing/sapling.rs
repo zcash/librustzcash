@@ -7,7 +7,9 @@ use sapling::{
 };
 use shardtree::error::ShardTreeError;
 use zcash_keys::{address::Address, keys::UnifiedSpendingKey};
-use zcash_primitives::transaction::{Transaction, components::sapling::zip212_enforcement};
+use zcash_primitives::transaction::{
+    Authorized, Transaction, components::sapling::zip212_enforcement, parts::NativeBundles,
+};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
@@ -147,12 +149,14 @@ impl ShieldedPoolTester for SaplingPoolTester {
             .map(|n| n.take_sapling())
     }
 
-    fn decrypted_pool_outputs_count<A>(d_tx: &DecryptedTransaction<Transaction, A>) -> usize {
+    fn decrypted_pool_outputs_count<A>(
+        d_tx: &DecryptedTransaction<Transaction<NativeBundles<Authorized>>, A>,
+    ) -> usize {
         d_tx.sapling_outputs().len()
     }
 
     fn with_decrypted_pool_memos<A>(
-        d_tx: &DecryptedTransaction<Transaction, A>,
+        d_tx: &DecryptedTransaction<Transaction<NativeBundles<Authorized>>, A>,
         mut f: impl FnMut(&MemoBytes),
     ) {
         for output in d_tx.sapling_outputs() {
@@ -163,7 +167,7 @@ impl ShieldedPoolTester for SaplingPoolTester {
     fn try_output_recovery<P: consensus::Parameters>(
         params: &P,
         height: BlockHeight,
-        tx: &Transaction,
+        tx: &Transaction<NativeBundles<Authorized>>,
         fvk: &Self::Fvk,
     ) -> Option<(Note, Address, MemoBytes)> {
         for output in tx.sapling_bundle().unwrap().shielded_outputs() {

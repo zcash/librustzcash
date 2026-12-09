@@ -79,7 +79,7 @@ use zcash_keys::{
     encoding::AddressCodec,
     keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::TransparentKeyScope},
 };
-use zcash_primitives::{block::BlockHash, transaction::Transaction};
+use zcash_primitives::{block::BlockHash, transaction::AllNativeTransaction};
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight, BranchId, NetworkType, NetworkUpgrade, Parameters},
@@ -1394,11 +1394,12 @@ where
                     .unwrap_or(assumed_mempool_height),
             ))
         });
-        let parsed = Transaction::read(raw.as_slice(), BranchId::for_height(params, branch_height))
-            .map_err(|source| ZewifImportError::TransactionParse {
-                txid: recorded_txid,
-                source,
-            })?;
+        let parsed =
+            AllNativeTransaction::read(raw.as_slice(), BranchId::for_height(params, branch_height))
+                .map_err(|source| ZewifImportError::TransactionParse {
+                    txid: recorded_txid,
+                    source,
+                })?;
         if parsed.txid() != recorded_txid {
             return Err(ZewifImportError::TxidMismatch {
                 recorded: recorded_txid,
@@ -2491,7 +2492,7 @@ mod tests {
         height: u32,
     ) -> (zcash_protocol::TxId, Vec<u8>) {
         let height = consensus::BlockHeight::from(height);
-        let tx = TransactionData::from_parts(
+        let tx: AllNativeTransaction = TransactionData::from_parts(
             TxVersion::V5,
             BranchId::for_height(&TEST_NETWORK, height),
             0,
@@ -2524,7 +2525,7 @@ mod tests {
         height: u32,
     ) -> (zcash_protocol::TxId, Vec<u8>) {
         let height = consensus::BlockHeight::from(height);
-        let tx = TransactionData::from_parts(
+        let tx: AllNativeTransaction = TransactionData::from_parts(
             TxVersion::V5,
             BranchId::for_height(&TEST_NETWORK, height),
             0,
@@ -2764,7 +2765,7 @@ mod tests {
         height: u32,
     ) -> (zcash_protocol::TxId, Vec<u8>) {
         let height = consensus::BlockHeight::from(height);
-        let tx = TransactionData::from_parts(
+        let tx: AllNativeTransaction = TransactionData::from_parts(
             TxVersion::V5,
             BranchId::for_height(params, height),
             0,

@@ -18,12 +18,10 @@ use zcash_protocol::{
 
 use crate::transaction::bytes::ValuePoolDeltaBytes;
 
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+use corez::io::{self, Read};
 #[cfg(test)]
-use {
-    alloc::vec,
-    corez::io::{self, Read},
-    zcash_encoding::CompactSize,
-};
+use {alloc::vec, zcash_encoding::CompactSize};
 
 // ---------------------------------------------------------------------------
 // Bundle type and variant identifiers
@@ -1448,7 +1446,7 @@ pub(crate) const V7_SIGHASH_V0_INFO_WIRE: &[u8; 2] = &[0x01, 0x00];
 ///
 /// Sighash variant 0 encodes as `[0x01, 0x00]` on the wire: compactSize(1) for the
 /// info length, then `0x00` for the variant byte. This is the only defined variant.
-#[cfg(test)]
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
 pub(crate) fn consume_v7_sighash_v0_info<R: Read>(
     reader: &mut R,
     _context: &'static str,

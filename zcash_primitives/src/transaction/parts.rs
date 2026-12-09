@@ -3,6 +3,7 @@
 mod authorization;
 mod effects;
 mod transparent_effects;
+mod validation;
 
 pub use self::{
     authorization::{
@@ -15,7 +16,17 @@ pub use self::{
         ProjectSaplingEffects, ProjectSproutEffects, ProjectTransparentEffects,
     },
     transparent_effects::{TransparentEffects, TransparentInputEffects, TransparentPqOutput},
+    validation::{
+        BundleFieldValidationError, BundleFieldValidators, NativeTransparentFields,
+        UnavailableFields, ValidateBundleFields,
+    },
 };
+
+#[cfg(feature = "sapling")]
+pub use self::validation::NativeSaplingFields;
+
+#[cfg(feature = "orchard")]
+pub use self::validation::{NativeIronwoodFields, NativeOrchardFields};
 
 use core::{convert::Infallible, fmt, marker::PhantomData};
 
@@ -64,10 +75,20 @@ pub trait Bundles {
 /// transaction in any of their supported formats. The effects-only identifier
 /// constructor trusts this contract and does not check authorization.
 pub trait EffectsOnlyBundles: Bundles {
-    /// Returns whether this set can cache an effects-only identifier in `version`.
+    /// Returns whether every selected representation supports effects in `version`,
+    /// regardless of actual slot presence.
     ///
     /// Versions before V5 always require authorization for their identifier.
+    /// Use [`Self::supports_effects`] to check a particular transaction.
     fn supports_effects_version(version: TxVersion) -> bool;
+
+    /// Returns whether the present slots support effects in the transaction's format.
+    ///
+    /// Empty slots impose no representation-specific version restriction. Versions
+    /// before V5 always return `false`. This does not validate effects or anchors.
+    fn supports_effects(data: &super::TransactionData<Self>) -> bool
+    where
+        Self: Sized;
 }
 
 /// A selection of parts in transparent, Sprout, Sapling, Orchard, Ironwood order.
@@ -151,27 +172,34 @@ impl SproutPart for Sprout {
 }
 
 /// A native Sapling bundle with authorization `A`.
+#[cfg(feature = "sapling")]
 pub struct Sapling<A>(PhantomData<A>);
 
+#[cfg(feature = "sapling")]
 impl<A: sapling::bundle::Authorization> SaplingPart for Sapling<A> {
     type Bundle = sapling::Bundle<A, ZatBalance>;
 }
 
 /// A native Orchard bundle with authorization `A`.
+#[cfg(feature = "orchard")]
 pub struct Orchard<A>(PhantomData<A>);
 
 /// A native Ironwood bundle with authorization `A`.
+#[cfg(feature = "orchard")]
 pub struct Ironwood<A>(PhantomData<A>);
 
+#[cfg(feature = "orchard")]
 impl<A: orchard::bundle::Authorization> OrchardPart for Orchard<A> {
     type Bundle = orchard::Bundle<A, ZatBalance>;
 }
 
+#[cfg(feature = "orchard")]
 impl<A: orchard::bundle::Authorization> IronwoodPart for Ironwood<A> {
     type Bundle = orchard::Bundle<A, ZatBalance>;
 }
 
 /// All native bundle representations for transaction authorization `A`.
+#[cfg(all(feature = "sapling", feature = "orchard"))]
 pub type NativeBundles<A> = BundleSet<
     Transparent<<A as super::Authorization>::TransparentAuth>,
     Sprout,
@@ -450,9 +478,13 @@ impl From<io::Error> for BundleCodecError {
 pub enum UnsupportedSighashInfoPolicy {
     /// Send the bundle to the selected slot decoder with its metadata intact.
     ///
-    /// The decoder can preserve the metadata or reject the bundle.
+    /// The decoder can represent the metadata or reject the bundle; there is
+    /// no retention fallback.
     Decode,
-    /// Keep the effecting and authorizing entries together outside the slot.
+    /// Keep recognized unsupported declarations' effecting and authorizing
+    /// entries together outside the selected slot, including byte-backed slots.
+    ///
+    /// An unavailable slot still rejects a recognized present bundle.
     Retain,
 }
 
@@ -473,11 +505,6 @@ pub trait DecodeBundle<W, B> {
     /// before requiring authorizing data or applying the metadata policy. This
     /// does not affect retention of unknown bundle types or variants.
     const AVAILABILITY: BundleAvailability = BundleAvailability::Available;
-
-    /// Whether complete V7 conversion decodes or retains recognized bundles
-    /// with unsupported signature-hash metadata.
-    const UNSUPPORTED_SIGHASH_INFO: UnsupportedSighashInfoPolicy =
-        UnsupportedSighashInfoPolicy::Decode;
 
     /// Converts a present bundle without changing its wire effects or authorization.
     ///
@@ -686,6 +713,7 @@ impl ShieldedBalance<Infallible> for Absent {
     }
 }
 
+#[cfg(feature = "sapling")]
 impl<A: sapling::bundle::Authorization> ShieldedBalance<sapling::Bundle<A, ZatBalance>>
     for Sapling<A>
 {
@@ -694,6 +722,7 @@ impl<A: sapling::bundle::Authorization> ShieldedBalance<sapling::Bundle<A, ZatBa
     }
 }
 
+#[cfg(feature = "orchard")]
 impl<A: orchard::bundle::Authorization> ShieldedBalance<orchard::Bundle<A, ZatBalance>>
     for Orchard<A>
 {
@@ -702,6 +731,7 @@ impl<A: orchard::bundle::Authorization> ShieldedBalance<orchard::Bundle<A, ZatBa
     }
 }
 
+#[cfg(feature = "orchard")]
 impl<A: orchard::bundle::Authorization> ShieldedBalance<orchard::Bundle<A, ZatBalance>>
     for Ironwood<A>
 {
@@ -785,4 +815,126 @@ pub trait SaplingV4SigningPart: SaplingPart {
     fn v4_sighash_digests(
         bundle: &Self::Bundle,
     ) -> Result<(Option<Blake2bHash>, Option<Blake2bHash>), V7DigestError>;
+}
+
+/// Sapling effect counts used by transaction-local V7 rules.
+///
+/// Counts must describe the same canonical effects as the slot's codec and balance.
+pub trait SaplingV7Rules: SaplingPart {
+    /// Returns the number of spends and outputs, respectively.
+    fn counts(bundle: &Self::Bundle) -> (usize, usize);
+}
+
+impl SaplingV7Rules for Absent {
+    fn counts(bundle: &Infallible) -> (usize, usize) {
+        match *bundle {}
+    }
+}
+
+#[cfg(feature = "sapling")]
+impl<A: sapling::bundle::Authorization> SaplingV7Rules for Sapling<A> {
+    fn counts(bundle: &Self::Bundle) -> (usize, usize) {
+        (
+            bundle.shielded_spends().len(),
+            bundle.shielded_outputs().len(),
+        )
+    }
+}
+
+/// Orchard-family effect facts used by transaction-local V7 rules.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OrchardV7Facts {
+    pub(super) action_count: usize,
+    pub(super) spends_enabled: bool,
+    pub(super) outputs_enabled: bool,
+    pub(super) cross_address_enabled: bool,
+    pub(super) matching_bundle_version: bool,
+}
+
+impl OrchardV7Facts {
+    /// Describes an Orchard-family bundle's effects and slot compatibility.
+    pub const fn new(
+        action_count: usize,
+        spends_enabled: bool,
+        outputs_enabled: bool,
+        cross_address_enabled: bool,
+        matching_bundle_version: bool,
+    ) -> Self {
+        Self {
+            action_count,
+            spends_enabled,
+            outputs_enabled,
+            cross_address_enabled,
+            matching_bundle_version,
+        }
+    }
+
+    /// Returns the number of actions.
+    pub const fn action_count(&self) -> usize {
+        self.action_count
+    }
+
+    /// Returns whether spending is enabled.
+    pub const fn spends_enabled(&self) -> bool {
+        self.spends_enabled
+    }
+
+    /// Returns whether outputs are enabled.
+    pub const fn outputs_enabled(&self) -> bool {
+        self.outputs_enabled
+    }
+
+    /// Returns whether cross-address transfers are enabled.
+    pub const fn cross_address_enabled(&self) -> bool {
+        self.cross_address_enabled
+    }
+
+    /// Returns whether the bundle version matches its selected protocol slot.
+    pub const fn matching_bundle_version(&self) -> bool {
+        self.matching_bundle_version
+    }
+}
+
+/// Orchard-family facts that agree with the slot's canonical effects and balance.
+pub trait OrchardV7Rules<B> {
+    /// Returns the facts for a present bundle in this protocol slot.
+    fn facts(bundle: &B) -> OrchardV7Facts;
+}
+
+impl OrchardV7Rules<Infallible> for Absent {
+    fn facts(bundle: &Infallible) -> OrchardV7Facts {
+        match *bundle {}
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl<A: orchard::bundle::Authorization> OrchardV7Rules<orchard::Bundle<A, ZatBalance>>
+    for Orchard<A>
+{
+    fn facts(bundle: &orchard::Bundle<A, ZatBalance>) -> OrchardV7Facts {
+        orchard_facts(bundle, orchard::bundle::BundleVersion::orchard_v3())
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl<A: orchard::bundle::Authorization> OrchardV7Rules<orchard::Bundle<A, ZatBalance>>
+    for Ironwood<A>
+{
+    fn facts(bundle: &orchard::Bundle<A, ZatBalance>) -> OrchardV7Facts {
+        orchard_facts(bundle, orchard::bundle::BundleVersion::ironwood_v3())
+    }
+}
+
+#[cfg(feature = "orchard")]
+fn orchard_facts(
+    bundle: &orchard::Bundle<impl orchard::bundle::Authorization, ZatBalance>,
+    expected: orchard::bundle::BundleVersion,
+) -> OrchardV7Facts {
+    OrchardV7Facts {
+        action_count: bundle.actions().len(),
+        spends_enabled: bundle.flags().spends_enabled(),
+        outputs_enabled: bundle.flags().outputs_enabled(),
+        cross_address_enabled: bundle.flags().cross_address_enabled(),
+        matching_bundle_version: bundle.bundle_version() == expected,
+    }
 }

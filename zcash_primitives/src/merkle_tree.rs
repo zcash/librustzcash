@@ -8,10 +8,12 @@ use incrementalmerkletree::{
     frontier::{CommitmentTree, Frontier, NonEmptyFrontier},
     witness::IncrementalWitness,
 };
-use orchard::tree::MerkleHashOrchard;
 use zcash_encoding::{Optional, Vector};
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
+
+/// Depth of the note commitment tree in the v0 and v1 frontier encodings.
+const LEGACY_FRONTIER_DEPTH: u8 = 32;
 
 /// A hashable node within a Merkle tree.
 pub trait HashSer {
@@ -24,6 +26,7 @@ pub trait HashSer {
     fn write<W: Write>(&self, writer: W) -> io::Result<()>;
 }
 
+#[cfg(feature = "sapling")]
 impl HashSer for sapling::Node {
     fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let mut repr = [0u8; 32];
@@ -41,7 +44,8 @@ impl HashSer for sapling::Node {
     }
 }
 
-impl HashSer for MerkleHashOrchard {
+#[cfg(feature = "orchard")]
+impl HashSer for orchard::tree::MerkleHashOrchard {
     fn read<R: Read>(mut reader: R) -> io::Result<Self>
     where
         Self: Sized,
@@ -106,9 +110,10 @@ pub fn read_address<R: Read>(mut reader: R) -> io::Result<Address> {
     Ok(Address::from_parts(level, index))
 }
 
+/// Reads a depth-32 frontier encoded as a legacy commitment tree.
 pub fn read_frontier_v0<H: Hashable + HashSer + Clone, R: Read>(
     mut reader: R,
-) -> io::Result<Frontier<H, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>> {
+) -> io::Result<Frontier<H, LEGACY_FRONTIER_DEPTH>> {
     let tree = read_commitment_tree(&mut reader)?;
 
     Ok(tree.to_frontier())
@@ -169,7 +174,10 @@ pub fn write_frontier_v1<H: HashSer, W: Write>(
     Optional::write(writer, frontier.value(), write_nonempty_frontier_v1)
 }
 
-pub fn read_frontier_v1<H: HashSer + Clone, R: Read>(reader: R) -> io::Result<Frontier<H, 32>> {
+/// Reads a depth-32 frontier from the v1 encoding.
+pub fn read_frontier_v1<H: HashSer + Clone, R: Read>(
+    reader: R,
+) -> io::Result<Frontier<H, LEGACY_FRONTIER_DEPTH>> {
     match Optional::read(reader, read_nonempty_frontier_v1)? {
         None => Ok(Frontier::empty()),
         Some(f) => Frontier::try_from(f).map_err(|_err| {
@@ -339,48 +347,73 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use alloc::string::{String, ToString};
-    use alloc::vec::Vec;
-    use assert_matches::assert_matches;
+    use core::fmt::Debug;
+
     use incrementalmerkletree::{
         Hashable,
-        frontier::{Frontier, PathFiller, testing::arb_commitment_tree},
-        witness::IncrementalWitness,
+        frontier::{Frontier, testing::arb_commitment_tree},
     };
-    use proptest::prelude::*;
-    use proptest::strategy::Strategy;
+    use proptest::{prelude::*, strategy::Strategy};
 
     use super::{
-        CommitmentTree, HashSer, merkle_path_from_slice, read_commitment_tree, read_frontier_v0,
-        read_frontier_v1, read_incremental_witness, write_commitment_tree, write_frontier_v1,
-        write_incremental_witness,
+        CommitmentTree, HashSer, LEGACY_FRONTIER_DEPTH, merkle_path_from_slice, read_frontier_v0,
+        read_frontier_v1, write_commitment_tree, write_frontier_v1,
     };
-    use ::sapling::{self, Node};
+
+    #[cfg(feature = "sapling")]
+    use {
+        super::{read_commitment_tree, read_incremental_witness, write_incremental_witness},
+        ::sapling::{self, Node},
+        alloc::vec::Vec,
+        assert_matches::assert_matches,
+        incrementalmerkletree::{frontier::PathFiller, witness::IncrementalWitness},
+    };
+
+    fn check_frontier_serialization_v0<H: Hashable + HashSer + Clone + Debug + Eq>(
+        tree: CommitmentTree<H, LEGACY_FRONTIER_DEPTH>,
+    ) {
+        let mut buffer = vec![];
+        write_commitment_tree(&tree, &mut buffer).unwrap();
+        let read: Frontier<H, LEGACY_FRONTIER_DEPTH> = read_frontier_v0(&buffer[..]).unwrap();
+        assert_eq!(read, tree.to_frontier());
+    }
+
+    fn check_frontier_serialization_v1<H: Hashable + HashSer + Clone + Debug + Eq>(
+        tree: CommitmentTree<H, LEGACY_FRONTIER_DEPTH>,
+    ) {
+        let original = tree.to_frontier();
+        let mut buffer = vec![];
+        write_frontier_v1(&mut buffer, &original).unwrap();
+        let read = read_frontier_v1(&buffer[..]).unwrap();
+        assert_eq!(read, original);
+    }
 
     proptest! {
         #[test]
-        fn frontier_serialization_v0(t in arb_commitment_tree::<_, _, 32>(0, sapling::testing::arb_node()))
-        {
-            let mut buffer = vec![];
-            write_commitment_tree(&t, &mut buffer).unwrap();
-            let frontier: Frontier<Node, 32> = read_frontier_v0(&buffer[..]).unwrap();
-
-            let expected: Frontier<Node, 32> = t.to_frontier();
-            assert_eq!(frontier, expected);
+        fn frontier_serialization_v0(t in arb_commitment_tree::<_, _, LEGACY_FRONTIER_DEPTH>(0, any::<char>().prop_map(|c| c.to_string()))) {
+            check_frontier_serialization_v0(t);
         }
 
         #[test]
-        fn frontier_serialization_v1(t in arb_commitment_tree::<_, _, 32>(1, sapling::testing::arb_node()))
-        {
-            let original: Frontier<Node, 32> = t.to_frontier();
-
-            let mut buffer = vec![];
-            write_frontier_v1(&mut buffer, &original).unwrap();
-            let read: Frontier<Node, 32> = read_frontier_v1(&buffer[..]).unwrap();
-
-            assert_eq!(read, original);
+        fn frontier_serialization_v1(t in arb_commitment_tree::<_, _, LEGACY_FRONTIER_DEPTH>(1, any::<char>().prop_map(|c| c.to_string()))) {
+            check_frontier_serialization_v1(t);
         }
     }
 
+    #[cfg(feature = "sapling")]
+    proptest! {
+        #[test]
+        fn sapling_frontier_serialization_v0(t in arb_commitment_tree::<_, _, LEGACY_FRONTIER_DEPTH>(0, sapling::testing::arb_node())) {
+            check_frontier_serialization_v0(t);
+        }
+
+        #[test]
+        fn sapling_frontier_serialization_v1(t in arb_commitment_tree::<_, _, LEGACY_FRONTIER_DEPTH>(1, sapling::testing::arb_node())) {
+            check_frontier_serialization_v1(t);
+        }
+    }
+
+    #[cfg(feature = "sapling")]
     const HEX_EMPTY_ROOTS: [&str; 33] = [
         "0100000000000000000000000000000000000000000000000000000000000000",
         "817de36ab2d57feb077634bca77819c8e0bd298c04f6fed0e6a83cc1356ca155",
@@ -417,6 +450,7 @@ mod tests {
         "fbc2f4300c01f0b7820d00e3347c8da4ee614674376cbc45359daa54f9b5493e",
     ];
 
+    #[cfg(feature = "sapling")]
     #[test]
     fn empty_root_test_vectors() {
         let mut tmp = [0u8; 32];
@@ -428,6 +462,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sapling")]
     #[test]
     fn sapling_empty_root() {
         let mut tmp = [0u8; 32];
@@ -443,12 +478,10 @@ mod tests {
 
     #[test]
     fn merkle_path_from_empty_slice() {
-        assert_matches!(
-            merkle_path_from_slice::<Node, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>(&[]),
-            Err(_)
-        );
+        assert!(merkle_path_from_slice::<String, LEGACY_FRONTIER_DEPTH>(&[]).is_err());
     }
 
+    #[cfg(feature = "sapling")]
     #[test]
     fn empty_commitment_tree_roots() {
         let tree = sapling::CommitmentTree::empty();
@@ -461,6 +494,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sapling")]
     #[test]
     fn test_sapling_tree() {
         // From https://github.com/zcash/zcash/blob/master/src/test/data/merkle_commitments_sapling.json
@@ -905,7 +939,10 @@ mod tests {
             let frontier0: Frontier<String, 8> = ct0.to_frontier();
             assert_eq!(frontier, frontier0);
         }
+    }
 
+    #[cfg(feature = "sapling")]
+    proptest! {
         #[test]
         fn prop_commitment_tree_roundtrip_node(ct in arb_commitment_tree::<_, _, 8>(32, sapling::testing::arb_node())) {
             let frontier: Frontier<Node, 8> = ct.to_frontier();
