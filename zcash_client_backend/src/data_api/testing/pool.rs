@@ -6007,6 +6007,82 @@ pub fn shield_transparent_to_pool_with_custom_fee_rule<T: ShieldedPoolTester, Ds
     }
 }
 
+/// Under a fee rule whose marginal fee exceeds the standard one, a UTXO worth more than the
+/// standard marginal fee but no more than the rule's is uneconomic to spend: the proposal leaves
+/// it unspent, and [`MaxSpendMode::Everything`] does not count it as left behind.
+#[cfg(all(feature = "transparent-inputs", feature = "non-standard-fees"))]
+pub fn shield_transparent_to_pool_ignores_fee_rule_dust<T: ShieldedPoolTester, Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(7_000);
+    const GRACE_ACTIONS: usize = 4;
+    const P2PKH_INPUT_SIZE: usize = 150;
+    const P2PKH_OUTPUT_SIZE: usize = 34;
+    let fee_rule = Zip317FeeRule::non_standard(
+        MARGINAL_FEE,
+        GRACE_ACTIONS,
+        P2PKH_INPUT_SIZE,
+        P2PKH_OUTPUT_SIZE,
+    )
+    .unwrap();
+
+    // Above the standard marginal fee, so the wallet reports it as spendable, but no more than
+    // `MARGINAL_FEE`, so spending it under `fee_rule` costs more than it is worth.
+    const FEE_RULE_DUST: Zatoshis = Zatoshis::const_from_u64(6_000);
+    // With the change note's two padded actions, three inputs exceed `GRACE_ACTIONS`, so the
+    // dust input would add a marginal fee rather than ride in a grace action.
+    const ECONOMIC_UTXOS: u32 = 3;
+
+    for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
+        let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account = st.test_account().cloned().unwrap();
+        for n in 1..ECONOMIC_UTXOS {
+            receive_utxo(
+                st.wallet_mut(),
+                account.id(),
+                taddr,
+                SHIELD_TO_POOL_UTXO_VALUE,
+                h,
+                n,
+            );
+        }
+        let dust = receive_utxo(
+            st.wallet_mut(),
+            account.id(),
+            taddr,
+            FEE_RULE_DUST,
+            h,
+            ECONOMIC_UTXOS,
+        );
+
+        let proposal = st
+            .propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &fee_rule,
+                Zatoshis::ZERO,
+                &[taddr],
+                account.id(),
+                T::SHIELDED_PROTOCOL,
+                mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{mode:?}: {e:?}"));
+        let spent = proposal_outpoints(&proposal);
+        assert_eq!(spent.len(), usize::try_from(ECONOMIC_UTXOS).unwrap());
+        assert!(!spent.contains(&dust));
+    }
+}
+
 // FIXME: This requires fixes to the test framework.
 #[allow(dead_code)]
 pub fn birthday_in_anchor_shard<T: ShieldedPoolTester>(

@@ -750,6 +750,12 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_ignores_fee_rule_dust() {
+        testing::pool::shield_transparent_to_pool_ignores_fee_rule_dust::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_consolidates_source_addresses() {
         testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<SaplingPoolTester>(
         )

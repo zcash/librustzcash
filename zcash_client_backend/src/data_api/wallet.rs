@@ -1305,7 +1305,8 @@ where
 /// fits in one transaction. [`MaxSpendMode::MaxSpendable`] leaves them unspent;
 /// [`MaxSpendMode::Everything`] returns [`ProposalError::ShieldingIncomplete`] instead. Outputs
 /// that the wallet does not consider spendable at all, such as coinbase outputs that have not
-/// yet matured and outputs worth no more than the fee to spend them, are not counted.
+/// yet matured, and outputs worth no more than `fee_rule`'s marginal fee, which cost more to
+/// spend than they are worth, are not counted.
 ///
 /// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
 /// `output_filter` and `lock_inputs` have the meaning they have for [`propose_shielding`].
@@ -1425,9 +1426,13 @@ where
             .flat_map(|step| step.transparent_inputs())
             .map(|utxo| utxo.outpoint())
             .collect::<BTreeSet<_>>();
+        // The wallet only drops outputs worth no more than the standard marginal fee, but the
+        // change strategy also leaves out those worth no more than `fee_rule`'s, which cost
+        // more to spend than they are worth. Those are not left behind by the proposal.
+        let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
         let value_left = candidate_utxos
             .iter()
-            .filter(|utxo| !spent.contains(utxo.outpoint()))
+            .filter(|utxo| !spent.contains(utxo.outpoint()) && utxo.value() > marginal_fee)
             .map(|utxo| utxo.value())
             .sum::<Option<Zatoshis>>()
             .ok_or(Error::BalanceError(BalanceError::Overflow))?;
