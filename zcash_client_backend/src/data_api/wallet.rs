@@ -1389,27 +1389,68 @@ where
         )));
     }
 
+    // The wallet only drops outputs worth no more than the standard marginal fee, but the change
+    // strategy also leaves out those worth no more than `fee_rule`'s, which cost more to spend
+    // than they are worth. `MaxSpendMode::Everything` does not count those as left behind.
+    let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
+    let economic_value = |values: &mut dyn Iterator<Item = Zatoshis>| {
+        values
+            .filter(|value| *value > marginal_fee)
+            .sum::<Option<Zatoshis>>()
+            .ok_or(Error::BalanceError(BalanceError::Overflow))
+    };
+
     let change_strategy = zip317::SingleOutputChangeStrategy::<FeeRuleT, DbT>::new(
         fee_rule.clone(),
         None,
         to_pool,
         DustOutputPolicy::default(),
     );
-    let proposal = input_selector
-        .propose_shielding(
-            params,
-            wallet_db,
-            &change_strategy,
-            shielding_threshold,
-            from_addrs,
-            to_account,
-            target_height,
-            anchor_height,
-            &wallet_db.pool_migration_params(params),
-            confirmations_policy,
-            output_filter,
-        )
-        .map_err(Error::from)?;
+    let proposal = match input_selector.propose_shielding(
+        params,
+        wallet_db,
+        &change_strategy,
+        shielding_threshold,
+        from_addrs,
+        to_account,
+        target_height,
+        anchor_height,
+        &wallet_db.pool_migration_params(params),
+        confirmations_policy,
+        output_filter,
+    ) {
+        Ok(proposal) => proposal,
+        Err(e) => {
+            let e = Error::from(e);
+            // When the outputs it may select fall short, the selector reports the value it did
+            // select as `available`. Under `MaxSpendMode::Everything`, any economic value at
+            // `from_addrs` beyond that is value it could not select (locked, unconfirmed, or
+            // beyond the input cap), which is left behind rather than missing. A selected input
+            // that is itself fee-rule dust can only hide such a shortfall, never invent one.
+            if let MaxSpendMode::Everything = mode {
+                let available = match &e {
+                    Error::InsufficientFunds { available, .. }
+                    | Error::Change(crate::fees::ChangeError::InsufficientFunds {
+                        available,
+                        ..
+                    }) => Some(*available),
+                    _ => None,
+                };
+                if let Some(available) = available {
+                    let value_left =
+                        (economic_value(&mut candidate_utxos.iter().map(|utxo| utxo.value()))?
+                            - available)
+                            .filter(|value_left| *value_left > Zatoshis::ZERO);
+                    if let Some(value_left) = value_left {
+                        return Err(Error::Proposal(ProposalError::ShieldingIncomplete {
+                            value_left,
+                        }));
+                    }
+                }
+            }
+            return Err(e);
+        }
+    };
 
     // The change strategy only prefers `to_pool`: it falls back to another pool when the
     // account cannot receive in `to_pool`, so the outcome is checked here, as the single
@@ -1434,7 +1475,6 @@ where
         .iter()
         .all(|change| change.value() == Zatoshis::ZERO)
     {
-        let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
         return Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
             available: balance.total(),
             required: (balance.fee_required() + marginal_fee)
@@ -1449,16 +1489,12 @@ where
             .flat_map(|step| step.transparent_inputs())
             .map(|utxo| utxo.outpoint())
             .collect::<BTreeSet<_>>();
-        // The wallet only drops outputs worth no more than the standard marginal fee, but the
-        // change strategy also leaves out those worth no more than `fee_rule`'s, which cost
-        // more to spend than they are worth. Those are not left behind by the proposal.
-        let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
-        let value_left = candidate_utxos
-            .iter()
-            .filter(|utxo| !spent.contains(utxo.outpoint()) && utxo.value() > marginal_fee)
-            .map(|utxo| utxo.value())
-            .sum::<Option<Zatoshis>>()
-            .ok_or(Error::BalanceError(BalanceError::Overflow))?;
+        let value_left = economic_value(
+            &mut candidate_utxos
+                .iter()
+                .filter(|utxo| !spent.contains(utxo.outpoint()))
+                .map(|utxo| utxo.value()),
+        )?;
         if value_left > Zatoshis::ZERO {
             return Err(Error::Proposal(ProposalError::ShieldingIncomplete {
                 value_left,

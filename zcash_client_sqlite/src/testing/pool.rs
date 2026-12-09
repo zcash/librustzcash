@@ -504,6 +504,17 @@ pub(crate) fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPool
     >(TestDbFactory::default, BlockCache::new)
 }
 
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_everything_reports_unselectable_funds<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_everything_reports_unselectable_funds::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
 // FIXME: This requires fixes to the test framework.
 #[allow(dead_code)]
 pub(crate) fn birthday_in_anchor_shard<T: ShieldedPoolTester>() {

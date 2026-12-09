@@ -6185,6 +6185,81 @@ pub fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPoolTester,
     }
 }
 
+/// Checks that [`MaxSpendMode::Everything`] reports the funds at the source addresses that
+/// `propose_shielding_to_pool` can select none of, because every UTXO there is locked by
+/// another proposal or lacks the confirmations the policy requires, as left behind rather
+/// than as insufficient funds. [`MaxSpendMode::MaxSpendable`] still reports insufficient funds.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_everything_reports_unselectable_funds<
+    T: ShieldedPoolTester,
+    Dsf,
+    C,
+>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    // Two confirmations, with no zero-confirmation shielding: the wallet's UTXO, mined in the
+    // chain tip's block, has one confirmation and is not eligible.
+    let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+    let lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x55; 32]),
+        SHIELD_TO_POOL_LOCK_BLOCKS,
+    );
+
+    for locked in [true, false] {
+        let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account_id = st.test_account().unwrap().id();
+        let confirmations_policy = if locked {
+            ConfirmationsPolicy::MIN
+        } else {
+            two_confirmations
+        };
+        macro_rules! propose {
+            ($mode:expr, $lock_inputs:expr) => {
+                st.propose_shielding_to_pool(
+                    &GreedyInputSelector::new(),
+                    &StandardFeeRule::Zip317,
+                    Zatoshis::ZERO,
+                    &[taddr],
+                    account_id,
+                    T::SHIELDED_PROTOCOL,
+                    $mode,
+                    confirmations_policy,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    $lock_inputs,
+                )
+            };
+        }
+
+        if locked {
+            // Another proposal locks the only UTXO.
+            propose!(MaxSpendMode::MaxSpendable, Some(lock)).unwrap();
+        }
+
+        assert_matches!(
+            propose!(MaxSpendMode::Everything, None),
+            Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+                if value_left == SHIELD_TO_POOL_UTXO_VALUE,
+            "locked: {locked}"
+        );
+        assert_matches!(
+            propose!(MaxSpendMode::MaxSpendable, None),
+            Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+                available,
+                ..
+            })) if available == Zatoshis::ZERO,
+            "locked: {locked}"
+        );
+    }
+}
+
 // FIXME: This requires fixes to the test framework.
 #[allow(dead_code)]
 pub fn birthday_in_anchor_shard<T: ShieldedPoolTester>(

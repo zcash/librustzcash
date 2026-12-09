@@ -1091,6 +1091,14 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_everything_reports_unselectable_funds() {
+        testing::pool::shield_transparent_to_pool_everything_reports_unselectable_funds::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_consolidates_source_addresses() {
         testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<OrchardPoolTester>(
         )
