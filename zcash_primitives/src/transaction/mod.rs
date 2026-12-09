@@ -9,6 +9,7 @@ pub mod bytes;
 pub mod coinbase;
 pub mod components;
 pub mod fees;
+pub mod parts;
 pub mod sighash;
 mod sighash_v4;
 mod sighash_v5;
