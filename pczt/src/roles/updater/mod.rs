@@ -11,11 +11,9 @@ use crate::{Pczt, common::Global};
 use crate::common::AnchorRequirement;
 
 #[cfg(any(feature = "sapling", feature = "orchard"))]
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
-#[cfg(any(feature = "sapling", feature = "orchard"))]
 use zcash_protocol::{
     consensus::BranchId,
-    constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
 };
 
 #[cfg(feature = "orchard")]
@@ -291,11 +289,8 @@ fn ensure_anchor_update_supported(global: &Global) -> Result<(), AnchorUpdateErr
     }
 
     match BranchId::try_from(global.consensus_branch_id) {
-        Ok(BranchId::Nu6_3) => Ok(()),
-        Ok(BranchId::Nu7) => Ok(()),
-        Ok(BranchId::Nu8) => Ok(()),
-        #[cfg(zcash_unstable = "nutachyon")]
-        Ok(BranchId::NuTachyon) => Ok(()),
+        Ok(BranchId::Nu6_3 | BranchId::Nu7) if global.tx_version == V6_TX_VERSION => Ok(()),
+        Ok(branch) if branch.supports_v7_transactions() => Ok(()),
         Ok(_) => Err(AnchorUpdateError::UnsupportedConsensusBranchId),
         Err(_) => Err(AnchorUpdateError::UnknownConsensusBranchId),
     }
@@ -519,7 +514,7 @@ impl From<WitnessUpdateError> for SpendWitnessUpdateError {
 }
 
 #[cfg(all(test, feature = "sapling"))]
-mod tests {
+mod witness_tests {
     use incrementalmerkletree::Hashable;
     use proptest::prelude::*;
     use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
@@ -640,6 +635,9 @@ mod tests {
                 let mut pczt = pczt.clone();
                 pczt.global.tx_version = version;
                 pczt.global.version_group_id = group;
+                if version == V7_TX_VERSION {
+                    pczt.global.consensus_branch_id = BranchId::Nu8.into();
+                }
                 pczt.sapling.spends[index].zkproof = Some(exp_proof);
                 pczt.sapling.spends[index].spend_auth_sig = Some(exp_signature);
                 let unchanged = Updater::new(pczt.clone())
@@ -709,5 +707,106 @@ mod tests {
                 ))
             ));
         }
+    }
+}
+
+#[cfg(all(test, any(feature = "sapling", feature = "orchard")))]
+mod tests {
+    use zcash_protocol::{
+        consensus::{BranchId, UPGRADES_IN_ORDER},
+        constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
+    };
+
+    use super::{AnchorUpdateError, Updater, ensure_anchor_update_supported};
+    use crate::roles::creator::Creator;
+
+    fn assert_anchor_update(result: Result<Updater, AnchorUpdateError>, supported: bool) {
+        if supported {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(
+                result,
+                Err(AnchorUpdateError::UnsupportedConsensusBranchId)
+            ));
+        }
+    }
+
+    #[test]
+    fn v7_anchor_updates_enforce_version_branch_compatibility() {
+        for (version, group) in [
+            (V6_TX_VERSION, V6_VERSION_GROUP_ID),
+            (V7_TX_VERSION, V7_VERSION_GROUP_ID),
+        ] {
+            for branch in core::iter::once(BranchId::Sprout)
+                .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
+            {
+                let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
+                    .unwrap()
+                    .build()
+                    .unwrap();
+                pczt.global.tx_version = version;
+                pczt.global.version_group_id = group;
+                pczt.global.consensus_branch_id = branch.into();
+                let supported = match branch {
+                    BranchId::Nu6_3 | BranchId::Nu7 => version == V6_TX_VERSION,
+                    BranchId::Nu8 => true,
+                    #[cfg(zcash_unstable = "nutachyon")]
+                    BranchId::NuTachyon => true,
+                    _ => false,
+                };
+                #[cfg(feature = "sapling")]
+                assert_anchor_update(
+                    Updater::new(pczt.clone())
+                        .unwrap()
+                        .set_sapling_anchor(::sapling::Anchor::empty_tree()),
+                    supported,
+                );
+                #[cfg(feature = "orchard")]
+                {
+                    assert_anchor_update(
+                        Updater::new(pczt.clone())
+                            .unwrap()
+                            .set_orchard_anchor(::orchard::Anchor::empty_tree()),
+                        supported,
+                    );
+                    assert_anchor_update(
+                        Updater::new(pczt)
+                            .unwrap()
+                            .set_ironwood_anchor(::orchard::Anchor::empty_tree()),
+                        supported,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn anchor_updates_distinguish_invalid_formats_and_branches() {
+        let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        pczt.global.consensus_branch_id = 1; // Not a recognized consensus branch ID.
+        for (version, group) in [
+            (V6_TX_VERSION, V7_VERSION_GROUP_ID),
+            (V7_TX_VERSION, V6_VERSION_GROUP_ID),
+        ] {
+            pczt.global.tx_version = version;
+            pczt.global.version_group_id = group;
+            assert!(matches!(
+                ensure_anchor_update_supported(&pczt.global),
+                Err(AnchorUpdateError::UnsupportedTransactionFormat),
+            ));
+        }
+        pczt.global.version_group_id = V7_VERSION_GROUP_ID;
+        assert!(matches!(
+            ensure_anchor_update_supported(&pczt.global),
+            Err(AnchorUpdateError::UnknownConsensusBranchId),
+        ));
+        pczt.global.consensus_branch_id = BranchId::Nu7.into();
+        assert!(matches!(
+            ensure_anchor_update_supported(&pczt.global),
+            Err(AnchorUpdateError::UnsupportedConsensusBranchId),
+        ));
     }
 }
