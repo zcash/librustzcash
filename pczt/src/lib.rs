@@ -980,6 +980,7 @@ pub(crate) enum PcztSighashData {
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 impl PcztSighashData {
+    #[cfg(feature = "signer")]
     fn shared_shielded_sighash(&self) -> Result<Option<[u8; 32]>, ExtractError> {
         match self {
             Self::PreV7(data) => data

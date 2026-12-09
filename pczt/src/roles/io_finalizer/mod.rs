@@ -4,7 +4,7 @@
 //! - Updates the various bsk values using the rcv information from spends and outputs.
 
 use rand_core::{CryptoRng, Rng};
-use zcash_primitives::transaction::sighash::V7SignatureContext;
+use zcash_primitives::transaction::sighash::{SignableInput, V7SignatureContext};
 
 use crate::{
     ExtractError, ParsedPczt, Pczt, PcztSighashData,
@@ -85,69 +85,74 @@ impl IoFinalizer {
                 | FLAG_SHIELDED_MODIFIABLE);
         }
         let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
-        let shielded_sighash = sighash_data.shared_shielded_sighash()?;
 
         // The Sapling bundle is always finalized: unlike the Orchard-protocol
         // Transaction Extractor, the Sapling one requires `bsk` to be set even when
         // the bundle is empty.
-        if let PcztSighashData::V7(data) = &sighash_data {
-            let spend_sighashes = (0..sapling.bundle.spends().len())
-                .map(|index| {
-                    data.signature_hash(&V7SignatureContext::SaplingSpend { index })
-                        .map(|hash| *hash.as_ref())
-                        .map_err(ExtractError::Sighash)
-                })
-                .collect::<Result<alloc::vec::Vec<_>, _>>()?;
-            sapling
-                .bundle
-                .finalize_io_with_sighashes(&spend_sighashes, &mut rng)
-                .map_err(Error::SaplingFinalize)?;
-        } else {
-            sapling
-                .bundle
-                .finalize_io(
-                    shielded_sighash.expect("pre-v7 signs a shared shielded digest"),
-                    &mut rng,
-                )
-                .map_err(Error::SaplingFinalize)?;
-        }
-
-        macro_rules! finalize_orchard_pool {
-            ($bundle:expr, $action:ident, $finalize:ident) => {{
-                let bundle = &mut $bundle;
-                if let PcztSighashData::V7(data) = &sighash_data {
-                    let action_sighashes = (0..bundle.bundle.actions().len())
-                        .map(|index| {
-                            data.signature_hash(&V7SignatureContext::$action { index })
-                                .map(|hash| *hash.as_ref())
-                                .map_err(ExtractError::Sighash)
-                        })
-                        .collect::<Result<alloc::vec::Vec<_>, _>>()?;
-                    bundle
-                        .bundle
-                        .finalize_io_with_sighashes(&action_sighashes, &mut rng)
-                        .map_err(Error::$finalize)?;
-                } else {
-                    bundle
-                        .bundle
-                        .finalize_io(
-                            shielded_sighash.expect("pre-v7 signs a shared shielded digest"),
-                            &mut rng,
-                        )
-                        .map_err(Error::$finalize)?;
-                }
-            }};
-        }
-
         // An empty Orchard-protocol bundle carries no value commitment information
         // and contributes nothing to the transaction; leave its `bsk` unset so that
         // it stays in its canonical empty form (and so remains omissible by, or
         // representable in, the serialization formats).
-        if has_orchard_actions {
-            finalize_orchard_pool!(orchard, OrchardAction, OrchardFinalize);
-        }
-        if has_ironwood_actions {
-            finalize_orchard_pool!(ironwood, IronwoodAction, IronwoodFinalize);
+        match &sighash_data {
+            PcztSighashData::PreV7(data) => {
+                let shielded_sighash = *data
+                    .signature_hash(&SignableInput::Shielded)
+                    .map_err(ExtractError::Sighash)?
+                    .as_ref();
+                sapling
+                    .bundle
+                    .finalize_io(shielded_sighash, &mut rng)
+                    .map_err(Error::SaplingFinalize)?;
+                if has_orchard_actions {
+                    orchard
+                        .bundle
+                        .finalize_io(shielded_sighash, &mut rng)
+                        .map_err(Error::OrchardFinalize)?;
+                }
+                if has_ironwood_actions {
+                    ironwood
+                        .bundle
+                        .finalize_io(shielded_sighash, &mut rng)
+                        .map_err(Error::IronwoodFinalize)?;
+                }
+            }
+            PcztSighashData::V7(data) => {
+                let spend_sighashes = (0..sapling.bundle.spends().len())
+                    .map(|index| {
+                        data.signature_hash(&V7SignatureContext::SaplingSpend { index })
+                            .map(|hash| *hash.as_ref())
+                            .map_err(ExtractError::Sighash)
+                    })
+                    .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+                sapling
+                    .bundle
+                    .finalize_io_with_sighashes(&spend_sighashes, &mut rng)
+                    .map_err(Error::SaplingFinalize)?;
+
+                macro_rules! finalize_orchard_pool {
+                    ($bundle:expr, $action:ident, $finalize:ident) => {{
+                        let bundle = &mut $bundle;
+                        let action_sighashes = (0..bundle.bundle.actions().len())
+                            .map(|index| {
+                                data.signature_hash(&V7SignatureContext::$action { index })
+                                    .map(|hash| *hash.as_ref())
+                                    .map_err(ExtractError::Sighash)
+                            })
+                            .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+                        bundle
+                            .bundle
+                            .finalize_io_with_sighashes(&action_sighashes, &mut rng)
+                            .map_err(Error::$finalize)?;
+                    }};
+                }
+
+                if has_orchard_actions {
+                    finalize_orchard_pool!(orchard, OrchardAction, OrchardFinalize);
+                }
+                if has_ironwood_actions {
+                    finalize_orchard_pool!(ironwood, IronwoodAction, IronwoodFinalize);
+                }
+            }
         }
 
         Ok(Pczt {

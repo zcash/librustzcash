@@ -97,27 +97,28 @@ impl V7SpentOutputs {
     }
 }
 
-fn unsupported_signatures<'a>(infos: impl Iterator<Item = &'a SighashInfo>) -> Vec<bool> {
-    let mut unsupported = Vec::new();
-    for (index, info) in infos.enumerate() {
-        // The common case, in which every declaration is variant 0, needs no storage.
-        if !matches!(info, SighashInfo::V0) {
-            unsupported.resize(index + 1, false);
-            unsupported[index] = true;
-        }
-    }
-    unsupported
-}
-
 #[derive(Debug)]
 struct TransparentSigningData {
     legacy: Vec<TransparentInputEffectingBytes>,
     pq: Vec<TransparentInputEffectingBytes>,
-    unsupported_legacy: Vec<bool>,
-    unsupported_pq: Vec<bool>,
+    legacy_variants: Vec<SighashVariant>,
+    pq_variants: Vec<SighashVariant>,
 }
 
 impl TransparentSigningData {
+    /// The variants for typed bundles and byte bundles without authorization.
+    fn variant0(
+        legacy: Vec<TransparentInputEffectingBytes>,
+        pq: Vec<TransparentInputEffectingBytes>,
+    ) -> Self {
+        Self {
+            legacy_variants: alloc::vec![SighashVariant::Variant0; legacy.len()],
+            pq_variants: alloc::vec![SighashVariant::Variant0; pq.len()],
+            legacy,
+            pq,
+        }
+    }
+
     fn from_effects(
         effects: &V7EffectBundleBytes,
         auth: Option<&V7AuthBundleBytes>,
@@ -127,21 +128,29 @@ impl TransparentSigningData {
                 effects.digest_key(),
             ));
         };
-        let unsupported = |items: &[TransparentInputAuthBytes]| {
-            unsupported_signatures(items.iter().map(TransparentInputAuthBytes::sighash_info))
+        let variants = |items: &[TransparentInputAuthBytes]| {
+            items
+                .iter()
+                .map(|input| SighashVariant::from_info(input.sighash_info()))
+                .collect()
         };
-        let (unsupported_legacy, unsupported_pq) = match auth {
+        let (legacy_variants, pq_variants) = match auth {
             Some(V7AuthBundleBytes::Transparent(auth)) => {
-                (unsupported(auth.inputs()), unsupported(auth.pq_inputs()))
+                (variants(auth.inputs()), variants(auth.pq_inputs()))
             }
-            None => (Vec::new(), Vec::new()),
+            None => {
+                return Ok(Self::variant0(
+                    effects.inputs().to_vec(),
+                    effects.pq_inputs().to_vec(),
+                ));
+            }
             Some(_) => unreachable!("authorization matches recognized effects"),
         };
         Ok(Self {
             legacy: effects.inputs().to_vec(),
             pq: effects.pq_inputs().to_vec(),
-            unsupported_legacy,
-            unsupported_pq,
+            legacy_variants,
+            pq_variants,
         })
     }
 }
@@ -264,14 +273,20 @@ impl V7SighashData {
                 bundle.effects(),
                 bundle.auth(),
             )?),
-            None => tx
-                .transparent_bundle()
-                .map(|bundle| TransparentSigningData {
-                    legacy: bundle.vin().iter().map(Into::into).collect(),
-                    pq: bundle.pq_inputs().iter().map(Into::into).collect(),
-                    unsupported_legacy: Vec::new(),
-                    unsupported_pq: Vec::new(),
-                }),
+            None => tx.transparent_bundle().map(|bundle| {
+                TransparentSigningData::variant0(
+                    bundle
+                        .vin()
+                        .iter()
+                        .map(TransparentInputEffectingBytes::from)
+                        .collect(),
+                    bundle
+                        .pq_inputs()
+                        .iter()
+                        .map(TransparentInputEffectingBytes::from)
+                        .collect(),
+                )
+            }),
         };
         let shielded = |bundle_type, count: Option<usize>| match retained(bundle_type) {
             Some(bundle) => Some(ShieldedSigningData::from_effects(
@@ -422,11 +437,7 @@ impl V7SighashData {
                             &transparent.pq[index],
                             &self.spent_outputs.pq_coins[index],
                         ),
-                        transparent
-                            .unsupported_pq
-                            .get(index)
-                            .copied()
-                            .unwrap_or(false),
+                        matches!(transparent.pq_variants[index], SighashVariant::Unrecognized),
                     )
                 } else {
                     let encoded = checked_v7_index(bundle_type, index, transparent.legacy.len())?;
@@ -438,11 +449,10 @@ impl V7SighashData {
                     (
                         Some(encoded),
                         SignatureInput::Transparent(&transparent.legacy[index], coin),
-                        transparent
-                            .unsupported_legacy
-                            .get(index)
-                            .copied()
-                            .unwrap_or(false),
+                        matches!(
+                            transparent.legacy_variants[index],
+                            SighashVariant::Unrecognized
+                        ),
                     )
                 }
             }
@@ -619,6 +629,215 @@ pub(crate) fn v7_signature_hash<A: Authorization>(
         &txid,
         &empty_inputs,
     )
+}
+
+#[cfg(test)]
+mod transparent_variant_tests {
+    use alloc::{vec, vec::Vec};
+    use core::num::NonZeroU8;
+
+    use transparent::{address::Script, bundle::pq};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::{ZatBalance, Zatoshis},
+    };
+
+    use super::{
+        BundleType, SighashError, SighashInfo, SighashVariant, TransactionBytes, TransactionData,
+        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentOutPointBytes,
+        TransparentSigningContext, TxId, V7AuthBundleBytes, V7EffectBundleBytes, V7SighashData,
+        V7SignatureContext,
+    };
+    use crate::transaction::{
+        EffectsOnly,
+        bytes::{TransparentAuthBytes, TransparentEffectsBytes, V7TransactionBodyBytes},
+    };
+
+    const LEGACY_COUNT: usize = 5;
+    const PQ_COUNT: usize = 6;
+
+    fn effects() -> TransparentEffectsBytes {
+        let input = TransparentInputEffectingBytes::from_parts(
+            TransparentOutPointBytes::from_parts(TxId::from_bytes([1; _]), 0),
+            u32::MAX,
+        );
+        TransparentEffectsBytes::from_parts(
+            vec![input.clone(); LEGACY_COUNT],
+            vec![],
+            vec![input; PQ_COUNT],
+            vec![],
+            0,
+        )
+    }
+
+    fn spent_outputs(effects: &TransparentEffectsBytes) -> TransparentSigningContext<Zatoshis> {
+        TransparentSigningContext::new(
+            effects
+                .inputs()
+                .iter()
+                .map(|input| {
+                    (
+                        (*input.prevout()).into(),
+                        transparent::bundle::TxOut::new(Zatoshis::ZERO, Script::default()),
+                    )
+                })
+                .collect(),
+            effects
+                .pq_inputs()
+                .iter()
+                .map(|input| {
+                    (
+                        (*input.prevout()).into(),
+                        pq::Output::new(
+                            Zatoshis::ZERO,
+                            pq::Scheme::BONSAI,
+                            pq::Commitment::from_bytes([0; _]),
+                        ),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn byte_cache(auth: Option<TransparentAuthBytes>) -> V7SighashData {
+        let effects = effects();
+        let context = spent_outputs(&effects);
+        TransactionBytes::from_v7_parts(
+            BranchId::Nu8.into(),
+            BlockHeight::from_u32(100),
+            V7TransactionBodyBytes::from_parts(
+                vec![],
+                vec![V7EffectBundleBytes::Transparent(effects)],
+                auth.into_iter()
+                    .map(V7AuthBundleBytes::Transparent)
+                    .collect(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .v7_sighash_data(&(), &context)
+        .unwrap()
+    }
+
+    fn assert_invalid_indices(cache: &V7SighashData) {
+        for (count, context) in [
+            (
+                LEGACY_COUNT,
+                (|index| V7SignatureContext::Transparent { index }) as fn(usize) -> _,
+            ),
+            (
+                PQ_COUNT,
+                (|index| V7SignatureContext::Pq { index }) as fn(usize) -> _,
+            ),
+        ] {
+            for index in [count, usize::MAX] {
+                assert_eq!(
+                    cache.signature_hash(&context(index)).unwrap_err(),
+                    SighashError::IndexOutOfRange {
+                        bundle_type: BundleType::TRANSPARENT,
+                        index,
+                        count,
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typed_and_absent_auth_store_one_variant_per_transparent_input() {
+        let effects = effects();
+        let tx = TransactionData::<EffectsOnly>::from_parts_v7(
+            BranchId::Nu8,
+            0,
+            BlockHeight::from_u32(100),
+            ZatBalance::zero(),
+            |_| Some(Zatoshis::ZERO),
+            Zatoshis::ZERO,
+            Zatoshis::ZERO,
+            effects.clone().into_effects().unwrap(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let typed = V7SighashData::from_transaction(&tx, &(), &spent_outputs(&effects)).unwrap();
+        let absent_auth = byte_cache(None);
+        for cache in [&typed, &absent_auth] {
+            let transparent = cache.transparent.as_ref().unwrap();
+            assert_eq!(
+                transparent.legacy_variants,
+                [SighashVariant::Variant0; LEGACY_COUNT]
+            );
+            assert_eq!(
+                transparent.pq_variants,
+                [SighashVariant::Variant0; PQ_COUNT]
+            );
+            for context in (0..LEGACY_COUNT)
+                .map(|index| V7SignatureContext::Transparent { index })
+                .chain((0..PQ_COUNT).map(|index| V7SignatureContext::Pq { index }))
+            {
+                assert_eq!(
+                    cache.signature_hash(&context).unwrap().as_ref(),
+                    absent_auth.signature_hash(&context).unwrap().as_ref(),
+                );
+            }
+            assert_invalid_indices(cache);
+        }
+    }
+
+    #[test]
+    fn transparent_variant_lookup_uses_every_auth_position() {
+        let v0 = SighashInfo::V0;
+        let unknown = SighashInfo::Unrecognized {
+            variant: NonZeroU8::MIN,
+            associated_data: vec![0xAA],
+        };
+        let legacy = [&v0, &unknown, &v0, &unknown, &v0];
+        let pq = [&unknown, &v0, &unknown, &v0, &v0, &v0];
+        let auth = |infos: &[&SighashInfo]| -> Vec<_> {
+            infos
+                .iter()
+                .map(|info| {
+                    TransparentInputAuthBytes::from_parts((*info).clone(), Default::default())
+                })
+                .collect()
+        };
+        let cache = byte_cache(Some(TransparentAuthBytes::from_parts(
+            auth(&legacy),
+            auth(&pq),
+        )));
+        let baseline = byte_cache(None);
+        let transparent = cache.transparent.as_ref().unwrap();
+        assert_eq!(
+            transparent.legacy_variants,
+            legacy.map(SighashVariant::from_info)
+        );
+        assert_eq!(transparent.pq_variants, pq.map(SighashVariant::from_info));
+        for (context, info) in legacy
+            .into_iter()
+            .enumerate()
+            .map(|(index, info)| (V7SignatureContext::Transparent { index }, info))
+            .chain(
+                pq.into_iter()
+                    .enumerate()
+                    .map(|(index, info)| (V7SignatureContext::Pq { index }, info)),
+            )
+        {
+            let expected = if matches!(info, SighashInfo::V0) {
+                baseline.signature_hash(&context).map(|hash| *hash.as_ref())
+            } else {
+                Err(SighashError::UnsupportedSighashInfo {
+                    bundle: V7EffectBundleBytes::TRANSPARENT_ID,
+                    index: context.index(),
+                })
+            };
+            assert_eq!(
+                cache.signature_hash(&context).map(|hash| *hash.as_ref()),
+                expected,
+            );
+        }
+        assert_invalid_indices(&cache);
+    }
 }
 
 #[cfg(test)]
