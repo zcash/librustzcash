@@ -23,7 +23,7 @@ use crate::transaction::{
         TransparentEffectsBytes, TransparentOutputBytes, TransparentOutputValueBytes,
         TransparentScriptBytes, V7AuthBundleBytes, V7EffectBundleBytes, V7TransactionBodyBytes,
     },
-    sighash::{PrecomputedSighashData, Zip244Error},
+    sighash::V7SighashData,
     txid::{BlockTxCommitmentDigester, TxIdDigester, to_txid_v7},
     uninterpreted,
     zip248::{
@@ -98,9 +98,7 @@ fn v7_typed_effect_payload_size_boundary() {
                     .txid(),
                 txid
             );
-            assert!(
-                PrecomputedSighashData::new_zip244_with_context(effects, &(), &context).is_ok()
-            );
+            assert!(V7SighashData::from_transaction(&effects, &(), &context).is_ok());
         } else {
             assert_eq!(data.digest(TxIdDigester, &()).unwrap_err(), expected);
             assert_eq!(data.txid_digests(&()).unwrap_err(), expected);
@@ -111,8 +109,8 @@ fn v7_typed_effect_payload_size_boundary() {
                 Err(EffectsTransactionError::InconsistentData(_))
             ));
             assert!(matches!(
-                PrecomputedSighashData::new_zip244_with_context(effects, &(), &context),
-                Err(Zip244Error::Digest(error)) if error == expected
+                V7SighashData::from_transaction(&effects, &(), &context),
+                Err(error) if error == expected
             ));
         }
     }
@@ -260,16 +258,16 @@ fn v7_digest_and_precomputation_reject_empty_typed_transparent_bundle() {
         expected
     );
     assert!(matches!(
-        PrecomputedSighashData::new(
-            with_test_transparent_auth(data.clone(), vec![], vec![]),
+        V7SighashData::from_authorizing_context(
+            &with_test_transparent_auth(data.clone(), vec![], vec![]),
             &()
         ),
         Err(error) if error == expected
     ));
     let context = TransparentSigningContext::<Zatoshis>::new(vec![], vec![]);
     assert!(matches!(
-        PrecomputedSighashData::new_zip244_with_context(data, &(), &context),
-        Err(Zip244Error::Digest(error)) if error == expected
+        V7SighashData::from_transaction(&data, &(), &context),
+        Err(error) if error == expected
     ));
 }
 
@@ -287,8 +285,8 @@ fn v7_digest_rejects_distinct_sapling_anchors_but_accepts_pruned_anchors() {
         expected
     );
     assert!(matches!(
-        PrecomputedSighashData::new(
-            with_test_transparent_auth(data, vec![], vec![]),
+        V7SighashData::from_authorizing_context(
+            &with_test_transparent_auth(data, vec![], vec![]),
             &()
         ),
         Err(error) if error == expected
@@ -308,7 +306,7 @@ fn v7_digest_rejects_distinct_sapling_anchors_but_accepts_pruned_anchors() {
     let tx = Transaction::<EffectsOnly>::from_effects(effects.clone(), &()).unwrap();
     assert_eq!(tx.txid(), expected);
     let context = TransparentSigningContext::<Zatoshis>::new(vec![], vec![]);
-    assert!(PrecomputedSighashData::new_zip244_with_context(effects, &(), &context).is_ok());
+    assert!(V7SighashData::from_transaction(&effects, &(), &context).is_ok());
 }
 
 #[test]

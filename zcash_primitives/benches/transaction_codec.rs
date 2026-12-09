@@ -282,94 +282,44 @@ mod v7 {
     use std::hint::black_box;
 
     use criterion::{BenchmarkId, Criterion, Throughput};
-    use transparent::{
-        address::Script,
-        bundle::{Authorization as TransparentAuthorization, TxOut},
-        sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
-    };
+    use transparent::{bundle::TxOut, sighash::TransparentSigningContext};
     use zcash_primitives::transaction::{
-        Authorization, Authorized, Transaction, TransactionData,
-        sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
+        Authorized, Transaction, TransactionData,
+        sighash::{V7SighashData, V7SignatureContext},
     };
-    use zcash_protocol::value::Zatoshis;
 
     use super::{Fixture, INPUT_VALUE, script_pubkey};
 
     /// One signature and a batch large enough to expose repeated transaction-wide work.
     const CONTEXT_COUNTS: [usize; 2] = [1, 16];
 
-    #[derive(Debug)]
-    struct Prevouts(Vec<TxOut<Zatoshis>>);
-
-    impl TransparentAuthorization for Prevouts {
-        type ScriptSig = Script;
-    }
-
-    impl TransparentAuthorizingContext<Zatoshis> for Prevouts {
-        fn input_amounts(&self) -> Vec<Zatoshis> {
-            self.0.iter().map(TxOut::value).collect()
-        }
-
-        fn input_scriptpubkeys(&self) -> Vec<Script> {
-            self.0.iter().map(|p| p.script_pubkey().clone()).collect()
-        }
-    }
-
-    struct WithPrevouts;
-
-    impl Authorization for WithPrevouts {
-        type TransparentAuth = Prevouts;
-        type SaplingAuth = <Authorized as Authorization>::SaplingAuth;
-        type OrchardAuth = <Authorized as Authorization>::OrchardAuth;
-    }
-
-    fn precompute(tx: TransactionData<Authorized>) -> PrecomputedSighashData<WithPrevouts> {
-        PrecomputedSighashData::new(
-            tx.map_bundles(
-                |bundle| {
-                    bundle.map(|b| {
-                        let authorization = Prevouts(
-                            b.vin()
-                                .iter()
-                                .map(|_| TxOut::new(INPUT_VALUE, script_pubkey()))
-                                .collect(),
-                        );
-                        b.map_authorization_with(core::convert::identity, |_| authorization)
-                    })
-                },
-                |bundle| bundle,
-                |bundle| bundle,
-            ),
-            &(),
-        )
-        .unwrap()
+    fn precompute(tx: &TransactionData<Authorized>) -> V7SighashData {
+        let inputs = tx
+            .transparent_bundle()
+            .unwrap()
+            .vin()
+            .iter()
+            .map(|input| {
+                (
+                    input.prevout().clone(),
+                    TxOut::new(INPUT_VALUE, script_pubkey()),
+                )
+            })
+            .collect();
+        V7SighashData::from_transaction(tx, &(), &TransparentSigningContext::new(inputs, vec![]))
+            .unwrap()
     }
 
     pub(super) fn bench(c: &mut Criterion, fixture: &Fixture) {
-        let precomputed = precompute(fixture.tx.clone().into_data());
+        let precomputed = precompute(&fixture.tx);
         let roundtrip = precompute(
-            Transaction::read(fixture.wire.as_slice(), fixture.tx.consensus_branch_id())
-                .unwrap()
-                .into_data(),
+            &Transaction::read(fixture.wire.as_slice(), fixture.tx.consensus_branch_id()).unwrap(),
         );
-        let bundle = precomputed.tx().transparent_bundle().unwrap();
-        let script = script_pubkey();
+        let bundle = fixture.tx.transparent_bundle().unwrap();
         let contexts: Vec<_> = (0..bundle.vin().len())
-            .map(|index| {
-                SignableInput::V7(V7SignatureContext::Transparent(
-                    TransparentInput::from_inputs(
-                        bundle.vin(),
-                        SighashType::ALL,
-                        index,
-                        &script,
-                        &script,
-                        INPUT_VALUE,
-                    )
-                    .unwrap(),
-                ))
-            })
+            .map(|index| V7SignatureContext::Transparent { index })
             .collect();
-        let binding = SignableInput::V7(V7SignatureContext::OrchardBinding);
+        let binding = V7SignatureContext::OrchardBinding;
         for context in contexts.iter().chain(std::iter::once(&binding)) {
             assert_eq!(
                 precomputed.signature_hash(context).unwrap().as_ref(),

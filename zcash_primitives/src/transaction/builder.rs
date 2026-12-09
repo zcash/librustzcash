@@ -35,12 +35,13 @@ use std::sync::mpsc::Sender;
 use {
     crate::transaction::{
         Authorization, Coinbase, TransactionData, Unauthorized,
-        sighash::{PrecomputedSighashData, SignableInput},
+        sighash::{PrecomputedSighashData, SignableInput, V7SighashData},
     },
     ::sapling::prover::{OutputProver, SpendProver},
     ::transparent::{
-        builder::TransparentSigningSet, bundle::Bundle as TransactionTransparentBundle,
-        sighash::TransparentAuthorizingContext,
+        builder::TransparentSigningSet,
+        bundle::Bundle as TransactionTransparentBundle,
+        sighash::{SighashType, TransparentAuthorizingContext},
     },
     alloc::vec::Vec,
 };
@@ -1736,7 +1737,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         >,
         authorize_transparent: impl FnOnce(
             &TransactionTransparentBundle<A::TransparentAuth, Zatoshis>,
-            &PrecomputedSighashData<A>,
+            BuilderSighashData<'_, A>,
         ) -> Result<
             TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>,
             Error<FE>,
@@ -1959,73 +1960,69 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         //
         // Signatures -- everything but the signatures must already have been added.
         //
-        let sighash_data = PrecomputedSighashData::new(unauthed_tx, &()).map_err(Error::Digest)?;
-
         // Version 7 signs a distinct digest per shielded Spend, action and binding
         // signature, so compute them before the transaction is consumed. Earlier versions
         // sign one digest shared by every shielded bundle and input.
-        let v7_shielded_sighashes = if is_v7 {
-            Some(V7ShieldedSighashes {
-                sapling: sighash_data
-                    .tx()
-                    .sapling_bundle()
-                    .map(|b| {
-                        per_index_sighashes(
-                            &sighash_data,
-                            b.shielded_spends().len(),
-                            |index| V7SignatureContext::SaplingSpend { index },
-                            V7SignatureContext::SaplingBinding,
-                        )
-                    })
-                    .transpose()
-                    .map_err(Error::Sighash)?,
-                orchard: sighash_data
-                    .tx()
-                    .orchard_bundle()
-                    .map(|b| {
-                        per_index_sighashes(
-                            &sighash_data,
-                            b.actions().len(),
-                            |index| V7SignatureContext::OrchardAction { index },
-                            V7SignatureContext::OrchardBinding,
-                        )
-                    })
-                    .transpose()
-                    .map_err(Error::Sighash)?,
-                ironwood: sighash_data
-                    .tx()
-                    .ironwood_bundle()
-                    .map(|b| {
-                        per_index_sighashes(
-                            &sighash_data,
-                            b.actions().len(),
-                            |index| V7SignatureContext::IronwoodAction { index },
-                            V7SignatureContext::IronwoodBinding,
-                        )
-                    })
-                    .transpose()
-                    .map_err(Error::Sighash)?,
-            })
-        } else {
-            None
-        };
-
-        let shielded_sig_commitment = (!is_v7)
-            .then(|| {
-                sighash_data
+        let (mut unauthed_tx, transparent_bundle, v7_shielded_sighashes, shielded_sig_commitment) =
+            if is_v7 {
+                let cache = V7SighashData::from_authorizing_context(&unauthed_tx, &())
+                    .map_err(Error::Digest)?;
+                let shielded = V7ShieldedSighashes {
+                    sapling: unauthed_tx
+                        .sapling_bundle()
+                        .map(|b| {
+                            per_index_sighashes(
+                                &cache,
+                                b.shielded_spends().len(),
+                                |index| V7SignatureContext::SaplingSpend { index },
+                                V7SignatureContext::SaplingBinding,
+                            )
+                        })
+                        .transpose()
+                        .map_err(Error::Sighash)?,
+                    orchard: unauthed_tx
+                        .orchard_bundle()
+                        .map(|b| {
+                            per_index_sighashes(
+                                &cache,
+                                b.actions().len(),
+                                |index| V7SignatureContext::OrchardAction { index },
+                                V7SignatureContext::OrchardBinding,
+                            )
+                        })
+                        .transpose()
+                        .map_err(Error::Sighash)?,
+                    ironwood: unauthed_tx
+                        .ironwood_bundle()
+                        .map(|b| {
+                            per_index_sighashes(
+                                &cache,
+                                b.actions().len(),
+                                |index| V7SignatureContext::IronwoodAction { index },
+                                V7SignatureContext::IronwoodBinding,
+                            )
+                        })
+                        .transpose()
+                        .map_err(Error::Sighash)?,
+                };
+                let transparent = unauthed_tx
+                    .transparent_bundle()
+                    .map(|b| authorize_transparent(b, BuilderSighashData::V7(&cache)))
+                    .transpose()?;
+                (unauthed_tx, transparent, Some(shielded), None)
+            } else {
+                let cache = PrecomputedSighashData::new(unauthed_tx, &()).map_err(Error::Digest)?;
+                let shielded = *cache
                     .signature_hash(&SignableInput::Shielded)
-                    .map(|hash| *hash.as_ref())
-            })
-            .transpose()
-            .map_err(Error::Sighash)?;
-
-        let transparent_bundle = sighash_data
-            .tx()
-            .transparent_bundle()
-            .map(|b| authorize_transparent(b, &sighash_data))
-            .transpose()?;
-
-        let mut unauthed_tx = sighash_data.into_tx();
+                    .map_err(Error::Sighash)?
+                    .as_ref();
+                let transparent = cache
+                    .tx()
+                    .transparent_bundle()
+                    .map(|b| authorize_transparent(b, BuilderSighashData::PreV7(&cache)))
+                    .transpose()?;
+                (cache.into_tx(), transparent, None, Some(shielded))
+            };
 
         let sapling_asks = sapling_extsks
             .iter()
@@ -2331,20 +2328,37 @@ pub fn cached_orchard_proving_key(
 }
 
 #[cfg(feature = "circuits")]
+enum BuilderSighashData<'a, A: Authorization> {
+    PreV7(&'a PrecomputedSighashData<A>),
+    V7(&'a V7SighashData),
+}
+
+#[cfg(feature = "circuits")]
 fn authorize_transparent<FE>(
     b: &TransactionTransparentBundle<transparent::builder::Unauthorized<Zatoshis>, Zatoshis>,
-    sighash_data: &PrecomputedSighashData<Unauthorized>,
+    sighash_data: BuilderSighashData<'_, Unauthorized>,
     transparent_signing_set: &TransparentSigningSet,
 ) -> Result<TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>, Error<FE>> {
     b.clone().try_apply_signatures(
         |input| {
-            sighash_data
-                .signature_hash(&SignableInput::transparent(
-                    sighash_data.tx().version(),
-                    input,
-                ))
-                .map(|hash| *hash.as_ref())
-                .map_err(Error::Sighash)
+            match &sighash_data {
+                BuilderSighashData::PreV7(cache) => {
+                    cache.signature_hash(&SignableInput::Transparent(input))
+                }
+                BuilderSighashData::V7(cache) => {
+                    if *input.hash_type() != SighashType::ALL {
+                        return Err(Error::Sighash(SighashError::UnsupportedV7SighashType(
+                            *input.hash_type(),
+                        )));
+                    }
+                    // The builder binds the callback input to this bundle before signing.
+                    cache.signature_hash(&V7SignatureContext::Transparent {
+                        index: *input.index(),
+                    })
+                }
+            }
+            .map(|hash| *hash.as_ref())
+            .map_err(Error::Sighash)
         },
         transparent_signing_set,
     )
@@ -2402,26 +2416,20 @@ struct V7ShieldedSighashes {
 /// Computes the signature hash of every Spend or action of a shielded bundle, plus that
 /// of its binding signature.
 #[cfg(feature = "circuits")]
-fn per_index_sighashes<TA, A>(
-    sighash_data: &PrecomputedSighashData<A>,
+fn per_index_sighashes(
+    sighash_data: &V7SighashData,
     count: usize,
-    index_context: impl Fn(usize) -> V7SignatureContext<'static>,
-    binding_context: V7SignatureContext<'static>,
-) -> Result<V7BundleSighashes, SighashError>
-where
-    TA: TransparentAuthorizingContext<Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
-{
+    index_context: impl Fn(usize) -> V7SignatureContext,
+    binding_context: V7SignatureContext,
+) -> Result<V7BundleSighashes, SighashError> {
     let per_index = (0..count)
         .map(|index| {
             sighash_data
-                .signature_hash(&SignableInput::V7(index_context(index)))
+                .signature_hash(&index_context(index))
                 .map(|hash| *hash.as_ref())
         })
         .collect::<Result<_, _>>()?;
-    let binding = *sighash_data
-        .signature_hash(&SignableInput::V7(binding_context))?
-        .as_ref();
+    let binding = *sighash_data.signature_hash(&binding_context)?.as_ref();
     Ok(V7BundleSighashes { per_index, binding })
 }
 
@@ -2690,7 +2698,7 @@ mod tests {
 
     #[cfg(feature = "circuits")]
     use {
-        crate::transaction::sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
+        crate::transaction::sighash::{V7SighashData, V7SignatureContext},
         alloc::{collections::BTreeSet, vec::Vec},
     };
 
@@ -3908,8 +3916,8 @@ mod tests {
         parsed.write(&mut reserialized).unwrap();
         assert_eq!(reserialized, encoded);
 
-        let sighash_data = PrecomputedSighashData::new(
-            crate::transaction::tests::with_test_transparent_auth(
+        let sighash_data = V7SighashData::from_authorizing_context(
+            &crate::transaction::tests::with_test_transparent_auth(
                 tx.clone().into_data(),
                 vec![],
                 vec![],
@@ -3918,11 +3926,8 @@ mod tests {
         )
         .unwrap();
         let mut seen = BTreeSet::new();
-        let mut digests = |context: V7SignatureContext<'static>| {
-            let digest = *sighash_data
-                .signature_hash(&SignableInput::V7(context))
-                .unwrap()
-                .as_ref();
+        let mut digests = |context: V7SignatureContext| {
+            let digest = *sighash_data.signature_hash(&context).unwrap().as_ref();
             assert!(seen.insert(digest), "every signature digest is distinct");
             digest
         };
@@ -4063,8 +4068,8 @@ mod tests {
         assert_eq!(tx.transparent_bundle().unwrap().vin().len(), 2);
 
         let scripts = [script.clone(), script];
-        let sighash_data = PrecomputedSighashData::new(
-            crate::transaction::tests::with_test_transparent_auth(
+        let sighash_data = V7SighashData::from_authorizing_context(
+            &crate::transaction::tests::with_test_transparent_auth(
                 tx.clone().into_data(),
                 vec![amount; 2],
                 scripts.to_vec(),
@@ -4072,26 +4077,10 @@ mod tests {
             &(),
         )
         .unwrap();
-        let digest = |context: V7SignatureContext<'_>| {
-            *sighash_data
-                .signature_hash(&SignableInput::V7(context))
-                .unwrap()
-                .as_ref()
-        };
-        let bundle = sighash_data.tx().transparent_bundle().unwrap();
-        let transparent_context = |i: usize| {
-            V7SignatureContext::Transparent(
-                ::transparent::sighash::SignableInput::from_inputs(
-                    bundle.vin(),
-                    ::transparent::sighash::SighashType::ALL,
-                    i,
-                    &scripts[i],
-                    &scripts[i],
-                    amount,
-                )
-                .unwrap(),
-            )
-        };
+        let digest =
+            |context: V7SignatureContext| *sighash_data.signature_hash(&context).unwrap().as_ref();
+        let bundle = tx.transparent_bundle().unwrap();
+        let transparent_context = |index| V7SignatureContext::Transparent { index };
 
         let sapling = tx.sapling_bundle().unwrap();
         let binding_digest = digest(V7SignatureContext::SaplingBinding);

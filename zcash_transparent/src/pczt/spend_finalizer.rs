@@ -42,9 +42,7 @@ impl<V> Bundle<V> {
     /// protect whoever produced them. A partial signature that does not commit to the
     /// whole transaction can be lifted out of this bundle and used directly, without this
     /// role ever running, so the decision that protects a signer is the Signer's own
-    /// [`Input::sign_with_sighash_policy`].
-    ///
-    /// [`Input::sign_with_sighash_policy`]: super::Input::sign_with_sighash_policy
+    /// `Input::sign_with_sighash_policy`.
     pub fn finalize_spends_with_sighash_policy(
         &mut self,
         sighash_policy: SighashPolicy,

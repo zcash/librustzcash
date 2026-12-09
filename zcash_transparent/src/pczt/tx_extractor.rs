@@ -4,7 +4,7 @@ use zcash_script::script;
 
 use crate::{
     address::Script,
-    bundle::{Authorization, EffectsOnly, OutPoint, TxIn, TxOut},
+    bundle::{Authorization, EffectsOnly, OutPoint, TxIn, TxOut, pq},
     sighash::{TransparentAuthorizingContext, TransparentSigningContext},
 };
 
@@ -121,16 +121,20 @@ impl<V: Debug> Authorization for Unbound<V> {
     type ScriptSig = script::Sig;
 }
 
-impl<V: Copy + Debug> TransparentAuthorizingContext<V> for Unbound<V> {
-    fn input_outpoints(&self) -> Option<Vec<OutPoint>> {
-        self.0.input_outpoints()
+impl<V: Debug> TransparentAuthorizingContext<V> for Unbound<V> {
+    fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<V>)>
+    where
+        V: 'a,
+    {
+        self.0.spent_outputs()
     }
 
-    fn input_amounts(&self) -> Vec<V> {
-        self.0.input_amounts()
-    }
-
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
-        self.0.input_scriptpubkeys()
+    fn spent_pq_outputs<'a>(
+        &'a self,
+    ) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a pq::Output<V>)>
+    where
+        V: 'a,
+    {
+        self.0.spent_pq_outputs()
     }
 }

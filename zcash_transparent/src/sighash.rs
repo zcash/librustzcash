@@ -120,29 +120,23 @@ impl SighashPolicy {
     }
 }
 
-/// Additional context that is needed to compute signature hashes
-/// for transactions that include transparent inputs or outputs.
+/// Outpoint-bound previous outputs for signature hashing.
 pub trait TransparentAuthorizingContext<V> {
-    /// Legacy previous output identifiers, when available, in legacy input order.
-    fn input_outpoints(&self) -> Option<Vec<OutPoint>> {
-        None
-    }
-    /// Returns the list of legacy transparent input amounts, provided
-    /// so that wallets can commit to the transparent input breakdown
-    /// without requiring the full data of the previous transactions
-    /// providing these inputs.
-    fn input_amounts(&self) -> Vec<V>;
-    /// Returns the list of legacy transparent input scriptPubKeys, provided
-    /// so that wallets can commit to the transparent input breakdown
-    /// without requiring the full data of the previous transactions
-    /// providing these inputs.
-    fn input_scriptpubkeys(&self) -> Vec<Script>;
+    /// Borrows each spent legacy coin and its outpoint, in legacy input order.
+    fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<V>)>
+    where
+        V: 'a;
 
-    /// Returns each spent PQ coin and its outpoint, in PQ input order.
+    /// Borrows each spent PQ coin and its outpoint, in independent PQ input order.
     ///
     /// Every PQ coin is required even when signing a legacy input or a shielded bundle.
-    fn pq_inputs(&self) -> Vec<(OutPoint, pq::Output<V>)> {
-        Vec::new()
+    fn spent_pq_outputs<'a>(
+        &'a self,
+    ) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a pq::Output<V>)>
+    where
+        V: 'a,
+    {
+        core::iter::empty()
     }
 }
 
@@ -163,30 +157,23 @@ impl<V> TransparentSigningContext<V> {
     }
 }
 
-impl<V: Copy> TransparentAuthorizingContext<V> for TransparentSigningContext<V> {
-    fn input_outpoints(&self) -> Option<Vec<OutPoint>> {
-        Some(
-            self.inputs
-                .iter()
-                .map(|(outpoint, _)| outpoint.clone())
-                .collect(),
-        )
-    }
-    fn input_amounts(&self) -> Vec<V> {
-        self.inputs
-            .iter()
-            .map(|(_, output)| output.value())
-            .collect()
-    }
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
-        self.inputs
-            .iter()
-            .map(|(_, output)| output.script_pubkey().clone())
-            .collect()
+impl<V> TransparentAuthorizingContext<V> for TransparentSigningContext<V> {
+    fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<V>)>
+    where
+        V: 'a,
+    {
+        self.inputs.iter().map(|(outpoint, coin)| (outpoint, coin))
     }
 
-    fn pq_inputs(&self) -> Vec<(OutPoint, pq::Output<V>)> {
-        self.pq_inputs.clone()
+    fn spent_pq_outputs<'a>(
+        &'a self,
+    ) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a pq::Output<V>)>
+    where
+        V: 'a,
+    {
+        self.pq_inputs
+            .iter()
+            .map(|(outpoint, coin)| (outpoint, coin))
     }
 }
 
@@ -275,7 +262,6 @@ impl<'a, V> SignableInput<'a, V> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
 
     use super::{
         InvalidInputIndex, SighashPolicy, SighashType, SignableInput,
@@ -291,7 +277,7 @@ mod tests {
 
     #[test]
     fn signing_context_preserves_previous_output_order() {
-        let outpoints = vec![OutPoint::new([1; 32], 0), OutPoint::new([2; 32], 1)];
+        let outpoints = [OutPoint::new([1; 32], 0), OutPoint::new([2; 32], 1)];
         let values = vec![1u64, 2];
         let scripts = vec![
             Script::default(),
@@ -306,14 +292,18 @@ mod tests {
             })
             .collect();
         let context = TransparentSigningContext::new(inputs, vec![]);
-        assert_eq!(context.input_outpoints(), Some(outpoints));
-        assert_eq!(context.input_amounts(), values);
-        assert_eq!(context.input_scriptpubkeys(), scripts);
+        for ((outpoint, output), ((expected_outpoint, value), script)) in context
+            .spent_outputs()
+            .zip(outpoints.iter().zip(&values).zip(&scripts))
+        {
+            assert_eq!(outpoint, expected_outpoint);
+            assert_eq!(output.value(), *value);
+            assert_eq!(output.script_pubkey(), script);
+        }
+        assert_eq!(context.spent_outputs().len(), outpoints.len());
         let absent = TransparentSigningContext::<u64>::new(vec![], vec![]);
-        assert_eq!(absent.input_outpoints(), Some(vec![]));
-        assert!(absent.input_amounts().is_empty());
-        assert!(absent.input_scriptpubkeys().is_empty());
-        assert!(absent.pq_inputs().is_empty());
+        assert_eq!(absent.spent_outputs().len(), 0);
+        assert_eq!(absent.spent_pq_outputs().len(), 0);
     }
 
     #[test]
@@ -341,22 +331,15 @@ mod tests {
             vec![(OutPoint::fake(), TxOut::new(1u64, Script::default()))],
         ] {
             let context = TransparentSigningContext::new(inputs.clone(), coins.clone());
-            assert_eq!(context.pq_inputs(), coins);
-            assert_eq!(
-                context.input_outpoints(),
-                Some(
-                    inputs
-                        .iter()
-                        .map(|(outpoint, _)| outpoint.clone())
-                        .collect()
-                )
+            assert!(
+                context
+                    .spent_pq_outputs()
+                    .eq(coins.iter().map(|(outpoint, coin)| (outpoint, coin)))
             );
-            assert_eq!(
-                context.input_amounts(),
-                inputs
-                    .iter()
-                    .map(|(_, output)| output.value())
-                    .collect::<Vec<_>>()
+            assert!(
+                context
+                    .spent_outputs()
+                    .eq(inputs.iter().map(|(outpoint, coin)| (outpoint, coin)))
             );
         }
     }

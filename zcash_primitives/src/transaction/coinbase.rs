@@ -1,12 +1,12 @@
 //! Types, constants, and functions related to coinbase transactions.
 
-use alloc::vec::Vec;
 use core::fmt;
 
 use ::transparent::{
     address::Script,
     bundle::{
         Authorization as TransparentAuthorization, Authorized, Bundle, MapAuth, OutPoint, TxIn,
+        TxOut,
     },
     sighash::TransparentAuthorizingContext,
 };
@@ -95,12 +95,13 @@ impl TransparentAuthorization for Coinbase {
 }
 
 impl TransparentAuthorizingContext<Zatoshis> for Coinbase {
-    fn input_amounts(&self) -> Vec<Zatoshis> {
-        vec![]
-    }
-
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
-        vec![]
+    fn spent_outputs<'a>(
+        &'a self,
+    ) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<Zatoshis>)>
+    where
+        Zatoshis: 'a,
+    {
+        core::iter::empty()
     }
 }
 

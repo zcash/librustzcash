@@ -36,7 +36,7 @@ use zcash_note_encryption::try_note_decryption;
 use zcash_primitives::transaction::{
     builder::{BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, PcztResult},
     fees::zip317,
-    sighash::{PrecomputedSighashData, SignableInput},
+    sighash::{PrecomputedSighashData, SignableInput, V7SighashData},
     txid::to_txid,
     zip248::{BundleType, V7DigestError},
 };
@@ -760,8 +760,8 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
     check_v2_round_trip(&pczt);
 
     // Grab the transaction's effects here, as it's easier.
-    let tx_effects = PrecomputedSighashData::new_zip244_with_context(
-        pczt.clone().into_effects().unwrap(),
+    let tx_effects = V7SighashData::from_transaction(
+        &pczt.clone().into_effects().unwrap(),
         &(),
         &pczt.transparent_signing_context().unwrap(),
     )
@@ -786,40 +786,23 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
     let redeem_bytes = redeem_script.to_bytes();
     assert!(script_sig.ends_with(&redeem_bytes[..]));
     assert_ne!(script_sig.len(), redeem_bytes.len() + 1);
-    let sighasher = |script_code: &script::Code, hash_type: &zcash_script::signature::HashType| {
-        let script_code = Script(script_code.clone());
-        let signable = ::transparent::sighash::SignableInput::from_inputs(
-            bundle.vin(),
-            match (hash_type.signed_outputs(), hash_type.anyone_can_pay()) {
-                (zcash_script::signature::SignedOutputs::All, false) => SighashType::ALL,
-                (zcash_script::signature::SignedOutputs::All, true) => {
-                    SighashType::ALL_ANYONECANPAY
-                }
-                (zcash_script::signature::SignedOutputs::Single, false) => SighashType::SINGLE,
-                (zcash_script::signature::SignedOutputs::Single, true) => {
-                    SighashType::SINGLE_ANYONECANPAY
-                }
-                (zcash_script::signature::SignedOutputs::None, false) => SighashType::NONE,
-                (zcash_script::signature::SignedOutputs::None, true) => {
-                    SighashType::NONE_ANYONECANPAY
-                }
-            },
-            0,
-            &script_code,
-            coin.script_pubkey(),
-            coin.value(),
-        )
-        .unwrap();
+    let sighasher = |_: &script::Code, hash_type: &zcash_script::signature::HashType| {
+        if !matches!(
+            hash_type.signed_outputs(),
+            zcash_script::signature::SignedOutputs::All
+        ) || hash_type.anyone_can_pay()
+        {
+            return None;
+        }
         Some(
-            tx_effects
-                .signature_hash(&SignableInput::V7(
-                    zcash_primitives::transaction::sighash::V7SignatureContext::Transparent(
-                        signable,
-                    ),
-                ))
+            *tx_effects
+                .signature_hash(
+                    &zcash_primitives::transaction::sighash::V7SignatureContext::Transparent {
+                        index: 0,
+                    },
+                )
                 .ok()?
-                .as_ref()
-                .to_owned(),
+                .as_ref(),
         )
     };
     let checker = zcash_script::interpreter::CallbackTransactionSignatureChecker {
@@ -2215,18 +2198,13 @@ fn v7_pczt_signs_each_action_and_binding_over_its_own_digest() {
 
     // The Orchard and Ironwood binding signatures are created by the extractor over the
     // empty context of their own pool, so their digests differ.
-    let sighash_data = PrecomputedSighashData::new_zip244_with_context(
-        effects,
+    let sighash_data = V7SighashData::from_transaction(
+        &effects,
         &(),
         &pczt.transparent_signing_context().unwrap(),
     )
     .unwrap();
-    let binding = |context| {
-        *sighash_data
-            .signature_hash(&SignableInput::V7(context))
-            .unwrap()
-            .as_ref()
-    };
+    let binding = |context| *sighash_data.signature_hash(&context).unwrap().as_ref();
     let orchard_binding = binding(V7SignatureContext::OrchardBinding);
     let ironwood_binding = binding(V7SignatureContext::IronwoodBinding);
     assert_ne!(orchard_binding, ironwood_binding);
@@ -3468,8 +3446,8 @@ fn v7_sapling_spends_use_per_index_sighashes() {
         .unwrap();
     let pczt = signer.finish();
 
-    let tx_effects = PrecomputedSighashData::new_zip244_with_context(
-        pczt.clone().into_effects().unwrap(),
+    let tx_effects = V7SighashData::from_transaction(
+        &pczt.clone().into_effects().unwrap(),
         &(),
         &pczt.transparent_signing_context().unwrap(),
     )
@@ -3492,7 +3470,7 @@ fn v7_sapling_spends_use_per_index_sighashes() {
 
     // The binding signature verifies against the Sapling binding digest.
     let binding_sighash = tx_effects
-        .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+        .signature_hash(&V7SignatureContext::SaplingBinding)
         .unwrap();
     let bundle = tx.sapling_bundle().unwrap();
     let spends = bundle
