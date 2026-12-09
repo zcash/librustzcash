@@ -399,6 +399,25 @@ pub(crate) fn shield_transparent<T: ShieldedPoolTester>() {
     )
 }
 
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool<T: ShieldedPoolTester>(
+    to_pool: zcash_protocol::ShieldedPool,
+) {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+        to_pool,
+    )
+}
+
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub(crate) fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<T, _, _>(
+        TestDbFactory::default,
+        BlockCache::new,
+    )
+}
+
 // FIXME: This requires fixes to the test framework.
 #[allow(dead_code)]
 pub(crate) fn birthday_in_anchor_shard<T: ShieldedPoolTester>() {

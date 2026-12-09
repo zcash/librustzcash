@@ -96,7 +96,10 @@ use {
 use {
     super::CoinbaseFilter,
     crate::{
-        fees::ChangeValue,
+        fees::{
+            ChangeValue,
+            zip317::{self, Zip317FeeRule},
+        },
         proposal::StepOutput,
         wallet::{TransparentAddressMetadata, TransparentAddressSource},
     },
@@ -133,8 +136,11 @@ use {
     std::collections::BTreeMap,
     transparent::pczt::Bip32Derivation,
     zcash_note_encryption::{Domain, ShieldedOutput, try_output_recovery_with_pkd_esk},
-    zcash_protocol::{consensus::NetworkConstants, value::BalanceError},
+    zcash_protocol::consensus::NetworkConstants,
 };
+
+#[cfg(any(feature = "transparent-inputs", feature = "pczt"))]
+use zcash_protocol::value::BalanceError;
 
 pub mod input_selection;
 use input_selection::{
@@ -1265,6 +1271,115 @@ where
             output_filter,
         )
         .map_err(Error::from)?;
+
+    proposal.check_transaction_size()?;
+
+    if let Some(request) = lock_inputs {
+        let lock_expiry_height = target_height + request.for_blocks();
+        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
+    }
+
+    Ok(proposal)
+}
+
+/// Constructs a proposal to shield all of the funds held at the provided transparent
+/// addresses into a single note of `to_account` in the `to_pool` shielded pool.
+///
+/// The value of that note is the total of the selected UTXOs less the fee. Where
+/// [`propose_shielding`] lets its change strategy prefer a pool, here `to_pool` is a
+/// requirement: if the value cannot be placed in it, this returns
+/// [`ProposalError::ShieldingPoolUnavailable`] and locks no inputs. That happens when the
+/// account has no receiver in `to_pool`, when `to_pool` is the Ironwood pool before NU6.3
+/// activation, and when it is the Orchard pool after it.
+///
+/// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
+/// `output_filter` and `lock_inputs` have the meaning they have for [`propose_shielding`].
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn propose_shielding_to_pool<DbT, ParamsT, InputsT, FeeRuleT, CommitmentTreeErrT>(
+    wallet_db: &mut DbT,
+    params: &ParamsT,
+    input_selector: &InputsT,
+    fee_rule: &FeeRuleT,
+    shielding_threshold: Zatoshis,
+    from_addrs: &[TransparentAddress],
+    to_account: <DbT as InputSource>::AccountId,
+    to_pool: ShieldedPool,
+    confirmations_policy: ConfirmationsPolicy,
+    output_filter: CoinbaseFilter,
+    lock_inputs: Option<LockRequest>,
+) -> Result<
+    Proposal<FeeRuleT, Infallible>,
+    ProposeShieldingErrT<
+        DbT,
+        CommitmentTreeErrT,
+        InputsT,
+        zip317::SingleOutputChangeStrategy<FeeRuleT, DbT>,
+    >,
+>
+where
+    ParamsT: consensus::Parameters,
+    DbT: WalletWrite + InputSource<Error = <DbT as WalletRead>::Error>,
+    InputsT: ShieldingSelector<InputSource = DbT>,
+    FeeRuleT: Zip317FeeRule + Clone,
+    <FeeRuleT as FeeRule>::Error: From<BalanceError>,
+{
+    let (target_height, anchor_height) = wallet_db
+        .get_target_and_anchor_heights(confirmations_policy.trusted)
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
+        .ok_or_else(|| Error::from(InputSelectorError::SyncRequired))?;
+
+    let pool_open = match to_pool {
+        ShieldedPool::Sapling => true,
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Orchard => !ironwood_active_at(params, target_height),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Ironwood => ironwood_active_at(params, target_height),
+        #[cfg(not(feature = "orchard"))]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => false,
+    };
+    if !pool_open {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
+
+    let change_strategy = zip317::SingleOutputChangeStrategy::<FeeRuleT, DbT>::new(
+        fee_rule.clone(),
+        None,
+        to_pool,
+        DustOutputPolicy::default(),
+    );
+    let proposal = input_selector
+        .propose_shielding(
+            params,
+            wallet_db,
+            &change_strategy,
+            shielding_threshold,
+            from_addrs,
+            to_account,
+            target_height,
+            anchor_height,
+            &wallet_db.pool_migration_params(params),
+            confirmations_policy,
+            output_filter,
+        )
+        .map_err(Error::from)?;
+
+    // The change strategy only prefers `to_pool`: it falls back to another pool when the
+    // account cannot receive in `to_pool`, so the outcome is checked here, as the single
+    // note in `to_pool` that this function promises.
+    let lands_in_pool = proposal.steps().len() == 1
+        && matches!(
+            proposal.steps().first().balance().proposed_change(),
+            [change] if change.output_pool() == PoolType::Shielded(to_pool)
+        );
+    if !lands_in_pool {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
 
     proposal.check_transaction_size()?;
 

@@ -110,6 +110,12 @@ pub enum ProposalError {
     /// receiver. Shielding requires the destination to be able to receive shielded value.
     #[cfg(feature = "transparent-inputs")]
     ShieldingRequiresShieldedRecipient,
+    /// A shielding proposal was required to place the shielded value in the wrapped pool,
+    /// but the value cannot go there: the account has no receiver in that pool, or the pool
+    /// cannot accept value at the target height (the Ironwood pool before NU6.3 activation,
+    /// or the Orchard pool after it).
+    #[cfg(feature = "transparent-inputs")]
+    ShieldingPoolUnavailable(ShieldedPool),
     /// The transaction version requested is not compatible with the consensus branch for which the
     /// transaction is intended.
     IncompatibleTxVersion(BranchId),
@@ -268,6 +274,11 @@ impl Display for ProposalError {
             ProposalError::ShieldingRequiresShieldedRecipient => write!(
                 f,
                 "A shielding proposal's destination must have a shielded receiver."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::ShieldingPoolUnavailable(pool) => write!(
+                f,
+                "The shielded value cannot be placed in the {pool:?} pool at the target height."
             ),
             #[cfg(feature = "orchard")]
             ProposalError::OrchardPoolValueCreation {
