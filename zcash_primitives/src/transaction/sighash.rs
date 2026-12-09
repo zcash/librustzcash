@@ -18,7 +18,9 @@ use super::{
     zip248::{BundleDigestProvider, BundleId, BundleType, V7DigestError},
 };
 
-pub use super::sighash_v7::V7SighashData;
+pub use super::sighash_v7::{
+    V7ShieldedSigningPart, V7SighashData, V7SigningInput, V7TransparentSigningPart,
+};
 
 /// The input for which to compute a pre-V7 transaction signature digest.
 #[derive(Debug)]
