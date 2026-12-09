@@ -613,21 +613,21 @@ impl<A: Authorization> From<&pq::Input<A>> for TransparentInputEffectingBytes {
 ///
 /// [ZIP 248 §Transparent Sighash Information](https://zips.z.cash/zip-0248#transparent-sighash-information-transparentsighashinfo)
 ///
-/// See [`super::sapling::SighashInfoBytes`].
-pub type TransparentSighashInfoBytes = super::sapling::SighashInfoBytes;
+/// See [`super::sapling::SighashInfo`].
+pub type TransparentSighashInfo = super::sapling::SighashInfo;
 
 /// A transparent input's authorizing data in a v7 transaction.
 ///
 /// [ZIP 248 §TransparentInputAuth](https://zips.z.cash/zip-0248#transparentinputauth)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransparentInputAuthBytes {
-    sighash_info: TransparentSighashInfoBytes,
+    sighash_info: TransparentSighashInfo,
     script_sig: TransparentScriptBytes,
 }
 
 impl TransparentInputAuthBytes {
     fn from_script_sig(script_sig: &Script) -> Self {
-        Self::from_parts(TransparentSighashInfoBytes::v0(), script_sig.into())
+        Self::from_parts(TransparentSighashInfo::V0, script_sig.into())
     }
 
     /// Writes the variant-0 authorization record without copying the script.
@@ -638,7 +638,7 @@ impl TransparentInputAuthBytes {
 
     /// Constructs an input's authorizing data from its wire fields.
     pub fn from_parts(
-        sighash_info: TransparentSighashInfoBytes,
+        sighash_info: TransparentSighashInfo,
         script_sig: TransparentScriptBytes,
     ) -> Self {
         Self {
@@ -648,7 +648,7 @@ impl TransparentInputAuthBytes {
     }
 
     /// Returns the input's sighash information.
-    pub const fn sighash_info(&self) -> &TransparentSighashInfoBytes {
+    pub const fn sighash_info(&self) -> &TransparentSighashInfo {
         &self.sighash_info
     }
 
@@ -660,7 +660,7 @@ impl TransparentInputAuthBytes {
     /// Reads an input's authorizing data: a `sighashInfo` value followed by a
     /// CompactSize-prefixed `scriptSig`.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let sighash_info = TransparentSighashInfoBytes::read(&mut reader)?;
+        let sighash_info = TransparentSighashInfo::read(&mut reader)?;
         let script_sig = TransparentScriptBytes::read(&mut reader)?;
         Ok(Self::from_parts(sighash_info, script_sig))
     }
@@ -1161,7 +1161,7 @@ impl TransparentBundleBytes {
             .into_iter()
             .zip(auth_inputs)
             .map(|(input, auth)| {
-                if !auth.sighash_info.is_v0() {
+                if !matches!(auth.sighash_info, TransparentSighashInfo::V0) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "unsupported transparent sighash variant",
@@ -1188,7 +1188,7 @@ impl TransparentBundleBytes {
             .into_iter()
             .zip(pq_auth_inputs)
             .map(|(input, auth)| {
-                if !auth.sighash_info.is_v0() {
+                if !matches!(auth.sighash_info, TransparentSighashInfo::V0) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "unsupported PQ sighash variant",
@@ -1273,6 +1273,10 @@ fn output_value_from_bytes(value: TransparentOutputValueBytes) -> io::Result<Zat
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU8;
+
+    use proptest::prelude::*;
+    use zcash_encoding::CompactSize;
     use zcash_protocol::value::Zatoshis;
     use zcash_script::script;
 
@@ -1282,11 +1286,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::transaction::components::transparent::{
-        read_txin, read_txout, write_txin, write_txout,
+    use crate::transaction::{
+        bytes::sapling::{SighashInfo, SighashInfoError},
+        components::transparent::{read_txin, read_txout, write_txin, write_txout},
     };
-
-    use {crate::transaction::bytes::sapling::SighashInfoBytes, zcash_encoding::CompactSize};
 
     fn outpoint(byte: u8, index: u32) -> TransparentOutPointBytes {
         TransparentOutPointBytes::from_parts(TxId::from_bytes([byte; 32]), index)
@@ -1326,15 +1329,26 @@ mod tests {
     }
 
     #[test]
-    fn shared_sighash_info_codec_preserves_opaque_bytes() {
+    fn well_formed_sighash_info_round_trips_through_its_encoding() {
         /// First payload length requiring a multibyte CompactSize prefix.
         const MULTIBYTE_LENGTH: usize = 253;
-        for (raw, is_v0) in [
-            (&[][..], false),
-            (&[0][..], true),
-            (&[1][..], false),
-            (&[0, 1][..], false),
-            (&[0xff; MULTIBYTE_LENGTH][..], false),
+        let long = [0xff; MULTIBYTE_LENGTH];
+        for (raw, info) in [
+            (&[0][..], SighashInfo::V0),
+            (
+                &[1][..],
+                SighashInfo::Unrecognized {
+                    variant: NonZeroU8::new(1).unwrap(),
+                    associated_data: vec![],
+                },
+            ),
+            (
+                &long[..],
+                SighashInfo::Unrecognized {
+                    variant: NonZeroU8::new(0xff).unwrap(),
+                    associated_data: long[1..].to_vec(),
+                },
+            ),
         ] {
             let mut expected = if raw.len() == MULTIBYTE_LENGTH {
                 vec![0xfd, 0xfd, 0]
@@ -1342,26 +1356,47 @@ mod tests {
                 vec![u8::try_from(raw.len()).unwrap()]
             };
             expected.extend_from_slice(raw);
-            for info in [
-                TransparentSighashInfoBytes::from_bytes(raw.to_vec()),
-                SighashInfoBytes::from_bytes(raw.to_vec()),
-            ] {
-                assert_eq!(info.as_bytes(), raw);
-                assert_eq!(info.is_v0(), is_v0);
-                let mut encoded = Vec::new();
-                info.write(&mut encoded).unwrap();
-                assert_eq!(encoded, expected);
-                assert_eq!(
-                    TransparentSighashInfoBytes::read(&encoded[..]).unwrap(),
-                    info
-                );
-                assert_eq!(SighashInfoBytes::read(&encoded[..]).unwrap(), info);
-                assert!(TransparentSighashInfoBytes::read(&encoded[..encoded.len() - 1]).is_err());
-                assert!(SighashInfoBytes::read(&encoded[..encoded.len() - 1]).is_err());
+            assert_eq!(SighashInfo::from_bytes(raw), Ok(info.clone()));
+            assert_eq!(info.to_bytes(), raw);
+            let mut encoded = Vec::new();
+            info.write(&mut encoded).unwrap();
+            assert_eq!(encoded, expected);
+            assert_eq!(TransparentSighashInfo::read(&encoded[..]).unwrap(), info);
+            assert!(TransparentSighashInfo::read(&encoded[..encoded.len() - 1]).is_err());
+        }
+    }
+
+    #[test]
+    fn malformed_sighash_info_is_rejected_when_parsed() {
+        for (raw, error) in [
+            (&[][..], SighashInfoError::Empty),
+            (&[0, 1][..], SighashInfoError::Variant0WithAssociatedData),
+        ] {
+            assert_eq!(SighashInfo::from_bytes(raw), Err(error));
+            let mut encoded = vec![u8::try_from(raw.len()).unwrap()];
+            encoded.extend_from_slice(raw);
+            assert_eq!(
+                TransparentSighashInfo::read(&encoded[..])
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn sighash_info_parses_every_well_formed_encoding_back_to_its_bytes(
+            raw in proptest::collection::vec(any::<u8>(), 0..64),
+        ) {
+            match SighashInfo::from_bytes(&raw) {
+                Ok(info) => prop_assert_eq!(info.to_bytes(), raw),
+                Err(SighashInfoError::Empty) => prop_assert!(raw.is_empty()),
+                Err(SighashInfoError::Variant0WithAssociatedData) => {
+                    prop_assert!(raw[0] == 0 && raw.len() > 1)
+                }
             }
         }
-        assert_eq!(TransparentSighashInfoBytes::v0(), SighashInfoBytes::v0());
-        assert!(TransparentSighashInfoBytes::v0().is_v0());
     }
 
     #[test]
@@ -1439,7 +1474,7 @@ mod tests {
                     .iter()
                     .map(|&(_, _, _, script)| {
                         TransparentInputAuthBytes::from_parts(
-                            TransparentSighashInfoBytes::v0(),
+                            TransparentSighashInfo::V0,
                             TransparentScriptBytes::from_bytes(script.to_vec()),
                         )
                     })
@@ -1607,7 +1642,7 @@ mod tests {
         // A non-empty authorizing payload has no input to correspond to.
         let mut auth = Vec::new();
         TransparentInputAuthBytes::from_parts(
-            TransparentSighashInfoBytes::v0(),
+            TransparentSighashInfo::V0,
             TransparentScriptBytes::from_bytes(vec![0x51]),
         )
         .write(&mut auth)
@@ -1781,7 +1816,10 @@ mod tests {
         );
         let auth = TransparentAuthBytes::from_parts(
             vec![TransparentInputAuthBytes::from_parts(
-                TransparentSighashInfoBytes::from_bytes(vec![0x01]),
+                TransparentSighashInfo::Unrecognized {
+                    variant: NonZeroU8::new(1).unwrap(),
+                    associated_data: vec![],
+                },
                 TransparentScriptBytes::from_bytes(vec![]),
             )],
             vec![],

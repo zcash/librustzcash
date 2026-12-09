@@ -23,7 +23,7 @@ use crate::transaction::bytes::{
     SaplingBundleBytes, SaplingOutputBytes, SaplingOutputV4Bytes, SaplingSpendBytes,
     SaplingSpendV4Bytes, V4SaplingBundleBytes,
 };
-use crate::transaction::bytes::{V7SaplingAuthBytes, V7SaplingBundleBytes};
+use crate::transaction::bytes::{SighashInfo, V7SaplingAuthBytes, V7SaplingBundleBytes};
 
 /// The size in bytes of a Sapling spend description in its v4 (pre-NU5) serialized form, as
 /// written by [`SaplingSpendV4Bytes`].
@@ -577,7 +577,7 @@ impl V7SaplingAuthBytes {
                 "v7 Sapling effecting data has no authorizing data",
             )
         })?;
-        if !binding_sig.sighash_info().is_v0() {
+        if !matches!(binding_sig.sighash_info(), SighashInfo::V0) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unsupported Sapling binding signature sighash variant",
@@ -598,7 +598,7 @@ impl V7SaplingAuthBytes {
                     .zip(self.spend_auth_sigs().iter()),
             )
             .map(|(spend, (proof, sig))| {
-                if !sig.sighash_info().is_v0() {
+                if !matches!(sig.sighash_info(), SighashInfo::V0) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "unsupported Sapling spend authorization sighash variant",

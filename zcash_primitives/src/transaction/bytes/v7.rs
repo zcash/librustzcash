@@ -9,8 +9,8 @@ use zcash_protocol::{constants::MAX_BLOCK_BYTES, value::ZatBalance};
 
 use super::orchard::expected_proof_size;
 use super::{
-    CoinbaseBundleBytes, TransparentAuthBytes, TransparentEffectsBytes, V7OrchardAuthBytes,
-    V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes,
+    CoinbaseBundleBytes, SighashInfo, TransparentAuthBytes, TransparentEffectsBytes,
+    V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes,
 };
 use crate::transaction::{
     Authorization, TransactionData, txid,
@@ -495,17 +495,17 @@ impl V7AuthBundleBytes {
                 .inputs()
                 .iter()
                 .chain(auth.pq_inputs())
-                .any(|input| !input.sighash_info().is_v0()),
+                .any(|input| !matches!(input.sighash_info(), SighashInfo::V0)),
             Self::Sapling(auth) => auth
                 .binding_sig()
                 .into_iter()
                 .chain(auth.spend_auth_sigs())
-                .any(|sig| !sig.sighash_info().is_v0()),
+                .any(|sig| !matches!(sig.sighash_info(), SighashInfo::V0)),
             Self::Orchard(auth) | Self::Ironwood(auth) => auth
                 .binding_sig()
                 .into_iter()
                 .chain(auth.spend_auth_sigs())
-                .any(|sig| !sig.sighash_info().is_v0()),
+                .any(|sig| !matches!(sig.sighash_info(), SighashInfo::V0)),
             Self::Opaque(_) => false,
         }
     }

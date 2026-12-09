@@ -2699,6 +2699,7 @@ fn zip_0233() {
 mod v7_signature_digest_vectors {
     use alloc::vec;
     use alloc::vec::Vec;
+    use core::num::NonZeroU8;
 
     use blake2b_simd::Params;
     use corez::io::Write;
@@ -2709,8 +2710,7 @@ mod v7_signature_digest_vectors {
                 OpaqueEffectBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes,
                 transparent::{
                     TransparentAuthBytes, TransparentEffectsBytes, TransparentInputAuthBytes,
-                    TransparentInputEffectingBytes, TransparentScriptBytes,
-                    TransparentSighashInfoBytes,
+                    TransparentInputEffectingBytes, TransparentScriptBytes, TransparentSighashInfo,
                 },
             },
             sighash::{PrecomputedSighashData, SighashError, SignableInput, V7SignatureContext},
@@ -3190,7 +3190,10 @@ mod v7_signature_digest_vectors {
                     .iter()
                     .map(|_| {
                         TransparentInputAuthBytes::from_parts(
-                            TransparentSighashInfoBytes::from_bytes(vec![1]),
+                            TransparentSighashInfo::Unrecognized {
+                                variant: NonZeroU8::new(1).unwrap(),
+                                associated_data: vec![],
+                            },
                             TransparentScriptBytes::default(),
                         )
                     })
@@ -6642,6 +6645,7 @@ mod v7_byte_digests {
     use alloc::collections::BTreeMap;
     use alloc::vec;
     use alloc::vec::Vec;
+    use core::num::NonZeroU8;
 
     use blake2b_simd::Hash as Blake2bHash;
     use zcash_encoding::CompactSize;
@@ -6659,7 +6663,7 @@ mod v7_byte_digests {
         TransactionPartsError, V7ConsensusError, V7ValidationError,
         bytes::{
             BundleType, BundleVariant, OpaqueAuthBundleBytes, OpaqueEffectBundleBytes,
-            OrchardSignatureBytes, SaplingSignatureBytes, SighashInfoBytes, TransactionBytes,
+            OrchardSignatureBytes, SaplingSignatureBytes, SighashInfo, TransactionBytes,
             TransparentAuthBytes, TransparentInputAuthBytes, V7AuthBundleBytes,
             V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
             V7TransactionBodyBytes, ValuePoolDeltaBytes,
@@ -8111,37 +8115,39 @@ mod v7_byte_digests {
         }
     }
 
-    /// Sighash info values that typed conversion rejects: an unsupported
-    /// version, an empty value, and version 0 with nonempty associated data.
-    fn rejected_sighash_infos() -> [(&'static str, SighashInfoBytes); 3] {
+    /// Well-formed sighash info values that typed conversion rejects: nonzero
+    /// sighash variants, with and without associated data.
+    fn rejected_sighash_infos() -> [(&'static str, SighashInfo); 2] {
         [
             (
-                "unsupported version",
-                SighashInfoBytes::from_bytes(vec![0x01]),
+                "unrecognized variant",
+                SighashInfo::Unrecognized {
+                    variant: NonZeroU8::new(0x01).unwrap(),
+                    associated_data: vec![],
+                },
             ),
-            ("empty", SighashInfoBytes::from_bytes(vec![])),
             (
-                "nonempty associated data",
-                SighashInfoBytes::from_bytes(vec![0x00, 0xAA]),
+                "unrecognized variant with associated data",
+                SighashInfo::Unrecognized {
+                    variant: NonZeroU8::new(0x02).unwrap(),
+                    associated_data: vec![0xAA],
+                },
             ),
         ]
     }
 
-    fn sapling_spend_sig(
-        sig: &SaplingSignatureBytes,
-        info: &SighashInfoBytes,
-    ) -> SaplingSignatureBytes {
+    fn sapling_spend_sig(sig: &SaplingSignatureBytes, info: &SighashInfo) -> SaplingSignatureBytes {
         SaplingSignatureBytes::from_parts(info.clone(), *sig.signature())
     }
 
     fn sapling_binding_sig(
         sig: &SaplingSignatureBytes,
-        info: &SighashInfoBytes,
+        info: &SighashInfo,
     ) -> SaplingSignatureBytes {
         SaplingSignatureBytes::from_parts(info.clone(), *sig.signature())
     }
 
-    fn orchard_sig(sig: &OrchardSignatureBytes, info: &SighashInfoBytes) -> OrchardSignatureBytes {
+    fn orchard_sig(sig: &OrchardSignatureBytes, info: &SighashInfo) -> OrchardSignatureBytes {
         OrchardSignatureBytes::from_parts(info.clone(), *sig.signature())
     }
 
