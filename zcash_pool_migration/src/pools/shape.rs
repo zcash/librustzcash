@@ -129,6 +129,21 @@ impl BundleShape {
         self.orchard_actions as u64 + self.ironwood_actions as u64
     }
 
+    /// Whether each count of this shape is at most the same count of `bound`. Padding only raises
+    /// counts, so a bundle of this shape can be padded to exactly `bound` if and only if this holds.
+    ///
+    /// Stronger than comparing [`Self::logical_actions`], whose Sapling term is
+    /// `max(spends, outputs)`: 10 Sapling spends and 1 output have fewer logical actions than 2
+    /// spends and 16 outputs, but do not fit within them.
+    ///
+    /// A partial order on shapes; [`Self::EMPTY`] fits within every shape.
+    pub const fn fits_within(&self, bound: &Self) -> bool {
+        self.sapling_spends <= bound.sapling_spends
+            && self.sapling_outputs <= bound.sapling_outputs
+            && self.orchard_actions <= bound.orchard_actions
+            && self.ironwood_actions <= bound.ironwood_actions
+    }
+
     /// The standard [ZIP 317] fee of a transaction of this shape expected to be mined at
     /// `target_height`: the marginal fee in effect there times
     /// `max(GRACE_ACTIONS, logical_actions)`.
@@ -348,6 +363,63 @@ mod tests {
                 shape.orchard_family_actions()
             );
         }
+    }
+
+    proptest! {
+        #[test]
+        fn fits_within_is_reflexive(a in arb_bundle_shape()) {
+            prop_assert!(a.fits_within(&a));
+            prop_assert!(BundleShape::EMPTY.fits_within(&a));
+        }
+
+        #[test]
+        fn fits_within_is_antisymmetric(a in arb_bundle_shape(), b in arb_bundle_shape()) {
+            if a.fits_within(&b) && b.fits_within(&a) {
+                prop_assert_eq!(a, b);
+            }
+        }
+
+        #[test]
+        fn fits_within_is_transitive_along_sums(
+            a in arb_bundle_shape(),
+            d1 in arb_bundle_shape(),
+            d2 in arb_bundle_shape(),
+        ) {
+            // Adding a shape only raises counts, until a count saturates.
+            let b = a + d1;
+            let c = b + d2;
+            prop_assert!(a.fits_within(&b));
+            prop_assert!(b.fits_within(&c));
+            prop_assert!(a.fits_within(&c));
+        }
+
+        #[test]
+        fn fitting_within_bounds_the_logical_actions(
+            a in arb_bundle_shape(),
+            b in arb_bundle_shape(),
+        ) {
+            if a.fits_within(&b) {
+                prop_assert!(a.logical_actions() <= b.logical_actions());
+            }
+        }
+
+        #[test]
+        fn fits_within_compares_logical_actions_for_orchard(
+            a in any::<u32>(),
+            b in any::<u32>(),
+        ) {
+            let (a, b) = (BundleShape::orchard(a), BundleShape::orchard(b));
+            prop_assert_eq!(a.fits_within(&b), a.logical_actions() <= b.logical_actions());
+        }
+    }
+
+    #[test]
+    fn fits_within_compares_sapling_spends_and_outputs_separately() {
+        let bound = BundleShape::sapling(2, 16);
+        let shape = BundleShape::sapling(10, 1);
+        assert!(shape.logical_actions() <= bound.logical_actions());
+        assert!(!shape.fits_within(&bound));
+        assert!(BundleShape::sapling(2, 1).fits_within(&bound));
     }
 
     #[test]

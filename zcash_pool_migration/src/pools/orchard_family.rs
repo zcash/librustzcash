@@ -1,8 +1,10 @@
 //! The Orchard-family pools, Orchard and Ironwood, which share Orchard keys and addresses.
 
+use alloc::vec::Vec;
+
 use orchard::keys::{FullViewingKey, Scope};
 use zcash_primitives::transaction::{
-    builder::{DeferredPcztBuilder, Error as BuilderError},
+    builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
     fees::zip317::FeeError as Zip317FeeError,
 };
 use zcash_protocol::{
@@ -11,7 +13,11 @@ use zcash_protocol::{
     value::{BalanceError, Zatoshis},
 };
 
-use super::{Pool, Receivable, Spendable};
+use super::{Pool, Receivable, Spendable, shape::BundleShape};
+use crate::{
+    build::{BuildError, output_action_index},
+    pczt_spends::RealSpendError,
+};
 
 /// The internal-scope diversifier index of the account's own address in the Orchard-family
 /// pools, to which every migration output is sent.
@@ -65,6 +71,71 @@ impl Spendable for Orchard {
             value,
             MemoBytes::empty(),
         )
+    }
+
+    /// Each spend and each change output occupies an action of its own: a change output pairs
+    /// with a fabricated zero-valued spend.
+    fn occupied_shape(spends: usize, change_outputs: usize) -> BundleShape {
+        let actions = spends.saturating_add(change_outputs);
+        BundleShape::orchard(u32::try_from(actions).unwrap_or(u32::MAX))
+    }
+
+    /// An Orchard output note is fixed at build time: its recipient and rseed are in the output,
+    /// and its rho is the nullifier of the action's spend. Mining only assigns its tree position.
+    fn recover_change_outputs<P>(
+        built: &PcztResult<P>,
+        values: &[Zatoshis],
+    ) -> Result<Vec<(u32, Self::Note)>, BuildError>
+    where
+        P: Parameters,
+    {
+        let bundle =
+            built.pczt_parts.orchard.as_ref().ok_or_else(|| {
+                BuildError::Build("preparation: no orchard bundle was built".into())
+            })?;
+        let note_version = bundle.bundle_version().note_version();
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, &value)| {
+                let ai = output_action_index(&built.orchard_meta, i)?;
+                let action = bundle.actions().get(ai as usize).ok_or_else(|| {
+                    BuildError::Build(format!("preparation: no action at index {ai}"))
+                })?;
+                let recipient = action.output().recipient().ok_or_else(|| {
+                    BuildError::Build("preparation: built output lacks its recipient".into())
+                })?;
+                let rseed = action.output().rseed().ok_or_else(|| {
+                    BuildError::Build("preparation: built output lacks its rseed".into())
+                })?;
+                // rho of an action's output note is the action's nullifier; the two share one
+                // canonical base-field encoding, so the public byte round-trip cannot fail.
+                let rho = orchard::note::Rho::from_bytes(&action.spend().nullifier().to_bytes())
+                    .into_option()
+                    .ok_or_else(|| {
+                        BuildError::Build("preparation: nullifier is not a valid rho".into())
+                    })?;
+                let note = orchard::note::Note::from_parts(
+                    recipient,
+                    orchard::value::NoteValue::from_raw(u64::from(value)),
+                    rho,
+                    rseed,
+                    note_version,
+                )
+                .into_option()
+                .ok_or_else(|| {
+                    BuildError::Build("preparation: recovered note parts are invalid".into())
+                })?;
+                Ok((ai, note))
+            })
+            .collect()
+    }
+
+    fn real_spend_nullifiers(pczt: &pczt::Pczt) -> Result<Vec<[u8; 32]>, RealSpendError> {
+        Ok(crate::pczt_spends::real_spend_nullifiers(pczt)?
+            .into_iter()
+            .map(|(_, nf)| nf.to_bytes())
+            .collect())
     }
 }
 
