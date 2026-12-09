@@ -234,7 +234,7 @@ impl Block {
                         corez::io::Error::new(ErrorKind::Other, "first tx of block is not coinbase")
                     })?;
 
-                let coinbase_txin = coinbase_transparent.vin.first().ok_or_else(|| {
+                let coinbase_txin = coinbase_transparent.vin().first().ok_or_else(|| {
                     corez::io::Error::new(
                         ErrorKind::Other,
                         "coinbase tx has no transparent input to carry its height",
@@ -306,7 +306,7 @@ impl Block {
             if (is_v7 || index != 0)
                 && tx
                     .transparent_bundle()
-                    .is_some_and(|b| b.vin.iter().any(|txin| txin.prevout() == &OutPoint::NULL))
+                    .is_some_and(|b| b.vin().iter().any(|txin| txin.prevout() == &OutPoint::NULL))
             {
                 return Err(corez::io::Error::new(
                     ErrorKind::Other,
@@ -685,10 +685,11 @@ mod tests {
                 0,
                 height,
                 vp.build(),
-                Some(Bundle {
+                Some(Bundle::from_legacy_parts(
                     vin,
-                    ..transparent_outputs_only()
-                }),
+                    transparent_outputs_only().vout().to_vec(),
+                    TransparentAuthorized,
+                )),
                 None,
                 None,
                 None,
@@ -702,11 +703,11 @@ mod tests {
         }
 
         fn transparent_outputs_only() -> Bundle<TransparentAuthorized, Zatoshis> {
-            Bundle {
-                vin: vec![],
-                vout: vec![TxOut::new(TEST_OUTPUT_VALUE, Script::default())],
-                authorization: TransparentAuthorized,
-            }
+            Bundle::from_legacy_parts(
+                vec![],
+                vec![TxOut::new(TEST_OUTPUT_VALUE, Script::default())],
+                TransparentAuthorized,
+            )
         }
 
         fn transparent_transaction(
@@ -714,10 +715,11 @@ mod tests {
             vin: Vec<TxIn<TransparentAuthorized>>,
         ) -> Transaction {
             let funded_prevout = vin.first().map(|input| input.prevout().clone());
-            let transparent_bundle = Some(Bundle {
+            let transparent_bundle = Some(Bundle::from_legacy_parts(
                 vin,
-                ..transparent_outputs_only()
-            });
+                transparent_outputs_only().vout().to_vec(),
+                TransparentAuthorized,
+            ));
             let data = if version == TxVersion::V7 {
                 TransactionData::<Authorized>::from_parts_v7(
                     BranchId::Nu8,

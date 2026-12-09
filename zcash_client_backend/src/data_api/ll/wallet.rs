@@ -968,6 +968,9 @@ where
 /// The function also queues requests for retrieval of any unknown transparent inputs,
 /// which may be needed to compute the transaction fee or track wallet history.
 ///
+/// Call this with a transaction-scoped store so a failure rolls back the entire
+/// update, including the transaction record, spend links, and retrieval requests.
+///
 /// # Parameters
 /// - `wallet_db`: The wallet database to update.
 /// - `params`: The network parameters.
@@ -1074,11 +1077,7 @@ where
         wallet_db,
         tx_ref,
         #[cfg(feature = "transparent-inputs")]
-        d_tx.tx()
-            .transparent_bundle()
-            .iter()
-            .flat_map(|b| b.vin.iter())
-            .map(|txin| txin.prevout()),
+        d_tx.tx().transparent_spends(),
         d_tx.tx()
             .sapling_bundle()
             .iter()
@@ -1265,7 +1264,7 @@ where
     for (output_index, txout) in tx
         .transparent_bundle()
         .iter()
-        .flat_map(|b| b.vout.iter())
+        .flat_map(|b| b.vout().iter())
         .enumerate()
     {
         let script_kind = txout.script_kind();

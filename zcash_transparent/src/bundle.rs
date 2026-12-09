@@ -6,6 +6,8 @@ use zcash_script::{script, solver};
 
 use crate::address::{Script, TransparentAddress};
 
+pub mod pq;
+
 pub trait Authorization: Debug {
     type ScriptSig: Debug + Clone + PartialEq;
 }
@@ -44,35 +46,150 @@ impl MapAuth<Authorized, Authorized> for () {
     }
 }
 
-/// The transparent part of a transaction: its inputs, its outputs, and the authorizing
-/// data `A`.
+/// The transparent part of a transaction, including separate legacy and PQ lists.
 ///
 /// `V` is the type of the value of each output; see [`TxOut`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bundle<A: Authorization, V> {
-    pub vin: Vec<TxIn<A>>,
-    pub vout: Vec<TxOut<V>>,
-    pub authorization: A,
+    pub(crate) vin: Vec<TxIn<A>>,
+    pub(crate) vout: Vec<TxOut<V>>,
+    pub(crate) pq_vin: Vec<pq::Input<A>>,
+    pub(crate) pq_vout: Vec<pq::Output<V>>,
+    pub(crate) authorization: A,
 }
 
 impl<A: Authorization, V> Bundle<A, V> {
-    #[allow(deprecated)]
+    /// Constructs a bundle from separate legacy and PQ lists. Nonempty PQ lists require V7.
+    pub fn from_parts(
+        vin: Vec<TxIn<A>>,
+        vout: Vec<TxOut<V>>,
+        pq_vin: Vec<pq::Input<A>>,
+        pq_vout: Vec<pq::Output<V>>,
+        authorization: A,
+    ) -> Self {
+        Self {
+            vin,
+            vout,
+            pq_vin,
+            pq_vout,
+            authorization,
+        }
+    }
+
+    /// Constructs a bundle containing only legacy inputs and outputs.
+    pub fn from_legacy_parts(vin: Vec<TxIn<A>>, vout: Vec<TxOut<V>>, authorization: A) -> Self {
+        Self::from_parts(vin, vout, Vec::new(), Vec::new(), authorization)
+    }
+
+    /// Returns the legacy transparent inputs in wire order.
+    pub fn vin(&self) -> &[TxIn<A>] {
+        &self.vin
+    }
+
+    /// Returns the legacy transparent outputs in wire order.
+    pub fn vout(&self) -> &[TxOut<V>] {
+        &self.vout
+    }
+
+    /// Returns the bundle authorization.
+    pub fn authorization(&self) -> &A {
+        &self.authorization
+    }
+
+    /// Returns the PQ inputs in wire order.
+    pub fn pq_inputs(&self) -> &[pq::Input<A>] {
+        &self.pq_vin
+    }
+
+    /// Returns the PQ outputs in wire order.
+    pub fn pq_outputs(&self) -> &[pq::Output<V>] {
+        &self.pq_vout
+    }
+
+    /// Returns all spent outpoints, legacy first, followed by PQ, in each list's wire order.
+    pub fn prevouts(&self) -> impl Iterator<Item = &OutPoint> {
+        self.vin
+            .iter()
+            .map(TxIn::prevout)
+            .chain(self.pq_vin.iter().map(pq::Input::prevout))
+    }
+
+    /// Returns the total number of legacy and PQ inputs.
+    pub fn input_count(&self) -> usize {
+        self.vin.len() + self.pq_vin.len()
+    }
+
+    /// Returns the total number of legacy and PQ outputs.
+    pub fn output_count(&self) -> usize {
+        self.vout.len() + self.pq_vout.len()
+    }
+
+    /// Returns whether either input list is nonempty.
+    pub fn has_inputs(&self) -> bool {
+        self.input_count() != 0
+    }
+
+    /// Returns whether all four lists are empty.
+    pub fn is_empty(&self) -> bool {
+        !self.has_inputs() && self.output_count() == 0
+    }
+
+    /// Returns whether the bundle creates or spends PQ coins.
+    pub fn has_pq(&self) -> bool {
+        !self.pq_vin.is_empty() || !self.pq_vout.is_empty()
+    }
+
+    /// Returns a PQ output's index in the shared legacy-first outpoint space.
+    ///
+    /// Returns `None` if `index` is outside the PQ output list or the result exceeds `u32`.
+    pub fn pq_output_index(&self, index: usize) -> Option<u32> {
+        (index < self.pq_vout.len())
+            .then(|| {
+                self.vout
+                    .len()
+                    .checked_add(index)
+                    .and_then(|n| u32::try_from(n).ok())
+            })
+            .flatten()
+    }
+
+    /// Maps both sets of input scripts and the bundle authorization, preserving effects.
     pub fn map_authorization<B: Authorization, F: MapAuth<A, B>>(self, f: F) -> Bundle<B, V> {
+        self.map_authorization_with(|s| f.map_script_sig(s), |a| f.map_authorization(a))
+    }
+
+    /// Maps input scripts in legacy-first order and replaces the bundle authorization,
+    /// preserving all effects.
+    pub fn map_authorization_with<B: Authorization>(
+        self,
+        mut map_script_sig: impl FnMut(A::ScriptSig) -> B::ScriptSig,
+        map_authorization: impl FnOnce(A) -> B,
+    ) -> Bundle<B, V> {
         Bundle {
             vin: self
                 .vin
                 .into_iter()
-                .map(|txin| {
-                    TxIn::from_parts(
-                        txin.prevout,
-                        f.map_script_sig(txin.script_sig),
-                        txin.sequence,
-                    )
-                })
+                .map(|txin| txin.map_script_sig(&mut map_script_sig))
                 .collect(),
             vout: self.vout,
-            authorization: f.map_authorization(self.authorization),
+            pq_vin: self
+                .pq_vin
+                .into_iter()
+                .map(|input| input.map_script_sig(&mut map_script_sig))
+                .collect(),
+            pq_vout: self.pq_vout,
+            authorization: map_authorization(self.authorization),
         }
+    }
+}
+
+impl<A: Authorization, V: Copy> Bundle<A, V> {
+    /// Returns all output values, legacy first, followed by PQ, in each list's wire order.
+    pub fn output_values(&self) -> impl Iterator<Item = V> + '_ {
+        self.vout
+            .iter()
+            .map(TxOut::value)
+            .chain(self.pq_vout.iter().map(pq::Output::value))
     }
 }
 
@@ -150,6 +267,14 @@ pub struct TxIn<A: Authorization> {
 
 #[allow(deprecated)]
 impl<A: Authorization> TxIn<A> {
+    /// Maps the input script, preserving its outpoint and sequence.
+    pub fn map_script_sig<B: Authorization>(
+        self,
+        map: impl FnOnce(A::ScriptSig) -> B::ScriptSig,
+    ) -> TxIn<B> {
+        TxIn::from_parts(self.prevout, map(self.script_sig), self.sequence)
+    }
+
     /// Constructs a new [`TxIn`] from its constituent parts.
     pub fn from_parts(prevout: OutPoint, script_sig: A::ScriptSig, sequence: u32) -> Self {
         Self {
@@ -235,7 +360,7 @@ pub mod testing {
 
     use crate::address::Script;
 
-    use super::{Authorized, Bundle, OutPoint, TxIn, TxOut};
+    use super::{Authorized, Bundle, OutPoint, TxIn, TxOut, pq};
 
     pub const VALID_OPCODES: [u8; 8] = [
         0x00, // OP_0,
@@ -293,13 +418,24 @@ pub mod testing {
             if vin.is_empty() && vout.is_empty() {
                 None
             } else {
-                Some(Bundle {
-                    vin,
-                    vout,
-                    authorization: Authorized,
-                })
+                Some(Bundle::from_legacy_parts(vin, vout, Authorized))
             }
         })
+    }
+
+    /// Generates a V7 bundle with PQ inputs and outputs, optionally mixed with legacy data.
+    pub fn arb_v7_bundle<V: core::fmt::Debug, S: Strategy<Value = V>>(
+        arb_value: impl Fn() -> S,
+    ) -> impl Strategy<Value = Bundle<Authorized, V>> {
+        (
+            proptest::option::of((vec(arb_txin(), 1..4), vec(arb_txout(arb_value()), 1..4))),
+            vec(pq::testing::arb_input(), 1..4),
+            vec(pq::testing::arb_output(arb_value()), 1..4),
+        )
+            .prop_map(|(legacy, pq_vin, pq_vout)| {
+                let (vin, vout) = legacy.unwrap_or_default();
+                Bundle::from_parts(vin, vout, pq_vin, pq_vout, Authorized)
+            })
     }
 }
 

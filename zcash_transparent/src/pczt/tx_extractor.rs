@@ -80,11 +80,11 @@ impl<V: Copy + Debug> super::Bundle<V> {
         Ok(if vin.is_empty() && vout.is_empty() {
             None
         } else {
-            Some(crate::bundle::Bundle {
+            Some(crate::bundle::Bundle::from_legacy_parts(
                 vin,
                 vout,
-                authorization: bundle_auth(self)?,
-            })
+                bundle_auth(self)?,
+            ))
         })
     }
 }
@@ -109,7 +109,7 @@ fn signing_context<V: Copy>(bundle: &super::Bundle<V>) -> TransparentSigningCont
         })
         .collect();
 
-    TransparentSigningContext::new(inputs)
+    TransparentSigningContext::new(inputs, vec![])
 }
 
 /// Authorizing data for a transparent bundle in a transaction that is just missing

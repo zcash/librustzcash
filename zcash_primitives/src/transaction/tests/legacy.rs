@@ -85,10 +85,11 @@ fn check_transparent(
     let typed = bundle
         .to_authorized()
         .unwrap_or_else(|err| panic!("vector {index}: transparent conversion failed: {err}"));
-    let round_trip = typed.as_ref().map_or_else(
-        LegacyTransparentBundleBytes::default,
-        LegacyTransparentBundleBytes::from,
-    );
+    let round_trip = typed
+        .as_ref()
+        .map_or_else(LegacyTransparentBundleBytes::default, |bundle| {
+            LegacyTransparentBundleBytes::try_from(bundle).unwrap()
+        });
     assert_eq!(&round_trip, bundle, "vector {index}");
 }
 
@@ -321,18 +322,18 @@ fn upstream_v5_transaction_structure() {
 
 /// The transparent bundle shared by every version vector.
 fn transparent_bundle() -> TransparentBundle<TransparentAuthorized, Zatoshis> {
-    TransparentBundle {
-        vin: vec![TxIn::from_parts(
+    TransparentBundle::from_legacy_parts(
+        vec![TxIn::from_parts(
             ::transparent::bundle::OutPoint::fake(),
             Script::default(),
             0xffff_ffff,
         )],
-        vout: vec![TxOut::new(
+        vec![TxOut::new(
             Zatoshis::const_from_u64(10_000),
             Script::default(),
         )],
-        authorization: TransparentAuthorized,
-    }
+        TransparentAuthorized,
+    )
 }
 
 fn transaction(version: TxVersion, branch_id: BranchId) -> Transaction {

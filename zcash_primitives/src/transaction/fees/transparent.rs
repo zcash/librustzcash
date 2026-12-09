@@ -3,15 +3,17 @@
 
 use core::convert::Infallible;
 
-use crate::transaction::{
-    components::transparent::script_serialized_size, fees::zip317::P2PKH_STANDARD_INPUT_SIZE,
-};
 use transparent::{
     address::Script,
-    bundle::{OutPoint, TxOut},
+    bundle::{Authorized, OutPoint, TxOut, pq},
 };
 use zcash_protocol::value::Zatoshis;
 use zcash_script::{script, solver};
+
+use crate::transaction::{
+    components::transparent::script_serialized_size, fees::zip317::P2PKH_STANDARD_INPUT_SIZE,
+    zip248::V7_SIGHASH_V0_INFO_WIRE,
+};
 
 #[cfg(feature = "transparent-inputs")]
 use {
@@ -37,17 +39,26 @@ impl InputSize {
     pub const STANDARD_P2PKH: InputSize = InputSize::Known(P2PKH_STANDARD_INPUT_SIZE);
 }
 
+impl From<&pq::Input<Authorized>> for InputSize {
+    /// Counts the outpoint, sequence, variant-0 sighash info, and length-prefixed script.
+    fn from(input: &pq::Input<Authorized>) -> Self {
+        const FIXED_PQ_INPUT_BYTES: usize = PREVOUT_SIZE + SEQUENCE_SIZE + SIGHASH_INFO_SIZE;
+        Self::Known(FIXED_PQ_INPUT_BYTES + script_serialized_size(input.script_sig()))
+    }
+}
+
 /// Maximum size of a DER-encoded ECDSA signature (72 bytes) plus one SIGHASH type byte.
 #[cfg(feature = "transparent-inputs")]
 const MAX_SIG_SIZE: usize = 72 + 1;
 
 /// Size of a serialized outpoint: transaction hash (32 bytes) + output index (4 bytes).
-#[cfg(feature = "transparent-inputs")]
 const PREVOUT_SIZE: usize = 32 + 4;
 
 /// Size of a serialized sequence number (u32).
-#[cfg(feature = "transparent-inputs")]
 const SEQUENCE_SIZE: usize = 4;
+
+/// Size of the serialized V7 variant-0 sighash information.
+const SIGHASH_INFO_SIZE: usize = V7_SIGHASH_V0_INFO_WIRE.len();
 
 /// Returns an upper bound, in bytes, on the serialized size of a P2SH input that spends
 /// via `redeem_script`, assuming signatures of the maximum length.

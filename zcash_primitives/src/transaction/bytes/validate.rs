@@ -8,11 +8,16 @@
 //! domain and canonical field checks, and applies the typed transaction-local
 //! consensus rules.
 
-use zcash_protocol::consensus::{BlockHeight, BranchId, Parameters};
+use transparent::bundle::OutPoint;
+use zcash_protocol::{
+    consensus::{BlockHeight, BranchId, Parameters},
+    value::Zatoshis,
+};
 
 use crate::transaction::{
-    Transaction, TxVersion, V7BundleMap, V7ValidationError,
+    Transaction, TxVersion, V7BundleMap, V7ConsensusError, V7ValidationError,
     bytes::{TransactionBytes, V7TransactionBodyBytes},
+    check_pq_output_protocol,
     zip248::{self, BundleType, BundleVariant},
 };
 
@@ -65,6 +70,10 @@ impl TransactionBytes {
     /// The variant-0 transparent `SIGHASH_ALL` rule is also delegated: identifying
     /// signatures passed to `OP_CHECKSIG*` and `OP_CHECKMULTISIG*` requires the
     /// referenced `scriptPubKey` and script execution.
+    /// PQ inputs additionally require UTXO-kind checks and execution of the committed
+    /// body, including its hash, script limits, signature budget, and Bonsai
+    /// signatures. Coinbase maturity and shielding restrictions apply to both kinds
+    /// of transparent coin and also require UTXO context.
     ///
     /// # Errors
     ///
@@ -110,6 +119,26 @@ impl TransactionBytes {
                 return Err(V7ValidationError::UnsupportedSighashInfo {
                     bundle: auth.digest_key(),
                 });
+            }
+        }
+
+        if let Some(transparent) = body.transparent() {
+            for (index, output) in transparent.pq_outputs().iter().enumerate() {
+                check_pq_output_protocol(index, output.format(), output.scheme())
+                    .map_err(V7ValidationError::Consensus)?;
+                Zatoshis::from_nonnegative_i64_le_bytes(output.value().to_i64().to_le_bytes())
+                    .map_err(|_| {
+                        V7ValidationError::Consensus(V7ConsensusError::InvalidPqOutputValue {
+                            index,
+                        })
+                    })?;
+            }
+            for (index, input) in transparent.pq_inputs().iter().enumerate() {
+                if OutPoint::from(*input.prevout()) == OutPoint::NULL {
+                    return Err(V7ValidationError::Consensus(
+                        V7ConsensusError::NullPqPrevout { index },
+                    ));
+                }
             }
         }
 
@@ -249,7 +278,7 @@ fn check_required_effects(body: &V7TransactionBodyBytes) -> Result<(), V7Validat
 /// authorizing entry. Empty shielded effecting entries are rejected by the byte layer.
 fn check_required_auth(body: &V7TransactionBodyBytes) -> Result<(), V7ValidationError> {
     if let Some(transparent) = body.transparent() {
-        let tx_in_count = transparent.inputs().len();
+        let tx_in_count = transparent.input_count();
         if tx_in_count > 0 && body.transparent_auth().is_none() {
             return Err(V7ValidationError::MissingTransparentAuth { tx_in_count });
         }
@@ -281,7 +310,7 @@ fn check_coinbase_restrictions(body: &V7TransactionBodyBytes) -> Result<(), V7Va
     }
 
     if let Some(transparent) = body.transparent() {
-        let tx_in_count = transparent.inputs().len();
+        let tx_in_count = transparent.input_count();
         if tx_in_count > 0 {
             return Err(V7ValidationError::Consensus(
                 crate::transaction::V7ConsensusError::CoinbaseTransparentInputs { tx_in_count },

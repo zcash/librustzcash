@@ -33,11 +33,12 @@ use crate::transaction::{
 };
 
 /// An outputs-only bundle encodes the input count, output count, output
-/// value, and the script's CompactSize length before the script.
+/// value, the script's CompactSize length, and two empty PQ counts.
 fn max_single_output_script_len() -> usize {
     MAX_BLOCK_BYTES
         - CompactSize::serialized_size(0)
         - CompactSize::serialized_size(1)
+        - 2 * CompactSize::serialized_size(0)
         - size_of::<i64>()
         - CompactSize::serialized_size(MAX_BLOCK_BYTES)
 }
@@ -46,17 +47,17 @@ fn max_single_output_script_len() -> usize {
 fn v7_typed_effect_payload_size_boundary() {
     let key = BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT);
     let expected = V7DigestError::EffectPayloadTooLarge { key };
-    let context = TransparentSigningContext::<Zatoshis>::new(vec![]);
+    let context = TransparentSigningContext::<Zatoshis>::new(vec![], vec![]);
     for excess in [0, 1] {
         let script = Script(Code(vec![0; max_single_output_script_len() + excess]));
         let output = bundle::TxOut::new(Zatoshis::ZERO, script);
         let data = v7_data_with_deltas(
             ValuePoolDeltas::empty(),
-            Some(bundle::Bundle {
-                vin: vec![],
-                vout: vec![output.clone()],
-                authorization: bundle::Authorized,
-            }),
+            Some(bundle::Bundle::from_legacy_parts(
+                vec![],
+                vec![output.clone()],
+                bundle::Authorized,
+            )),
             None,
             None,
             None,
@@ -69,11 +70,11 @@ fn v7_typed_effect_payload_size_boundary() {
             0,
             data.expiry_height(),
             ValuePoolDeltas::empty(),
-            Some(bundle::Bundle {
-                vin: vec![],
-                vout: vec![output],
-                authorization: bundle::EffectsOnly,
-            }),
+            Some(bundle::Bundle::from_legacy_parts(
+                vec![],
+                vec![output],
+                bundle::EffectsOnly,
+            )),
             None,
             None,
             None,
@@ -121,15 +122,15 @@ fn v7_typed_effect_payload_size_boundary() {
 fn v7_effect_payload_limit_does_not_require_serializable_authorization() {
     let data = v7_data_with_deltas(
         ValuePoolDeltas::empty(),
-        Some(bundle::Bundle {
-            vin: vec![bundle::TxIn::from_parts(
+        Some(bundle::Bundle::from_legacy_parts(
+            vec![bundle::TxIn::from_parts(
                 bundle::OutPoint::new([1; 32], 0),
                 Script(Code(vec![0; MAX_BLOCK_BYTES])),
                 u32::MAX,
             )],
-            vout: vec![],
-            authorization: bundle::Authorized,
-        }),
+            vec![],
+            bundle::Authorized,
+        )),
         None,
         None,
         None,
@@ -156,6 +157,9 @@ fn v7_recognized_retained_effect_payload_size_boundary() {
                     max_single_output_script_len() + excess
                 ]),
             )],
+            vec![],
+            vec![],
+            0,
         ));
         let data = TransactionData::<EffectsOnly>::from_parts_with_value_pool_deltas(
             TxVersion::V7,
@@ -237,11 +241,11 @@ struct Provider {
 fn v7_digest_and_precomputation_reject_empty_typed_transparent_bundle() {
     let data = v7_data_with_deltas(
         ValuePoolDeltas::empty(),
-        Some(bundle::Bundle {
-            vin: vec![],
-            vout: vec![],
-            authorization: bundle::Authorized,
-        }),
+        Some(bundle::Bundle::from_legacy_parts(
+            vec![],
+            vec![],
+            bundle::Authorized,
+        )),
         None,
         None,
         None,
@@ -262,7 +266,7 @@ fn v7_digest_and_precomputation_reject_empty_typed_transparent_bundle() {
         ),
         Err(error) if error == expected
     ));
-    let context = TransparentSigningContext::<Zatoshis>::new(vec![]);
+    let context = TransparentSigningContext::<Zatoshis>::new(vec![], vec![]);
     assert!(matches!(
         PrecomputedSighashData::new_zip244_with_context(data, &(), &context),
         Err(Zip244Error::Digest(error)) if error == expected
@@ -303,7 +307,7 @@ fn v7_digest_rejects_distinct_sapling_anchors_but_accepts_pruned_anchors() {
     );
     let tx = Transaction::<EffectsOnly>::from_effects(effects.clone(), &()).unwrap();
     assert_eq!(tx.txid(), expected);
-    let context = TransparentSigningContext::<Zatoshis>::new(vec![]);
+    let context = TransparentSigningContext::<Zatoshis>::new(vec![], vec![]);
     assert!(PrecomputedSighashData::new_zip244_with_context(effects, &(), &context).is_ok());
 }
 

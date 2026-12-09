@@ -24,12 +24,23 @@ pub mod zip248;
 pub mod tests;
 
 #[cfg(test)]
+mod pq_tests;
+
+#[cfg(test)]
+mod zip248_pq_vectors;
+
+#[cfg(test)]
 mod zip248_vectors;
 
-use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{
+    borrow::Cow,
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::{convert::TryFrom, fmt, ops::Deref};
 
-use ::transparent::bundle::{self as transparent, OutPoint, TxIn};
+use ::transparent::bundle::{self as transparent, OutPoint};
 use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, Read, Write};
 // `valid_in_branch` matches on every branch by bare name.
@@ -75,7 +86,10 @@ pub enum TransactionBalanceError {
     /// The supplied transparent balance is incompatible with the bundle's inputs and outputs.
     TransparentBalanceMismatch,
     /// The previous output for the transparent input at `index` is unavailable.
-    UnknownTransparentInput { index: usize },
+    UnknownTransparentInput {
+        /// The input index, with legacy inputs preceding PQ inputs.
+        index: usize,
+    },
     /// The fee inferred from the value pool deltas is out of range.
     FeeOutOfRange(BalanceError),
     /// The supplied fee does not balance the value pool deltas.
@@ -404,7 +418,7 @@ impl Authorization for Authorized {
 /// use transparent::sighash::TransparentAuthorizingContext;
 /// use zcash_primitives::transaction::{EffectsOnly, TransactionData};
 /// fn prevouts(tx: TransactionData<EffectsOnly>) {
-///     tx.transparent_bundle().unwrap().authorization.input_amounts();
+///     tx.transparent_bundle().unwrap().authorization().input_amounts();
 /// }
 /// ```
 #[derive(Clone, Debug)]
@@ -614,7 +628,7 @@ impl Transaction<EffectsOnly> {
             if data
                 .transparent_bundle
                 .as_ref()
-                .is_some_and(|bundle| bundle.vin.is_empty() && bundle.vout.is_empty())
+                .is_some_and(|bundle| bundle.is_empty())
             {
                 return Err(EffectsTransactionError::InconsistentData(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -804,7 +818,7 @@ impl<A: Authorization> TransactionData<A> {
         if self
             .transparent_bundle
             .as_ref()
-            .is_some_and(|b| b.vin.is_empty() && b.vout.is_empty())
+            .is_some_and(|b| b.is_empty())
         {
             return Some(BundleType::TRANSPARENT);
         }
@@ -1115,13 +1129,13 @@ impl<A: Authorization> TransactionData<A> {
         // not individually fit in ZatBalance.
         let mut actual_balance: i128 = 0;
         if let Some(bundle) = &transparent_bundle {
-            for (index, input) in bundle.vin.iter().enumerate() {
-                let value = prevout_value(input.prevout())
+            for (index, prevout) in bundle.prevouts().enumerate() {
+                let value = prevout_value(prevout)
                     .ok_or(TransactionBalanceError::UnknownTransparentInput { index })?;
                 actual_balance += i128::from(value.into_u64());
             }
-            for output in &bundle.vout {
-                actual_balance -= i128::from(output.value().into_u64());
+            for value in bundle.output_values() {
+                actual_balance -= i128::from(value.into_u64());
             }
         }
         if actual_balance != i128::from(i64::from(transparent_value_balance)) {
@@ -1324,7 +1338,7 @@ impl<A: Authorization> TransactionData<A> {
             && self
                 .transparent_bundle
                 .as_ref()
-                .is_none_or(|bundle| bundle.vin.is_empty())
+                .is_none_or(|bundle| !bundle.has_inputs())
         {
             return self
                 .uninterpreted_bundles
@@ -1550,6 +1564,11 @@ impl<A: Authorization> TransactionData<A> {
         digester: D,
         provider: &impl BundleDigestProvider,
     ) -> Result<D::Digest, V7DigestError> {
+        if self.version != TxVersion::V7
+            && self.transparent_bundle.as_ref().is_some_and(|b| b.has_pq())
+        {
+            return Err(V7DigestError::EffectsVersionMismatch);
+        }
         let version = self.version;
         if version == TxVersion::V7 {
             self.check_v7_representability()?;
@@ -1954,15 +1973,9 @@ impl TransactionData<Authorized> {
             lock_time: self.lock_time,
             expiry_height: self.expiry_height,
             value_pool_deltas: self.value_pool_deltas,
-            transparent_bundle: self.transparent_bundle.map(|bundle| transparent::Bundle {
-                vin: bundle
-                    .vin
-                    .into_iter()
-                    .map(|input| TxIn::from_parts(input.prevout().clone(), (), input.sequence()))
-                    .collect(),
-                vout: bundle.vout,
-                authorization: transparent::EffectsOnly,
-            }),
+            transparent_bundle: self
+                .transparent_bundle
+                .map(|bundle| bundle.map_authorization_with(|_| (), |_| transparent::EffectsOnly)),
             sprout_bundle: None,
             sapling_bundle: self.sapling_bundle.map(|bundle| {
                 Box::new((*bundle).map_authorization_with_anchor(
@@ -2104,6 +2117,12 @@ impl<A: Authorization> TransactionData<A> {
             return self
                 .check_v7_representability()
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error));
+        }
+        if self.transparent_bundle.as_ref().is_some_and(|b| b.has_pq()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "PQ coins require the version 7 transaction format",
+            ));
         }
         let unsupported_bundle = self.sprout_bundle.is_some() && !body_version.has_sprout();
         let unsupported_bundle =
@@ -2855,8 +2874,8 @@ impl Transaction {
         self.validate_effects_version_consistency(body_version)?;
         let transparent = || {
             self.transparent_bundle.as_ref().map_or_else(
-                LegacyTransparentBundleBytes::default,
-                LegacyTransparentBundleBytes::from,
+                || Ok(LegacyTransparentBundleBytes::default()),
+                LegacyTransparentBundleBytes::try_from,
             )
         };
         let consensus_branch_id = match body_version {
@@ -2891,7 +2910,7 @@ impl Transaction {
                     .as_ref()
                     .map(|bundle| <[u8; 64]>::from(bundle.authorization().binding_sig));
                 TransactionBodyBytes::Legacy(bytes::LegacyTransactionBodyBytes::from_parts(
-                    transparent(),
+                    transparent()?,
                     sapling,
                     sprout,
                     sapling_binding_sig,
@@ -2908,7 +2927,7 @@ impl Transaction {
                     .map(orchard_serialization::bundle_to_bytes)
                     .transpose()?;
                 TransactionBodyBytes::V5(bytes::V5TransactionBodyBytes::from_parts(
-                    transparent(),
+                    transparent()?,
                     sapling,
                     orchard,
                 ))
@@ -2935,7 +2954,7 @@ impl Transaction {
                     .map(orchard_serialization::bundle_to_bytes)
                     .transpose()?;
                 TransactionBodyBytes::V6(bytes::V6TransactionBodyBytes::from_parts(
-                    transparent(),
+                    transparent()?,
                     sapling,
                     orchard,
                     ironwood,
@@ -2981,13 +3000,17 @@ impl Transaction {
     }
 
     pub fn write_transparent<W: Write>(&self, writer: W) -> io::Result<()> {
+        if self.transparent_bundle.as_ref().is_some_and(|b| b.has_pq()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "PQ data has no legacy transparent encoding",
+            ));
+        }
         let mut writer = writer;
         let (vin, vout) = self
             .transparent_bundle
             .as_ref()
-            .map_or((&[][..], &[][..]), |bundle| {
-                (&bundle.vin[..], &bundle.vout[..])
-            });
+            .map_or((&[][..], &[][..]), |bundle| (bundle.vin(), bundle.vout()));
         zcash_encoding::Vector::write(&mut writer, vin, |w, input| {
             components::transparent::write_txin(w, input)
         })?;
@@ -3139,26 +3162,42 @@ pub struct TransparentDigests<A> {
     pub outputs_digest: A,
     /// The v7 transparent lock time, present exactly when there are inputs.
     pub(crate) lock_time: Option<u32>,
+    /// The V7 commitment to the count-prefixed PQ lists.
+    pub(crate) pq_effects_digest: Option<A>,
 }
 
 impl<A> TransparentDigests<A> {
-    /// Constructs transparent sub-digests without a v7 lock time.
+    /// Constructs pre-V7 transparent sub-digests.
+    ///
+    /// For V7, use [`Self::from_v7_parts`] instead.
     pub fn from_parts(prevouts_digest: A, sequence_digest: A, outputs_digest: A) -> Self {
         Self {
             prevouts_digest,
             sequence_digest,
             outputs_digest,
             lock_time: None,
+            pq_effects_digest: None,
         }
     }
 
-    /// Sets the v7 lock-time commitment.
+    /// Constructs V7 transparent sub-digests.
     ///
-    /// Supply `Some(lock_time)` exactly when the bundle has transparent inputs.
-    /// Pre-v7 digests do not use this field.
-    pub fn with_lock_time(mut self, lock_time: Option<u32>) -> Self {
-        self.lock_time = lock_time;
-        self
+    /// The PQ commitment always covers both count-prefixed lists, even when
+    /// empty. Supply `Some(lock_time)` exactly when either input list is nonempty.
+    pub fn from_v7_parts(
+        prevouts_digest: A,
+        sequence_digest: A,
+        outputs_digest: A,
+        pq_effects_digest: A,
+        lock_time: Option<u32>,
+    ) -> Self {
+        Self {
+            prevouts_digest,
+            sequence_digest,
+            outputs_digest,
+            lock_time,
+            pq_effects_digest: Some(pq_effects_digest),
+        }
     }
 }
 
@@ -3795,6 +3834,25 @@ pub enum V7ConsensusError {
     NotV7,
     /// Retained bundles cannot be checked by this implementation.
     UnsupportedBundles,
+    /// A PQ output uses a format/scheme pair not defined by the consensus rules.
+    UndefinedPqOutputProtocol {
+        /// The index within the PQ output list.
+        index: usize,
+        /// The encoded commitment format.
+        format: transparent::pq::Format,
+        /// The encoded scheme.
+        scheme: transparent::pq::Scheme,
+    },
+    /// A PQ output value is outside the monetary range.
+    InvalidPqOutputValue {
+        /// The index within the PQ output list.
+        index: usize,
+    },
+    /// A PQ input references the null outpoint.
+    NullPqPrevout {
+        /// The index within the PQ input list.
+        index: usize,
+    },
     /// Version 7 is incompatible with the encoded consensus branch.
     NotActivated {
         /// The branch ID encoded in the transaction.
@@ -3908,6 +3966,13 @@ pub enum V7ConsensusError {
     },
     /// A transparent input refers to the null outpoint.
     NullPrevout,
+    /// A transparent outpoint occurs more than once across the legacy and PQ input lists.
+    DuplicateTransparentPrevout {
+        /// The repeated outpoint.
+        prevout: OutPoint,
+    },
+    /// The combined legacy and PQ output value exceeds the monetary range.
+    TransparentOutputTotalOutOfRange,
     /// The transparent delta cannot match any nonnegative input values, or differs
     /// from the negated output total when there are no inputs.
     TransparentDeltaMismatch,
@@ -3956,6 +4021,24 @@ impl core::fmt::Display for V7ConsensusError {
             V7ConsensusError::NotV7 => f.write_str("transaction is not a version 7 transaction"),
             V7ConsensusError::UnsupportedBundles => {
                 f.write_str("transaction contains bundles this implementation cannot validate")
+            }
+            V7ConsensusError::UndefinedPqOutputProtocol {
+                index,
+                format,
+                scheme,
+            } => {
+                write!(
+                    f,
+                    "PQ output {index} uses undefined format {}, scheme {}",
+                    format.to_byte(),
+                    scheme.to_byte()
+                )
+            }
+            V7ConsensusError::InvalidPqOutputValue { index } => {
+                write!(f, "PQ output {index} is outside the monetary range")
+            }
+            V7ConsensusError::NullPqPrevout { index } => {
+                write!(f, "PQ input {index} references the null outpoint")
             }
             V7ConsensusError::NotActivated { branch_id } => {
                 write!(
@@ -4066,8 +4149,17 @@ impl core::fmt::Display for V7ConsensusError {
             V7ConsensusError::NullPrevout => {
                 f.write_str("transparent input refers to the null outpoint")
             }
+            V7ConsensusError::DuplicateTransparentPrevout { prevout } => {
+                write!(
+                    f,
+                    "transparent outpoint {prevout:?} is spent more than once"
+                )
+            }
             V7ConsensusError::TransparentDeltaMismatch => {
                 f.write_str("transparent delta is inconsistent with the output total")
+            }
+            V7ConsensusError::TransparentOutputTotalOutOfRange => {
+                f.write_str("combined transparent output value exceeds the monetary range")
             }
             V7ConsensusError::CoinbaseValueDeltaMismatch { expected, actual } => write!(
                 f,
@@ -4175,7 +4267,8 @@ impl<A: Authorization> TransactionData<A> {
     /// [ZIP 248 §Consensus Rules](https://zips.z.cash/zip-0248#consensus-rules).
     ///
     /// Checks registration and branch compatibility, balances, coinbase restrictions, expiry heights,
-    /// Orchard-family flags, null transparent prevouts, and input/output presence.
+    /// Orchard-family flags, null and repeated transparent prevouts, PQ output protocol assignment,
+    /// the combined transparent output range, and input/output presence.
     /// Returns the first violation found.
     ///
     /// Whether the transaction is a coinbase transaction is determined by the
@@ -4189,9 +4282,9 @@ impl<A: Authorization> TransactionData<A> {
     /// Network activation is not inferred from the branch ID or expiry height;
     /// use [`Self::check_v7_contextual_rules`] with the inclusion height.
     ///
-    /// This does not verify proofs or signatures, detect repeated prevouts or nullifiers,
+    /// This does not verify proofs or signatures, detect repeated nullifiers,
     /// or enforce shielded spend, output, or action count limits. With transparent
-    /// inputs, the consumer must check their actual values and the total output range.
+    /// inputs, the consumer must check their actual values.
     pub fn check_v7_consensus_rules(&self) -> Result<(), V7ConsensusError> {
         if self.version != TxVersion::V7 {
             return Err(V7ConsensusError::NotV7);
@@ -4213,6 +4306,11 @@ impl<A: Authorization> TransactionData<A> {
         }
         if let Some(bundle_type) = self.empty_v7_effect_bundle() {
             return Err(V7ConsensusError::EmptyEffectBundle { bundle_type });
+        }
+        if let Some(bundle) = &self.transparent_bundle {
+            for (index, output) in bundle.pq_outputs().iter().enumerate() {
+                check_pq_output_protocol(index, transparent::pq::Format::V0, output.scheme())?;
+            }
         }
         if let Some((bundle_type, balance, delta)) = self.v7_shielded_balance_mismatch() {
             return Err(V7ConsensusError::ShieldedValueBalanceMismatch {
@@ -4297,10 +4395,10 @@ impl<A: Authorization> TransactionData<A> {
             // unspendable input that carried the block height in earlier
             // transaction versions.
             if let Some(transparent_bundle) = self.transparent_bundle.as_ref()
-                && !transparent_bundle.vin.is_empty()
+                && transparent_bundle.has_inputs()
             {
                 return Err(V7ConsensusError::CoinbaseTransparentInputs {
-                    tx_in_count: transparent_bundle.vin.len(),
+                    tx_in_count: transparent_bundle.input_count(),
                 });
             }
 
@@ -4407,11 +4505,11 @@ impl<A: Authorization> TransactionData<A> {
         let tx_in_count = self
             .transparent_bundle
             .as_ref()
-            .map_or(0, |bundle| bundle.vin.len());
+            .map_or(0, |bundle| bundle.input_count());
         let tx_out_count = self
             .transparent_bundle
             .as_ref()
-            .map_or(0, |bundle| bundle.vout.len());
+            .map_or(0, |bundle| bundle.output_count());
         let n_spends_sapling = self
             .sapling_bundle
             .as_ref()
@@ -4476,19 +4574,30 @@ impl<A: Authorization> TransactionData<A> {
         }
         if self.transparent_bundle.as_ref().is_some_and(|bundle| {
             bundle
-                .vin
+                .vin()
                 .iter()
-                .any(|input| input.prevout() == &transparent::OutPoint::NULL)
+                .any(|input| input.prevout() == &OutPoint::NULL)
         }) {
             return Err(V7ConsensusError::NullPrevout);
         }
-        let output_total: i128 = self.transparent_bundle.as_ref().map_or(0, |bundle| {
-            bundle
-                .vout
-                .iter()
-                .map(|output| i128::from(output.value().into_u64()))
-                .sum()
-        });
+        if let Some(bundle) = &self.transparent_bundle {
+            let mut prevouts = BTreeSet::new();
+            for prevout in bundle.prevouts() {
+                if !prevouts.insert(prevout) {
+                    return Err(V7ConsensusError::DuplicateTransparentPrevout {
+                        prevout: prevout.clone(),
+                    });
+                }
+            }
+        }
+        let output_total = self
+            .transparent_bundle
+            .as_ref()
+            .map_or(Some(Zatoshis::ZERO), |bundle| {
+                bundle.output_values().sum::<Option<Zatoshis>>()
+            })
+            .ok_or(V7ConsensusError::TransparentOutputTotalOutOfRange)?;
+        let output_total = i128::from(output_total.into_u64());
         let transparent_delta = i128::from(i64::from(
             self.value_pool_deltas
                 .value_delta(BundleType::TRANSPARENT)
@@ -4501,6 +4610,23 @@ impl<A: Authorization> TransactionData<A> {
         }
 
         Ok(())
+    }
+}
+
+fn check_pq_output_protocol(
+    index: usize,
+    format: transparent::pq::Format,
+    scheme: transparent::pq::Scheme,
+) -> Result<(), V7ConsensusError> {
+    // Format 0/Bonsai is defined from NU8, the first upgrade with V7.
+    if format == transparent::pq::Format::V0 && scheme == transparent::pq::Scheme::BONSAI {
+        Ok(())
+    } else {
+        Err(V7ConsensusError::UndefinedPqOutputProtocol {
+            index,
+            format,
+            scheme,
+        })
     }
 }
 

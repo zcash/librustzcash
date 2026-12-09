@@ -96,8 +96,8 @@ fn fixture(version: TxVersion, input_count: usize) -> Fixture {
         .new_tree(&mut runner)
         .unwrap()
         .current();
-    let transparent = TransparentBundle {
-        vin: (0..input_count)
+    let transparent = TransparentBundle::from_legacy_parts(
+        (0..input_count)
             .map(|index| {
                 TxIn::from_parts(
                     OutPoint::new(PREVOUT_HASH, u32::try_from(index).unwrap()),
@@ -106,11 +106,11 @@ fn fixture(version: TxVersion, input_count: usize) -> Fixture {
                 )
             })
             .collect(),
-        vout: (0..OUTPUT_COUNT)
+        (0..OUTPUT_COUNT)
             .map(|_| TxOut::new(OUTPUT_VALUE, script_pubkey()))
             .collect(),
-        authorization: TransparentAuthorized,
-    };
+        TransparentAuthorized,
+    );
     let branch = match version {
         TxVersion::V5 => BranchId::Nu5,
         TxVersion::V7 => BranchId::Nu8,
@@ -284,7 +284,7 @@ mod v7 {
     use criterion::{BenchmarkId, Criterion, Throughput};
     use transparent::{
         address::Script,
-        bundle::{Authorization as TransparentAuthorization, Bundle, TxIn, TxOut},
+        bundle::{Authorization as TransparentAuthorization, TxOut},
         sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
     };
     use zcash_primitives::transaction::{
@@ -327,25 +327,14 @@ mod v7 {
         PrecomputedSighashData::new(
             tx.map_bundles(
                 |bundle| {
-                    bundle.map(|b| Bundle {
-                        authorization: Prevouts(
-                            b.vin
+                    bundle.map(|b| {
+                        let authorization = Prevouts(
+                            b.vin()
                                 .iter()
                                 .map(|_| TxOut::new(INPUT_VALUE, script_pubkey()))
                                 .collect(),
-                        ),
-                        vin: b
-                            .vin
-                            .into_iter()
-                            .map(|i| {
-                                TxIn::from_parts(
-                                    i.prevout().clone(),
-                                    i.script_sig().clone(),
-                                    i.sequence(),
-                                )
-                            })
-                            .collect(),
-                        vout: b.vout,
+                        );
+                        b.map_authorization_with(core::convert::identity, |_| authorization)
                     })
                 },
                 |bundle| bundle,
@@ -365,11 +354,11 @@ mod v7 {
         );
         let bundle = precomputed.tx().transparent_bundle().unwrap();
         let script = script_pubkey();
-        let contexts: Vec<_> = (0..bundle.vin.len())
+        let contexts: Vec<_> = (0..bundle.vin().len())
             .map(|index| {
                 SignableInput::V7(V7SignatureContext::Transparent(
-                    TransparentInput::from_parts(
-                        bundle,
+                    TransparentInput::from_inputs(
+                        bundle.vin(),
                         SighashType::ALL,
                         index,
                         &script,

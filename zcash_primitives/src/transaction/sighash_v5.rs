@@ -31,13 +31,15 @@ use crate::{
 const ZCASH_TRANSPARENT_INPUT_HASH_PERSONALIZATION: &[u8; 16] = b"Zcash___TxInHash";
 const ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxTrAmountsHash";
 const ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxTrScriptsHash";
+/// ZIP 248 S.4b: spent PQ coin values and spending conditions.
+const ZCASH_PQ_SPENT_OUTPUTS_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
 
 fn hasher(personal: &[u8; 16]) -> StateWrite {
     StateWrite(Params::new().hash_length(32).personal(personal).to_state())
 }
 
-/// Digests over the transparent input amounts and `scriptPubKey`s that every [ZIP 244]
-/// signature hash of a transaction shares.
+/// Shared digests of legacy input amounts and `scriptPubKey`s ([ZIP 244]), with
+/// the spent PQ coin commitment and per-input coins for ZIP 248.
 ///
 /// [ZIP 244]: https://zips.z.cash/zip-0244#s-2c-amounts-sig-digest
 #[derive(Clone, Debug)]
@@ -45,6 +47,8 @@ pub(crate) struct TransparentInputsDigests {
     amounts: Blake2bHash,
     scripts: Blake2bHash,
     prevouts: Vec<TxOut<Zatoshis>>,
+    pq_spent_outputs: Blake2bHash,
+    pq_coins: Vec<transparent::pq::Output<Zatoshis>>,
 }
 
 impl TransparentInputsDigests {
@@ -56,20 +60,38 @@ impl TransparentInputsDigests {
     ) -> Result<Self, V7DigestError> {
         let input_amounts = context.input_amounts();
         let input_scripts = context.input_scriptpubkeys();
-        if input_amounts.len() != bundle.vin.len() || input_scripts.len() != bundle.vin.len() {
+        let pq_inputs = context.pq_inputs();
+        if pq_inputs.len() != bundle.pq_inputs().len() {
+            return Err(V7DigestError::MissingPqInputContext {
+                expected: bundle.pq_inputs().len(),
+                actual: pq_inputs.len(),
+            });
+        }
+        let mut pq_digest = hasher(ZCASH_PQ_SPENT_OUTPUTS_PERSONALIZATION);
+        for (index, ((outpoint, coin), input)) in
+            pq_inputs.iter().zip(bundle.pq_inputs()).enumerate()
+        {
+            if outpoint != input.prevout() {
+                return Err(V7DigestError::MismatchedPqInputContext { index });
+            }
+            super::bytes::PqOutputBytes::from(coin)
+                .write(&mut pq_digest)
+                .expect("writing to a hasher is infallible");
+        }
+        if input_amounts.len() != bundle.vin().len() || input_scripts.len() != bundle.vin().len() {
             return Err(V7DigestError::MissingTransparentInputContext {
-                expected: bundle.vin.len(),
+                expected: bundle.vin().len(),
                 amounts: input_amounts.len(),
                 scripts: input_scripts.len(),
             });
         }
         if let Some(outpoints) = context.input_outpoints() {
-            if outpoints.len() != bundle.vin.len() {
+            if outpoints.len() != bundle.vin().len() {
                 return Err(V7DigestError::MismatchedTransparentInputContext {
-                    index: outpoints.len().min(bundle.vin.len()),
+                    index: outpoints.len().min(bundle.vin().len()),
                 });
             }
-            for (index, (outpoint, input)) in outpoints.iter().zip(&bundle.vin).enumerate() {
+            for (index, (outpoint, input)) in outpoints.iter().zip(bundle.vin()).enumerate() {
                 if outpoint != input.prevout() {
                     return Err(V7DigestError::MismatchedTransparentInputContext { index });
                 }
@@ -100,14 +122,16 @@ impl TransparentInputsDigests {
                 .zip(input_scripts)
                 .map(|(value, script)| TxOut::new(value, script))
                 .collect(),
+            pq_spent_outputs: pq_digest.finalize(),
+            pq_coins: pq_inputs.into_iter().map(|(_, coin)| coin).collect(),
         })
     }
 
-    /// Computes the digests for `bundle` if a [ZIP 244] signature hash of a transaction
-    /// containing `bundle` commits to them.
+    /// Validates the previous-output context and computes the transparent input commitments
+    /// for the given transaction version.
     ///
-    /// Returns `None` if `bundle` has no inputs, or is a pre-v7 coinbase bundle.
-    /// Version 7 determines coinbase status from a separate bundle, not a null prevout.
+    /// Returns `None` for a pre-V7 bundle with no inputs or a pre-V7 coinbase
+    /// bundle. V7 returns the validated commitments, including for empty input lists.
     ///
     /// [ZIP 244]: https://zips.z.cash/zip-0244#s-2-transparent-sig-digest
     pub(crate) fn for_bundle<A: transparent::Authorization>(
@@ -116,14 +140,12 @@ impl TransparentInputsDigests {
         context: &impl TransparentAuthorizingContext<Zatoshis>,
     ) -> Result<Option<Self>, V7DigestError> {
         if version == TxVersion::V7 {
-            return Self::new(bundle, context)
-                .map(|digests| (!bundle.vin.is_empty()).then_some(digests));
+            return Self::new(bundle, context).map(Some);
         }
-        let _ = version;
         if transparent_bundle_is_coinbase(bundle) {
             Ok(None)
         } else {
-            Self::new(bundle, context).map(|digests| (!bundle.vin.is_empty()).then_some(digests))
+            Self::new(bundle, context).map(|digests| (!bundle.vin().is_empty()).then_some(digests))
         }
     }
 
@@ -134,6 +156,8 @@ impl TransparentInputsDigests {
             amounts: hasher(ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION).finalize(),
             scripts: hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION).finalize(),
             prevouts: Vec::new(),
+            pq_spent_outputs: hasher(ZCASH_PQ_SPENT_OUTPUTS_PERSONALIZATION).finalize(),
+            pq_coins: Vec::new(),
         }
     }
 
@@ -153,6 +177,14 @@ impl TransparentInputsDigests {
     /// [ZIP 248 §S.4]: https://zips.z.cash/zip-0248#s-4-scriptpubkeys_sig_digest
     pub(crate) fn scripts(&self) -> &Blake2bHash {
         &self.scripts
+    }
+
+    pub(crate) fn pq_spent_outputs(&self) -> &Blake2bHash {
+        &self.pq_spent_outputs
+    }
+
+    pub(crate) fn pq_coin(&self, index: usize) -> &transparent::pq::Output<Zatoshis> {
+        &self.pq_coins[index]
     }
 }
 
@@ -185,7 +217,7 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
         None => hash_transparent_txid_data(None),
         // No transparent inputs, or coinbase.
         Some((bundle, txid_digests))
-            if transparent_bundle_is_coinbase(bundle) || bundle.vin.is_empty() =>
+            if transparent_bundle_is_coinbase(bundle) || bundle.vin().is_empty() =>
         {
             hash_transparent_txid_data(Some(txid_digests))
         }
@@ -226,8 +258,8 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
 
             let outputs_digest = if let SignableInput::Transparent(input) = input {
                 if flag_single {
-                    if *input.index() < bundle.vout.len() {
-                        transparent_outputs_hash(&[&bundle.vout[*input.index()]])
+                    if *input.index() < bundle.vout().len() {
+                        transparent_outputs_hash(&[&bundle.vout()[*input.index()]])
                     } else {
                         transparent_outputs_hash::<TxOut<Zatoshis>>(&[])
                     }
@@ -246,7 +278,7 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
             //S.2g.iv:  nSequence    (4-byte unsigned little-endian)
             let mut ch = hasher(ZCASH_TRANSPARENT_INPUT_HASH_PERSONALIZATION);
             if let SignableInput::Transparent(input) = input {
-                let txin = &bundle.vin[*input.index()];
+                let txin = &bundle.vin()[*input.index()];
                 write_outpoint(&mut ch, txin.prevout()).unwrap();
                 ch.write_all(&input.value().to_i64_le_bytes()).unwrap();
                 write_script(&mut ch, input.script_pubkey()).unwrap();

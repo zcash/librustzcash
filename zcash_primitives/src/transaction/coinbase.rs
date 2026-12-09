@@ -232,7 +232,7 @@ pub(crate) fn transparent_bundle_is_coinbase<A: TransparentAuthorization>(
 ) -> bool {
     // From `CTransaction::IsCoinBase()` in zcashd:
     //   return (vin.size() == 1 && vin[0].prevout.IsNull());
-    matches!(&bundle.vin[..], [input] if input.prevout() == &OutPoint::NULL)
+    matches!(bundle.vin(), [input] if input.prevout() == &OutPoint::NULL)
 }
 
 /// Builds the transparent bundle of a coinbase transaction from the outputs added to
@@ -251,11 +251,11 @@ pub(crate) fn build_transparent_bundle(
         return Err(Error::UnexpectedInputs);
     }
 
-    Ok(Bundle {
-        vin: vec![coinbase_input(height, miner_data)?],
-        vout: builder.outputs().to_vec(),
-        authorization: Coinbase,
-    })
+    Ok(Bundle::from_legacy_parts(
+        vec![coinbase_input(height, miner_data)?],
+        builder.outputs().to_vec(),
+        Coinbase,
+    ))
 }
 
 #[cfg(test)]
@@ -396,11 +396,7 @@ mod tests {
     }
 
     fn bundle(vin: Vec<TxIn<Authorized>>) -> Bundle<Authorized, Zatoshis> {
-        Bundle {
-            vin,
-            vout: vec![],
-            authorization: Authorized,
-        }
+        Bundle::from_legacy_parts(vin, vec![], Authorized)
     }
 
     fn input(prevout: OutPoint) -> TxIn<Authorized> {

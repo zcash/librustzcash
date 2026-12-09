@@ -125,11 +125,12 @@ pub(crate) mod tests {
 
     use ::transparent::{
         address::{Script, TransparentAddress},
-        bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
+        bundle::{Authorized, OutPoint, TxIn, TxOut},
     };
     use assert_matches::assert_matches;
     use sapling::zip32::ExtendedSpendingKey;
     use secrecy::Secret;
+    use transparent::bundle::Bundle;
     use uuid::Uuid;
     use zcash_address::unified::{Encoding as _, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk};
     use zcash_client_backend::{
@@ -692,15 +693,15 @@ pub(crate) mod tests {
         // A mined transaction from someone else pays the last address of the external window.
         let height = tip + 1;
         let branch_id = BranchId::for_height(st.network(), height);
-        let transparent_bundle = Some(Bundle {
-            vin: vec![TxIn::from_parts(
+        let transparent_bundle = Some(Bundle::from_legacy_parts(
+            vec![TxIn::from_parts(
                 FOREIGN_OUTPOINT,
                 Script::default(),
                 u32::MAX,
             )],
-            vout: vec![TxOut::new(RECEIVED_VALUE, address.script().into())],
-            authorization: Authorized,
-        });
+            vec![TxOut::new(RECEIVED_VALUE, address.script().into())],
+            Authorized,
+        ));
         let data = match TxVersion::suggested_for_branch(branch_id) {
             TxVersion::V7 => TransactionData::from_parts_v7(
                 branch_id,
@@ -1518,7 +1519,7 @@ pub(crate) mod tests {
         .unwrap();
         let bundle = tx.transparent_bundle().unwrap();
         for (index, (txin, input)) in bundle
-            .vin
+            .vin()
             .iter()
             .zip(pczt.transparent().inputs())
             .enumerate()
@@ -1530,8 +1531,8 @@ pub(crate) mod tests {
                     _ => return None,
                 };
                 let script_code = Script(script_code.clone());
-                let signable_input = TransparentSignableInput::from_parts(
-                    bundle,
+                let signable_input = TransparentSignableInput::from_inputs(
+                    bundle.vin(),
                     hash_type,
                     index,
                     &script_code,

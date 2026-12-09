@@ -151,12 +151,8 @@ pub(crate) fn zip143_digests<
 >(
     tx: &TransactionData<A>,
 ) -> Zip143Digests<Blake2bHash> {
-    let vin = tx
-        .transparent_bundle()
-        .map_or(&[][..], |b| b.vin.as_slice());
-    let vout = tx
-        .transparent_bundle()
-        .map_or(&[][..], |b| b.vout.as_slice());
+    let vin = tx.transparent_bundle().map_or(&[][..], |b| b.vin());
+    let vout = tx.transparent_bundle().map_or(&[][..], |b| b.vout());
 
     Zip143Digests {
         transparent: TransparentDigests::from_parts(
@@ -225,8 +221,8 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
             h.update(digests.transparent.outputs_digest.as_bytes());
         } else if (hash_type & SIGHASH_MASK) == SIGHASH_SINGLE {
             match (tx.transparent_bundle(), signable_input) {
-                (Some(b), SignableInput::Transparent(input)) if input.index() < &b.vout.len() => {
-                    h.update(single_output_hash(&b.vout[*input.index()]).as_bytes())
+                (Some(b), SignableInput::Transparent(input)) if *input.index() < b.vout().len() => {
+                    h.update(single_output_hash(&b.vout()[*input.index()]).as_bytes())
                 }
                 _ => h.update(&[0; 32]),
             };
@@ -270,10 +266,10 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
             SignableInput::Transparent(input) => {
                 if let Some(bundle) = tx.transparent_bundle() {
                     let mut data = vec![];
-                    write_outpoint(&mut data, bundle.vin[*input.index()].prevout()).unwrap();
+                    write_outpoint(&mut data, bundle.vin()[*input.index()].prevout()).unwrap();
                     write_script(&mut data, input.script_code()).unwrap();
                     data.extend_from_slice(&input.value().to_i64_le_bytes());
-                    data.extend_from_slice(&bundle.vin[*input.index()].sequence().to_le_bytes());
+                    data.extend_from_slice(&bundle.vin()[*input.index()].sequence().to_le_bytes());
                     h.update(&data);
                 } else {
                     panic!(

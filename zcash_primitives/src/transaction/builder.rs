@@ -38,12 +38,12 @@ use {
         sighash::{PrecomputedSighashData, SignableInput},
     },
     ::sapling::prover::{OutputProver, SpendProver},
-    ::transparent::builder::TransparentSigningSet,
+    ::transparent::{
+        builder::TransparentSigningSet, bundle::Bundle as TransactionTransparentBundle,
+        sighash::TransparentAuthorizingContext,
+    },
     alloc::vec::Vec,
 };
-
-#[cfg(feature = "circuits")]
-use ::transparent::sighash::TransparentAuthorizingContext;
 
 #[cfg(feature = "circuits")]
 use crate::transaction::{sighash::V7SignatureContext, zip248::BundleType};
@@ -1731,14 +1731,14 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         build_transparent: impl FnOnce(
             TransparentBuilder<Zatoshis>,
         ) -> Result<
-            Option<transparent::bundle::Bundle<A::TransparentAuth, Zatoshis>>,
+            Option<::transparent::bundle::Bundle<A::TransparentAuth, Zatoshis>>,
             Error<FE>,
         >,
         authorize_transparent: impl FnOnce(
-            &transparent::bundle::Bundle<A::TransparentAuth, Zatoshis>,
+            &TransactionTransparentBundle<A::TransparentAuth, Zatoshis>,
             &PrecomputedSighashData<A>,
         ) -> Result<
-            transparent::bundle::Bundle<transparent::bundle::Authorized, Zatoshis>,
+            TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>,
             Error<FE>,
         >,
         sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
@@ -1759,7 +1759,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     orchard::builder::Unauthorized,
                 >,
             >,
-        A::TransparentAuth: transparent::sighash::TransparentAuthorizingContext<Zatoshis>,
+        A::TransparentAuth: TransparentAuthorizingContext<Zatoshis>,
         R: Rng + CryptoRng,
         SP: SpendProver,
         OP: OutputProver,
@@ -2332,10 +2332,10 @@ pub fn cached_orchard_proving_key(
 
 #[cfg(feature = "circuits")]
 fn authorize_transparent<FE>(
-    b: &transparent::bundle::Bundle<transparent::builder::Unauthorized<Zatoshis>, Zatoshis>,
+    b: &TransactionTransparentBundle<transparent::builder::Unauthorized<Zatoshis>, Zatoshis>,
     sighash_data: &PrecomputedSighashData<Unauthorized>,
     transparent_signing_set: &TransparentSigningSet,
-) -> Result<transparent::bundle::Bundle<transparent::bundle::Authorized, Zatoshis>, Error<FE>> {
+) -> Result<TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>, Error<FE>> {
     b.clone().try_apply_signatures(
         |input| {
             sighash_data
@@ -2361,7 +2361,7 @@ fn check_v7_signature_counts<A: Authorization, FE>(
     for (bundle_type, count) in [
         (
             BundleType::TRANSPARENT,
-            tx.transparent_bundle().map_or(0, |b| b.vin.len()),
+            tx.transparent_bundle().map_or(0, |b| b.vin().len()),
         ),
         (
             BundleType::SAPLING,
@@ -4060,7 +4060,7 @@ mod tests {
         let tx = result.transaction();
         assert_eq!(tx.version(), TxVersion::V7);
         assert_eq!(tx.sapling_bundle().unwrap().shielded_spends().len(), 2);
-        assert_eq!(tx.transparent_bundle().unwrap().vin.len(), 2);
+        assert_eq!(tx.transparent_bundle().unwrap().vin().len(), 2);
 
         let scripts = [script.clone(), script];
         let sighash_data = PrecomputedSighashData::new(
@@ -4081,8 +4081,8 @@ mod tests {
         let bundle = sighash_data.tx().transparent_bundle().unwrap();
         let transparent_context = |i: usize| {
             V7SignatureContext::Transparent(
-                ::transparent::sighash::SignableInput::from_parts(
-                    bundle,
+                ::transparent::sighash::SignableInput::from_inputs(
+                    bundle.vin(),
                     ::transparent::sighash::SighashType::ALL,
                     i,
                     &scripts[i],
@@ -4137,7 +4137,7 @@ mod tests {
 
         // Each transparent signature is DER-encoded with a trailing sighash type,
         // followed by the pushed public key.
-        for (i, txin) in bundle.vin.iter().enumerate() {
+        for (i, txin) in bundle.vin().iter().enumerate() {
             let script_sig = &txin.script_sig().0.0;
             let sig_len = script_sig[0] as usize;
             let mut sig_bytes = &script_sig[1..1 + sig_len];

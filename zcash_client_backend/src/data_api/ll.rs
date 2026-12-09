@@ -92,7 +92,7 @@ impl TxMeta for Transaction {
     fn transparent_spends(&self) -> impl Iterator<Item = &OutPoint> {
         self.transparent_bundle()
             .into_iter()
-            .flat_map(|bundle| bundle.vin.iter().map(|txin| txin.prevout()))
+            .flat_map(|bundle| bundle.prevouts())
     }
 
     fn sapling_spent_note_nullifiers(&self) -> impl Iterator<Item = &::sapling::Nullifier> {
@@ -1019,6 +1019,57 @@ impl<AccountId: Copy> ReceivedShieldedOutput
             Some(Scope::Internal)
         } else {
             Some(Scope::External)
+        }
+    }
+}
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+mod tests {
+    use transparent::{
+        address::Script,
+        bundle::{Authorized, Bundle, OutPoint, TxIn, pq},
+    };
+    use zcash_primitives::transaction::TransactionData;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::{ZatBalance, Zatoshis},
+    };
+
+    use super::TxMeta;
+
+    #[test]
+    fn transparent_spends_include_pq_in_legacy_first_order() {
+        let legacy = OutPoint::new([1; 32], 0);
+        let pq = OutPoint::new([2; 32], 0);
+        for include_legacy in [false, true] {
+            let bundle = Bundle::from_parts(
+                include_legacy
+                    .then(|| TxIn::from_parts(legacy.clone(), Script::default(), 0))
+                    .into_iter()
+                    .collect(),
+                vec![],
+                vec![pq::Input::new(pq.clone(), Script::default(), 0).unwrap()],
+                vec![],
+                Authorized,
+            );
+            let tx = TransactionData::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(100),
+                ZatBalance::zero(),
+                |_| Some(Zatoshis::ZERO),
+                Zatoshis::ZERO,
+                Zatoshis::ZERO,
+                Some(bundle),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
+            let expected = include_legacy.then_some(&legacy).into_iter().chain([&pq]);
+            assert!(tx.transparent_spends().eq(expected));
         }
     }
 }

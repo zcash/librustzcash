@@ -636,15 +636,15 @@ fn transparent_only_typed_v5_round_trip() {
 #[test]
 fn cached_effects_versions_access_and_authorized_defaults() {
     for version in [TxVersion::V5, TxVersion::V6] {
-        let transparent = ::transparent::bundle::Bundle {
-            vin: vec![::transparent::bundle::TxIn::from_parts(
+        let transparent = ::transparent::bundle::Bundle::from_legacy_parts(
+            vec![::transparent::bundle::TxIn::from_parts(
                 ::transparent::bundle::OutPoint::new([1; 32], 2),
                 (),
                 3,
             )],
-            vout: vec![],
-            authorization: ::transparent::bundle::EffectsOnly,
-        };
+            vec![],
+            ::transparent::bundle::EffectsOnly,
+        );
         let data = TransactionData::<EffectsOnly>::from_parts(
             version,
             BranchId::Nu7,
@@ -673,17 +673,17 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         );
         let borrowed: &TransactionData<EffectsOnly> = &cached;
         assert_eq!(borrowed.version(), version);
-        assert_eq!(borrowed.transparent_bundle().unwrap().vin.len(), 1);
+        assert_eq!(borrowed.transparent_bundle().unwrap().vin().len(), 1);
         assert!(alloc::format!("{cached:?}").contains("TransactionData"));
         let data = cached.into_data();
         let other = Transaction::from_effects(data, &()).unwrap();
         assert_eq!(other.txid(), expected);
         let mut empty = other.into_data();
-        empty.transparent_bundle = Some(::transparent::bundle::Bundle {
-            vin: vec![],
-            vout: vec![],
-            authorization: ::transparent::bundle::EffectsOnly,
-        });
+        empty.transparent_bundle = Some(::transparent::bundle::Bundle::from_legacy_parts(
+            vec![],
+            vec![],
+            ::transparent::bundle::EffectsOnly,
+        ));
         assert!(matches!(
             Transaction::from_effects(empty, &()),
             Err(EffectsTransactionError::InconsistentData(_))
@@ -761,7 +761,7 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
         };
         let transparent = legacy_transparent().into_authorized().unwrap().unwrap();
         assert_ne!(
-            transparent.vin[0].script_sig(),
+            transparent.vin()[0].script_sig(),
             &::transparent::address::Script::default()
         );
         let original = match version {
@@ -800,10 +800,10 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
             expected_txid,
         );
         let bundle = effects.transparent_bundle().unwrap();
-        assert_eq!(bundle.vin[0].prevout(), transparent.vin[0].prevout());
-        assert_eq!(bundle.vin[0].sequence(), transparent.vin[0].sequence());
-        assert_eq!(bundle.vin[0].script_sig(), &());
-        assert_eq!(bundle.vout, transparent.vout);
+        assert_eq!(bundle.vin()[0].prevout(), transparent.vin()[0].prevout());
+        assert_eq!(bundle.vin()[0].sequence(), transparent.vin()[0].sequence());
+        assert_eq!(bundle.vin()[0].script_sig(), &());
+        assert_eq!(bundle.vout(), transparent.vout());
     }
 
     for version in [TxVersion::Sprout(2), TxVersion::V3, TxVersion::V4] {
@@ -865,11 +865,17 @@ mod v7 {
                 3,
             )],
             vec![output(1000, &[0x51])],
+            vec![],
+            vec![],
+            0,
         );
-        let auth = TransparentAuthBytes::from_parts(vec![TransparentInputAuthBytes::from_parts(
-            TransparentSighashInfoBytes::v0(),
-            TransparentScriptBytes::from_bytes(vec![0x51]),
-        )]);
+        let auth = TransparentAuthBytes::from_parts(
+            vec![TransparentInputAuthBytes::from_parts(
+                TransparentSighashInfoBytes::v0(),
+                TransparentScriptBytes::from_bytes(vec![0x51]),
+            )],
+            vec![],
+        );
         TransparentBundleBytes::from_parts(effects, Some(auth)).unwrap()
     }
 
@@ -880,6 +886,9 @@ mod v7 {
                 3,
             )],
             vec![output(1000, &[0x51])],
+            vec![],
+            vec![],
+            0,
         );
         TransparentBundleBytes::from_parts(effects, None).unwrap()
     }
@@ -891,14 +900,20 @@ mod v7 {
                 TransparentOutputValueBytes::from_i64(1),
                 TransparentScriptBytes::from_bytes(vec![0x51; script_len]),
             )],
+            vec![],
+            vec![],
+            0,
         )
     }
 
     fn transparent_auth_with_script_len(script_len: usize) -> TransparentAuthBytes {
-        TransparentAuthBytes::from_parts(vec![TransparentInputAuthBytes::from_parts(
-            SighashInfoBytes::v0(),
-            TransparentScriptBytes::from_bytes(vec![0x51; script_len]),
-        )])
+        TransparentAuthBytes::from_parts(
+            vec![TransparentInputAuthBytes::from_parts(
+                SighashInfoBytes::v0(),
+                TransparentScriptBytes::from_bytes(vec![0x51; script_len]),
+            )],
+            vec![],
+        )
     }
 
     #[test]
@@ -1017,8 +1032,14 @@ mod v7 {
             None,
             Some(v7_transparent().effects().clone().with_lock_time(LOCK_TIME)),
             Some(
-                TransparentEffectsBytes::from_parts(vec![], vec![output(1, &[0x51])])
-                    .with_lock_time(LOCK_TIME),
+                TransparentEffectsBytes::from_parts(
+                    vec![],
+                    vec![output(1, &[0x51])],
+                    vec![],
+                    vec![],
+                    0,
+                )
+                .with_lock_time(LOCK_TIME),
             ),
         ] {
             let body = v7_body(
@@ -1615,7 +1636,7 @@ mod v7 {
     #[test]
     fn retained_v7_constructor_rejects_recognized_pair_count_mismatch() {
         let (effects, _) = split_transparent(v7_transparent());
-        let auth = V7AuthBundleBytes::Transparent(TransparentAuthBytes::from_parts(vec![]));
+        let auth = V7AuthBundleBytes::Transparent(TransparentAuthBytes::from_parts(vec![], vec![]));
         assert_eq!(
             retained_constructor(
                 BTreeMap::from([(BundleType::TRANSPARENT, effects)]),
@@ -1632,7 +1653,13 @@ mod v7 {
         let bytes = v7_tx(v7_body(
             vec![],
             vec![V7EffectBundleBytes::Transparent(
-                TransparentEffectsBytes::from_parts(vec![], vec![output(-1, &[0x51])]),
+                TransparentEffectsBytes::from_parts(
+                    vec![],
+                    vec![output(-1, &[0x51])],
+                    vec![],
+                    vec![],
+                    0,
+                ),
             )],
         ));
         assert_eq!(
@@ -1788,6 +1815,9 @@ mod v7 {
                 } else {
                     vec![]
                 },
+                vec![],
+                vec![],
+                0,
             );
             let bytes = v7_tx(v7_body(
                 vec![],
@@ -1803,8 +1833,8 @@ mod v7 {
             let cached = Transaction::from_effects(data, &()).unwrap();
             assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
             let bundle = cached.transparent_bundle().unwrap();
-            assert_eq!(!bundle.vin.is_empty(), inputs);
-            assert_eq!(!bundle.vout.is_empty(), outputs);
+            assert_eq!(!bundle.vin().is_empty(), inputs);
+            assert_eq!(!bundle.vout().is_empty(), outputs);
         }
     }
 
@@ -1939,7 +1969,7 @@ mod v7 {
                     crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
                         data,
                         &supplied,
-                        &::transparent::sighash::TransparentSigningContext::new(vec![])
+                        &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
                     )
                     .is_ok()
                 );
@@ -1954,6 +1984,9 @@ mod v7 {
                 V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
                     vec![],
                     vec![output(-1, &[0x51])],
+                    vec![],
+                    vec![],
+                    0,
                 )),
                 io::ErrorKind::InvalidData,
             ),
@@ -2118,7 +2151,7 @@ mod v7 {
             crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
                 data,
                 &(),
-                &::transparent::sighash::TransparentSigningContext::new(vec![])
+                &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
             )
             .is_ok()
         );
@@ -2199,7 +2232,7 @@ mod v7 {
                 crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
                     data,
                     &(),
-                    &::transparent::sighash::TransparentSigningContext::new(vec![])
+                    &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
                 )
                 .is_ok()
             );
@@ -2568,8 +2601,14 @@ mod v7 {
 
     #[test]
     fn v7_outputs_only_transparent_auth_is_rejected() {
-        let effects = TransparentEffectsBytes::from_parts(vec![], vec![output(1000, &[0x51])]);
-        let auth = TransparentAuthBytes::from_parts(vec![]);
+        let effects = TransparentEffectsBytes::from_parts(
+            vec![],
+            vec![output(1000, &[0x51])],
+            vec![],
+            vec![],
+            0,
+        );
+        let auth = TransparentAuthBytes::from_parts(vec![], vec![]);
         assert!(TransparentBundleBytes::from_parts(effects.clone(), Some(auth.clone())).is_err());
         assert!(
             V7TransactionBodyBytes::from_parts(
@@ -2615,13 +2654,19 @@ mod v7 {
         assert!(V7SaplingAuthBytes::read(&[], 0, 0).is_err());
         assert!(V7OrchardAuthBytes::read(&[], 0).is_err());
         let effects = [
-            V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(vec![], vec![])),
+            V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                0,
+            )),
             V7EffectBundleBytes::Sapling(v7_sapling_empty()),
             V7EffectBundleBytes::Orchard(v7_orchard_empty()),
             V7EffectBundleBytes::Ironwood(v7_orchard_empty()),
         ];
         let auth = [
-            V7AuthBundleBytes::Transparent(TransparentAuthBytes::from_parts(vec![])),
+            V7AuthBundleBytes::Transparent(TransparentAuthBytes::from_parts(vec![], vec![])),
             V7AuthBundleBytes::Sapling(v7_sapling_empty_auth()),
             V7AuthBundleBytes::Orchard(v7_orchard_empty_auth()),
             V7AuthBundleBytes::Ironwood(v7_orchard_empty_auth()),
@@ -3359,11 +3404,17 @@ mod v7 {
                 3,
             )],
             vec![],
+            vec![],
+            vec![],
+            0,
         );
-        let auth = TransparentAuthBytes::from_parts(vec![TransparentInputAuthBytes::from_parts(
-            TransparentSighashInfoBytes::v0(),
-            TransparentScriptBytes::from_bytes(vec![0u8; MAX_BLOCK_BYTES]),
-        )]);
+        let auth = TransparentAuthBytes::from_parts(
+            vec![TransparentInputAuthBytes::from_parts(
+                TransparentSighashInfoBytes::v0(),
+                TransparentScriptBytes::from_bytes(vec![0u8; MAX_BLOCK_BYTES]),
+            )],
+            vec![],
+        );
         assert!(
             V7TransactionBodyBytes::from_parts(
                 vec![],
@@ -3383,11 +3434,17 @@ mod v7 {
                 3,
             )],
             vec![],
+            vec![],
+            vec![],
+            0,
         );
-        let auth = TransparentAuthBytes::from_parts(vec![TransparentInputAuthBytes::from_parts(
-            TransparentSighashInfoBytes::v0(),
-            TransparentScriptBytes::from_bytes(vec![0u8; script_len]),
-        )]);
+        let auth = TransparentAuthBytes::from_parts(
+            vec![TransparentInputAuthBytes::from_parts(
+                TransparentSighashInfoBytes::v0(),
+                TransparentScriptBytes::from_bytes(vec![0u8; script_len]),
+            )],
+            vec![],
+        );
         let body = v7_body_with_auth(
             vec![],
             vec![V7EffectBundleBytes::Transparent(effects)],
@@ -3579,9 +3636,14 @@ mod v7 {
                     (BundleType::TRANSPARENT.to_u64(), effects, auth)
                 },
                 {
-                    let effects = V7EffectBundleBytes::Transparent(
-                        TransparentEffectsBytes::from_parts(vec![], vec![output(1000, &[0x51])]),
-                    );
+                    let effects =
+                        V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
+                            vec![],
+                            vec![output(1000, &[0x51])],
+                            vec![],
+                            vec![],
+                            0,
+                        ));
                     let (effects, auth) = payloads(&effects, None);
                     (BundleType::TRANSPARENT.to_u64(), effects, auth)
                 },
@@ -3889,12 +3951,17 @@ mod v7 {
                     3,
                 )],
                 vec![output(1000, &[0x51, 0x52])],
+                vec![],
+                vec![],
+                0,
             );
-            let auth =
-                TransparentAuthBytes::from_parts(vec![TransparentInputAuthBytes::from_parts(
+            let auth = TransparentAuthBytes::from_parts(
+                vec![TransparentInputAuthBytes::from_parts(
                     empty_sighash_info(),
                     TransparentScriptBytes::from_bytes(vec![0x51]),
-                )]);
+                )],
+                vec![],
+            );
 
             assert_eq!(
                 hex::encode(hash_v7_transparent_effects_bytes(&effects).as_bytes()),
@@ -4378,17 +4445,23 @@ mod v7 {
                     })
                     .collect(),
                 outputs.to_vec(),
+                vec![],
+                vec![],
+                0,
             );
-            let auth_transparent = TransparentAuthBytes::from_parts(vec![
-                TransparentInputAuthBytes::from_parts(
-                    TransparentSighashInfoBytes::v0(),
-                    TransparentScriptBytes::from_bytes(vec![0x61, 0x62]),
-                ),
-                TransparentInputAuthBytes::from_parts(
-                    TransparentSighashInfoBytes::v0(),
-                    TransparentScriptBytes::from_bytes(vec![0x63]),
-                ),
-            ]);
+            let auth_transparent = TransparentAuthBytes::from_parts(
+                vec![
+                    TransparentInputAuthBytes::from_parts(
+                        TransparentSighashInfoBytes::v0(),
+                        TransparentScriptBytes::from_bytes(vec![0x61, 0x62]),
+                    ),
+                    TransparentInputAuthBytes::from_parts(
+                        TransparentSighashInfoBytes::v0(),
+                        TransparentScriptBytes::from_bytes(vec![0x63]),
+                    ),
+                ],
+                vec![],
+            );
 
             // Two spends and two outputs.
             let spends = [
@@ -4469,6 +4542,7 @@ mod v7 {
             transparent_effects.extend_from_slice(h(b"ZTxIdSequencHash", &sequences).as_bytes());
             transparent_effects
                 .extend_from_slice(h(b"ZTxIdOutputsHash", &outputs_bytes).as_bytes());
+            transparent_effects.extend_from_slice(h(b"ZTxIdPqTrnspHash", &[0, 0]).as_bytes());
             transparent_effects.extend_from_slice(&0u32.to_le_bytes());
             let transparent_effects = h(b"ZTxIdTranspaH_v7", &transparent_effects);
 
@@ -4488,6 +4562,7 @@ mod v7 {
                 transparent_auth.extend_from_slice(&compact(script.len() as u64));
                 transparent_auth.extend_from_slice(script);
             }
+            transparent_auth.extend_from_slice(h(b"ZTxAuthPqTrnHash", &[]).as_bytes());
             let transparent_auth = h(b"ZTxAuthTransHash", &transparent_auth);
 
             // A.1.2: anchor, proofs, each sighash-info-prefixed spend
@@ -4651,12 +4726,17 @@ mod v7 {
                     3,
                 )],
                 vec![],
+                vec![],
+                vec![],
+                0,
             );
-            let auth =
-                TransparentAuthBytes::from_parts(vec![TransparentInputAuthBytes::from_parts(
+            let auth = TransparentAuthBytes::from_parts(
+                vec![TransparentInputAuthBytes::from_parts(
                     TransparentSighashInfoBytes::v0(),
                     TransparentScriptBytes::from_bytes(vec![0x61]),
-                )]);
+                )],
+                vec![],
+            );
             let tx = v7_tx(v7_body_with_auth(
                 vec![zec_delta(0, -1000)],
                 vec![V7EffectBundleBytes::Transparent(effects)],
@@ -4670,12 +4750,14 @@ mod v7 {
             transparent_effects
                 .extend_from_slice(h(b"ZTxIdSequencHash", &3u32.to_le_bytes()).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdOutputsHash", &[]).as_bytes());
+            transparent_effects.extend_from_slice(h(b"ZTxIdPqTrnspHash", &[0, 0]).as_bytes());
             transparent_effects.extend_from_slice(&0u32.to_le_bytes());
 
             let mut auth_preimage = Vec::new();
             auth_preimage.extend_from_slice(&sighash_info());
             auth_preimage.extend_from_slice(&compact(1));
             auth_preimage.extend_from_slice(&[0x61]);
+            auth_preimage.extend_from_slice(h(b"ZTxAuthPqTrnHash", &[]).as_bytes());
 
             let mut effects_entry = Vec::new();
             push_tagged(
@@ -4705,7 +4787,13 @@ mod v7 {
         /// and its empty input and sequence child digests are still hashed.
         #[test]
         fn transparent_output_only_omits_the_auth_entry() {
-            let effects = TransparentEffectsBytes::from_parts(vec![], vec![output(1000, &[0x51])]);
+            let effects = TransparentEffectsBytes::from_parts(
+                vec![],
+                vec![output(1000, &[0x51])],
+                vec![],
+                vec![],
+                0,
+            );
             let tx = v7_tx(v7_body(
                 vec![zec_delta(0, 1000)],
                 vec![V7EffectBundleBytes::Transparent(effects)],
@@ -4717,6 +4805,7 @@ mod v7 {
             transparent_effects.extend_from_slice(h(b"ZTxIdPrevoutHash", &[]).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdSequencHash", &[]).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdOutputsHash", &output_bytes).as_bytes());
+            transparent_effects.extend_from_slice(h(b"ZTxIdPqTrnspHash", &[0, 0]).as_bytes());
 
             let mut effects_entry = Vec::new();
             push_tagged(

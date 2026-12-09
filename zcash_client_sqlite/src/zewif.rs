@@ -1665,7 +1665,6 @@ fn verify_hd_derivation<P: Parameters, S>(
 mod tests {
     use ::transparent::{
         address::Script,
-        bundle as transparent,
         bundle::{Authorized, OutPoint, TxIn, TxOut},
     };
     use bip0039::{English, Mnemonic};
@@ -2497,14 +2496,14 @@ mod tests {
             BranchId::for_height(&TEST_NETWORK, height),
             0,
             height + 100,
-            Some(transparent::Bundle {
-                vin: vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                vout: vec![TxOut::new(
+            Some(transparent::bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                vec![TxOut::new(
                     Zatoshis::const_from_u64(value),
                     to.script().into(),
                 )],
-                authorization: Authorized,
-            }),
+                Authorized,
+            )),
             None,
             None,
             None,
@@ -2530,16 +2529,16 @@ mod tests {
             BranchId::for_height(&TEST_NETWORK, height),
             0,
             height + 100,
-            Some(transparent::Bundle {
-                vin: vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                vout: outputs
+            Some(transparent::bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                outputs
                     .iter()
                     .map(|(to, value)| {
                         TxOut::new(Zatoshis::const_from_u64(*value), to.script().into())
                     })
                     .collect(),
-                authorization: Authorized,
-            }),
+                Authorized,
+            )),
             None,
             None,
             None,
@@ -2770,14 +2769,14 @@ mod tests {
             BranchId::for_height(params, height),
             0,
             consensus::BlockHeight::from(0),
-            Some(transparent::Bundle {
-                vin: vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                vout: vec![TxOut::new(
+            Some(transparent::bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                vec![TxOut::new(
                     Zatoshis::const_from_u64(value),
                     to.script().into(),
                 )],
-                authorization: Authorized,
-            }),
+                Authorized,
+            )),
             None,
             None,
             None,
