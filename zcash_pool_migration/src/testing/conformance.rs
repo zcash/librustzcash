@@ -485,13 +485,19 @@ pub fn assert_golden_vectors_optimal<S: SigningRoundStrategy>(strategy: &S) {
 // count and the per-run note cap ([`MIGRATION_MAX_PREPARED_NOTES_PER_RUN`]): every scenario here fits
 // one run (its quanta are within the cap).
 
-/// The shape of `pczt`'s bundles in the source and destination pools of the crossing `C`.
+/// `pczt` as one transaction of the crossing `C`: its bundles in `C`'s source and destination
+/// pools, spending from the source pool, or the check of a transaction shape they fail.
 #[cfg(feature = "orchard")]
-fn crossing_shape<C>(pczt: &pczt::Pczt) -> crate::pools::shape::BundleShape
+fn crossing_shape<C>(
+    pczt: &pczt::Pczt,
+) -> Result<crate::pools::shape::TransactionShape, crate::pools::shape::TransactionShapeError>
 where
     C: Crossing,
 {
-    C::Source::bundle_shape(pczt) + C::Destination::bundle_shape(pczt)
+    crate::pools::shape::TransactionShape::try_new(
+        C::Source::POOL,
+        C::Source::bundle_shape(pczt) + C::Destination::bundle_shape(pczt),
+    )
 }
 
 /// The net value `pczt`'s bundles in the source and destination pools of the crossing `C`
@@ -511,8 +517,8 @@ where
 /// Asserts the laws a transfer of the crossing `C`, built for `target_height` to cross
 /// `crossing_value`, must satisfy:
 ///
-/// - its bundles have exactly the shape [`Crossing::TRANSFER_SHAPE`], whether or not it returns
-///   change;
+/// - it is exactly the transaction [`Crossing::TRANSFER_SHAPE`] declares, whether or not it
+///   returns change: the same bundles, spending from the pool of [`Crossing::Source`];
 /// - the value its bundles release is exactly the ZIP 317 fee of that shape at `target_height`;
 /// - the destination pool receives exactly `crossing_value`.
 #[cfg(feature = "orchard")]
@@ -527,10 +533,11 @@ pub fn assert_transfer_laws<C, P>(
 {
     assert_eq!(
         crossing_shape::<C>(pczt),
-        C::TRANSFER_SHAPE,
-        "a transfer has the crossing's transfer shape"
+        Ok(C::TRANSFER_SHAPE),
+        "a transfer is the crossing's declared transfer shape"
     );
     let fee = C::TRANSFER_SHAPE
+        .bundles()
         .zip317_fee(params, target_height)
         .expect("the canonical transfer fee is valid");
     let (released, destination) = crossing_balances::<C>(pczt);
@@ -549,7 +556,8 @@ pub fn assert_transfer_laws<C, P>(
 /// Asserts the laws a preparation transaction of the crossing `C`, built for `target_height`,
 /// must satisfy:
 ///
-/// - its bundles have exactly the shape [`Crossing::PREPARATION_SHAPE`];
+/// - it is exactly the transaction [`Crossing::PREPARATION_SHAPE`] declares: the same bundles,
+///   spending from the pool of [`Crossing::Source`];
 /// - the value its bundles release is exactly the ZIP 317 fee of that shape at `target_height`;
 /// - nothing enters the destination pool.
 #[cfg(feature = "orchard")]
@@ -560,10 +568,11 @@ where
 {
     assert_eq!(
         crossing_shape::<C>(pczt),
-        C::PREPARATION_SHAPE,
-        "a preparation transaction has the crossing's preparation shape"
+        Ok(C::PREPARATION_SHAPE),
+        "a preparation transaction is the crossing's declared preparation shape"
     );
     let fee = C::PREPARATION_SHAPE
+        .bundles()
         .zip317_fee(params, target_height)
         .expect("the canonical preparation fee is valid");
     let (released, destination) = crossing_balances::<C>(pczt);

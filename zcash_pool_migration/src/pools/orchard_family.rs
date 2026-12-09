@@ -12,6 +12,7 @@ use zcash_primitives::transaction::{
     fees::zip317::FeeError as Zip317FeeError,
 };
 use zcash_protocol::{
+    ShieldedPool,
     consensus::Parameters,
     memo::MemoBytes,
     value::{BalanceError, ZatBalance, Zatoshis},
@@ -83,6 +84,8 @@ impl Sealed for Orchard {}
 impl Sealed for Ironwood {}
 
 impl Pool for Orchard {
+    const POOL: ShieldedPool = ShieldedPool::Orchard;
+
     type ViewingKey = FullViewingKey;
 
     fn bundle_shape(pczt: &pczt::Pczt) -> BundleShape {
@@ -213,6 +216,8 @@ impl Spendable for Orchard {
 }
 
 impl Pool for Ironwood {
+    const POOL: ShieldedPool = ShieldedPool::Ironwood;
+
     type ViewingKey = FullViewingKey;
 
     fn bundle_shape(pczt: &pczt::Pczt) -> BundleShape {

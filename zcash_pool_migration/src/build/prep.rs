@@ -191,7 +191,7 @@ where
         return Err(BuildError::Balance("preparation: no outputs".into()));
     }
     let logical_actions = C::Source::occupied_shape(spends.len(), outputs.len()).logical_actions();
-    let budget = C::PREPARATION_SHAPE.logical_actions();
+    let budget = C::PREPARATION_SHAPE.bundles().logical_actions();
     if logical_actions > budget {
         return Err(BuildError::Balance(format!(
             "preparation: {logical_actions} logical actions exceed the {budget}-action budget"

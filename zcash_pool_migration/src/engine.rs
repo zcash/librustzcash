@@ -1629,7 +1629,9 @@ pub(crate) fn canonical_transfer_fee<P: zcash_protocol::consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
 ) -> Result<Zatoshis, zip317::FeeError> {
-    OrchardToIronwood::TRANSFER_SHAPE.zip317_fee(params, target_height)
+    OrchardToIronwood::TRANSFER_SHAPE
+        .bundles()
+        .zip317_fee(params, target_height)
 }
 
 /// The two canonical ZIP-317 fees of a migration, computed from the canonical transaction shapes:
@@ -1640,7 +1642,9 @@ fn canonical_fees<P: zcash_protocol::consensus::Parameters>(
     params: &P,
     height: BlockHeight,
 ) -> Result<(Zatoshis, Zatoshis), zip317::FeeError> {
-    let prep_tx_fee = OrchardToIronwood::PREPARATION_SHAPE.zip317_fee(params, height)?;
+    let prep_tx_fee = OrchardToIronwood::PREPARATION_SHAPE
+        .bundles()
+        .zip317_fee(params, height)?;
     let transfer_fee_buffer = canonical_transfer_fee(params, height)?;
     Ok((prep_tx_fee, transfer_fee_buffer))
 }
@@ -4191,6 +4195,7 @@ where
     // over-fund every transfer. Only the buffer is compared; the preparation fee follows the same
     // schedule.
     let transfer_fee_buffer = C::TRANSFER_SHAPE
+        .bundles()
         .zip317_fee(params, target_height)
         .map_err(|e| CommitError::Build(crate::build::BuildError::Build(format!("fee: {e}"))))?;
     if plan.denominations().note_fee_buffer() != transfer_fee_buffer {
@@ -4556,7 +4561,7 @@ where
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
                     pczt: bytes.clone(),
-                    actions: signer_actions(C::PREPARATION_SHAPE),
+                    actions: signer_actions(C::PREPARATION_SHAPE.bundles()),
                 });
             }
             self.transactions.push(MigrationTransaction {
@@ -4755,7 +4760,7 @@ where
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
                     pczt: bytes.clone(),
-                    actions: signer_actions(C::TRANSFER_SHAPE),
+                    actions: signer_actions(C::TRANSFER_SHAPE.bundles()),
                 });
             }
             self.transactions.push(MigrationTransaction {

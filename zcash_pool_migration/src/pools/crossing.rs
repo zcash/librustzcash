@@ -1,11 +1,14 @@
 //! A migration crossing: the pair of pools a migration moves value between, and the canonical
 //! shapes of the transactions that move it.
 
-use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
+use zcash_protocol::{
+    ShieldedPool,
+    zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
+};
 
 use super::{
     sealed::Sealed,
-    shape::{BundleShape, const_count},
+    shape::{BundleShape, TransactionShape, const_count},
 };
 use crate::preparation::PREP_TX_ACTIONS;
 
@@ -27,11 +30,17 @@ use {
 pub trait Crossing: Sealed {
     /// The shape of a canonical transfer: one funding note spent in the source pool, one
     /// denomination output in the destination pool, padding included.
-    const TRANSFER_SHAPE: BundleShape;
+    ///
+    /// A [`TransactionShape`], so a crossing that declares a shape no transaction can have fails
+    /// to compile. Its source is the pool of [`Self::Source`].
+    const TRANSFER_SHAPE: TransactionShape;
 
     /// The shape of a canonical preparation transaction, which restructures source-pool notes
     /// into funding notes without leaving the source pool, padding included.
-    const PREPARATION_SHAPE: BundleShape;
+    ///
+    /// A [`TransactionShape`], so a crossing that declares a shape no transaction can have fails
+    /// to compile. Its source is the pool of [`Self::Source`].
+    const PREPARATION_SHAPE: TransactionShape;
 
     /// The pool value moves out of.
     #[cfg(feature = "orchard")]
@@ -97,12 +106,17 @@ pub struct OrchardToIronwood;
 impl Sealed for OrchardToIronwood {}
 
 impl Crossing for OrchardToIronwood {
-    const TRANSFER_SHAPE: BundleShape = BundleShape::orchard(const_count(CROSSING_SOURCE_ACTIONS))
-        .plus(BundleShape::ironwood(const_count(
-            CROSSING_DESTINATION_ACTIONS,
-        )));
+    const TRANSFER_SHAPE: TransactionShape = TransactionShape::new(
+        ShieldedPool::Orchard,
+        BundleShape::orchard(const_count(CROSSING_SOURCE_ACTIONS)).plus(BundleShape::ironwood(
+            const_count(CROSSING_DESTINATION_ACTIONS),
+        )),
+    );
 
-    const PREPARATION_SHAPE: BundleShape = BundleShape::orchard(const_count(PREP_TX_ACTIONS));
+    const PREPARATION_SHAPE: TransactionShape = TransactionShape::new(
+        ShieldedPool::Orchard,
+        BundleShape::orchard(const_count(PREP_TX_ACTIONS)),
+    );
 
     #[cfg(feature = "orchard")]
     type Source = Orchard;
@@ -151,7 +165,9 @@ impl Crossing for OrchardToIronwood {
 const ORCHARD_PREPARATION_PADDING: BundlePadding = BundlePadding {
     bundle_required: false,
     pad_to_minimum: Some(const_padding(
-        OrchardToIronwood::PREPARATION_SHAPE.orchard_actions(),
+        OrchardToIronwood::PREPARATION_SHAPE
+            .bundles()
+            .orchard_actions(),
     )),
 };
 
@@ -180,22 +196,40 @@ mod tests {
     #[test]
     fn orchard_to_ironwood_shapes_count_the_protocol_constants() {
         let transfer = OrchardToIronwood::TRANSFER_SHAPE;
+        assert_eq!(transfer.source(), ShieldedPool::Orchard);
         assert_eq!(
-            transfer,
+            transfer.bundles(),
             BundleShape::orchard(2).plus(BundleShape::ironwood(1))
         );
         assert_eq!(
-            transfer.logical_actions(),
+            transfer.bundles().logical_actions(),
             (CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS) as u64
         );
         assert_eq!(
-            transfer.orchard_family_actions(),
+            transfer.bundles().orchard_family_actions(),
             (CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS) as u64
         );
 
         let preparation = OrchardToIronwood::PREPARATION_SHAPE;
-        assert_eq!(preparation, BundleShape::orchard(16));
-        assert_eq!(preparation.logical_actions(), PREP_TX_ACTIONS as u64);
-        assert_eq!(preparation.orchard_family_actions(), PREP_TX_ACTIONS as u64);
+        assert_eq!(preparation.source(), ShieldedPool::Orchard);
+        assert_eq!(preparation.bundles(), BundleShape::orchard(16));
+        assert_eq!(
+            preparation.bundles().logical_actions(),
+            PREP_TX_ACTIONS as u64
+        );
+        assert_eq!(
+            preparation.bundles().orchard_family_actions(),
+            PREP_TX_ACTIONS as u64
+        );
+    }
+
+    /// Each canonical shape spends from the pool of the crossing's source type, which the
+    /// conformance laws compare a built transaction's source against.
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn orchard_to_ironwood_shapes_spend_from_its_source_pool() {
+        type Source = <OrchardToIronwood as Crossing>::Source;
+        assert_eq!(OrchardToIronwood::TRANSFER_SHAPE.source(), Source::POOL);
+        assert_eq!(OrchardToIronwood::PREPARATION_SHAPE.source(), Source::POOL);
     }
 }

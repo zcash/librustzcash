@@ -7,6 +7,11 @@
 //! actions. The fee of a transaction carrying bundles of several pools is therefore
 //! [`BundleShape::zip317_fee`] of the combined shape, not the sum of each bundle's fee.
 //!
+//! A [`BundleShape`] is an accounting quantity: it can sum several transactions, mix source pools
+//! no single transaction mixes, or hold counts consensus does not admit. A [`TransactionShape`] is
+//! the shape of one transaction, checked when it is constructed, and converts into a
+//! [`BundleShape`] for pricing.
+//!
 //! [ZIP 317]: https://zips.z.cash/zip-0317
 //! [`GRACE_ACTIONS`]: zcash_primitives::transaction::fees::zip317::GRACE_ACTIONS
 
@@ -17,6 +22,7 @@ use core::{
 
 use zcash_primitives::transaction::fees::{FeeRule as _, transparent, zip317};
 use zcash_protocol::{
+    ShieldedPool,
     consensus::{BlockHeight, Parameters},
     value::Zatoshis,
 };
@@ -172,6 +178,155 @@ impl Sum for BundleShape {
         I: Iterator<Item = Self>,
     {
         iter.fold(Self::EMPTY, Self::plus)
+    }
+}
+
+/// The largest count a shielded bundle of a transaction can have: from NU5, "nSpendsSapling,
+/// nOutputsSapling, and (if effectiveVersion >= 5) nActionsOrchard MUST all be less than 2^16",
+/// and from NU6.3, "If effectiveVersion >= 6, then nActionsIronwood MUST be less than 2^16"
+/// ([Transaction Consensus Rules]).
+///
+/// The block size limit makes the reachable counts smaller still; this is the bound consensus
+/// states for the count fields themselves.
+///
+/// [Transaction Consensus Rules]: https://zips.z.cash/protocol/protocol.pdf#txnconsensus
+pub const MAX_BUNDLE_COUNT: u32 = (1 << 16) - 1;
+
+/// The shielded bundles of one transaction that spends from a single source pool, padding
+/// included.
+///
+/// Unlike a [`BundleShape`], a value of this type is a shape one transaction can have. It is
+/// constructed only through [`Self::new`], whose checks hold for every value:
+///
+/// - it carries at least one shielded bundle;
+/// - each count is at most [`MAX_BUNDLE_COUNT`];
+/// - its source pool has at least one spend: a Sapling spend if the source is Sapling, an action
+///   if it is Orchard or Ironwood;
+/// - it has no Sapling spend unless Sapling is its source.
+///
+/// Consensus admits a bundle of any non-zero count up to that maximum: a present Orchard-family
+/// bundle needs at least one action, and nothing requires two actions or two Sapling outputs.
+/// Those paddings are builder and wallet defaults, so they are not checked here; the one-action
+/// Ironwood bundle of a [ZIP 318] transfer is a valid shape. Nor does consensus forbid spending from
+/// several pools in one transaction: the single source pool is the rule of a migration's
+/// canonical shapes ([ZIP 318] requires "no spends from any pool other than *Orchard*").
+///
+/// Counts cannot tell an Orchard-family action that spends from one that only outputs, so for an
+/// Orchard or Ironwood bundle outside the source pool, the absence of spends rests on the builder
+/// adding outputs only.
+///
+/// A [`TransactionShape`] converts into a [`BundleShape`] ([`Self::bundles`]) for pricing; a
+/// [`BundleShape`] does not convert back.
+///
+/// ```
+/// use zcash_pool_migration::pools::shape::{BundleShape, TransactionShape};
+/// use zcash_protocol::ShieldedPool;
+///
+/// const TRANSFER: TransactionShape = TransactionShape::new(
+///     ShieldedPool::Orchard,
+///     BundleShape::orchard(2).plus(BundleShape::ironwood(1)),
+/// );
+/// assert_eq!(TRANSFER.bundles().logical_actions(), 3);
+/// ```
+///
+/// A shape no transaction can have fails to compile:
+///
+/// ```compile_fail
+/// use zcash_pool_migration::pools::shape::{BundleShape, TransactionShape};
+/// use zcash_protocol::ShieldedPool;
+///
+/// // Orchard is the source, but the shape carries no Orchard action to spend from.
+/// const TRANSFER: TransactionShape =
+///     TransactionShape::new(ShieldedPool::Orchard, BundleShape::ironwood(1));
+/// ```
+///
+/// [ZIP 318]: https://zips.z.cash/zip-0318
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TransactionShape {
+    source: ShieldedPool,
+    bundles: BundleShape,
+}
+
+/// Why a [`BundleShape`] is not the shape of one transaction spending from a given source pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TransactionShapeError {
+    /// The shape carries no shielded bundle.
+    Empty,
+    /// A count exceeds [`MAX_BUNDLE_COUNT`].
+    CountTooLarge,
+    /// The source pool has no spend.
+    NoSourceSpend,
+    /// A pool other than the source has a spend.
+    SpendOutsideSource,
+}
+
+impl TransactionShape {
+    /// The shape of one transaction spending from `source`, whose bundles are `bundles`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `bundles` is not the shape of such a transaction (see [`TransactionShape`]).
+    /// Evaluated in const context, as a crossing's canonical shapes are, that fails compilation.
+    pub const fn new(source: ShieldedPool, bundles: BundleShape) -> Self {
+        match Self::try_new(source, bundles) {
+            Ok(shape) => shape,
+            Err(TransactionShapeError::Empty) => panic!("a transaction shape carries no bundle"),
+            Err(TransactionShapeError::CountTooLarge) => {
+                panic!("a transaction shape's count exceeds MAX_BUNDLE_COUNT")
+            }
+            Err(TransactionShapeError::NoSourceSpend) => {
+                panic!("a transaction shape has no spend in its source pool")
+            }
+            Err(TransactionShapeError::SpendOutsideSource) => {
+                panic!("a transaction shape spends outside its source pool")
+            }
+        }
+    }
+
+    /// The shape of one transaction spending from `source`, whose bundles are `bundles`, or the
+    /// first check of [`TransactionShape`] they fail.
+    pub(crate) const fn try_new(
+        source: ShieldedPool,
+        bundles: BundleShape,
+    ) -> Result<Self, TransactionShapeError> {
+        if bundles.logical_actions() == 0 {
+            return Err(TransactionShapeError::Empty);
+        }
+        if bundles.sapling_spends > MAX_BUNDLE_COUNT
+            || bundles.sapling_outputs > MAX_BUNDLE_COUNT
+            || bundles.orchard_actions > MAX_BUNDLE_COUNT
+            || bundles.ironwood_actions > MAX_BUNDLE_COUNT
+        {
+            return Err(TransactionShapeError::CountTooLarge);
+        }
+        let source_spends = match source {
+            ShieldedPool::Sapling => bundles.sapling_spends,
+            ShieldedPool::Orchard => bundles.orchard_actions,
+            ShieldedPool::Ironwood => bundles.ironwood_actions,
+        };
+        if source_spends == 0 {
+            return Err(TransactionShapeError::NoSourceSpend);
+        }
+        if !matches!(source, ShieldedPool::Sapling) && bundles.sapling_spends > 0 {
+            return Err(TransactionShapeError::SpendOutsideSource);
+        }
+        Ok(Self { source, bundles })
+    }
+
+    /// The pool this transaction spends from.
+    pub const fn source(&self) -> ShieldedPool {
+        self.source
+    }
+
+    /// The bundles of this transaction, as a [`BundleShape`] to price or sum.
+    pub const fn bundles(&self) -> BundleShape {
+        self.bundles
+    }
+}
+
+impl From<TransactionShape> for BundleShape {
+    fn from(shape: TransactionShape) -> Self {
+        shape.bundles()
     }
 }
 
@@ -340,6 +495,128 @@ mod tests {
                 (shape + BundleShape::sapling(spends, outputs)).orchard_family_actions(),
                 shape.orchard_family_actions()
             );
+        }
+    }
+
+    /// An arbitrary shielded pool, as a transaction's source.
+    fn arb_pool() -> impl Strategy<Value = ShieldedPool> {
+        prop_oneof![
+            Just(ShieldedPool::Sapling),
+            Just(ShieldedPool::Orchard),
+            Just(ShieldedPool::Ironwood),
+        ]
+    }
+
+    /// The checks of [`TransactionShape`], spelled out from its definition.
+    fn is_transaction_shape(source: ShieldedPool, b: BundleShape) -> bool {
+        let counts = [
+            b.sapling_spends(),
+            b.sapling_outputs(),
+            b.orchard_actions(),
+            b.ironwood_actions(),
+        ];
+        let source_spends = match source {
+            ShieldedPool::Sapling => b.sapling_spends(),
+            ShieldedPool::Orchard => b.orchard_actions(),
+            ShieldedPool::Ironwood => b.ironwood_actions(),
+        };
+        counts.iter().any(|&c| c > 0)
+            && counts.iter().all(|&c| c <= MAX_BUNDLE_COUNT)
+            && source_spends > 0
+            && (source == ShieldedPool::Sapling || b.sapling_spends() == 0)
+    }
+
+    proptest! {
+        #[test]
+        fn try_new_accepts_exactly_the_transaction_shapes(
+            source in arb_pool(),
+            bundles in arb_bundle_shape(),
+        ) {
+            let shape = TransactionShape::try_new(source, bundles);
+            prop_assert_eq!(shape.is_ok(), is_transaction_shape(source, bundles));
+            if let Ok(shape) = shape {
+                prop_assert_eq!(shape.source(), source);
+                prop_assert_eq!(shape.bundles(), bundles);
+                prop_assert_eq!(BundleShape::from(shape), bundles);
+            }
+        }
+    }
+
+    #[test]
+    fn transaction_shape_counts_stop_at_the_consensus_maximum() {
+        let over = MAX_BUNDLE_COUNT + 1;
+        for (source, at_max, over_max) in [
+            (
+                ShieldedPool::Sapling,
+                BundleShape::sapling(MAX_BUNDLE_COUNT, MAX_BUNDLE_COUNT),
+                BundleShape::sapling(1, over),
+            ),
+            (
+                ShieldedPool::Sapling,
+                BundleShape::sapling(MAX_BUNDLE_COUNT, 0),
+                BundleShape::sapling(over, 0),
+            ),
+            (
+                ShieldedPool::Orchard,
+                BundleShape::orchard(MAX_BUNDLE_COUNT),
+                BundleShape::orchard(over),
+            ),
+            (
+                ShieldedPool::Ironwood,
+                BundleShape::ironwood(MAX_BUNDLE_COUNT),
+                BundleShape::ironwood(over),
+            ),
+        ] {
+            assert!(TransactionShape::try_new(source, at_max).is_ok());
+            assert_eq!(
+                TransactionShape::try_new(source, over_max),
+                Err(TransactionShapeError::CountTooLarge)
+            );
+        }
+    }
+
+    #[test]
+    fn transaction_shape_rejections() {
+        use TransactionShapeError::*;
+        let reject = |source, bundles| TransactionShape::try_new(source, bundles).err();
+
+        assert_eq!(
+            reject(ShieldedPool::Orchard, BundleShape::EMPTY),
+            Some(Empty)
+        );
+        // The source pool has no spend.
+        assert_eq!(
+            reject(ShieldedPool::Orchard, BundleShape::ironwood(1)),
+            Some(NoSourceSpend)
+        );
+        assert_eq!(
+            reject(ShieldedPool::Sapling, BundleShape::sapling(0, 2)),
+            Some(NoSourceSpend)
+        );
+        // A Sapling spend outside a Sapling source.
+        assert_eq!(
+            reject(
+                ShieldedPool::Orchard,
+                BundleShape::orchard(2).plus(BundleShape::sapling(1, 0))
+            ),
+            Some(SpendOutsideSource)
+        );
+    }
+
+    #[test]
+    fn transaction_shape_admits_what_consensus_admits() {
+        // No padding minimum: one action in each pool, or one Sapling spend and no output.
+        for (source, bundles) in [
+            (ShieldedPool::Orchard, BundleShape::orchard(1)),
+            (ShieldedPool::Ironwood, BundleShape::ironwood(1)),
+            (ShieldedPool::Sapling, BundleShape::sapling(1, 0)),
+            // Sapling outputs alongside an Orchard-family source are outputs, not spends.
+            (
+                ShieldedPool::Orchard,
+                BundleShape::orchard(2).plus(BundleShape::sapling(0, 1)),
+            ),
+        ] {
+            assert!(TransactionShape::try_new(source, bundles).is_ok());
         }
     }
 

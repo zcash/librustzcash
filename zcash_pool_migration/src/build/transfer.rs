@@ -161,6 +161,7 @@ where
         TransferChange::Forbid => None,
         TransferChange::ReturnToSource => {
             let fee = C::TRANSFER_SHAPE
+                .bundles()
                 .zip317_fee(params, target_height)
                 .map_err(|e| BuildError::Build(format!("transfer: fee: {e}")))?;
             let surplus = (note_value - crossing_value)

@@ -47,13 +47,19 @@ use crate::{
 };
 
 /// The Orchard-family actions a padded Orchard preparation transaction carries.
-pub const PREPARATION_ACTIONS: u32 =
-    const_total(OrchardToIronwood::PREPARATION_SHAPE.orchard_family_actions());
+pub const PREPARATION_ACTIONS: u32 = const_total(
+    OrchardToIronwood::PREPARATION_SHAPE
+        .bundles()
+        .orchard_family_actions(),
+);
 
 /// The Orchard-family actions a canonical Orchard -> Ironwood transfer carries (2 source + 1
 /// destination).
-pub const TRANSFER_ACTIONS: u32 =
-    const_total(OrchardToIronwood::TRANSFER_SHAPE.orchard_family_actions());
+pub const TRANSFER_ACTIONS: u32 = const_total(
+    OrchardToIronwood::TRANSFER_SHAPE
+        .bundles()
+        .orchard_family_actions(),
+);
 
 /// The number of Orchard-family actions a signer processes for a migration transaction of `kind`.
 #[must_use]

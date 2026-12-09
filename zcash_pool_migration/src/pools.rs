@@ -30,6 +30,7 @@ use {
         fees::zip317::FeeError as Zip317FeeError,
     },
     zcash_protocol::{
+        ShieldedPool,
         consensus::Parameters,
         value::{BalanceError, ZatBalance, Zatoshis},
     },
@@ -38,6 +39,9 @@ use {
 /// A shielded value pool, as the migration builders address it.
 #[cfg(feature = "orchard")]
 pub trait Pool: sealed::Sealed {
+    /// The shielded pool this is.
+    const POOL: ShieldedPool;
+
     /// The account's key in this pool, from which its internal address and internal outgoing
     /// viewing key derive.
     type ViewingKey: Clone + PartialEq;

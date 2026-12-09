@@ -11,6 +11,7 @@ use zcash_primitives::transaction::{
     fees::zip317::FeeError as Zip317FeeError,
 };
 use zcash_protocol::{
+    ShieldedPool,
     consensus::{BlockHeight, Parameters},
     value::{BalanceError, ZatBalance, Zatoshis},
 };
@@ -21,7 +22,7 @@ use super::{
     crossing::{Crossing, OrchardToIronwood},
     orchard_family::{Ironwood, Orchard},
     sealed::Sealed,
-    shape::BundleShape,
+    shape::{BundleShape, TransactionShape},
 };
 use crate::{build::BuildError, pczt_spends::RealSpendError};
 
@@ -38,6 +39,8 @@ impl Sealed for LateBoundOrchard {}
 impl Sealed for LateBoundCrossing {}
 
 impl Pool for LateBoundOrchard {
+    const POOL: ShieldedPool = ShieldedPool::Orchard;
+
     type ViewingKey = FullViewingKey;
 
     fn bundle_shape(pczt: &pczt::Pczt) -> BundleShape {
@@ -113,9 +116,9 @@ impl Spendable for LateBoundOrchard {
 }
 
 impl Crossing for LateBoundCrossing {
-    const TRANSFER_SHAPE: BundleShape = OrchardToIronwood::TRANSFER_SHAPE;
+    const TRANSFER_SHAPE: TransactionShape = OrchardToIronwood::TRANSFER_SHAPE;
 
-    const PREPARATION_SHAPE: BundleShape = OrchardToIronwood::PREPARATION_SHAPE;
+    const PREPARATION_SHAPE: TransactionShape = OrchardToIronwood::PREPARATION_SHAPE;
 
     type Source = LateBoundOrchard;
 
