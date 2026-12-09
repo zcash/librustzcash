@@ -47,9 +47,14 @@ mod tests {
             transfer.logical_actions(),
             (CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS) as u64
         );
+        assert_eq!(
+            transfer.orchard_family_actions(),
+            (CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS) as u64
+        );
 
         let preparation = OrchardToIronwood::PREPARATION_SHAPE;
         assert_eq!(preparation, BundleShape::orchard(16));
         assert_eq!(preparation.logical_actions(), PREP_TX_ACTIONS as u64);
+        assert_eq!(preparation.orchard_family_actions(), PREP_TX_ACTIONS as u64);
     }
 }
