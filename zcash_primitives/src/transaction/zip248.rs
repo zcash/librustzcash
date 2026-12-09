@@ -475,7 +475,7 @@ pub enum V7DigestError {
         /// The first mismatched PQ input.
         index: usize,
     },
-    /// A previous-output identifier is missing, extra, or differs from its input.
+    /// A previous-output identifier differs from the input at this position.
     MismatchedTransparentInputContext {
         /// The first context position without a matching transaction input.
         index: usize,
@@ -538,11 +538,11 @@ pub enum V7DigestError {
     MissingTransparentInputContext {
         /// The number of transparent inputs.
         expected: usize,
-        /// The number of supplied amounts.
-        amounts: usize,
-        /// The number of supplied scripts.
-        scripts: usize,
+        /// The number of supplied previous outputs.
+        actual: usize,
     },
+    /// An opaque transparent effecting bundle prevents identifying the spent outputs.
+    OpaqueTransparentEffects(BundleId),
     /// A previous output's `scriptPubKey` exceeds the CompactSize length limit.
     TransparentInputScriptTooLarge {
         /// The input spending the previous output.
@@ -704,14 +704,16 @@ impl fmt::Display for V7DigestError {
                 key.bundle_type().to_u64(),
                 key.bundle_variant().to_u64()
             ),
-            Self::MissingTransparentInputContext {
-                expected,
-                amounts,
-                scripts,
-            } => {
+            Self::MissingTransparentInputContext { expected, actual } => {
                 write!(
                     f,
-                    "signature hashing needs {expected} previous outputs, but has {amounts} amounts and {scripts} scripts"
+                    "signature hashing needs {expected} previous outputs, but has {actual}"
+                )
+            }
+            Self::OpaqueTransparentEffects(key) => {
+                write!(
+                    f,
+                    "cannot identify spent outputs for opaque transparent effects {key:?}"
                 )
             }
             Self::TransparentInputScriptTooLarge { index, length } => write!(

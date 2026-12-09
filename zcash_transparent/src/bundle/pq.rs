@@ -8,6 +8,13 @@ use super::{Authorization, OutPoint, TxIn};
 pub const COMMITMENT_BYTES: usize = 32;
 /// The size of an encoded PQ output.
 pub const OUTPUT_BYTES: usize = 42;
+/// The Bonsai signing context of every PQ input signature, as specified in [ZIP 273].
+///
+/// The message that the signature signs is the input's ZIP 248 variant 0 signature
+/// digest. The context is the same on every network and for every format and scheme.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273#signed-message
+pub const SIGNING_CONTEXT: &[u8; 6] = b"ZcashT";
 
 /// The commitment of a PQ output to the body that may spend it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

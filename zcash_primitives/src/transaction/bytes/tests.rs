@@ -850,13 +850,17 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
 mod v7 {
     use alloc::collections::BTreeMap;
 
+    use ::transparent::sighash::TransparentSigningContext;
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
 
     use super::*;
     use crate::transaction::{
         EffectsBytesError, V7ConversionError, V7ValidationError,
-        bytes::ValuePoolDeltaConversionError, txid, zip248::V7DigestError,
+        bytes::ValuePoolDeltaConversionError,
+        sighash::{SighashError, V7SighashData, V7SignatureContext},
+        txid,
+        zip248::V7DigestError,
     };
 
     fn v7_transparent() -> TransparentBundleBytes {
@@ -1593,11 +1597,8 @@ mod v7 {
             io::ErrorKind::InvalidData,
         );
 
-        let projected = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-            parsed,
-            BranchId::Nu8,
-        )
-        .unwrap();
+        let projected =
+            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(parsed).unwrap();
         assert_eq!(
             projected.coinbase_bundle(),
             Some(&coinbase.to_coinbase_bundle().unwrap()),
@@ -1828,7 +1829,6 @@ mod v7 {
             bytes.write(&mut wire).unwrap();
             let data = TransactionData::<EffectsOnly>::from_effects_bytes(
                 TransactionBytes::read(&wire[..]).unwrap(),
-                BranchId::Sprout,
             )
             .unwrap();
             let cached = Transaction::from_effects(data, &()).unwrap();
@@ -1892,11 +1892,9 @@ mod v7 {
                     crate::transaction::coinbase::is_coinbase(&authorized),
                     is_coinbase
                 );
-                let data = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                    parsed,
-                    BranchId::Sprout,
-                )
-                .unwrap();
+                let data =
+                    TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(parsed)
+                        .unwrap();
                 assert_eq!(
                     crate::transaction::coinbase::is_coinbase(&data),
                     is_coinbase
@@ -1914,10 +1912,8 @@ mod v7 {
                     data.txid_digests(&()).unwrap_err(),
                     crate::transaction::zip248::V7DigestError::MissingEffectsDigest { key }
                 );
-                let project = || {
-                    TransactionData::<EffectsOnly>::from_effects_bytes(bytes.clone(), BranchId::Nu8)
-                        .unwrap()
-                };
+                let project =
+                    || TransactionData::<EffectsOnly>::from_effects_bytes(bytes.clone()).unwrap();
                 assert!(matches!(
                     Transaction::from_effects(project(), &()),
                     Err(EffectsTransactionError::Digest(
@@ -1967,8 +1963,8 @@ mod v7 {
                     ));
                 }
                 assert!(
-                    crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
-                        data,
+                    V7SighashData::from_transaction(
+                        &data,
                         &supplied,
                         &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
                     )
@@ -2005,10 +2001,8 @@ mod v7 {
             ),
         ] {
             let expected = effect.digest_key();
-            let result = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                v7_tx(v7_body(vec![], vec![effect])),
-                BranchId::Nu8,
-            );
+            let bytes = v7_tx(v7_body(vec![], vec![effect]));
+            let result = TransactionData::<EffectsOnly>::from_effects_bytes(bytes);
             assert!(
                 matches!(
                     &result,
@@ -2017,6 +2011,69 @@ mod v7 {
                     })) if *bundle == expected && source.kind() == kind
                 ),
                 "{result:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn v7_typed_sighash_distinguishes_opaque_targets_from_unrelated_effects() {
+        let spent = TransparentSigningContext::new(vec![], vec![]);
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let sapling =
+            crate::transaction::components::sapling::testing::arb_bundle_for_version(TxVersion::V7)
+                .prop_filter("a nonempty Sapling bundle", Option::is_some)
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .unwrap();
+        let sapling = V7SaplingBundleBytes::from_bundle(&sapling);
+        for bundle_type in [BundleType::TRANSPARENT, BundleType::ORCHARD] {
+            let key = BundleId::new(bundle_type, BundleVariant::new(1).unwrap());
+            let effects = V7EffectBundleBytes::Opaque(
+                OpaqueEffectBundleBytes::from_parts(key, vec![0x42]).unwrap(),
+            );
+            let mut effects = vec![effects, V7EffectBundleBytes::Sapling(sapling.clone())];
+            effects.sort_by_key(V7EffectBundleBytes::bundle_type);
+            let auth = V7AuthBundleBytes::Opaque(
+                OpaqueAuthBundleBytes::from_parts(key, vec![0x24]).unwrap(),
+            );
+            let bytes = v7_tx(v7_body_with_auth(vec![], effects, vec![auth]));
+            let supply = |payload: &[u8]| {
+                let mut provider = zip248::SuppliedBundleDigests::new();
+                provider
+                    .insert_effects(
+                        key,
+                        blake2b_simd::Params::new().hash_length(32).hash(payload),
+                    )
+                    .unwrap();
+                provider
+            };
+            let typed = TransactionData::<EffectsOnly>::from_effects_bytes(bytes).unwrap();
+            let provider = supply(b"first");
+            if bundle_type == BundleType::TRANSPARENT {
+                assert_eq!(
+                    V7SighashData::from_transaction(&typed, &provider, &spent).unwrap_err(),
+                    V7DigestError::OpaqueTransparentEffects(key)
+                );
+                continue;
+            }
+            assert!(matches!(
+                V7SighashData::from_transaction(&typed, &(), &spent),
+                Err(V7DigestError::MissingEffectsDigest { key: actual }) if actual == key,
+            ));
+            let first = V7SighashData::from_transaction(&typed, &provider, &spent).unwrap();
+            let sapling = V7SignatureContext::SaplingBinding;
+            let second =
+                V7SighashData::from_transaction(&typed, &supply(b"second"), &spent).unwrap();
+            assert_ne!(
+                first.signature_hash(&sapling).unwrap().as_ref(),
+                second.signature_hash(&sapling).unwrap().as_ref()
+            );
+            assert_eq!(
+                first
+                    .signature_hash(&V7SignatureContext::OrchardBinding)
+                    .unwrap_err(),
+                SighashError::OpaqueSigningBundle(key)
             );
         }
     }
@@ -2036,10 +2093,7 @@ mod v7 {
         )
         .unwrap();
         assert!(matches!(
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                legacy,
-                BranchId::Nu8
-            ),
+            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(legacy),
             Err(EffectsBytesError::UnsupportedVersion(TxVersion::V5))
         ));
         /// A branch ID not assigned by the consensus registry.
@@ -2048,10 +2102,7 @@ mod v7 {
             TransactionBytes::from_v7_parts(UNKNOWN_BRANCH, 0.into(), v7_body(vec![], vec![]))
                 .unwrap();
         assert!(matches!(
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                unknown_branch,
-                BranchId::Nu8
-            ),
+            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(unknown_branch),
             Err(EffectsBytesError::UnrecognizedBranchId {
                 branch_id: UNKNOWN_BRANCH
             })
@@ -2063,7 +2114,6 @@ mod v7 {
         let projection_error =
             TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
                 invalid_amount.clone(),
-                BranchId::Nu8,
             )
             .unwrap_err();
         let validation_error = invalid_amount.validate_v7().unwrap_err();
@@ -2107,11 +2157,9 @@ mod v7 {
                 V7SaplingBundleBytes::from_bundle(&bundle),
             )],
         ));
-        let data = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-            bytes.clone(),
-            BranchId::Sprout,
-        )
-        .unwrap();
+        let data =
+            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(bytes.clone())
+                .unwrap();
         let effects = data.sapling_bundle().unwrap();
         assert_eq!(
             effects.shielded_spends().len(),
@@ -2149,8 +2197,8 @@ mod v7 {
         assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
         let data = cached.into_data();
         assert!(
-            crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
-                data,
+            V7SighashData::from_transaction(
+                &data,
                 &(),
                 &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
             )
@@ -2190,7 +2238,6 @@ mod v7 {
             let bytes = v7_tx(v7_body(vec![], vec![entry]));
             let data = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
                 bytes.clone(),
-                BranchId::Sprout,
             )
             .unwrap();
             let projected = if bundle_type == BundleType::ORCHARD {
@@ -2230,8 +2277,8 @@ mod v7 {
             assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
             let data = cached.into_data();
             assert!(
-                crate::transaction::sighash::PrecomputedSighashData::new_zip244_with_context(
-                    data,
+                V7SighashData::from_transaction(
+                    &data,
                     &(),
                     &::transparent::sighash::TransparentSigningContext::new(vec![], vec![])
                 )

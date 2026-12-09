@@ -8,13 +8,9 @@ use core::{cell::RefCell, marker::PhantomData};
 use rand_core::{CryptoRng, Rng};
 
 use zcash_primitives::transaction::{
-    Authorization, Transaction,
-    sighash::{PrecomputedSighashData, SignableInput},
+    Authorization, Transaction, TxVersion,
+    sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
 };
-
-use ::transparent::sighash::TransparentAuthorizingContext;
-
-use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 use crate::Pczt;
 
@@ -172,17 +168,11 @@ impl<'a> TransactionExtractor<'a> {
         // The commitment being signed is shared across all shielded inputs before
         // version 7; version 7 gives each Spend, action and binding signature its own
         // digest, so compute those before the transaction is consumed.
-        let sighash_data =
-            PrecomputedSighashData::new(tx_data, &()).map_err(crate::ExtractError::Digest)?;
-        let is_v7 = matches!(
-            sighash_data.tx().version(),
-            zcash_primitives::transaction::TxVersion::V7
-        );
-
-        let sighashes = if is_v7 {
-            ExtractorSighashes::V7 {
-                sapling: sighash_data
-                    .tx()
+        let (tx_data, sighashes) = if tx_data.version() == TxVersion::V7 {
+            let sighash_data = V7SighashData::from_authorizing_context(&tx_data, &())
+                .map_err(crate::ExtractError::Digest)?;
+            let sighashes = ExtractorSighashes::V7 {
+                sapling: tx_data
                     .sapling_bundle()
                     .map(|b| {
                         v7_bundle_sighashes(
@@ -193,8 +183,7 @@ impl<'a> TransactionExtractor<'a> {
                         )
                     })
                     .transpose()?,
-                orchard: sighash_data
-                    .tx()
+                orchard: tx_data
                     .orchard_bundle()
                     .map(|b| {
                         v7_bundle_sighashes(
@@ -205,8 +194,7 @@ impl<'a> TransactionExtractor<'a> {
                         )
                     })
                     .transpose()?,
-                ironwood: sighash_data
-                    .tx()
+                ironwood: tx_data
                     .ironwood_bundle()
                     .map(|b| {
                         v7_bundle_sighashes(
@@ -217,17 +205,19 @@ impl<'a> TransactionExtractor<'a> {
                         )
                     })
                     .transpose()?,
-            }
+            };
+            (tx_data, sighashes)
         } else {
-            ExtractorSighashes::Shared(
+            let sighash_data =
+                PrecomputedSighashData::new(tx_data, &()).map_err(crate::ExtractError::Digest)?;
+            let sighashes = ExtractorSighashes::Shared(
                 *sighash_data
                     .signature_hash(&SignableInput::Shielded)
                     .map_err(crate::ExtractError::Sighash)?
                     .as_ref(),
-            )
+            );
+            (sighash_data.into_tx(), sighashes)
         };
-
-        let tx_data = sighash_data.into_tx();
 
         let sapling_sighashes = sighashes.sapling();
         let orchard_sighashes = sighashes.orchard();
@@ -328,26 +318,22 @@ impl<'a> TransactionExtractor<'a> {
 
 /// Computes the signature hash of every Spend or action of a bundle, plus that of its
 /// binding signature.
-fn v7_bundle_sighashes<TA, A>(
-    sighash_data: &PrecomputedSighashData<A>,
+fn v7_bundle_sighashes(
+    sighash_data: &V7SighashData,
     count: usize,
-    index_context: impl Fn(usize) -> V7SignatureContext<'static>,
-    binding_context: V7SignatureContext<'static>,
-) -> Result<PerItemSighashes, crate::ExtractError>
-where
-    TA: TransparentAuthorizingContext<zcash_protocol::value::Zatoshis>,
-    A: Authorization<TransparentAuth = TA>,
-{
+    index_context: impl Fn(usize) -> V7SignatureContext,
+    binding_context: V7SignatureContext,
+) -> Result<PerItemSighashes, crate::ExtractError> {
     let spends = (0..count)
         .map(|index| {
             sighash_data
-                .signature_hash(&SignableInput::V7(index_context(index)))
+                .signature_hash(&index_context(index))
                 .map(|hash| *hash.as_ref())
                 .map_err(crate::ExtractError::Sighash)
         })
         .collect::<Result<_, _>>()?;
     let binding = *sighash_data
-        .signature_hash(&SignableInput::V7(binding_context))
+        .signature_hash(&binding_context)
         .map_err(crate::ExtractError::Sighash)?
         .as_ref();
     Ok(PerItemSighashes {

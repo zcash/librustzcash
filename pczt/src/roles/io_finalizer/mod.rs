@@ -4,17 +4,15 @@
 //! - Updates the various bsk values using the rcv information from spends and outputs.
 
 use rand_core::{CryptoRng, Rng};
-use zcash_primitives::transaction::sighash::SignableInput;
-
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 use crate::{
-    ExtractError, ParsedPczt, Pczt,
+    ExtractError, ParsedPczt, Pczt, PcztSighashData,
     common::{
         FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE,
         FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE,
     },
-    is_v7_version, precompute_sighash_data, sighash,
+    precompute_sighash_data,
 };
 
 pub struct IoFinalizer {
@@ -87,31 +85,23 @@ impl IoFinalizer {
                 | FLAG_SHIELDED_MODIFIABLE);
         }
         let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
-        let is_v7 = is_v7_version(global.tx_version);
-        let shielded_sighash = (!is_v7)
-            .then(|| sighash(&sighash_data, &SignableInput::Shielded))
-            .transpose()?;
+        let shielded_sighash = sighash_data.shared_shielded_sighash()?;
 
         // The Sapling bundle is always finalized: unlike the Orchard-protocol
         // Transaction Extractor, the Sapling one requires `bsk` to be set even when
         // the bundle is empty.
-        if is_v7 {
-            {
-                // Every Spend has its own index, so the bundle needs one digest per Spend.
-                // An empty bundle finalizes from an empty vector.
-                let spend_sighashes = (0..sapling.bundle.spends().len())
-                    .map(|index| {
-                        sighash(
-                            &sighash_data,
-                            &SignableInput::V7(V7SignatureContext::SaplingSpend { index }),
-                        )
-                    })
-                    .collect::<Result<alloc::vec::Vec<_>, _>>()?;
-                sapling
-                    .bundle
-                    .finalize_io_with_sighashes(&spend_sighashes, &mut rng)
-                    .map_err(Error::SaplingFinalize)?;
-            }
+        if let PcztSighashData::V7(data) = &sighash_data {
+            let spend_sighashes = (0..sapling.bundle.spends().len())
+                .map(|index| {
+                    data.signature_hash(&V7SignatureContext::SaplingSpend { index })
+                        .map(|hash| *hash.as_ref())
+                        .map_err(ExtractError::Sighash)
+                })
+                .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+            sapling
+                .bundle
+                .finalize_io_with_sighashes(&spend_sighashes, &mut rng)
+                .map_err(Error::SaplingFinalize)?;
         } else {
             sapling
                 .bundle
@@ -125,23 +115,18 @@ impl IoFinalizer {
         macro_rules! finalize_orchard_pool {
             ($bundle:expr, $action:ident, $finalize:ident) => {{
                 let bundle = &mut $bundle;
-                if is_v7 {
-                    {
-                        // Every action has its own index, so the bundle needs one digest
-                        // per action.
-                        let action_sighashes = (0..bundle.bundle.actions().len())
-                            .map(|index| {
-                                sighash(
-                                    &sighash_data,
-                                    &SignableInput::V7(V7SignatureContext::$action { index }),
-                                )
-                            })
-                            .collect::<Result<alloc::vec::Vec<_>, _>>()?;
-                        bundle
-                            .bundle
-                            .finalize_io_with_sighashes(&action_sighashes, &mut rng)
-                            .map_err(Error::$finalize)?;
-                    }
+                if let PcztSighashData::V7(data) = &sighash_data {
+                    let action_sighashes = (0..bundle.bundle.actions().len())
+                        .map(|index| {
+                            data.signature_hash(&V7SignatureContext::$action { index })
+                                .map(|hash| *hash.as_ref())
+                                .map_err(ExtractError::Sighash)
+                        })
+                        .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+                    bundle
+                        .bundle
+                        .finalize_io_with_sighashes(&action_sighashes, &mut rng)
+                        .map_err(Error::$finalize)?;
                 } else {
                     bundle
                         .bundle

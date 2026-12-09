@@ -61,17 +61,15 @@ use orchard::primitives::redpallas;
 use rand_core::{CryptoRng, Rng};
 
 use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
-use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
-
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 use crate::{
-    ExtractError, ParsedPczt, Pczt,
+    ExtractError, ParsedPczt, Pczt, PcztSighashData,
     common::{
         FLAG_HAS_SIGHASH_SINGLE, FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE,
         FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE, Global,
     },
-    is_v7_version, precompute_sighash_data, sighash,
+    is_v7_version, precompute_sighash_data,
 };
 
 pub use crate::EffectsOnly;
@@ -164,8 +162,8 @@ pub struct Signer {
     ironwood: crate::orchard::Parsed,
     empty_ironwood: Option<crate::orchard::Bundle>,
     /// Cached across multiple signatures.
-    sighash_data: PrecomputedSighashData<EffectsOnly>,
-    shielded_sighash: [u8; 32],
+    sighash_data: PcztSighashData,
+    shielded_sighash: Option<[u8; 32]>,
     transparent_sighash_policy: SighashPolicy,
 }
 
@@ -210,14 +208,7 @@ impl Signer {
             },
         )?;
         let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
-        let is_v7 = is_v7_version(global.tx_version);
-        // Version 7 signs a distinct digest per shielded Spend, action and binding
-        // signature, so the shared digest is only meaningful before it.
-        let shielded_sighash = if is_v7 {
-            [0; 32]
-        } else {
-            sighash(&sighash_data, &SignableInput::Shielded)?
-        };
+        let shielded_sighash = sighash_data.shared_shielded_sighash()?;
 
         Ok(Self {
             global,
@@ -268,11 +259,7 @@ impl Signer {
     ///
     /// Returns [`Error::NoSharedShieldedSighash`] for version 7.
     pub fn shielded_sighash(&self) -> Result<[u8; 32], Error> {
-        if is_v7_version(self.global.tx_version) {
-            Err(Error::NoSharedShieldedSighash)
-        } else {
-            Ok(self.shielded_sighash)
-        }
+        self.shielded_sighash.ok_or(Error::NoSharedShieldedSighash)
     }
 
     /// Calculates the signature digest that must be signed to authorize the Sapling Spend
@@ -287,14 +274,14 @@ impl Signer {
         if index >= self.sapling.bundle.spends().len() {
             return Err(Error::InvalidIndex);
         }
-        if is_v7_version(self.global.tx_version) {
-            return sighash(
-                &self.sighash_data,
-                &SignableInput::V7(V7SignatureContext::SaplingSpend { index }),
-            )
-            .map_err(Error::from);
+        if let PcztSighashData::V7(data) = &self.sighash_data {
+            return data
+                .signature_hash(&V7SignatureContext::SaplingSpend { index })
+                .map(|hash| *hash.as_ref())
+                .map_err(ExtractError::Sighash)
+                .map_err(Error::from);
         }
-        Ok(self.shielded_sighash)
+        self.shielded_sighash()
     }
 
     /// Calculates the signature digest that must be signed to authorize the Orchard action
@@ -310,14 +297,14 @@ impl Signer {
         if index >= self.orchard.bundle.actions().len() {
             return Err(Error::InvalidIndex);
         }
-        if is_v7_version(self.global.tx_version) {
-            return sighash(
-                &self.sighash_data,
-                &SignableInput::V7(V7SignatureContext::OrchardAction { index }),
-            )
-            .map_err(Error::from);
+        if let PcztSighashData::V7(data) = &self.sighash_data {
+            return data
+                .signature_hash(&V7SignatureContext::OrchardAction { index })
+                .map(|hash| *hash.as_ref())
+                .map_err(ExtractError::Sighash)
+                .map_err(Error::from);
         }
-        Ok(self.shielded_sighash)
+        self.shielded_sighash()
     }
 
     /// Calculates the signature digest that must be signed to authorize the Ironwood action
@@ -333,14 +320,14 @@ impl Signer {
         if index >= self.ironwood.bundle.actions().len() {
             return Err(Error::InvalidIndex);
         }
-        if is_v7_version(self.global.tx_version) {
-            return sighash(
-                &self.sighash_data,
-                &SignableInput::V7(V7SignatureContext::IronwoodAction { index }),
-            )
-            .map_err(Error::from);
+        if let PcztSighashData::V7(data) = &self.sighash_data {
+            return data
+                .signature_hash(&V7SignatureContext::IronwoodAction { index })
+                .map(|hash| *hash.as_ref())
+                .map_err(ExtractError::Sighash)
+                .map_err(Error::from);
         }
-        Ok(self.shielded_sighash)
+        self.shielded_sighash()
     }
 
     /// Calculates the signature digest that must be signed to authorize the transparent
@@ -364,18 +351,11 @@ impl Signer {
         input
             .with_signable_input_with_sighash_policy(
                 index,
-                |signable_input| {
-                    sighash(
-                        &self.sighash_data,
-                        &SignableInput::transparent(
-                            self.sighash_data.tx().version(),
-                            signable_input,
-                        ),
-                    )
-                },
+                |input| self.sighash_data.transparent_sighash(input),
                 self.transparent_sighash_policy(),
             )
             .map_err(Error::TransparentSign)?
+            .map_err(ExtractError::Sighash)
             .map_err(Error::from)
     }
 
@@ -394,11 +374,10 @@ impl Signer {
             input.try_sign_with_sighash_policy(
                 index,
                 |input| {
-                    sighash(
-                        sighash_data,
-                        &SignableInput::transparent(sighash_data.tx().version(), input),
-                    )
-                    .map_err(Error::from)
+                    sighash_data
+                        .transparent_sighash(input)
+                        .map_err(ExtractError::Sighash)
+                        .map_err(Error::from)
                 },
                 sk,
                 sighash_policy,
@@ -421,11 +400,10 @@ impl Signer {
             input.try_append_signature_with_sighash_policy(
                 index,
                 |input| {
-                    sighash(
-                        sighash_data,
-                        &SignableInput::transparent(sighash_data.tx().version(), input),
-                    )
-                    .map_err(Error::from)
+                    sighash_data
+                        .transparent_sighash(input)
+                        .map_err(ExtractError::Sighash)
+                        .map_err(Error::from)
                 },
                 signature,
                 sighash_policy,
@@ -441,7 +419,7 @@ impl Signer {
     where
         F: FnOnce(
             &mut transparent::pczt::Input<zcash_protocol::value::Zatoshis>,
-            &PrecomputedSighashData<EffectsOnly>,
+            &PcztSighashData,
         ) -> Result<(), Error>,
     {
         let input = self
@@ -1186,6 +1164,7 @@ mod v7_policy_tests {
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
+    use zcash_primitives::transaction::sighash::SighashError;
 
     use super::{Error, Signer};
     use crate::{
@@ -1293,6 +1272,30 @@ mod v7_policy_tests {
     #[test]
     fn v7_signer_rejects_all_sighash_under_non_all_policy() {
         assert_rejected(non_all_policy(), SighashType::ALL);
+    }
+
+    #[test]
+    fn v7_callback_context_must_match_the_transaction_and_spent_coin() {
+        let (pczt, _) = pczt_with_p2pkh_input(SighashType::ALL);
+        let signer = Signer::new(pczt.clone()).unwrap();
+        let changes: [fn(&mut transparent::Input); 4] = [
+            |input| input.prevout_index += 1,
+            |input| input.sequence = Some(0),
+            |input| input.value += 1,
+            |input| input.script_pubkey[3] ^= 1,
+        ];
+        for change in changes {
+            let mut other = pczt.clone();
+            change(&mut other.transparent.inputs[0]);
+            let transparent = other.transparent.into_parsed().unwrap();
+            let result = transparent.inputs()[0]
+                .with_signable_input(0, |input| signer.sighash_data.transparent_sighash(input))
+                .unwrap();
+            assert_eq!(
+                result,
+                Err(SighashError::TransparentInputMismatch { index: 0 })
+            );
+        }
     }
 
     /// The Signer produces a transparent signature over the version 7 per-input digest,

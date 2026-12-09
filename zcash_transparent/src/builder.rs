@@ -7,8 +7,8 @@ use core::fmt;
 use zcash_script::script;
 
 use crate::{
-    address::{Script, TransparentAddress},
-    bundle::{Authorization, Authorized, Bundle, TxIn, TxOut},
+    address::TransparentAddress,
+    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut},
     pczt,
     sighash::{SignableInput, TransparentAuthorizingContext},
 };
@@ -16,7 +16,7 @@ use crate::{
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::{
-        bundle::OutPoint,
+        address::Script,
         sighash::{SIGHASH_ALL, SighashType},
     },
     zcash_script::{pattern::push_script, pv, script::Evaluable, solver},
@@ -429,32 +429,21 @@ impl<V: fmt::Debug> TxIn<Unauthorized<V>> {
     }
 }
 
-#[cfg(not(feature = "transparent-inputs"))]
 impl<V: fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
-    fn input_amounts(&self) -> Vec<V> {
-        vec![]
+    #[cfg(feature = "transparent-inputs")]
+    fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<V>)>
+    where
+        V: 'a,
+    {
+        self.inputs.iter().map(|txin| (&txin.utxo, &txin.coin))
     }
 
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
-        vec![]
-    }
-}
-
-#[cfg(feature = "transparent-inputs")]
-impl<V: Copy + fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
-    fn input_outpoints(&self) -> Option<Vec<OutPoint>> {
-        Some(self.inputs.iter().map(|txin| txin.utxo.clone()).collect())
-    }
-
-    fn input_amounts(&self) -> Vec<V> {
-        self.inputs.iter().map(|txin| txin.coin.value()).collect()
-    }
-
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
-        self.inputs
-            .iter()
-            .map(|txin| txin.coin.script_pubkey().clone())
-            .collect()
+    #[cfg(not(feature = "transparent-inputs"))]
+    fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<V>)>
+    where
+        V: 'a,
+    {
+        core::iter::empty()
     }
 }
 
@@ -484,7 +473,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
 
     /// Applies signatures to the bundle using the provided signing set.
     ///
-    /// All signatures use [`SighashType::ALL`]. For other sighash types, use the PCZT
+    /// All signatures use [`SighashType::ALL`](crate::sighash::SighashType::ALL). For other sighash types, use the PCZT
     /// signing flow.
     ///
     /// Returns an error without calling `calculate_sighash` if the inputs do not

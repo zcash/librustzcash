@@ -53,10 +53,13 @@ use {
 use {
     ::transparent::{
         pczt::{SignatureStatus, SignatureStatusError},
-        sighash::SighashPolicy,
+        sighash::{SighashPolicy, SighashType, SignableInput as TransparentInput},
     },
+    alloc::boxed::Box,
     zcash_primitives::transaction::{
-        sighash::{PrecomputedSighashData, SignableInput, Zip244Error},
+        sighash::{
+            PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext, Zip244Error,
+        },
         txid::to_txid,
     },
     zcash_protocol::TxId,
@@ -825,11 +828,7 @@ impl Pczt {
                     index,
                     |input| {
                         sighash_data
-                            .signature_hash(&SignableInput::transparent(
-                                sighash_data.tx().version(),
-                                input,
-                            ))
-                            .map(|hash| *hash.as_ref())
+                            .transparent_sighash(input)
                             .map_err(InputError::Sighash)
                     },
                     sighash_policy,
@@ -973,6 +972,54 @@ pub(crate) fn is_v7_version(tx_version: u32) -> bool {
     tx_version == zcash_protocol::constants::V7_TX_VERSION
 }
 
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
+pub(crate) enum PcztSighashData {
+    PreV7(Box<PrecomputedSighashData<EffectsOnly>>),
+    V7(Box<V7SighashData>),
+}
+
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
+impl PcztSighashData {
+    fn shared_shielded_sighash(&self) -> Result<Option<[u8; 32]>, ExtractError> {
+        match self {
+            Self::PreV7(data) => data
+                .signature_hash(&SignableInput::Shielded)
+                .map(|hash| Some(*hash.as_ref()))
+                .map_err(ExtractError::Sighash),
+            Self::V7(_) => Ok(None),
+        }
+    }
+
+    fn transparent_sighash(
+        &self,
+        input: TransparentInput<'_, Zatoshis>,
+    ) -> Result<[u8; 32], SighashError> {
+        match self {
+            Self::PreV7(data) => data.signature_hash(&SignableInput::Transparent(input)),
+            Self::V7(data) => {
+                if *input.hash_type() != SighashType::ALL {
+                    return Err(SighashError::UnsupportedV7SighashType(*input.hash_type()));
+                }
+                let index = *input.index();
+                // Bind the callback's context to the immutable transaction and coins.
+                // The transparent role separately validates scripts and signature hash-type bytes.
+                let (effect, coin) = data
+                    .transparent_input(index)
+                    .ok_or(SighashError::TransparentInputMismatch { index })?;
+                if *effect.prevout() != input.prevout().into()
+                    || effect.sequence() != *input.sequence()
+                    || coin.value() != *input.value()
+                    || coin.script_pubkey() != *input.script_pubkey()
+                {
+                    return Err(SighashError::TransparentInputMismatch { index });
+                }
+                data.signature_hash(&V7SignatureContext::Transparent { index })
+            }
+        }
+        .map(|hash| *hash.as_ref())
+    }
+}
+
 /// Computes the digests that the signature hashes of `tx_data` commit to.
 ///
 /// `global` must be the global data of the PCZT that `tx_data` was extracted from.
@@ -981,8 +1028,15 @@ pub(crate) fn precompute_sighash_data(
     global: &Global,
     tx_data: TransactionData<EffectsOnly>,
     transparent: &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
-) -> Result<PrecomputedSighashData<EffectsOnly>, ExtractError> {
-    PrecomputedSighashData::new_zip244_with_context(tx_data, &(), &transparent.signing_context())
+) -> Result<PcztSighashData, ExtractError> {
+    let context = transparent.signing_context();
+    if tx_data.version() == TxVersion::V7 {
+        return V7SighashData::from_transaction(&tx_data, &(), &context)
+            .map(|data| PcztSighashData::V7(Box::new(data)))
+            .map_err(ExtractError::Digest);
+    }
+    PrecomputedSighashData::new_zip244_with_context(tx_data, &(), &context)
+        .map(|data| PcztSighashData::PreV7(Box::new(data)))
         .map_err(|error| match error {
             Zip244Error::Digest(error) => ExtractError::Digest(error),
             _ => ExtractError::UnsupportedTxVersion {
@@ -1044,18 +1098,6 @@ pub(crate) fn extract_orchard_effects(
             )
         })
     })
-}
-
-/// Computes the signature hash of an input to the transaction extracted from a PCZT.
-#[cfg(any(feature = "io-finalizer", feature = "signer"))]
-pub(crate) fn sighash(
-    sighash_data: &PrecomputedSighashData<EffectsOnly>,
-    signable_input: &SignableInput,
-) -> Result<[u8; 32], ExtractError> {
-    sighash_data
-        .signature_hash(signable_input)
-        .map(|hash| *hash.as_ref())
-        .map_err(ExtractError::Sighash)
 }
 
 /// Errors that can occur while parsing PCZT bundles and extracting transaction data.

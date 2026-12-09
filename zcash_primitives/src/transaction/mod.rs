@@ -378,12 +378,17 @@ impl Authorization for Authorized {
 /// ```
 /// use transparent::sighash::TransparentSigningContext;
 /// use zcash_primitives::transaction::{
-///     EffectsOnly, TransactionData, sighash::PrecomputedSighashData,
+///     EffectsOnly, TransactionData, TxVersion,
+///     sighash::{PrecomputedSighashData, V7SighashData},
 /// };
 ///
 /// fn digests(tx: TransactionData<EffectsOnly>, context: &TransparentSigningContext<zcash_protocol::value::Zatoshis>) {
 ///     let _ = tx.txid_digests(&());
-///     let _ = PrecomputedSighashData::new_zip244_with_context(tx, &(), context);
+///     if tx.version() == TxVersion::V7 {
+///         let _ = V7SighashData::from_transaction(&tx, &(), context);
+///     } else {
+///         let _ = PrecomputedSighashData::new_zip244_with_context(tx, &(), context);
+///     }
 /// }
 /// ```
 ///
@@ -418,7 +423,7 @@ impl Authorization for Authorized {
 /// use transparent::sighash::TransparentAuthorizingContext;
 /// use zcash_primitives::transaction::{EffectsOnly, TransactionData};
 /// fn prevouts(tx: TransactionData<EffectsOnly>) {
-///     tx.transparent_bundle().unwrap().authorization().input_amounts();
+///     tx.transparent_bundle().unwrap().authorization().spent_outputs();
 /// }
 /// ```
 #[derive(Clone, Debug)]
@@ -560,6 +565,8 @@ pub enum EffectsTransactionError {
     UnsupportedVersion(TxVersion),
     /// The effects cannot be represented by their transaction format.
     InconsistentData(io::Error),
+    /// Discarding authorization would lose an unsupported signature-hash declaration.
+    UnsupportedSighashInfo(BundleId),
     /// An effecting anchor or bundle digest could not be resolved.
     Digest(V7DigestError),
 }
@@ -574,6 +581,9 @@ impl fmt::Display for EffectsTransactionError {
                 )
             }
             Self::InconsistentData(error) => write!(f, "inconsistent transaction effects: {error}"),
+            Self::UnsupportedSighashInfo(bundle) => {
+                write!(f, "unsupported sighashInfo in {bundle:?}")
+            }
             Self::Digest(error) => write!(f, "{error}"),
         }
     }
@@ -583,7 +593,7 @@ impl fmt::Display for EffectsTransactionError {
 impl std::error::Error for EffectsTransactionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::UnsupportedVersion(_) => None,
+            Self::UnsupportedVersion(_) | Self::UnsupportedSighashInfo(_) => None,
             Self::InconsistentData(error) => Some(error),
             Self::Digest(error) => Some(error),
         }
@@ -1827,16 +1837,14 @@ impl<A: Authorization> TransactionData<A> {
 impl TransactionData<EffectsOnly> {
     /// Projects version 7 wire data into typed transaction effects.
     ///
-    /// All supplied authorization data is discarded, including anchors and opaque
-    /// entries. Unsupported variants and unknown types retain their exact
+    /// Supplied authorization data is discarded, including anchors and opaque
+    /// entries. Unsupported bundle variants and unknown types retain their exact
     /// identifiers and payloads. Keep [`TransactionBytes`] for
     /// lossless retention. No transaction-local consensus validation is performed.
     /// Use [`Transaction::from_effects`] to cache the projected transaction's identifier.
     ///
-    /// The encoded branch ID is used; `consensus_branch_id` is reserved for
-    /// formats that do not encode one. Transparent previous outputs are not in
-    /// the transaction encoding; supply them to
-    /// [`sighash::PrecomputedSighashData::new_zip244_with_context`]
+    /// The encoded branch ID is used. Transparent previous outputs are not in
+    /// the transaction encoding; supply them to [`sighash::V7SighashData::from_transaction`]
     /// before computing signature hashes for a transaction with transparent inputs.
     ///
     /// # Errors
@@ -1844,12 +1852,10 @@ impl TransactionData<EffectsOnly> {
     /// Returns [`EffectsBytesError::UnsupportedVersion`] for a non-v7 encoding,
     /// [`EffectsBytesError::UnrecognizedBranchId`] for an unknown encoded branch ID,
     /// or [`EffectsBytesError::Conversion`] for invalid supported effecting fields
-    /// or amounts outside the typed monetary range. Neither anchors, proofs, nor
-    /// signatures are required or interpreted.
-    pub fn from_effects_bytes(
-        bytes: TransactionBytes,
-        _consensus_branch_id: BranchId,
-    ) -> Result<Self, EffectsBytesError> {
+    /// or amounts outside the typed monetary range. Authorizing data is not required,
+    /// but explicit unsupported `sighashInfo` in a recognized bundle is a conversion
+    /// error. Anchors, proofs, and signatures are not interpreted.
+    pub fn from_effects_bytes(bytes: TransactionBytes) -> Result<Self, EffectsBytesError> {
         let version = bytes.version();
         let lock_time = bytes.lock_time();
         let expiry_height = bytes.expiry_height();
@@ -1863,6 +1869,16 @@ impl TransactionData<EffectsOnly> {
                 branch_id: raw_branch_id,
             }
         })?;
+        if let Some(auth) = body
+            .auth_bundles()
+            .iter()
+            .find(|auth| auth.has_unsupported_sighash_info())
+        {
+            return Err(V7ConversionError::UnsupportedSighashInfo {
+                bundle: auth.digest_key(),
+            }
+            .into());
+        }
         let value_pool_deltas = body
             .to_value_pool_deltas()
             .map_err(V7ConversionError::from)?;
@@ -1954,8 +1970,10 @@ impl TransactionData<Authorized> {
     /// # Errors
     ///
     /// Returns [`EffectsTransactionError::UnsupportedVersion`] before version 5,
-    /// or [`EffectsTransactionError::InconsistentData`] for bundle types or value
-    /// balances inconsistent with the transaction format.
+    /// [`EffectsTransactionError::InconsistentData`] for bundle types or value
+    /// balances inconsistent with the transaction format, or
+    /// [`EffectsTransactionError::UnsupportedSighashInfo`] if authorization includes
+    /// unsupported V7 signature-hash declarations.
     pub fn into_effects(self) -> Result<TransactionData<EffectsOnly>, EffectsTransactionError> {
         if matches!(
             self.version,
@@ -1965,6 +1983,16 @@ impl TransactionData<Authorized> {
         }
         self.validate_effects_version_consistency(self.version)
             .map_err(EffectsTransactionError::InconsistentData)?;
+        if let Some(auth) = self
+            .uninterpreted_bundles
+            .values()
+            .filter_map(uninterpreted::Bundle::auth)
+            .find(|auth| auth.has_unsupported_sighash_info())
+        {
+            return Err(EffectsTransactionError::UnsupportedSighashInfo(
+                auth.digest_key(),
+            ));
+        }
         let retain_anchors = self.version == TxVersion::V5;
 
         Ok(TransactionData {
@@ -3554,6 +3582,11 @@ pub enum V7ConversionError {
         /// The shielded bundle type.
         bundle_type: BundleType,
     },
+    /// An effects-only projection would discard unsupported `sighashInfo`.
+    UnsupportedSighashInfo {
+        /// The identifier of the bundle declaring the unsupported information.
+        bundle: BundleId,
+    },
     /// Retained effecting and authorizing entries do not correspond.
     RetainedBundle(uninterpreted::Error),
     /// The converted parts are inconsistent with one another.
@@ -3582,6 +3615,9 @@ impl fmt::Display for V7ConversionError {
             Self::MissingAuthorization { bundle_type } => {
                 write!(f, "v7 bundle type {bundle_type} has no authorizing data")
             }
+            Self::UnsupportedSighashInfo { bundle } => {
+                write!(f, "cannot discard unsupported sighashInfo in {bundle:?}")
+            }
             Self::RetainedBundle(error) => error.fmt(f),
             Self::InconsistentParts(error) => error.fmt(f),
         }
@@ -3595,7 +3631,9 @@ impl core::error::Error for V7ConversionError {
             Self::InvalidPayload { source, .. } => Some(source),
             Self::RetainedBundle(error) => Some(error),
             Self::InconsistentParts(error) => Some(error),
-            Self::CoinbaseAuthorization | Self::MissingAuthorization { .. } => None,
+            Self::CoinbaseAuthorization
+            | Self::MissingAuthorization { .. }
+            | Self::UnsupportedSighashInfo { .. } => None,
         }
     }
 }

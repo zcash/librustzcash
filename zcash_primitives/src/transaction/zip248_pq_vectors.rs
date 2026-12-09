@@ -1,22 +1,20 @@
 //! Transaction-layer interoperability with the pinned Zakura PQ corpus.
 
 use alloc::{format, vec::Vec};
+use core::num::NonZeroU8;
 
-use transparent::{
-    address::Script,
-    bundle::TxOut,
-    sighash::{SighashType, SignableInput as TransparentInput, TransparentSigningContext},
-};
-use zcash_protocol::{
-    consensus::{BranchId, NetworkType},
-    value::Zatoshis,
-};
+use transparent::{address::Script, bundle::TxOut, sighash::TransparentSigningContext};
+use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 use zcash_script::script;
 
 use super::{
-    Transaction, TransactionBytes,
-    bytes::PqOutputBytes,
-    sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
+    Authorized, Transaction, TransactionBytes, TransactionData,
+    bytes::{
+        PqOutputBytes, TransparentAuthBytes, TransparentInputAuthBytes, TransparentSighashInfo,
+        V7AuthBundleBytes, V7EffectBundleBytes, V7TransactionBodyBytes,
+    },
+    sighash::{SighashError, V7SighashData, V7SignatureContext},
+    zip248::V7DigestError,
 };
 
 #[path = "tests/data/zip_0248/zakura_pq/zip_0248_pq.rs"]
@@ -85,15 +83,15 @@ fn zakura_pq_vectors_match_wire_and_digests() {
             wire.clear();
             tx.write(&mut wire).unwrap();
             assert_eq!(wire, vector.tx, "{name}: {path} round trip");
-            check_signatures(vector, tx);
+            check_signatures(vector, &raw, tx);
         }
     }
 }
 
-fn check_signatures(vector: &corpus::TestVector, tx: Transaction) {
+fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Transaction) {
     let name = vector.name;
-    let bundle = tx.transparent_bundle().unwrap();
-    let legacy_count = bundle.vin().len();
+    let bundle = raw.body().as_v7().unwrap().transparent().unwrap();
+    let legacy_count = bundle.inputs().len();
     let pq_count = bundle.pq_inputs().len();
     assert_eq!(vector.amounts.len(), legacy_count, "{name}");
     assert_eq!(vector.script_pubkeys.len(), legacy_count, "{name}");
@@ -106,12 +104,12 @@ fn check_signatures(vector: &corpus::TestVector, tx: Transaction) {
     let mut labels = vector.signature_labels.split_terminator(';');
 
     let legacy: Vec<_> = bundle
-        .vin()
+        .inputs()
         .iter()
         .zip(vector.amounts.iter().zip(vector.script_pubkeys))
         .map(|(input, (&amount, script_bytes))| {
             (
-                input.prevout().clone(),
+                (*input.prevout()).into(),
                 TxOut::new(
                     Zatoshis::from_nonnegative_i64(amount).unwrap(),
                     Script(script::Code(script_bytes.to_vec())),
@@ -119,66 +117,112 @@ fn check_signatures(vector: &corpus::TestVector, tx: Transaction) {
             )
         })
         .collect();
-    let pq = bundle
+    let pq: Vec<_> = bundle
         .pq_inputs()
         .iter()
         .zip(vector.pq_spent_outputs)
         .map(|(input, coin)| {
             (
-                input.prevout().clone(),
+                (*input.prevout()).into(),
                 PqOutputBytes::read(&coin[..]).unwrap().try_into().unwrap(),
             )
         })
         .collect();
-    let context = TransparentSigningContext::new(legacy.clone(), pq);
-    let prepared = PrecomputedSighashData::new_zip244_with_context(tx.into_data(), &(), &context)
+    if name == "MIXED" {
+        let missing = TransparentSigningContext::new(legacy.clone(), vec![]);
+        assert!(matches!(
+            V7SighashData::from_transaction(&tx, &(), &missing),
+            Err(V7DigestError::MissingPqInputContext {
+                expected: 2,
+                actual: 0
+            })
+        ));
+        let mut reversed = pq.clone();
+        reversed.reverse();
+        assert!(matches!(
+            V7SighashData::from_transaction(
+                &tx,
+                &(),
+                &TransparentSigningContext::new(legacy.clone(), reversed)
+            ),
+            Err(V7DigestError::MismatchedPqInputContext { index: 0 })
+        ));
+    }
+    let context = TransparentSigningContext::new(legacy, pq);
+    let prepared = V7SighashData::from_transaction(&tx, &(), &context)
         .unwrap_or_else(|err| panic!("{name}: {err:?}"));
-    let bundle = prepared.tx().transparent_bundle().unwrap();
 
-    for (index, (_, coin)) in legacy.iter().enumerate() {
+    for (index, expected_digest) in vector.signature_digests[..legacy_count].iter().enumerate() {
         let label = format!("t {index}");
         assert_eq!(labels.next(), Some(label.as_str()), "{name}");
-        let input = TransparentInput::from_inputs(
-            bundle.vin(),
-            SighashType::ALL,
-            index,
-            coin.script_pubkey(),
-            coin.script_pubkey(),
-            coin.value(),
-        )
-        .unwrap();
         let digest = prepared
-            .signature_hash(&SignableInput::V7(V7SignatureContext::Transparent(input)))
+            .signature_hash(&V7SignatureContext::Transparent { index })
             .unwrap_or_else(|err| panic!("{name} {label}: {err:?}"));
-        assert_eq!(
-            digest.as_ref(),
-            &vector.signature_digests[index],
-            "{name} {label}"
-        );
+        assert_eq!(digest.as_ref(), expected_digest, "{name} {label}");
     }
-    for (index, coin) in vector.pq_spent_outputs.iter().enumerate() {
+    for index in 0..vector.pq_spent_outputs.len() {
         let label = format!("pq {index}");
         assert_eq!(labels.next(), Some(label.as_str()), "{name}");
         let expected_digest = &vector.signature_digests[legacy_count + index];
         let digest = prepared
-            .signature_hash(&SignableInput::V7(V7SignatureContext::Pq { index }))
+            .signature_hash(&V7SignatureContext::Pq { index })
             .unwrap_or_else(|err| panic!("{name} {label}: {err:?}"));
         assert_eq!(digest.as_ref(), expected_digest, "{name} {label}");
-
-        // The corpus pins the bare digest, not the signing message. Frame the
-        // pinned digest with the specified length, domain and spent-coin protocol.
-        let mut expected_message = b"\x16ZCASH/PQ/OUT/regtest".to_vec();
-        let coin = PqOutputBytes::read(&coin[..]).unwrap();
-        expected_message.extend_from_slice(&[coin.format().to_byte(), coin.scheme().to_byte()]);
-        expected_message.extend_from_slice(expected_digest);
-        assert_eq!(
-            prepared
-                .pq_signing_message(NetworkType::Regtest, index)
-                .unwrap()
-                .as_ref(),
-            expected_message,
-            "{name} {label}"
-        );
     }
     assert_eq!(labels.next(), None, "{name}");
+
+    if name == "MIXED" {
+        let body = raw.body().as_v7().unwrap();
+        let auth = body.transparent_auth().unwrap();
+        let mut pq_auth = auth.pq_inputs().to_vec();
+        pq_auth[0] = TransparentInputAuthBytes::from_parts(
+            TransparentSighashInfo::Unrecognized {
+                variant: NonZeroU8::new(1).unwrap(),
+                associated_data: alloc::vec![],
+            },
+            pq_auth[0].script_sig().clone(),
+        );
+        let modified = TransactionBytes::from_v7_parts(
+            raw.raw_consensus_branch_id().unwrap(),
+            raw.expiry_height(),
+            V7TransactionBodyBytes::from_parts(
+                body.value_pool_deltas().to_vec(),
+                body.effect_bundles().to_vec(),
+                alloc::vec![V7AuthBundleBytes::Transparent(
+                    TransparentAuthBytes::from_parts(auth.inputs().to_vec(), pq_auth,)
+                )],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let typed = TransactionData::<Authorized>::from_bytes(modified, BranchId::Nu8).unwrap();
+        assert!(typed.transparent_bundle().is_none());
+        let unsupported = SighashError::UnsupportedSighashInfo {
+            bundle: V7EffectBundleBytes::TRANSPARENT_ID,
+            index: Some(0),
+        };
+        {
+            let cache = V7SighashData::from_transaction(&typed, &(), &context).unwrap();
+            assert_eq!(
+                cache
+                    .signature_hash(&V7SignatureContext::Pq { index: 0 })
+                    .unwrap_err(),
+                unsupported
+            );
+            assert_eq!(
+                cache
+                    .signature_hash(&V7SignatureContext::Pq { index: 1 })
+                    .unwrap()
+                    .as_ref(),
+                &vector.signature_digests[legacy_count + 1],
+            );
+            assert_eq!(
+                cache
+                    .signature_hash(&V7SignatureContext::Transparent { index: 0 })
+                    .unwrap()
+                    .as_ref(),
+                &vector.signature_digests[0],
+            );
+        }
+    }
 }

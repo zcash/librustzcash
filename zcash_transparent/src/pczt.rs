@@ -56,7 +56,7 @@ pub struct Bundle<V> {
 impl<V> Bundle<V> {
     /// Returns a mutable reference to the inputs in this bundle.
     ///
-    /// This is used by Signers to apply signatures with [`Input::sign`].
+    /// This is used by Signers to apply signatures with `Input::sign`.
     pub fn inputs_mut(&mut self) -> &mut [Input<V>] {
         &mut self.inputs
     }

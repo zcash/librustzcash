@@ -12,7 +12,7 @@ use super::{BuildConfig, Builder, Error, V7CoinbaseConfig, tests::nu8_test_netwo
 use crate::transaction::{
     Transaction, TransactionBytes, TxVersion,
     fees::zip317,
-    sighash::{PrecomputedSighashData, SignableInput, V7SignatureContext},
+    sighash::{V7SighashData, V7SignatureContext},
     zip248::{
         BundleType, CoinbaseBundle, LevelOfSupport, LockboxId, MAX_EXPIRY_HEIGHT, MinerSignal,
         MinerSignals, POLL_DIGEST_SIZE, PollDigest, SignalCode,
@@ -281,14 +281,14 @@ fn v7_coinbase_builder_splits_payout_between_transparent_and_sapling() {
     assert!(bundle.shielded_spends().is_empty());
     assert_eq!(*bundle.value_balance(), ZatBalance::from_i64(-42).unwrap());
     tx.check_v7_consensus_rules().unwrap();
-    let prepared = PrecomputedSighashData::new_zip244_with_context(
-        tx.clone().into_data(),
+    let prepared = V7SighashData::from_transaction(
+        &tx,
         &(),
         &::transparent::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
     )
     .unwrap();
     let digest = prepared
-        .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+        .signature_hash(&V7SignatureContext::SaplingBinding)
         .unwrap();
     let cv_sum = bundle
         .shielded_spends()
@@ -334,17 +334,15 @@ fn v7_coinbase_builder_signs_and_proves_an_ironwood_payout() {
     assert!(!bundle.flags().spends_enabled());
     assert_eq!(*bundle.value_balance(), ZatBalance::from_i64(-84).unwrap());
     tx.check_v7_consensus_rules().unwrap();
-    let prepared = PrecomputedSighashData::new_zip244_with_context(
-        tx.clone().into_data(),
+    let prepared = V7SighashData::from_transaction(
+        &tx,
         &(),
         &::transparent::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
     )
     .unwrap();
     for (index, action) in bundle.actions().iter().enumerate() {
         let digest = prepared
-            .signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodAction {
-                index,
-            }))
+            .signature_hash(&V7SignatureContext::IronwoodAction { index })
             .unwrap();
         action
             .rk()
@@ -352,7 +350,7 @@ fn v7_coinbase_builder_signs_and_proves_an_ironwood_payout() {
             .unwrap();
     }
     let digest = prepared
-        .signature_hash(&SignableInput::V7(V7SignatureContext::IronwoodBinding))
+        .signature_hash(&V7SignatureContext::IronwoodBinding)
         .unwrap();
     bundle
         .binding_validating_key()
