@@ -8,11 +8,9 @@ use alloc::{string::String, vec::Vec};
 use crate::{Pczt, common::Global};
 
 #[cfg(any(feature = "sapling", feature = "orchard"))]
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
-#[cfg(any(feature = "sapling", feature = "orchard"))]
 use zcash_protocol::{
     consensus::BranchId,
-    constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
 };
 
 #[cfg(feature = "orchard")]
@@ -241,8 +239,7 @@ fn ensure_anchor_update_supported(global: &Global) -> Result<(), AnchorUpdateErr
     }
 
     match BranchId::try_from(global.consensus_branch_id) {
-        Ok(BranchId::Nu6_3) => Ok(()),
-        Ok(BranchId::Nu7) => Ok(()),
+        Ok(BranchId::Nu6_3 | BranchId::Nu7) if global.tx_version == V6_TX_VERSION => Ok(()),
         Ok(BranchId::Nu8) => Ok(()),
         #[cfg(zcash_unstable = "nutachyon")]
         Ok(BranchId::NuTachyon) => Ok(()),
@@ -399,6 +396,77 @@ impl core::fmt::Display for SpendWitnessUpdateError {
                     f,
                     "bundle note-plaintext version does not match the pool being updated"
                 )
+            }
+        }
+    }
+}
+
+#[cfg(all(test, any(feature = "sapling", feature = "orchard")))]
+mod tests {
+    use zcash_protocol::{
+        consensus::BranchId,
+        constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
+    };
+
+    use super::{AnchorUpdateError, Updater};
+    use crate::roles::creator::Creator;
+
+    fn assert_anchor_update(result: Result<Updater, AnchorUpdateError>, supported: bool) {
+        if supported {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(
+                result,
+                Err(AnchorUpdateError::UnsupportedConsensusBranchId)
+            ));
+        }
+    }
+
+    #[test]
+    fn v7_anchor_updates_enforce_version_branch_compatibility() {
+        for (version, group) in [
+            (V6_TX_VERSION, V6_VERSION_GROUP_ID),
+            (V7_TX_VERSION, V7_VERSION_GROUP_ID),
+        ] {
+            for branch in [
+                BranchId::Nu6_2,
+                BranchId::Nu6_3,
+                BranchId::Nu7,
+                BranchId::Nu8,
+                #[cfg(zcash_unstable = "nutachyon")]
+                BranchId::NuTachyon,
+            ] {
+                let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
+                    .unwrap()
+                    .build()
+                    .unwrap();
+                pczt.global.tx_version = version;
+                pczt.global.version_group_id = group;
+                pczt.global.consensus_branch_id = branch.into();
+                let supported = match branch {
+                    BranchId::Nu6_3 | BranchId::Nu7 => version == V6_TX_VERSION,
+                    BranchId::Nu8 => true,
+                    #[cfg(zcash_unstable = "nutachyon")]
+                    BranchId::NuTachyon => true,
+                    _ => false,
+                };
+                #[cfg(feature = "sapling")]
+                assert_anchor_update(
+                    Updater::new(pczt.clone()).set_sapling_anchor(::sapling::Anchor::empty_tree()),
+                    supported,
+                );
+                #[cfg(feature = "orchard")]
+                {
+                    assert_anchor_update(
+                        Updater::new(pczt.clone())
+                            .set_orchard_anchor(::orchard::Anchor::empty_tree()),
+                        supported,
+                    );
+                    assert_anchor_update(
+                        Updater::new(pczt).set_ironwood_anchor(::orchard::Anchor::empty_tree()),
+                        supported,
+                    );
+                }
             }
         }
     }
