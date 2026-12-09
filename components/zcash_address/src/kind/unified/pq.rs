@@ -1,13 +1,12 @@
-//! Post-quantum pay-to-script-hash receivers, as specified in the draft ZIP
-//! *Post-Quantum Transparent Protocol*.
+//! Post-quantum pay-to-script-hash receivers, as specified in [ZIP 273].
 //!
 //! A post-quantum output of format 0 holds a value, a scheme and a commitment. The
-//! commitment is the SHA-256 hash of a script, which the draft ZIP calls the body. To
+//! commitment is a 32-byte hash of a script. In ZIP 273, that script is the body. To
 //! spend the output, the owner reveals the body, and a validator runs it. A receiver of
 //! this kind holds the scheme and the commitment, and a sender copies both into the
 //! output that pays the receiver.
-
-// TODO(zcash/zips#1518): Link the ZIP once it has a number, and drop "draft".
+//!
+//! [ZIP 273]: https://zips.z.cash/zip-0273
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -29,7 +28,9 @@ pub(crate) const PQ_P2SH_RECEIVER_LEN: usize = 1 + COMMITMENT_LEN;
 pub struct PqScheme(u8);
 
 impl PqScheme {
-    /// The Bonsai hash-based signature scheme.
+    /// The Bonsai hash-based signature scheme, as specified in [ZIP 274].
+    ///
+    /// [ZIP 274]: https://zips.z.cash/zip-0274
     pub const BONSAI: PqScheme = PqScheme(1);
 
     /// Constructs a scheme identifier from its encoding.
@@ -75,7 +76,7 @@ impl PqP2shReceiver {
     ///
     /// Inputs:
     /// - `scheme`: the signature scheme of the signature checks in the body.
-    /// - `commitment`: the SHA-256 hash of the body.
+    /// - `commitment`: the format 0 commitment to the body.
     ///
     /// Outputs: the receiver.
     ///

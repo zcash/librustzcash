@@ -54,8 +54,9 @@ pub enum Ivk {
     P2sh(Vec<u8>),
 
     /// The post-quantum P2SH receivers that a watch-only wallet watches, as specified in
-    /// the draft ZIP *Post-Quantum Transparent Protocol*. Only a Revision 2 UIVK can hold
-    /// this item.
+    /// [ZIP 273]. Only a Revision 2 UIVK can hold this item.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     PqP2sh(PqP2shReceivers),
 
     Unknown {
@@ -715,9 +716,9 @@ mod tests {
         }
 
         #[test]
-        fn pq_p2sh_item_follows_the_example_of_the_draft_zip() {
-            // The distinct entries `A`, `B` and `C` in the example of the UIVK item in the
-            // draft ZIP *Post-Quantum Transparent Protocol*.
+        fn pq_p2sh_item_follows_the_example_of_zip_273() {
+            // The distinct entries `A`, `B` and `C` in the example of the UIVK item in
+            // ZIP 273.
             let [a, b, c] =
                 [1u8, 2, 3].map(|n| PqP2shReceiver::from_parts(PqScheme::BONSAI, [n; 32]));
 

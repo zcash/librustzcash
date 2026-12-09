@@ -15,8 +15,9 @@ pub enum Receiver {
     Sapling([u8; 43]),
     P2pkh([u8; 20]),
     P2sh([u8; 20]),
-    /// A post-quantum pay-to-script-hash receiver, as specified in the draft ZIP
-    /// *Post-Quantum Transparent Protocol*.
+    /// A post-quantum pay-to-script-hash receiver, as specified in [ZIP 273].
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     PqP2sh(PqP2shReceiver),
     Unknown {
         typecode: u32,
@@ -1039,10 +1040,9 @@ mod tests {
     #[test]
     fn testnet_tu_address_with_typecode_4_roundtrips() {
         // A Testnet `tu` address that holds an Orchard receiver and a receiver of
-        // typecode 0x04, and no P2PKH or P2SH receiver. Under the draft ZIP
-        // "Post-Quantum Transparent Protocol", 0x04 is a transparent receiver type, so
-        // a decoder that recognizes it rejects the `zu` form of this address. The
-        // vector comes from a review of that draft.
+        // typecode 0x04, and no P2PKH or P2SH receiver. Under ZIP 273, 0x04 is a
+        // transparent receiver type, so a decoder that recognizes it rejects the `zu`
+        // form of this address. The vector comes from a review of a draft of ZIP 273.
         const VECTOR: &str = "tutest1zrphze6tmkl60jytvaj5cp088kzlz6t698ey8m5ym9an9d03spemy6pjssejp8485mspu0d8wws84namazud8edmhe55z25hcauuhc4uy5hqew5t5kjq24a2xc5x7w9k93p85ddp0m5d3qxvuagm4td39yn4vgzh";
 
         let (net, rev, ua) = Address::decode(VECTOR).unwrap();
@@ -1325,12 +1325,11 @@ mod tests {
             unified::{DataTypecode, Revision, address::testing::arb_r2_pq_p2sh_address},
         };
 
-        /// The commitment of the single-key body in the worked example of the draft ZIP
-        /// *Post-Quantum Transparent Protocol*.
+        /// The commitment of the single-key body in the worked example of ZIP 273.
         const SPEC_EXAMPLE_COMMITMENT: [u8; 32] = [
-            0x28, 0xe3, 0xc0, 0x18, 0x4c, 0x4c, 0x19, 0xc9, 0x9b, 0xa7, 0x1f, 0x13, 0x56, 0x29,
-            0xcc, 0x9b, 0xe2, 0x5f, 0x4e, 0xcd, 0x0d, 0xc8, 0x42, 0x92, 0x65, 0xe1, 0xc6, 0xe6,
-            0xcb, 0x70, 0x01, 0x2e,
+            0x40, 0xea, 0x1d, 0xc2, 0x55, 0x07, 0xb3, 0x47, 0x9d, 0x9b, 0x26, 0x8a, 0x47, 0xf3,
+            0xfd, 0x5b, 0x69, 0xab, 0xab, 0x59, 0x9f, 0x62, 0x91, 0x78, 0x0f, 0xb7, 0x99, 0xd9,
+            0xea, 0x5f, 0x13, 0x03,
         ];
 
         fn spec_example_receiver() -> Receiver {
@@ -1341,7 +1340,7 @@ mod tests {
         }
 
         #[test]
-        fn pq_p2sh_receiver_item_has_the_layout_of_the_draft_zip() {
+        fn pq_p2sh_receiver_item_has_the_layout_of_zip_273() {
             // `04 | 21 | scheme | commitment[32]`
             let mut expected = vec![0x04, 0x21, 0x01];
             expected.extend_from_slice(&SPEC_EXAMPLE_COMMITMENT);

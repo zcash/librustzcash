@@ -61,8 +61,7 @@ pub enum DataTypecode {
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     Orchard,
     /// In an address, a post-quantum pay-to-script-hash receiver for post-quantum output
-    /// format 0, as specified in the draft ZIP *Post-Quantum Transparent Protocol*. This
-    /// is a transparent receiver.
+    /// format 0, as specified in [ZIP 273]. This is a transparent receiver.
     ///
     /// In a Revision 2 incoming viewing key, a list of such receivers. This typecode is
     /// not permitted in a full viewing key of any revision, nor in a Revision 0 incoming
@@ -70,6 +69,8 @@ pub enum DataTypecode {
     ///
     /// A container that holds an item of this typecode may also hold an Orchard item, and
     /// no other data item.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     PqP2sh,
     /// An unknown data typecode.
     Unknown(u32),

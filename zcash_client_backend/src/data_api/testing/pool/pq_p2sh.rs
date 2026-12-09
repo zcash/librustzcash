@@ -1,5 +1,7 @@
 //! Backend-agnostic tests of payments to a Unified Address that holds a post-quantum
-//! P2SH receiver, as specified in the draft ZIP "Post-Quantum Transparent Protocol".
+//! P2SH receiver, as specified in [ZIP 273].
+//!
+//! [ZIP 273]: https://zips.z.cash/zip-0273
 
 use std::convert::Infallible;
 
