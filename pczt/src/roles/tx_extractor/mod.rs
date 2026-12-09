@@ -8,7 +8,7 @@ use core::{cell::RefCell, marker::PhantomData};
 use rand_core::{CryptoRng, Rng};
 
 use zcash_primitives::transaction::{
-    Authorization, Transaction, TxVersion,
+    Authorization, Transaction, TxVersion, V7ConsensusError,
     sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
 };
 
@@ -137,6 +137,8 @@ impl<'a> TransactionExtractor<'a> {
     /// validation of the extracted transaction.
     ///
     /// Returns [`Error::Transaction`] if the transaction cannot be serialized.
+    /// Returns [`Error::V7Consensus`] if a V7 transaction violates transaction-local
+    /// consensus rules. Block- and UTXO-context checks remain the caller's responsibility.
     pub fn extract<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Transaction, Error> {
         let Self {
             pczt,
@@ -169,6 +171,9 @@ impl<'a> TransactionExtractor<'a> {
         // version 7; version 7 gives each Spend, action and binding signature its own
         // digest, so compute those before the transaction is consumed.
         let (tx_data, sighashes) = if tx_data.version() == TxVersion::V7 {
+            tx_data
+                .check_v7_consensus_rules()
+                .map_err(Error::V7Consensus)?;
             let sighash_data = V7SighashData::from_authorizing_context(&tx_data, &())
                 .map_err(crate::ExtractError::Digest)?;
             let sighashes = ExtractorSighashes::V7 {
@@ -362,6 +367,24 @@ pub enum Error {
     /// The extracted transaction cannot be serialized.
     Transaction(corez::io::Error),
     Transparent(TransparentError),
+    /// A V7 transaction violates transaction-local consensus rules.
+    V7Consensus(V7ConsensusError),
+}
+
+impl Error {
+    /// Returns whether extraction detected a transaction-local V7 consensus violation.
+    ///
+    /// Covers the V7 expiry bound and the rules checked by
+    /// [`TransactionData::check_v7_consensus_rules`](zcash_primitives::transaction::TransactionData::check_v7_consensus_rules).
+    /// PCZT format and completeness errors and proof or signature verification
+    /// errors are outside this classification. A `false` result does not establish
+    /// that the transaction is valid.
+    pub fn is_v7_consensus_violation(&self) -> bool {
+        matches!(
+            self,
+            Self::V7Consensus(_) | Self::Extract(crate::ExtractError::InvalidExpiryHeight)
+        )
+    }
 }
 
 impl From<crate::ExtractError> for Error {

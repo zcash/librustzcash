@@ -1498,6 +1498,127 @@ mod extraction_tests {
             }
         }
 
+        #[cfg(feature = "tx-extractor")]
+        #[test]
+        fn v7_extraction_distinguishes_negative_orchard_balance_from_invalid_signature() {
+            const VALUE: Zatoshis = Zatoshis::const_from_u64(7);
+            let mut pczt = empty();
+            pczt.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let mut funding = input(VALUE);
+            funding.script_sig = Some(vec![]);
+            pczt.transparent.inputs.push(funding);
+            let mut action = crate::orchard::testing::dummy_action();
+            action.output.ephemeral_key = action.spend.rk;
+            // Authorizing fields are structurally present but never verified:
+            // the transaction-local balance violation must be rejected first.
+            action.spend.spend_auth_sig = Some([0; 64]);
+            pczt.orchard.actions.push(action);
+            pczt.orchard.anchor = Some([0; 32]);
+            pczt.orchard.value_sum = (VALUE.into_u64(), true);
+            pczt.orchard.zkproof = Some(vec![0; ::orchard::Proof::expected_proof_size(1)]);
+            pczt.orchard.bsk = Some(crate::common::SecretKeyBytes::new([1; 32]));
+            let imported = Pczt::parse(&pczt.clone().serialize().unwrap()).unwrap();
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::V7Consensus(
+                        zcash_primitives::transaction::V7ConsensusError::OrchardPoolBalanceNegative {
+                            value
+                        }
+                    ) if value == -VALUE
+                ),
+                "{error:?}"
+            );
+            assert!(error.is_v7_consensus_violation());
+
+            pczt.transparent.inputs[0].value = 0;
+            pczt.orchard.value_sum = (0, false);
+            let imported = Pczt::parse(&pczt.serialize().unwrap()).unwrap();
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Orchard(
+                        crate::roles::tx_extractor::OrchardError::Extract(
+                            ::orchard::pczt::TxExtractorError::InvalidSpendAuthSig
+                        )
+                    )
+                ),
+                "{error:?}"
+            );
+            assert!(!error.is_v7_consensus_violation());
+        }
+
+        #[cfg(feature = "tx-extractor")]
+        #[test]
+        fn v7_extraction_does_not_classify_missing_authorization_as_a_consensus_violation() {
+            let mut pczt = empty();
+            pczt.transparent.inputs.push(input(Zatoshis::ZERO));
+            pczt.transparent.outputs.push(output(Zatoshis::ZERO));
+            let imported = Pczt::parse(&pczt.serialize().unwrap()).unwrap();
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Transparent(
+                        crate::roles::tx_extractor::TransparentError::Extract(
+                            ::transparent::pczt::TxExtractorError::MissingScriptSig
+                        )
+                    )
+                ),
+                "{error:?}"
+            );
+            assert!(!error.is_v7_consensus_violation());
+        }
+
+        #[cfg(feature = "tx-extractor")]
+        #[test]
+        fn v7_extraction_rejects_imported_missing_sides() {
+            let mut output_only = empty();
+            output_only.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            output_only.transparent.outputs.push(output(Zatoshis::ZERO));
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(
+                Pczt::parse(&output_only.serialize().unwrap()).unwrap(),
+            )
+            .extract(ChaCha20Rng::from_seed(RNG_SEED))
+            .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::V7Consensus(
+                        zcash_primitives::transaction::V7ConsensusError::MissingInputSideCondition
+                    )
+                ),
+                "{error:?}"
+            );
+            let mut input_only = empty();
+            input_only.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let mut funding = input(Zatoshis::ZERO);
+            funding.script_sig = Some(vec![]);
+            input_only.transparent.inputs.push(funding);
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(
+                Pczt::parse(&input_only.serialize().unwrap()).unwrap(),
+            )
+            .extract(ChaCha20Rng::from_seed(RNG_SEED))
+            .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::V7Consensus(
+                        zcash_primitives::transaction::V7ConsensusError::MissingOutputSideCondition
+                    )
+                ),
+                "{error:?}"
+            );
+        }
+
         #[test]
         fn v7_expiry_height_is_checked_at_creation_and_import() {
             for expiry in [EXPIRY_DISABLED, MAX_V7_EXPIRY_HEIGHT] {
@@ -1530,13 +1651,16 @@ mod extraction_tests {
                 ))
             ));
             #[cfg(feature = "tx-extractor")]
-            assert!(matches!(
-                crate::roles::tx_extractor::TransactionExtractor::new(imported)
-                    .extract(ChaCha20Rng::from_seed(RNG_SEED)),
-                Err(crate::roles::tx_extractor::Error::Extract(
-                    ExtractError::InvalidExpiryHeight
-                ))
-            ));
+            {
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Extract(ExtractError::InvalidExpiryHeight)
+                ));
+                assert!(error.is_v7_consensus_violation());
+            }
         }
 
         #[test]
