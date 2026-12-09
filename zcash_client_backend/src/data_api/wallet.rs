@@ -1285,8 +1285,12 @@ where
 /// Constructs a proposal to shield all of the funds held at the provided transparent
 /// addresses into a single note of `to_account` in the `to_pool` shielded pool.
 ///
-/// The value of that note is the total of the selected UTXOs less the fee. Where
-/// [`propose_shielding`] lets its change strategy prefer a pool, here `to_pool` is a
+/// The value of that note is the total of the selected UTXOs less the fee. It is at least
+/// `fee_rule`'s marginal fee: if the selected UTXOs do not cover the fee and that much, this
+/// returns [`Error::Change`] with [`ChangeError::InsufficientFunds`] rather than a note that
+/// would be worth less, including one worth nothing.
+///
+/// Where [`propose_shielding`] lets its change strategy prefer a pool, here `to_pool` is a
 /// requirement: if the value cannot be placed in it, this returns
 /// [`ProposalError::ShieldingPoolUnavailable`] and locks no inputs. That happens when the
 /// account has no receiver in `to_pool`, when `to_pool` is the Ironwood pool before NU6.3
@@ -1310,6 +1314,8 @@ where
 ///
 /// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
 /// `output_filter` and `lock_inputs` have the meaning they have for [`propose_shielding`].
+///
+/// [`ChangeError::InsufficientFunds`]: crate::fees::ChangeError::InsufficientFunds
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
@@ -1417,6 +1423,23 @@ where
         return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
             to_pool,
         )));
+    }
+
+    // The change strategy refuses a note worth less than the marginal fee, requiring the fee
+    // plus the marginal fee, but lets a zero-valued note through. Shielding into one would
+    // make the transaction's only effect paying the fee, so it is refused the same way.
+    let balance = proposal.steps().first().balance();
+    if balance
+        .proposed_change()
+        .iter()
+        .all(|change| change.value() == Zatoshis::ZERO)
+    {
+        let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
+        return Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+            available: balance.total(),
+            required: (balance.fee_required() + marginal_fee)
+                .ok_or(Error::BalanceError(BalanceError::Overflow))?,
+        }));
     }
 
     if let MaxSpendMode::Everything = mode {

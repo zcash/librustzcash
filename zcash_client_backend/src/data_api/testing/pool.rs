@@ -6083,6 +6083,108 @@ pub fn shield_transparent_to_pool_ignores_fee_rule_dust<T: ShieldedPoolTester, D
     }
 }
 
+/// Checks that `propose_shielding_to_pool` never proposes a note worth less than the
+/// marginal fee, including a zero-valued one, which would make the transaction's only effect
+/// paying the fee: with a single selectable UTXO worth the fee, or the fee plus one zatoshi
+/// less than the marginal fee, it returns the same `ChangeError::InsufficientFunds`; worth the
+/// fee plus the marginal fee, it shields exactly the marginal fee.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPoolTester, Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x44; 32]),
+        SHIELD_TO_POOL_LOCK_BLOCKS,
+    );
+    let one_zatoshi = Zatoshis::const_from_u64(1);
+
+    // The fee and marginal fee of a shielding that spends one UTXO, which every case below
+    // proposes.
+    let (fee, marginal) = {
+        let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account_id = st.test_account().unwrap().id();
+        let proposal = st
+            .propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[taddr],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::MaxSpendable,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+            .unwrap();
+        let target_height = BlockHeight::from(proposal.min_target_height());
+        (
+            proposal.steps().first().balance().fee_required(),
+            marginal_fee(st.network(), target_height),
+        )
+    };
+    let refused_below = (fee + marginal).unwrap();
+
+    for (value, shielded) in [
+        (fee, None),
+        ((refused_below - one_zatoshi).unwrap(), None),
+        (refused_below, Some(marginal)),
+    ] {
+        let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account_id = st.test_account().unwrap().id();
+        macro_rules! propose {
+            ($lock_inputs:expr) => {
+                st.propose_shielding_to_pool(
+                    &GreedyInputSelector::new(),
+                    &StandardFeeRule::Zip317,
+                    Zatoshis::ZERO,
+                    &[taddr],
+                    account_id,
+                    T::SHIELDED_PROTOCOL,
+                    MaxSpendMode::MaxSpendable,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    $lock_inputs,
+                )
+            };
+        }
+
+        // Lock the UTXO the wallet was built with, so that only the one below is selectable.
+        propose!(Some(lock)).unwrap();
+        receive_utxo(st.wallet_mut(), account_id, taddr, value, h, 1);
+
+        let result = propose!(None);
+        match shielded {
+            None => assert_matches!(
+                result,
+                Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+                    available,
+                    required,
+                })) if available == value && required == refused_below
+            ),
+            Some(shielded) => {
+                let proposal = result.unwrap();
+                let [change] = proposal.steps().first().balance().proposed_change() else {
+                    panic!("expected a single change output");
+                };
+                assert_eq!(change.value(), shielded);
+            }
+        }
+    }
+}
+
 // FIXME: This requires fixes to the test framework.
 #[allow(dead_code)]
 pub fn birthday_in_anchor_shard<T: ShieldedPoolTester>(
