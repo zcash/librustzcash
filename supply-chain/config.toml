@@ -1028,10 +1028,6 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.rand_xorshift]]
-version = "0.5.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.rdrand]]
 version = "0.8.3"
 criteria = "safe-to-deploy"
@@ -1718,6 +1714,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.yoke-derive]]
 version = "0.8.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.zcash_script]]
+version = "0.7.0-pre.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zerofrom-derive]]
