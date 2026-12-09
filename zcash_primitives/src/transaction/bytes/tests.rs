@@ -1,5 +1,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
+use core::num::NonZeroU8;
 
 use zcash_encoding::CompactSize;
 use zcash_protocol::{
@@ -20,7 +21,7 @@ use crate::transaction::{
 use crate::transaction::{
     bytes::transparent::{
         TransparentAuthBytes, TransparentBundleBytes, TransparentEffectsBytes,
-        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentSighashInfoBytes,
+        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentSighashInfo,
     },
     zip248::{
         self, BundleId, LevelOfSupport, MinerSignal, MinerSignals, POLL_DIGEST_SIZE, PollDigest,
@@ -871,7 +872,7 @@ mod v7 {
         );
         let auth = TransparentAuthBytes::from_parts(
             vec![TransparentInputAuthBytes::from_parts(
-                TransparentSighashInfoBytes::v0(),
+                TransparentSighashInfo::V0,
                 TransparentScriptBytes::from_bytes(vec![0x51]),
             )],
             vec![],
@@ -909,7 +910,7 @@ mod v7 {
     fn transparent_auth_with_script_len(script_len: usize) -> TransparentAuthBytes {
         TransparentAuthBytes::from_parts(
             vec![TransparentInputAuthBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 TransparentScriptBytes::from_bytes(vec![0x51; script_len]),
             )],
             vec![],
@@ -1101,12 +1102,12 @@ mod v7 {
             Some([0u8; 32]),
             vec![[0u8; 192]],
             vec![SaplingSignatureBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 [0u8; 64],
             )],
             vec![[0u8; 192]],
             Some(SaplingSignatureBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 [0u8; 64],
             )),
         )
@@ -1130,11 +1131,11 @@ mod v7 {
             Some([0u8; 32]),
             orchard_proof(1),
             vec![OrchardSignatureBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 [0u8; 64],
             )],
             Some(OrchardSignatureBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 [0u8; 64],
             )),
         )
@@ -2634,7 +2635,7 @@ mod v7 {
             Some([0u8; 32]),
             orchard_proof(1),
             vec![OrchardSignatureBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 [0u8; 64],
             )],
             None,
@@ -3410,7 +3411,7 @@ mod v7 {
         );
         let auth = TransparentAuthBytes::from_parts(
             vec![TransparentInputAuthBytes::from_parts(
-                TransparentSighashInfoBytes::v0(),
+                TransparentSighashInfo::V0,
                 TransparentScriptBytes::from_bytes(vec![0u8; MAX_BLOCK_BYTES]),
             )],
             vec![],
@@ -3440,7 +3441,7 @@ mod v7 {
         );
         let auth = TransparentAuthBytes::from_parts(
             vec![TransparentInputAuthBytes::from_parts(
-                TransparentSighashInfoBytes::v0(),
+                TransparentSighashInfo::V0,
                 TransparentScriptBytes::from_bytes(vec![0u8; script_len]),
             )],
             vec![],
@@ -3456,7 +3457,10 @@ mod v7 {
     #[test]
     fn v7_rejects_oversized_sapling_auth_payload() {
         let binding_sig = SaplingSignatureBytes::from_parts(
-            SighashInfoBytes::from_bytes(vec![0u8; MAX_BLOCK_BYTES]),
+            SighashInfo::Unrecognized {
+                variant: NonZeroU8::new(1).unwrap(),
+                associated_data: vec![0u8; MAX_BLOCK_BYTES - 1],
+            },
             [0u8; 64],
         );
         let effects = V7SaplingBundleBytes::from_parts(
@@ -3469,7 +3473,7 @@ mod v7 {
             Some([0u8; 32]),
             vec![[0u8; 192]],
             vec![SaplingSignatureBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 [0u8; 64],
             )],
             vec![],
@@ -3488,7 +3492,10 @@ mod v7 {
     #[test]
     fn v7_rejects_oversized_orchard_auth_payload() {
         let binding_sig = OrchardSignatureBytes::from_parts(
-            SighashInfoBytes::from_bytes(vec![0u8; MAX_BLOCK_BYTES]),
+            SighashInfo::Unrecognized {
+                variant: NonZeroU8::new(1).unwrap(),
+                associated_data: vec![0u8; MAX_BLOCK_BYTES - 1],
+            },
             [0u8; 64],
         );
         let effects = V7OrchardBundleBytes::from_parts(
@@ -3501,7 +3508,7 @@ mod v7 {
             Some([0u8; 32]),
             orchard_proof(1),
             vec![OrchardSignatureBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 [0u8; 64],
             )],
             Some(binding_sig),
@@ -3514,6 +3521,22 @@ mod v7 {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn v7_signature_readers_reject_malformed_sighash_info() {
+        // A CompactSize length, then the `sighashInfo` bytes: an empty value,
+        // and sighash variant 0 with one byte of associated data.
+        for sighash_info in [&[0x00][..], &[0x02, 0x00, 0xAA][..]] {
+            let mut signature = sighash_info.to_vec();
+            signature.extend_from_slice(&[0u8; 64]);
+            assert!(SaplingSignatureBytes::read(&signature[..]).is_err());
+            assert!(OrchardSignatureBytes::read(&signature[..]).is_err());
+
+            let mut input_auth = sighash_info.to_vec();
+            input_auth.push(0x00);
+            assert!(TransparentInputAuthBytes::read(&input_auth[..]).is_err());
+        }
     }
 
     #[test]
@@ -3585,12 +3608,12 @@ mod v7 {
                 Some([0u8; 32]),
                 vec![[0u8; 192]],
                 vec![SaplingSignatureBytes::from_parts(
-                    SighashInfoBytes::v0(),
+                    SighashInfo::V0,
                     [0u8; 64],
                 )],
                 vec![],
                 Some(SaplingSignatureBytes::from_parts(
-                    SighashInfoBytes::v0(),
+                    SighashInfo::V0,
                     [0u8; 64],
                 )),
             ));
@@ -3606,7 +3629,7 @@ mod v7 {
                 vec![],
                 vec![[0u8; 192]],
                 Some(SaplingSignatureBytes::from_parts(
-                    SighashInfoBytes::v0(),
+                    SighashInfo::V0,
                     [0u8; 64],
                 )),
             ));
@@ -3621,9 +3644,9 @@ mod v7 {
                 V7OrchardAuthBytes::from_parts(
                     Some([0u8; 32]),
                     orchard_proof(n),
-                    vec![OrchardSignatureBytes::from_parts(SighashInfoBytes::v0(), [0u8; 64]); n],
+                    vec![OrchardSignatureBytes::from_parts(SighashInfo::V0, [0u8; 64]); n],
                     Some(OrchardSignatureBytes::from_parts(
-                        SighashInfoBytes::v0(),
+                        SighashInfo::V0,
                         [0u8; 64],
                     )),
                 )
@@ -3899,16 +3922,16 @@ mod v7 {
         };
         use zcash_protocol::value::Zatoshis;
 
-        fn empty_sighash_info() -> TransparentSighashInfoBytes {
-            TransparentSighashInfoBytes::v0()
+        fn empty_sighash_info() -> TransparentSighashInfo {
+            TransparentSighashInfo::V0
         }
 
         fn sapling_signature(byte: u8) -> SaplingSignatureBytes {
-            SaplingSignatureBytes::from_parts(SighashInfoBytes::v0(), [byte; 64])
+            SaplingSignatureBytes::from_parts(SighashInfo::V0, [byte; 64])
         }
 
         fn orchard_signature(byte: u8) -> OrchardSignatureBytes {
-            OrchardSignatureBytes::from_parts(SighashInfoBytes::v0(), [byte; 64])
+            OrchardSignatureBytes::from_parts(SighashInfo::V0, [byte; 64])
         }
 
         fn action() -> OrchardActionBytes {
@@ -4452,11 +4475,11 @@ mod v7 {
             let auth_transparent = TransparentAuthBytes::from_parts(
                 vec![
                     TransparentInputAuthBytes::from_parts(
-                        TransparentSighashInfoBytes::v0(),
+                        TransparentSighashInfo::V0,
                         TransparentScriptBytes::from_bytes(vec![0x61, 0x62]),
                     ),
                     TransparentInputAuthBytes::from_parts(
-                        TransparentSighashInfoBytes::v0(),
+                        TransparentSighashInfo::V0,
                         TransparentScriptBytes::from_bytes(vec![0x63]),
                     ),
                 ],
@@ -4732,7 +4755,7 @@ mod v7 {
             );
             let auth = TransparentAuthBytes::from_parts(
                 vec![TransparentInputAuthBytes::from_parts(
-                    TransparentSighashInfoBytes::v0(),
+                    TransparentSighashInfo::V0,
                     TransparentScriptBytes::from_bytes(vec![0x61]),
                 )],
                 vec![],
@@ -5053,7 +5076,7 @@ mod sapling_typed_conversion {
 
         use super::orchard_proof;
         use crate::transaction::bytes::{
-            BundleType, BundleVariant, OrchardActionBytes, OrchardSignatureBytes, SighashInfoBytes,
+            BundleType, BundleVariant, OrchardActionBytes, OrchardSignatureBytes, SighashInfo,
             TransactionBytes, V7AuthBundleBytes, V7EffectBundleBytes, V7OrchardAuthBytes,
             V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
             ValuePoolDeltaBytes,
@@ -5094,11 +5117,11 @@ mod sapling_typed_conversion {
                 Some([0u8; 32]),
                 orchard_proof(1),
                 vec![OrchardSignatureBytes::from_parts(
-                    SighashInfoBytes::v0(),
+                    SighashInfo::V0,
                     [0u8; 64],
                 )],
                 Some(OrchardSignatureBytes::from_parts(
-                    SighashInfoBytes::v0(),
+                    SighashInfo::V0,
                     [0u8; 64],
                 )),
             )
@@ -5230,7 +5253,7 @@ mod orchard_typed_conversion {
 
         use crate::transaction::bytes::{
             BundleType, BundleVariant, SaplingOutputBytes, SaplingSignatureBytes,
-            SaplingSpendBytes, SighashInfoBytes, TransactionBytes, V7AuthBundleBytes,
+            SaplingSpendBytes, SighashInfo, TransactionBytes, V7AuthBundleBytes,
             V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
             V7SaplingBundleBytes, V7TransactionBodyBytes, ValuePoolDeltaBytes,
         };
@@ -5276,12 +5299,12 @@ mod orchard_typed_conversion {
                 Some([0u8; 32]),
                 vec![[0u8; 192]],
                 vec![SaplingSignatureBytes::from_parts(
-                    SighashInfoBytes::v0(),
+                    SighashInfo::V0,
                     [0u8; 64],
                 )],
                 vec![[0u8; 192]],
                 Some(SaplingSignatureBytes::from_parts(
-                    SighashInfoBytes::v0(),
+                    SighashInfo::V0,
                     [0u8; 64],
                 )),
             )

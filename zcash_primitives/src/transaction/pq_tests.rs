@@ -1,6 +1,7 @@
 //! Transaction-layer PQ regression tests. Scripts are opaque authorizing fixtures.
 
 use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::NonZeroU8;
 
 use proptest::prelude::*;
 use transparent::{
@@ -23,7 +24,7 @@ use super::{
     bytes::{
         LegacyTransparentBundleBytes, PqOutputBytes, TransparentAuthBytes, TransparentBundleBytes,
         TransparentEffectsBytes, TransparentInputAuthBytes, TransparentInputEffectingBytes,
-        TransparentOutPointBytes, TransparentOutputValueBytes, TransparentSighashInfoBytes,
+        TransparentOutPointBytes, TransparentOutputValueBytes, TransparentSighashInfo,
         V7AuthBundleBytes, V7EffectBundleBytes, V7TransactionBodyBytes,
     },
     components::transparent::value_balance,
@@ -1093,10 +1094,15 @@ fn pq_unsupported_sighash_info_is_retained_for_inspection() {
     let auth = body.transparent_auth().unwrap();
 
     for index in 0..auth.pq_inputs().len() {
-        for info in [vec![], vec![1], vec![0, 1]] {
+        for info in [(1, vec![]), (2, vec![0xAA])].map(|(variant, associated_data)| {
+            TransparentSighashInfo::Unrecognized {
+                variant: NonZeroU8::new(variant).unwrap(),
+                associated_data,
+            }
+        }) {
             let mut inputs = auth.pq_inputs().to_vec();
             inputs[index] = TransparentInputAuthBytes::from_parts(
-                TransparentSighashInfoBytes::from_bytes(info),
+                info.clone(),
                 inputs[index].script_sig().clone(),
             );
             let modified_auth = V7AuthBundleBytes::Transparent(TransparentAuthBytes::from_parts(

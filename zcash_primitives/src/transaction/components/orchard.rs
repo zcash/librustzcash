@@ -22,7 +22,7 @@ use zcash_protocol::{
 
 use crate::transaction::bytes::{OrchardActionBytes, OrchardBundleBytes};
 use crate::transaction::bytes::{
-    OrchardSignatureBytes, SighashInfoBytes, V7OrchardAuthBytes, V7OrchardBundleBytes,
+    OrchardSignatureBytes, SighashInfo, V7OrchardAuthBytes, V7OrchardBundleBytes,
 };
 
 pub const FLAG_SPENDS_ENABLED: u8 = 0b0000_0001;
@@ -308,7 +308,7 @@ pub(crate) fn v7_bundle_from_bytes_with_proof(
             "v7 Orchard-protocol effecting data has no authorizing data",
         )
     })?;
-    if !binding_sig.sighash_info().is_v0() {
+    if !matches!(binding_sig.sighash_info(), SighashInfo::V0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsupported Orchard binding signature sighash variant",
@@ -337,7 +337,7 @@ pub(crate) fn v7_bundle_from_bytes_with_proof(
         .iter()
         .zip(auth.spend_auth_sigs().iter())
         .map(|(action, sig)| {
-            if !sig.sighash_info().is_v0() {
+            if !matches!(sig.sighash_info(), SighashInfo::V0) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "unsupported Orchard spend authorization sighash variant",
@@ -386,13 +386,13 @@ pub(crate) fn v7_bundle_to_bytes(
             .iter()
             .map(|action| {
                 OrchardSignatureBytes::from_parts(
-                    SighashInfoBytes::v0(),
+                    SighashInfo::V0,
                     <[u8; 64]>::from(action.authorization()),
                 )
             })
             .collect(),
         Some(OrchardSignatureBytes::from_parts(
-            SighashInfoBytes::v0(),
+            SighashInfo::V0,
             <[u8; 64]>::from(bundle.authorization().binding_signature()),
         )),
     );

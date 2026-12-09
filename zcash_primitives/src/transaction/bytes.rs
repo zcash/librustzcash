@@ -71,10 +71,10 @@ pub(crate) use self::v7::{
 pub use self::{
     coinbase::CoinbaseBundleBytes,
     orchard::{OrchardSignatureBytes, V7OrchardAuthBytes, V7OrchardBundleBytes},
-    sapling::{SaplingSignatureBytes, SighashInfoBytes, V7SaplingAuthBytes, V7SaplingBundleBytes},
+    sapling::{SaplingSignatureBytes, SighashInfo, V7SaplingAuthBytes, V7SaplingBundleBytes},
     transparent::{
         TransparentAuthBytes, TransparentBundleBytes, TransparentEffectsBytes,
-        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentSighashInfoBytes,
+        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentSighashInfo,
     },
     v7::{
         OpaqueAuthBundleBytes, OpaqueEffectBundleBytes, V7AuthBundleBytes, V7EffectBundleBytes,

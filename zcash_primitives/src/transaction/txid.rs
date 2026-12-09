@@ -1924,6 +1924,7 @@ mod tests {
 #[cfg(test)]
 mod digest_path_tests {
     use alloc::{collections::BTreeMap, vec, vec::Vec};
+    use core::num::NonZeroU8;
 
     use ::transparent::{
         address::Script,
@@ -1940,7 +1941,7 @@ mod digest_path_tests {
         Authorized, Transaction, TransactionData, TransactionDigest, TxVersion,
         bytes::{
             OrchardActionBytes, OrchardSignatureBytes, SaplingSignatureBytes, SaplingSpendBytes,
-            SighashInfoBytes, TransactionBytes, TransparentEffectsBytes, TransparentOutputBytes,
+            SighashInfo, TransactionBytes, TransparentEffectsBytes, TransparentOutputBytes,
             TransparentOutputValueBytes, TransparentScriptBytes, V7AuthBundleBytes,
             V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
             V7SaplingBundleBytes, V7TransactionBodyBytes,
@@ -2039,7 +2040,10 @@ mod digest_path_tests {
 
     #[test]
     fn v7_retained_shielded_byte_digests_merge_with_typed_effects_without_provider() {
-        let info = SighashInfoBytes::from_bytes(vec![1]);
+        let info = SighashInfo::Unrecognized {
+            variant: NonZeroU8::new(1).unwrap(),
+            associated_data: vec![],
+        };
         let sapling_signature = SaplingSignatureBytes::from_parts(info.clone(), [0; 64]);
         let sapling = V7SaplingBundleBytes::from_parts(
             vec![SaplingSpendBytes::from_parts([0; 32], [0; 32], [0; 32])],

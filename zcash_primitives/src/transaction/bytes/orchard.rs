@@ -7,7 +7,7 @@ use corez::io::{self, Read, Write};
 use zcash_encoding::{Array, CompactSize, Vector};
 use zcash_protocol::value::ZatBalance;
 
-use super::sapling::SighashInfoBytes;
+use super::sapling::SighashInfo;
 use super::{read_array, read_fixed, read_vector, v7::PayloadCounter};
 
 /// The size in bytes of an Orchard value commitment.
@@ -339,16 +339,13 @@ pub type IronwoodBundleBytes = OrchardBundleBytes;
 /// An Orchard-protocol signature with its `sighashInfo` prefix.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrchardSignatureBytes {
-    sighash_info: SighashInfoBytes,
+    sighash_info: SighashInfo,
     signature: [u8; SPEND_AUTH_SIG_SIZE],
 }
 
 impl OrchardSignatureBytes {
     /// Constructs an Orchard-protocol signature from its wire fields.
-    pub fn from_parts(
-        sighash_info: SighashInfoBytes,
-        signature: [u8; SPEND_AUTH_SIG_SIZE],
-    ) -> Self {
+    pub fn from_parts(sighash_info: SighashInfo, signature: [u8; SPEND_AUTH_SIG_SIZE]) -> Self {
         Self {
             sighash_info,
             signature,
@@ -356,7 +353,7 @@ impl OrchardSignatureBytes {
     }
 
     /// Returns the `sighashInfo` value.
-    pub fn sighash_info(&self) -> &SighashInfoBytes {
+    pub fn sighash_info(&self) -> &SighashInfo {
         &self.sighash_info
     }
 
@@ -367,7 +364,7 @@ impl OrchardSignatureBytes {
 
     /// Reads an Orchard-protocol signature.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let sighash_info = SighashInfoBytes::read(&mut reader)?;
+        let sighash_info = SighashInfo::read(&mut reader)?;
         let signature = read_fixed::<SPEND_AUTH_SIG_SIZE, _>(&mut reader)?;
         Ok(Self {
             sighash_info,

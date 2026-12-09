@@ -1,7 +1,7 @@
 //! Byte-level Sapling bundle representations.
 
 use alloc::vec::Vec;
-use core::borrow::Borrow;
+use core::{borrow::Borrow, fmt, num::NonZeroU8};
 
 use ::sapling::bundle::{Authorized, Bundle, GrothProofBytes, OutputDescription, SpendDescription};
 use corez::io::{self, Read, Write};
@@ -33,6 +33,10 @@ const OUT_CIPHERTEXT_SIZE: usize = 80;
 const SPEND_AUTH_SIG_SIZE: usize = 64;
 /// The size in bytes of a Sapling binding signature.
 const BINDING_SIG_SIZE: usize = 64;
+/// The `sighashVariant` byte of [ZIP 248] sighash variant 0.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248#sighash-variants
+const SIGHASH_VARIANT_0: u8 = 0x00;
 
 /// A Sapling spend description's effecting data.
 ///
@@ -711,64 +715,135 @@ impl SaplingBundleBytes {
     }
 }
 
-/// A CompactSize-prefixed `sighashInfo` value.
+/// A `sighashInfo` value: a sighash variant and the associated data that the
+/// variant requires, as specified in [ZIP 248].
 ///
-/// The bytes are retained verbatim. Sighash variant 0 is the only variant
-/// supported for transparent, Sapling, Orchard, and Ironwood bundles, and its
-/// `sighashInfo` is the single byte `0x00`. Other values prevent conversion
-/// to typed authorization.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SighashInfoBytes {
-    bytes: Vec<u8>,
+/// This type represents the `sighashInfo` fields of the transparent, Sapling,
+/// Orchard, and Ironwood bundles at `bundleVariant = 0`. Those bundles define
+/// sighash variant 0 with empty associated data, so its encoding is the single
+/// byte `0x00`. Variant 0 is the only variant that this crate implements.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248#sighash-variants
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SighashInfo {
+    /// Sighash variant 0.
+    V0,
+    /// A nonzero sighash variant that this crate does not implement.
+    ///
+    /// A network upgrade can define a new sighash variant for an existing bundle
+    /// type. Parsing keeps the variant and its associated data, so that
+    /// re-encoding reproduces the original bytes.
+    Unrecognized {
+        /// The `sighashVariant` byte.
+        variant: NonZeroU8,
+        /// The `associatedData` that follows the `sighashVariant` byte.
+        associated_data: Vec<u8>,
+    },
 }
 
-impl SighashInfoBytes {
-    /// Constructs a `sighashInfo` value from its raw bytes.
-    pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        Self { bytes }
-    }
+/// The reason that a byte string is not a well-formed `sighashInfo` encoding
+/// for the bundles that [`SighashInfo`] represents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) enum SighashInfoError {
+    /// The byte string is empty, so it has no `sighashVariant` byte.
+    Empty,
+    /// The byte string specifies sighash variant 0 and has associated data.
+    Variant0WithAssociatedData,
+}
 
-    /// Returns the sighash variant 0 encoding, `[0x00]`.
-    pub fn v0() -> Self {
-        Self {
-            bytes: alloc::vec![0x00],
+impl fmt::Display for SighashInfoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(f, "sighashInfo has no sighash variant"),
+            Self::Variant0WithAssociatedData => {
+                write!(f, "sighashInfo for sighash variant 0 has associated data")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SighashInfoError {}
+
+impl From<SighashInfoError> for io::Error {
+    fn from(error: SighashInfoError) -> Self {
+        io::Error::new(io::ErrorKind::InvalidData, error)
+    }
+}
+
+impl SighashInfo {
+    /// Parses a `sighashInfo` value from its encoding, without a length prefix.
+    ///
+    /// This parser applies the ZIP 248 rule that sighash variant 0 has empty
+    /// associated data. That rule holds only for the bundles that [`SighashInfo`]
+    /// represents. A later bundle type or variant can define sighash variant 0
+    /// with associated data. Applied unchanged to such a bundle, this parser
+    /// rejects its valid `sighashInfo` fields.
+    ///
+    /// - Preconditions: `bytes` comes from the authorizing data of a bundle that
+    ///   [`SighashInfo`] represents.
+    /// - Inputs: `bytes` is the `sighashInfo` field, without its CompactSize
+    ///   length prefix.
+    /// - Outputs: the parsed value, [`SighashInfoError::Empty`] for an empty
+    ///   byte string, or [`SighashInfoError::Variant0WithAssociatedData`] for
+    ///   sighash variant 0 followed by further bytes.
+    /// - Side effects: none.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, SighashInfoError> {
+        let (&variant, associated_data) = bytes.split_first().ok_or(SighashInfoError::Empty)?;
+        match NonZeroU8::new(variant) {
+            None if associated_data.is_empty() => Ok(Self::V0),
+            None => Err(SighashInfoError::Variant0WithAssociatedData),
+            Some(variant) => Ok(Self::Unrecognized {
+                variant,
+                associated_data: associated_data.to_vec(),
+            }),
         }
     }
 
-    /// Returns the raw `sighashInfo` bytes.
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    /// Returns `true` if this is the sighash variant 0 encoding.
-    pub fn is_v0(&self) -> bool {
-        self.bytes == [0x00]
+    /// Returns the encoding of this value, without a length prefix.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::V0 => alloc::vec![SIGHASH_VARIANT_0],
+            Self::Unrecognized {
+                variant,
+                associated_data,
+            } => core::iter::once(variant.get())
+                .chain(associated_data.iter().copied())
+                .collect(),
+        }
     }
 
     /// Reads a CompactSize-prefixed `sighashInfo` value.
-    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        Ok(Self::from_bytes(Vector::read_bytes(&mut reader)?))
+    ///
+    /// The parsing rules and their limits are those of [`Self::from_bytes`].
+    ///
+    /// - Preconditions: the reader is positioned at a `sighashInfo` field in the
+    ///   authorizing data of a bundle that [`SighashInfo`] represents.
+    /// - Inputs: `reader`, the source of the encoded field.
+    /// - Outputs: the parsed value, or an I/O error. A malformed value gives an
+    ///   error of kind [`io::ErrorKind::InvalidData`].
+    /// - Side effects: consumes the field's bytes from `reader`.
+    pub(crate) fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+        let bytes = Vector::read_bytes(&mut reader)?;
+        Ok(Self::from_bytes(&bytes)?)
     }
 
     /// Writes this `sighashInfo` value with its CompactSize length prefix.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        Vector::write_bytes(&mut writer, &self.bytes)
+        Vector::write_bytes(&mut writer, &self.to_bytes())
     }
 }
 
 /// A Sapling signature with its `sighashInfo` prefix.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaplingSignatureBytes {
-    sighash_info: SighashInfoBytes,
+    sighash_info: SighashInfo,
     signature: [u8; SPEND_AUTH_SIG_SIZE],
 }
 
 impl SaplingSignatureBytes {
     /// Constructs a Sapling signature from its wire fields.
-    pub fn from_parts(
-        sighash_info: SighashInfoBytes,
-        signature: [u8; SPEND_AUTH_SIG_SIZE],
-    ) -> Self {
+    pub fn from_parts(sighash_info: SighashInfo, signature: [u8; SPEND_AUTH_SIG_SIZE]) -> Self {
         Self {
             sighash_info,
             signature,
@@ -776,7 +851,7 @@ impl SaplingSignatureBytes {
     }
 
     /// Returns the `sighashInfo` value.
-    pub fn sighash_info(&self) -> &SighashInfoBytes {
+    pub fn sighash_info(&self) -> &SighashInfo {
         &self.sighash_info
     }
 
@@ -787,7 +862,7 @@ impl SaplingSignatureBytes {
 
     /// Reads a Sapling signature.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let sighash_info = SighashInfoBytes::read(&mut reader)?;
+        let sighash_info = SighashInfo::read(&mut reader)?;
         let signature = read_fixed::<SPEND_AUTH_SIG_SIZE, _>(&mut reader)?;
         Ok(Self {
             sighash_info,
@@ -1078,7 +1153,7 @@ impl V7SaplingAuthBytes {
                 .iter()
                 .map(|spend| {
                     SaplingSignatureBytes::from_parts(
-                        SighashInfoBytes::v0(),
+                        SighashInfo::V0,
                         <[u8; SPEND_AUTH_SIG_SIZE]>::from(*spend.spend_auth_sig()),
                     )
                 })
@@ -1089,7 +1164,7 @@ impl V7SaplingAuthBytes {
                 .map(|output| *output.zkproof())
                 .collect(),
             binding_sig: Some(SaplingSignatureBytes::from_parts(
-                SighashInfoBytes::v0(),
+                SighashInfo::V0,
                 <[u8; BINDING_SIG_SIZE]>::from(bundle.authorization().binding_sig),
             )),
         })
