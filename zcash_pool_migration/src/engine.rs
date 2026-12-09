@@ -73,7 +73,7 @@ use crate::{
         DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, balance_has_canonical_split,
         plan_denominations,
     },
-    pools::shape::{ORCHARD_IRONWOOD_TRANSFER_SHAPE, ORCHARD_PREPARATION_SHAPE},
+    pools::crossing::{Crossing, OrchardToIronwood},
     preparation::{PrepError, PrepInput, PrepOutput, PreparationPlan, plan_preparation_with},
     satisfiability::{ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableKind},
     scheduling::{self, Schedule},
@@ -83,9 +83,10 @@ use crate::{
     },
 };
 #[cfg(feature = "orchard")]
-use {
-    crate::satisfiability::{DuenessTargets, UnsatisfiableCause},
-    zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
+use crate::{
+    pools::shape::to_usize,
+    satisfiability::{DuenessTargets, UnsatisfiableCause},
+    signing_rounds::{PREPARATION_ACTIONS, TRANSFER_ACTIONS},
 };
 
 /// The estimated number of blocks for a preparation layer's LAST scheduled transaction to mine and
@@ -1528,13 +1529,13 @@ impl<E: core::error::Error + 'static> core::error::Error for MigrationError<E> {
     }
 }
 
-/// The fee of the canonical transfer, of shape [`ORCHARD_IRONWOOD_TRANSFER_SHAPE`], under the
-/// standard ZIP 317 rule for a transaction expected to be mined at `target_height`.
+/// The fee of the canonical Orchard -> Ironwood transfer, of shape [`Crossing::TRANSFER_SHAPE`],
+/// under the standard ZIP 317 rule for a transaction expected to be mined at `target_height`.
 pub(crate) fn canonical_transfer_fee<P: zcash_protocol::consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
 ) -> Result<Zatoshis, zip317::FeeError> {
-    ORCHARD_IRONWOOD_TRANSFER_SHAPE.zip317_fee(params, target_height)
+    OrchardToIronwood::TRANSFER_SHAPE.zip317_fee(params, target_height)
 }
 
 /// The two canonical ZIP-317 fees of a migration, computed from the canonical transaction shapes:
@@ -1545,7 +1546,7 @@ fn canonical_fees<P: zcash_protocol::consensus::Parameters>(
     params: &P,
     height: BlockHeight,
 ) -> Result<(Zatoshis, Zatoshis), zip317::FeeError> {
-    let prep_tx_fee = ORCHARD_PREPARATION_SHAPE.zip317_fee(params, height)?;
+    let prep_tx_fee = OrchardToIronwood::PREPARATION_SHAPE.zip317_fee(params, height)?;
     let transfer_fee_buffer = canonical_transfer_fee(params, height)?;
     Ok((prep_tx_fee, transfer_fee_buffer))
 }
@@ -3656,7 +3657,7 @@ where
             let unsigned = UnsignedMigrationTx {
                 id,
                 pczt: bytes.clone(),
-                actions: CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS,
+                actions: to_usize(TRANSFER_ACTIONS),
             };
             (bytes, MigrationTxState::AwaitingSignature, Some(unsigned))
         }
@@ -4361,7 +4362,7 @@ where
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
                     pczt: bytes.clone(),
-                    actions: crate::preparation::PREP_TX_ACTIONS,
+                    actions: to_usize(PREPARATION_ACTIONS),
                 });
             }
             self.transactions.push(MigrationTransaction {
@@ -4557,7 +4558,7 @@ where
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
                     pczt: bytes.clone(),
-                    actions: CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS,
+                    actions: to_usize(TRANSFER_ACTIONS),
                 });
             }
             self.transactions.push(MigrationTransaction {
@@ -5534,6 +5535,7 @@ mod commit_tests {
         consensus::{NetworkUpgrade, Parameters as _},
         local_consensus::LocalNetwork,
         value::COIN,
+        zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
     };
 
     use orchard::keys::{FullViewingKey, SpendAuthorizingKey};
