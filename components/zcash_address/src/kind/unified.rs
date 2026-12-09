@@ -64,8 +64,8 @@ pub enum DataTypecode {
     /// format 0, as specified in [ZIP 273]. This is a transparent receiver.
     ///
     /// In a Revision 2 incoming viewing key, a list of such receivers. This typecode is
-    /// not permitted in a full viewing key of any revision, nor in a Revision 0 incoming
-    /// viewing key.
+    /// not permitted in a full viewing key of any revision, nor in a Revision 0 address,
+    /// nor in a Revision 0 incoming viewing key.
     ///
     /// A container that holds an item of this typecode may also hold an Orchard item, and
     /// no other data item.
@@ -923,10 +923,7 @@ pub(crate) mod private {
 
                 match item {
                     Uitem::Data(d) => {
-                        if revision == Revision::R0
-                            && !Self::IS_ADDRESS
-                            && is_undefined_in_r0_viewing_key(d.typecode())
-                        {
+                        if revision == Revision::R0 && is_undefined_in_r0::<Self>(d.typecode()) {
                             return Err(ParseError::NotDefinedInRevision {
                                 typecode: t,
                                 revision,
@@ -1020,21 +1017,24 @@ pub(crate) mod private {
         }
     }
 
-    /// Returns whether a viewing key item of the given typecode is undefined in Revision 0.
+    /// Returns whether a data item of the given typecode is undefined in a Revision 0
+    /// container of type `C`.
     ///
     /// Preconditions: None.
     ///
     /// Inputs:
-    /// - `typecode`: the typecode of a data item in a viewing key.
+    /// - `C`: the type of the container: an address or a viewing key.
+    /// - `typecode`: the typecode of a data item in the container.
     ///
-    /// Outputs: `true` for the P2SH typecode, which has no meaning in a Revision 0 viewing
-    /// key, and for the post-quantum P2SH typecode, which is not permitted in a Revision 0
-    /// viewing key. `false` for every other typecode.
+    /// Outputs: `true` for the P2SH typecode if `C` is a viewing key, because a P2SH item
+    /// has no meaning in a Revision 0 viewing key. `true` for the post-quantum P2SH
+    /// typecode, which is not permitted in a Revision 0 container of any type. `false`
+    /// in every other case.
     ///
     /// Side effects: None.
-    fn is_undefined_in_r0_viewing_key(typecode: super::DataTypecode) -> bool {
+    fn is_undefined_in_r0<C: SealedContainer>(typecode: super::DataTypecode) -> bool {
         match typecode {
-            super::DataTypecode::P2sh => true,
+            super::DataTypecode::P2sh => !C::IS_ADDRESS,
             super::DataTypecode::PqP2sh => true,
             super::DataTypecode::P2pkh
             | super::DataTypecode::Sapling

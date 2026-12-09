@@ -1171,8 +1171,8 @@ mod tests {
         .expect("a post-quantum P2SH receiver alone is a valid Revision 2 address");
         let ua = UnifiedAddress::try_from(container.clone()).expect("the receivers are valid");
 
-        // A Revision 0 address must hold a shielded receiver, so the encoder uses the
-        // Revision 2 transparent-including form.
+        // A Revision 0 address cannot hold a post-quantum P2SH receiver, so the encoder
+        // uses the Revision 2 transparent-including form.
         assert_eq!(
             unified::Address::decode(&ua.encode(&MAIN_NETWORK)),
             Ok((NetworkType::Main, Revision::R2, container))
