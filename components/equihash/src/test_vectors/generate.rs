@@ -54,10 +54,9 @@ fn regtest_rows(input: &[u8], nonce: &[u8]) -> Vec<Row> {
     }
     for _ in 0..k {
         let mut buckets: [Vec<Row>; 256] = std::array::from_fn(|_| Vec::new());
-        for row in rows {
+        for row in rows.drain(..) {
             buckets[usize::from(row.hash[0])].push(row);
         }
-        rows = Vec::new();
         for bucket in buckets {
             for (i, a) in bucket.iter().enumerate() {
                 for b in &bucket[i + 1..] {
