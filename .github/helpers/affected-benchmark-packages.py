@@ -5,12 +5,15 @@ Usage: affected-benchmark-packages.py --base <commit> --head <commit>
        affected-benchmark-packages.py --all
 
 Prints the name of each workspace package that has a `[[bench]]` target, one
-per line. With `--base` and `--head`, prints only the packages that the files
-changed between the two commits can affect: a changed file affects the package
-whose directory contains it, and every benchmarked package that depends on
-that package through workspace path dependencies. A change to a file in
-`WORKSPACE_WIDE_PATHS` affects every benchmarked package. With `--all`, prints
-every benchmarked package.
+per line, followed on the same line by the features that its `[[bench]]`
+targets require (their `required-features`), separated by spaces. Cargo
+refuses to build a selected bench target whose required features are not
+enabled, so the caller must enable them. With `--base` and `--head`, prints
+only the packages that the files changed between the two commits can affect: a
+changed file affects the package whose directory contains it, and every
+benchmarked package that depends on that package through workspace path
+dependencies. A change to a file in `WORKSPACE_WIDE_PATHS` affects every
+benchmarked package. With `--all`, prints every benchmarked package.
 """
 
 import argparse
@@ -76,6 +79,14 @@ def benchmark_inputs(package, packages_by_name):
     return inputs
 
 
+def bench_required_features(package):
+    """Returns the features that the `[[bench]]` targets of `package` require."""
+    return sorted({
+        feature for target in package['targets'] if 'bench' in target['kind']
+        for feature in target.get('required-features', [])
+    })
+
+
 def changed_paths(base, head):
     output = subprocess.run(
         ['git', 'diff', '--name-only', base, head],
@@ -137,7 +148,7 @@ def main():
             ]
 
     for name in selected:
-        print(name)
+        print(' '.join([name, *bench_required_features(packages_by_name[name])]))
 
 
 if __name__ == '__main__':
