@@ -30,12 +30,6 @@ use getset::Getters;
 
 use zcash_protocol::PoolType;
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID};
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::value::{ZatBalance, Zatoshis};
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use {
     common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
@@ -43,9 +37,12 @@ use {
         zip248::V7DigestError,
     },
     zcash_protocol::{
-        consensus::{BranchId, OrchardProtocolRevision},
-        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID},
-        value::BalanceError,
+        consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT, OrchardProtocolRevision},
+        constants::{
+            V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
+            V7_VERSION_GROUP_ID,
+        },
+        value::{BalanceError, ZatBalance, Zatoshis},
     },
 };
 
@@ -607,7 +604,7 @@ impl Pczt {
                 if !version.valid_in_branch(consensus_branch_id) {
                     return Err(ExtractError::UnsupportedConsensusBranchId.into());
                 }
-                if global.expiry_height > common::MAX_V7_EXPIRY_HEIGHT {
+                if BlockHeight::from_u32(global.expiry_height) > MAX_TX_EXPIRY_HEIGHT {
                     return Err(ExtractError::InvalidExpiryHeight.into());
                 }
                 validate_v7_signature_counts([
@@ -1410,13 +1407,12 @@ mod extraction_tests {
         use zcash_primitives::transaction::{TxVersion, zip248::BundleType};
         use zcash_protocol::{
             PoolType,
-            consensus::{BlockHeight, BranchId},
+            consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT},
             value::{BalanceError, MAX_MONEY, ZatBalance, Zatoshis},
         };
 
         use crate::{
             ExtractError, MAX_V7_SIGNATURE_COUNT, Pczt,
-            common::MAX_V7_EXPIRY_HEIGHT,
             roles::creator::{Creator, Error as CreatorError},
             transparent::{Input, Output},
             validate_v7_signature_counts,
@@ -1621,7 +1617,7 @@ mod extraction_tests {
 
         #[test]
         fn v7_expiry_height_is_checked_at_creation_and_import() {
-            for expiry in [EXPIRY_DISABLED, MAX_V7_EXPIRY_HEIGHT] {
+            for expiry in [EXPIRY_DISABLED, u32::from(MAX_TX_EXPIRY_HEIGHT)] {
                 let pczt = Creator::new_v7(BranchId::Nu8.into(), expiry, COIN_TYPE, None, None)
                     .unwrap()
                     .build()
@@ -1631,7 +1627,7 @@ mod extraction_tests {
                     BlockHeight::from_u32(expiry)
                 );
             }
-            let invalid = MAX_V7_EXPIRY_HEIGHT + 1;
+            let invalid = u32::from(MAX_TX_EXPIRY_HEIGHT) + 1;
             assert!(matches!(
                 Creator::new_v7(BranchId::Nu8.into(), invalid, COIN_TYPE, None, None),
                 Err(CreatorError::InvalidExpiryHeight)

@@ -24,7 +24,7 @@ use {
 use crate::orchard::bundle_version_for_revision;
 
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters},
+    consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT, NetworkUpgrade, Parameters},
     constants::{
         V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
         V7_VERSION_GROUP_ID,
@@ -76,7 +76,7 @@ fn consensus_branch_id_for_pczt(consensus_branch_id: u32) -> Result<BranchId, Er
 }
 
 fn validate_v7_expiry_height(expiry_height: u32) -> Result<(), Error> {
-    if expiry_height > crate::common::MAX_V7_EXPIRY_HEIGHT {
+    if BlockHeight::from_u32(expiry_height) > MAX_TX_EXPIRY_HEIGHT {
         Err(Error::InvalidExpiryHeight)
     } else {
         Ok(())
@@ -549,7 +549,7 @@ mod tests {
     fn nutachyon_defaults_to_v7() {
         let pczt = Creator::new(
             BranchId::NuTachyon.into(),
-            crate::common::MAX_V7_EXPIRY_HEIGHT,
+            u32::from(zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT),
             133,
             Some([0; 32]),
             Some([0; 32]),
@@ -563,7 +563,7 @@ mod tests {
         assert!(matches!(
             Creator::new(
                 BranchId::NuTachyon.into(),
-                crate::common::MAX_V7_EXPIRY_HEIGHT + 1,
+                u32::from(zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT) + 1,
                 133,
                 Some([0; 32]),
                 Some([0; 32])
