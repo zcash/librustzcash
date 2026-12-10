@@ -1708,6 +1708,15 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent_inputs: &[Infallible] = &[];
 
+        let transparent_input_sizes = transparent_inputs.iter().map(InputView::serialized_size);
+        #[cfg(feature = "transparent-inputs")]
+        let transparent_input_sizes = transparent_input_sizes.chain(
+            self.transparent_builder
+                .pq_inputs()
+                .iter()
+                .map(InputView::serialized_size),
+        );
+
         let sapling_spends = self
             .sapling_builder
             .as_ref()
@@ -1729,11 +1738,17 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .fee_required(
                 &self.params,
                 self.target_height,
-                transparent_inputs.iter().map(|i| i.serialized_size()),
+                transparent_input_sizes,
                 self.transparent_builder
                     .outputs()
                     .iter()
-                    .map(|i| i.serialized_size()),
+                    .map(|i| i.serialized_size())
+                    .chain(
+                        self.transparent_builder
+                            .pq_outputs()
+                            .iter()
+                            .map(OutputView::serialized_size),
+                    ),
                 sapling_spends,
                 self.sapling_builder
                     .as_ref()
@@ -1791,7 +1806,7 @@ fn transparent_value_balance(
     let input_sum = builder
         .inputs()
         .iter()
-        .map(|input| input.coin().value())
+        .map(InputView::value)
         .sum::<Option<Zatoshis>>()
         .ok_or(BalanceError::Overflow)?;
 
@@ -2699,6 +2714,9 @@ mod coinbase_tests;
 
 #[cfg(all(test, feature = "non-standard-fees"))]
 mod pczt_tests;
+
+#[cfg(test)]
+mod pq_fee_tests;
 
 #[cfg(all(
     test,
