@@ -88,12 +88,12 @@ impl<V> Bundle<V> {
             input.script_sig = Some(script::Component(script_sig));
         }
 
-        // All other data except the UTXO and proprietary fields in the input should be
-        // cleared from the PSBT. The UTXO should be kept to allow Transaction Extractors
-        // to verify the final network serialized transaction.
+        // Clear the data that only the Signers and this role need. Keep the UTXO, so that
+        // a Transaction Extractor can verify the final transaction. Keep the sequence
+        // number and the required lock times, because the Transaction Extractor computes
+        // the transaction's sequence numbers and lock time from them, and the signatures
+        // commit to those values. Keep the proprietary fields.
         for input in &mut self.inputs {
-            input.required_time_lock_time = None;
-            input.required_height_lock_time = None;
             input.redeem_script = None;
             input.partial_signatures.clear();
             input.bip32_derivation.clear();
@@ -360,6 +360,35 @@ mod tests {
             outputs: vec![],
         }
         .finalize_spends_with_sighash_policy(sighash_policy)
+    }
+
+    /// Finalizing a spend keeps the input's sequence number and required lock times,
+    /// because the transaction's sequence numbers and lock time are computed from them.
+    #[test]
+    fn finalize_keeps_sequence_and_required_lock_times() {
+        /// A sequence number other than the final one.
+        const SEQUENCE: u32 = 0xffff_fffe;
+        /// The smallest required lock time that is a Unix timestamp.
+        const REQUIRED_TIME: u32 = 500_000_000;
+        /// A required lock time that is a block height.
+        const REQUIRED_HEIGHT: u32 = 1_000;
+
+        let mut input = p2pkh_input(SighashType::ALL, signature(SIGHASH_ALL));
+        input.sequence = Some(SEQUENCE);
+        input.required_time_lock_time = Some(REQUIRED_TIME);
+        input.required_height_lock_time = Some(REQUIRED_HEIGHT);
+        let mut bundle = Bundle {
+            inputs: vec![input],
+            outputs: vec![],
+        };
+
+        bundle.finalize_spends().unwrap();
+
+        let input = &bundle.inputs[0];
+        assert!(input.script_sig.is_some());
+        assert_eq!(input.sequence, Some(SEQUENCE));
+        assert_eq!(input.required_time_lock_time, Some(REQUIRED_TIME));
+        assert_eq!(input.required_height_lock_time, Some(REQUIRED_HEIGHT));
     }
 
     #[test]
