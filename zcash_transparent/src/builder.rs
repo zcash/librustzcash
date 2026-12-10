@@ -2,19 +2,23 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use core::fmt;
+use core::{convert::Infallible, fmt};
 
 use zcash_script::script;
 
 use crate::{
     address::TransparentAddress,
-    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut, pq as pq_bundle},
+    bundle::{
+        Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut,
+        pq::{self as pq_bundle, bonsai},
+    },
     pczt,
-    sighash::{SignableInput, TransparentAuthorizingContext},
+    sighash::{SignableTransparentInput, TransparentAuthorizingContext},
 };
 
 #[cfg(feature = "transparent-inputs")]
 use {
+    crate::sighash::{SignableInput, SignablePqInput},
     crate::{
         address::Script,
         sighash::{SIGHASH_ALL, SighashType},
@@ -48,6 +52,11 @@ pub enum Error {
         /// The index of the mismatched input.
         index: usize,
     },
+    /// A PQ input does not spend the outpoint in its signing record.
+    PqInputOutpointMismatch {
+        /// The index of the mismatched input in the PQ input list.
+        index: usize,
+    },
     /// A provided external signature was not valid for any transparent input.
     InvalidExternalSignature {
         sig_index: usize,
@@ -78,6 +87,10 @@ impl fmt::Display for Error {
                 f,
                 "The outpoint of input {index} does not match its signing record"
             ),
+            Error::PqInputOutpointMismatch { index } => write!(
+                f,
+                "The outpoint of PQ input {index} does not match its signing record"
+            ),
             Error::InvalidExternalSignature { sig_index } => write!(
                 f,
                 "A provided external signature at index {sig_index} was not valid for any transparent input"
@@ -95,6 +108,54 @@ impl fmt::Display for Error {
 }
 
 impl core::error::Error for Error {}
+
+impl From<Infallible> for Error {
+    fn from(never: Infallible) -> Self {
+        match never {}
+    }
+}
+
+/// A source of Bonsai signatures for the PQ inputs of a transparent bundle.
+///
+/// An implementor holds Bonsai signing keys, or can reach a device that holds them.
+pub trait PqSigner {
+    /// A failure of the signer, as distinct from its having no key.
+    type Error;
+
+    /// Signs `signature_digest`, the signature digest of a PQ input, under the key of
+    /// `public_key`.
+    ///
+    /// Outputs:
+    /// - `Ok(Some(signature))`: a Bonsai signature of `signature_digest` under
+    ///   [`pq::SIGNING_CONTEXT`](pq_bundle::SIGNING_CONTEXT), made with the key of
+    ///   `public_key`.
+    /// - `Ok(None)`: the signer holds no key for `public_key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the signer's error if it has a key for `public_key` but fails to sign.
+    fn sign(
+        &self,
+        public_key: &bonsai::PublicKey,
+        signature_digest: &[u8; 32],
+    ) -> Result<Option<bonsai::Signature>, Self::Error>;
+}
+
+/// A [`PqSigner`] that holds no keys, for a caller with no PQ inputs to sign.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoPqKeys;
+
+impl PqSigner for NoPqKeys {
+    type Error = Infallible;
+
+    fn sign(
+        &self,
+        _: &bonsai::PublicKey,
+        _: &[u8; 32],
+    ) -> Result<Option<bonsai::Signature>, Self::Error> {
+        Ok(None)
+    }
+}
 
 /// A set of transparent signing keys.
 ///
@@ -529,67 +590,138 @@ impl<V: fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
 }
 
 impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
+    /// Checks that the bundle has no PQ inputs, and that its legacy inputs match their
+    /// signing records.
+    #[cfg(feature = "transparent-inputs")]
     fn check_signing_inputs(&self) -> Result<(), Error> {
-        if !self.pq_vin.is_empty() {
-            return Err(Error::UnsupportedPq);
+        if !self.pq_vin.is_empty() || !self.authorization.pq_inputs.is_empty() {
+            Err(Error::UnsupportedPq)
+        } else {
+            self.check_legacy_signing_inputs()
         }
-        #[cfg(feature = "transparent-inputs")]
-        {
-            if !self.authorization.pq_inputs.is_empty() {
-                return Err(Error::UnsupportedPq);
-            }
-            if self.vin.len() != self.authorization.inputs.len() {
-                return Err(Error::InputCountMismatch);
-            }
-            for (index, (txin, info)) in self.vin.iter().zip(&self.authorization.inputs).enumerate()
-            {
-                if txin.prevout() != &info.utxo {
-                    return Err(Error::InputOutpointMismatch { index });
-                }
-            }
-        }
-        #[cfg(not(feature = "transparent-inputs"))]
-        if !self.vin.is_empty() {
-            return Err(Error::InputCountMismatch);
-        }
-        Ok(())
     }
 
-    /// Applies signatures to the bundle using the provided signing set.
+    /// Checks that the legacy inputs match their signing records.
+    fn check_legacy_signing_inputs(&self) -> Result<(), Error> {
+        #[cfg(feature = "transparent-inputs")]
+        let result = if self.vin.len() != self.authorization.inputs.len() {
+            Err(Error::InputCountMismatch)
+        } else {
+            self.vin
+                .iter()
+                .zip(&self.authorization.inputs)
+                .position(|(txin, info)| txin.prevout() != &info.utxo)
+                .map_or(Ok(()), |index| Err(Error::InputOutpointMismatch { index }))
+        };
+        #[cfg(not(feature = "transparent-inputs"))]
+        let result = if self.vin.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::InputCountMismatch)
+        };
+        result
+    }
+
+    /// Checks that the PQ inputs match their signing records, and returns the public key
+    /// of each one's single-key Bonsai body.
     ///
-    /// All signatures use [`SighashType::ALL`](crate::sighash::SighashType::ALL). For other sighash types, use the PCZT
-    /// signing flow.
+    /// Returns [`Error::UnsupportedScript`] for a PQ input whose coin is not a Bonsai coin
+    /// or whose body is not a single-key body.
+    #[cfg(feature = "transparent-inputs")]
+    fn pq_signing_keys(&self) -> Result<Vec<bonsai::PublicKey>, Error> {
+        if self.pq_vin.len() != self.authorization.pq_inputs.len() {
+            Err(Error::InputCountMismatch)
+        } else {
+            self.pq_vin
+                .iter()
+                .zip(&self.authorization.pq_inputs)
+                .enumerate()
+                .map(|(index, (txin, info))| {
+                    if txin.prevout() != info.outpoint() {
+                        Err(Error::PqInputOutpointMismatch { index })
+                    } else {
+                        info.single_key_public_key()
+                            .filter(|_| info.coin().scheme() == pq_bundle::Scheme::BONSAI)
+                            .ok_or(Error::UnsupportedScript)
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// Checks that the bundle has no PQ inputs, which cannot be signed without their
+    /// signing records.
+    #[cfg(not(feature = "transparent-inputs"))]
+    fn check_no_pq_inputs(&self) -> Result<(), Error> {
+        if self.pq_vin.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::InputCountMismatch)
+        }
+    }
+
+    /// Applies signatures to the bundle, with the legacy inputs' keys from `signing_set`
+    /// and the PQ inputs' signatures from `pq_signer`.
     ///
-    /// Returns an error without calling `calculate_sighash` if the inputs do not
-    /// match the builder's signing records or PQ inputs are present.
+    /// This is [`Self::try_apply_signatures`] with an infallible `calculate_sighash`.
     #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
-    pub fn apply_signatures<F>(
+    pub fn apply_signatures<F, S>(
         self,
         calculate_sighash: F,
         signing_set: &TransparentSigningSet,
+        pq_signer: &S,
     ) -> Result<Bundle<Authorized, V>, Error>
     where
-        F: Fn(SignableInput<V>) -> [u8; 32],
+        F: Fn(SignableTransparentInput<V>) -> [u8; 32],
+        S: PqSigner,
+        Error: From<S::Error>,
     {
-        self.try_apply_signatures(|input| Ok(calculate_sighash(input)), signing_set)
+        self.try_apply_signatures(|input| Ok(calculate_sighash(input)), signing_set, pq_signer)
     }
 
-    /// Applies `SIGHASH_ALL` signatures using a fallible sighash callback.
+    /// Applies signatures to the bundle using a fallible sighash callback, with the legacy
+    /// inputs' keys from `signing_set` and the PQ inputs' signatures from `pq_signer`.
     ///
-    /// Returns any signing or callback error instead of a partially signed bundle.
-    /// Checks that the inputs match the builder's signing records before calling
-    /// `calculate_sighash`. Rejects PQ inputs and preserves PQ outputs.
+    /// Every legacy signature uses
+    /// [`SighashType::ALL`](crate::sighash::SighashType::ALL); for other sighash types, use
+    /// the PCZT signing flow. Each PQ input must spend a Bonsai coin through the single-key
+    /// body of [ZIP 273]. Its input script is a push of the signature, then a push of the
+    /// body. `calculate_sighash` receives a PQ input's index in the PQ input list.
+    ///
+    /// The function checks every input against its signing record, and every PQ input's
+    /// body, before it calls `calculate_sighash` or `pq_signer`. It signs the legacy
+    /// inputs before the PQ inputs, so a missing legacy key costs no Bonsai signature. A
+    /// later PQ input can still fail after earlier PQ inputs were signed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and no bundle:
+    /// - [`Error::InputCountMismatch`], [`Error::InputOutpointMismatch`], or
+    ///   [`Error::PqInputOutpointMismatch`] if an input does not match its signing record;
+    /// - [`Error::UnsupportedScript`] if a PQ input does not spend a Bonsai coin through a
+    ///   single-key body, or a legacy input's script is not supported;
+    /// - [`Error::MissingSigningKey`] if `signing_set` or `pq_signer` has no key for an
+    ///   input;
+    /// - the error of `calculate_sighash` or of `pq_signer`, converted into `E`.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273#single-key-body
     #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
-    pub fn try_apply_signatures<F, E>(
+    pub fn try_apply_signatures<F, S, E>(
         self,
         calculate_sighash: F,
         signing_set: &TransparentSigningSet,
+        pq_signer: &S,
     ) -> Result<Bundle<Authorized, V>, E>
     where
-        F: Fn(SignableInput<V>) -> Result<[u8; 32], E>,
-        E: From<Error>,
+        F: Fn(SignableTransparentInput<V>) -> Result<[u8; 32], E>,
+        S: PqSigner,
+        E: From<Error> + From<S::Error>,
     {
-        self.check_signing_inputs()?;
+        self.check_legacy_signing_inputs()?;
+        #[cfg(feature = "transparent-inputs")]
+        let pq_keys = self.pq_signing_keys()?;
+        #[cfg(not(feature = "transparent-inputs"))]
+        self.check_no_pq_inputs()?;
 
         #[cfg(feature = "transparent-inputs")]
         let script_sigs = self
@@ -608,15 +740,16 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                             .find(|(_, pk)| pk == pubkey)
                             .ok_or(Error::MissingSigningKey)?;
 
-                        let sighash = calculate_sighash(SignableInput {
-                            hash_type: SighashType::ALL,
-                            index,
-                            prevout: info.utxo.clone(),
-                            sequence: txin.sequence(),
-                            script_code: info.coin.script_pubkey(), // for p2pkh, always the same as script_pubkey
-                            script_pubkey: info.coin.script_pubkey(),
-                            value: info.coin.value(),
-                        })?;
+                        let sighash =
+                            calculate_sighash(SignableTransparentInput::Legacy(SignableInput {
+                                hash_type: SighashType::ALL,
+                                index,
+                                prevout: info.utxo.clone(),
+                                sequence: txin.sequence(),
+                                script_code: info.coin.script_pubkey(), // for p2pkh, always the same as script_pubkey
+                                script_pubkey: info.coin.script_pubkey(),
+                                value: info.coin.value(),
+                            }))?;
 
                         let msg = secp256k1::Message::from_digest(sighash);
                         let sig = secp256k1::ecdsa::sign(msg, sk);
@@ -630,15 +763,17 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                         let script_code = Script::from(redeem_script);
                         match solver::standard(&refined) {
                             Some(solver::ScriptKind::MultiSig { required, pubkeys }) => {
-                                let sighash = calculate_sighash(SignableInput {
-                                    hash_type: SighashType::ALL,
-                                    index,
-                                    prevout: info.utxo.clone(),
-                                    sequence: txin.sequence(),
-                                    script_code: &script_code,
-                                    script_pubkey: info.coin.script_pubkey(),
-                                    value: info.coin.value(),
-                                })?;
+                                let sighash = calculate_sighash(SignableTransparentInput::Legacy(
+                                    SignableInput {
+                                        hash_type: SighashType::ALL,
+                                        index,
+                                        prevout: info.utxo.clone(),
+                                        sequence: txin.sequence(),
+                                        script_code: &script_code,
+                                        script_pubkey: info.coin.script_pubkey(),
+                                        value: info.coin.value(),
+                                    },
+                                ))?;
 
                                 let msg = secp256k1::Message::from_digest(sighash);
 
@@ -689,21 +824,57 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
         #[cfg(not(feature = "transparent-inputs"))]
         let script_sigs = core::iter::empty::<Result<script::Component<Opcode>, E>>();
 
+        // The legacy inputs are signed first: their keys cost nothing to use, so a failure
+        // among them wastes no Bonsai signature.
+        let vin = self
+            .vin
+            .iter()
+            .zip(script_sigs)
+            .map(|(txin, sig)| -> Result<_, E> {
+                Ok(TxIn::from_parts(
+                    txin.prevout().clone(),
+                    sig?.into(),
+                    txin.sequence(),
+                ))
+            })
+            .collect::<Result<_, _>>()?;
+
+        #[cfg(feature = "transparent-inputs")]
+        let pq_vin = self
+            .authorization
+            .pq_inputs
+            .iter()
+            .zip(&self.pq_vin)
+            .zip(&pq_keys)
+            .enumerate()
+            .map(|(index, ((info, txin), public_key))| -> Result<_, E> {
+                let signature_digest =
+                    calculate_sighash(SignableTransparentInput::Pq(SignablePqInput {
+                        index,
+                        prevout: info.outpoint().clone(),
+                        sequence: txin.sequence(),
+                        coin: info.coin(),
+                    }))?;
+                let signature = pq_signer
+                    .sign(public_key, &signature_digest)?
+                    .ok_or(Error::MissingSigningKey)?;
+                // A single-key input script, a signature and a 42-byte body, is far within
+                // every limit on an input script.
+                let script_sig = pq_bundle::input_script(&[signature.as_bytes()], &info.body().0)
+                    .expect("a single-key input script is within the limits");
+                Ok(
+                    pq_bundle::Input::new(info.outpoint().clone(), script_sig, txin.sequence())
+                        .expect("PQ input records have non-null outpoints"),
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        #[cfg(not(feature = "transparent-inputs"))]
+        let pq_vin = vec![];
+
         Ok(Bundle {
-            vin: self
-                .vin
-                .iter()
-                .zip(script_sigs)
-                .map(|(txin, sig)| -> Result<_, E> {
-                    Ok(TxIn::from_parts(
-                        txin.prevout().clone(),
-                        sig?.into(),
-                        txin.sequence(),
-                    ))
-                })
-                .collect::<Result<_, _>>()?,
+            vin,
             vout: self.vout,
-            pq_vin: vec![],
+            pq_vin,
             pq_vout: self.pq_vout,
             authorization: Authorized,
         })
@@ -872,7 +1043,7 @@ impl<V: fmt::Debug> TransparentSignatureContext<V> {
 
 #[cfg(test)]
 mod pq_tests {
-    use super::{Error, TransparentBuilder, TransparentSigningSet};
+    use super::{Error, NoPqKeys, TransparentBuilder, TransparentSigningSet};
     use crate::{
         address::TransparentAddress,
         bundle::{OutPoint, pq},
@@ -1012,12 +1183,16 @@ mod pq_tests {
         let signing_set = TransparentSigningSet::new();
         let direct = bundle
             .clone()
-            .apply_signatures(|_| panic!("no inputs to hash"), &signing_set)
+            .apply_signatures(|_| panic!("no inputs to hash"), &signing_set, &NoPqKeys)
             .unwrap();
         assert_eq!(direct.pq_outputs(), &expected);
         let fallible = bundle
             .clone()
-            .try_apply_signatures::<_, Error>(|_| panic!("no inputs to hash"), &signing_set)
+            .try_apply_signatures::<_, _, Error>(
+                |_| panic!("no inputs to hash"),
+                &signing_set,
+                &NoPqKeys,
+            )
             .unwrap();
         assert_eq!(fallible.pq_outputs(), &expected);
         #[cfg(feature = "transparent-inputs")]
@@ -1049,10 +1224,13 @@ mod pq_tests {
         let mut keys = TransparentSigningSet::new();
         keys.add_key(key);
         let digest = [42; 32];
-        let direct = bundle.clone().apply_signatures(|_| digest, &keys).unwrap();
+        let direct = bundle
+            .clone()
+            .apply_signatures(|_| digest, &keys, &NoPqKeys)
+            .unwrap();
         let fallible = bundle
             .clone()
-            .try_apply_signatures::<_, Error>(|_| Ok(digest), &keys)
+            .try_apply_signatures::<_, _, Error>(|_| Ok(digest), &keys, &NoPqKeys)
             .unwrap();
         let signature = secp256k1::ecdsa::sign(Message::from_digest(digest), &key);
         let staged = bundle
@@ -1079,16 +1257,17 @@ mod pq_tests {
         let mut keys = TransparentSigningSet::new();
         keys.add_key(key);
         assert!(matches!(
-            builder
-                .build()
-                .unwrap()
-                .try_apply_signatures(|_| Err(Error::InvalidAmount), &keys),
+            builder.build().unwrap().try_apply_signatures(
+                |_| Err(Error::InvalidAmount),
+                &keys,
+                &NoPqKeys
+            ),
             Err(Error::InvalidAmount)
         ));
     }
 
     #[test]
-    fn legacy_signers_reject_pq_inputs_before_hashing() {
+    fn signers_reject_pq_inputs_without_records_before_hashing() {
         for legacy_input in [false, true] {
             let bundle = || {
                 let mut builder = TransparentBuilder::<u64>::empty();
@@ -1107,13 +1286,16 @@ mod pq_tests {
             };
             let signing_set = TransparentSigningSet::new();
             assert!(matches!(
-                bundle().apply_signatures(|_| panic!("must not hash"), &signing_set),
-                Err(Error::UnsupportedPq)
+                bundle().apply_signatures(|_| panic!("must not hash"), &signing_set, &NoPqKeys),
+                Err(Error::InputCountMismatch)
             ));
             assert!(matches!(
-                bundle()
-                    .try_apply_signatures::<_, Error>(|_| panic!("must not hash"), &signing_set),
-                Err(Error::UnsupportedPq)
+                bundle().try_apply_signatures::<_, _, Error>(
+                    |_| panic!("must not hash"),
+                    &signing_set,
+                    &NoPqKeys
+                ),
+                Err(Error::InputCountMismatch)
             ));
             #[cfg(feature = "transparent-inputs")]
             assert!(matches!(
@@ -1134,14 +1316,16 @@ mod pq_tests {
         assert!(matches!(
             bundle
                 .clone()
-                .apply_signatures(|_| panic!("must not hash"), &keys),
-            Err(Error::UnsupportedPq)
+                .apply_signatures(|_| panic!("must not hash"), &keys, &NoPqKeys),
+            Err(Error::InputCountMismatch)
         ));
         assert!(matches!(
-            bundle
-                .clone()
-                .try_apply_signatures::<_, Error>(|_| panic!("must not hash"), &keys),
-            Err(Error::UnsupportedPq)
+            bundle.clone().try_apply_signatures::<_, _, Error>(
+                |_| panic!("must not hash"),
+                &keys,
+                &NoPqKeys
+            ),
+            Err(Error::InputCountMismatch)
         ));
         assert!(matches!(
             bundle.prepare_transparent_signatures(|_| panic!("must not hash")),
@@ -1202,6 +1386,338 @@ mod pq_tests {
             ));
         }
     }
+
+    /// Signing PQ inputs through a [`PqSigner`](super::PqSigner).
+    #[cfg(feature = "transparent-inputs")]
+    mod signing {
+        use alloc::{vec, vec::Vec};
+        use core::cell::RefCell;
+
+        use secp256k1::Message;
+        use zcash_script::script;
+        use zpq_blake2_160::{KeyMode, SigningKey};
+
+        use super::{LEGACY_VALUE, RECIPIENT, legacy_input};
+        use crate::{
+            address::Script,
+            builder::{
+                Error, PqInputInfo, PqSigner, TransparentBuilder, TransparentSigningSet,
+                construct_script_sig,
+            },
+            bundle::{
+                Authorized, Bundle, OutPoint,
+                pq::{self, SIGNING_CONTEXT, bonsai},
+            },
+            sighash::SignableTransparentInput,
+        };
+
+        /// The value of each PQ coin that the tests spend. Its value is arbitrary.
+        const PQ_VALUE: u64 = 7;
+        /// The signature digest that the tests give a legacy input.
+        const LEGACY_DIGEST: [u8; 32] = [0x11; 32];
+
+        /// The signature digest that the tests give the PQ input at `index`.
+        fn pq_digest(index: usize) -> [u8; 32] {
+            [0x20 + u8::try_from(index).unwrap(); 32]
+        }
+
+        /// A Bonsai key determined by `seed`.
+        fn bonsai_key(seed: u8) -> SigningKey {
+            SigningKey::from_seed(KeyMode::Regular, [seed; 40], [seed.wrapping_add(1); 20])
+        }
+
+        fn public_key(key: &SigningKey) -> bonsai::PublicKey {
+            bonsai::PublicKey::from_array(key.public_key())
+        }
+
+        /// A record of a PQ input at `index` that spends `key`'s single-key body under
+        /// `scheme`.
+        fn single_key_input(index: u32, key: &SigningKey, scheme: pq::Scheme) -> PqInputInfo<u64> {
+            let body = public_key(key).single_key_body();
+            let coin = pq::Output::new(PQ_VALUE, scheme, pq::Commitment::from_body(&body));
+            PqInputInfo::from_parts(
+                OutPoint::new([2; 32], index),
+                coin,
+                script::Code(body.to_vec()),
+            )
+            .unwrap()
+        }
+
+        /// A failure of [`FailingSigner`].
+        #[derive(Debug, PartialEq, Eq)]
+        struct SignerFailure;
+
+        /// The error type of the tests' signing calls.
+        #[derive(Debug, PartialEq, Eq)]
+        enum TestError {
+            Builder(Error),
+            Signer(SignerFailure),
+        }
+
+        impl From<Error> for TestError {
+            fn from(e: Error) -> Self {
+                Self::Builder(e)
+            }
+        }
+
+        impl From<SignerFailure> for TestError {
+            fn from(e: SignerFailure) -> Self {
+                Self::Signer(e)
+            }
+        }
+
+        /// A signer holding Bonsai keys, which records the public keys it is asked for.
+        struct KeySigner {
+            keys: Vec<SigningKey>,
+            requests: RefCell<Vec<bonsai::PublicKey>>,
+        }
+
+        impl KeySigner {
+            fn new(keys: Vec<SigningKey>) -> Self {
+                Self {
+                    keys,
+                    requests: RefCell::new(vec![]),
+                }
+            }
+        }
+
+        impl PqSigner for KeySigner {
+            type Error = SignerFailure;
+
+            fn sign(
+                &self,
+                public_key: &bonsai::PublicKey,
+                signature_digest: &[u8; 32],
+            ) -> Result<Option<bonsai::Signature>, SignerFailure> {
+                self.requests.borrow_mut().push(*public_key);
+                Ok(self
+                    .keys
+                    .iter()
+                    .find(|key| key.public_key() == *public_key.as_bytes())
+                    .map(|key| {
+                        bonsai::Signature::from_bytes(
+                            &key.sign(signature_digest, SIGNING_CONTEXT).unwrap(),
+                        )
+                        .unwrap()
+                    }))
+            }
+        }
+
+        /// A signer that fails on every request.
+        struct FailingSigner;
+
+        impl PqSigner for FailingSigner {
+            type Error = SignerFailure;
+
+            fn sign(
+                &self,
+                _: &bonsai::PublicKey,
+                _: &[u8; 32],
+            ) -> Result<Option<bonsai::Signature>, SignerFailure> {
+                Err(SignerFailure)
+            }
+        }
+
+        /// The sighash callback of the tests: [`LEGACY_DIGEST`] for every legacy input,
+        /// and [`pq_digest`] of its index for a PQ input.
+        fn digests(input: SignableTransparentInput<'_, u64>) -> Result<[u8; 32], TestError> {
+            Ok(match input {
+                SignableTransparentInput::Legacy(_) => LEGACY_DIGEST,
+                SignableTransparentInput::Pq(input) => pq_digest(*input.index()),
+            })
+        }
+
+        /// The input script of `key`'s single-key spend of a coin with signature digest
+        /// `digest`. Bonsai signing is deterministic, so this is the only correct one.
+        fn expected_script_sig(key: &SigningKey, digest: &[u8; 32]) -> Script {
+            pq::input_script(
+                &[&key.sign(digest, SIGNING_CONTEXT).unwrap()],
+                &public_key(key).single_key_body(),
+            )
+            .unwrap()
+        }
+
+        fn sign(
+            builder: TransparentBuilder<u64>,
+            signing_set: &TransparentSigningSet,
+            signer: &impl PqSigner<Error = SignerFailure>,
+        ) -> Result<Bundle<Authorized, u64>, TestError> {
+            builder
+                .build()
+                .unwrap()
+                .try_apply_signatures(digests, signing_set, signer)
+        }
+
+        #[test]
+        fn legacy_and_pq_inputs_each_sign_their_own_digest() {
+            let (legacy_key, legacy) = legacy_input(0);
+            let pq_key = bonsai_key(1);
+            let mut builder = TransparentBuilder::empty();
+            builder.add_input(legacy.clone());
+            builder.add_pq_input(single_key_input(0, &pq_key, pq::Scheme::BONSAI));
+            builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+            let mut signing_set = TransparentSigningSet::new();
+            let legacy_pubkey = signing_set.add_key(legacy_key);
+
+            let signed = sign(builder, &signing_set, &KeySigner::new(vec![pq_key])).unwrap();
+
+            let legacy_signature =
+                secp256k1::ecdsa::sign(Message::from_digest(LEGACY_DIGEST), &legacy_key);
+            assert_eq!(
+                signed.vin()[0].script_sig(),
+                &Script::from(construct_script_sig(&legacy_signature, &legacy_pubkey))
+            );
+            assert_eq!(
+                signed.pq_inputs()[0].script_sig(),
+                &expected_script_sig(&bonsai_key(1), &pq_digest(0))
+            );
+            assert_eq!(signed.pq_inputs()[0].prevout(), &OutPoint::new([2; 32], 0));
+        }
+
+        #[test]
+        fn pq_sighash_requests_carry_the_pq_list_index() {
+            let keys = [bonsai_key(1), bonsai_key(2)];
+            let mut builder = TransparentBuilder::empty();
+            let mut signing_set = TransparentSigningSet::new();
+            for index in 0..2 {
+                let (key, legacy) = legacy_input(index);
+                builder.add_input(legacy);
+                signing_set.add_key(key);
+                builder.add_pq_input(single_key_input(
+                    index,
+                    &keys[index as usize],
+                    pq::Scheme::BONSAI,
+                ));
+            }
+            let requests = RefCell::new(vec![]);
+            let signed = builder
+                .build()
+                .unwrap()
+                .try_apply_signatures(
+                    |input| {
+                        let request = match &input {
+                            SignableTransparentInput::Legacy(input) => (false, *input.index()),
+                            SignableTransparentInput::Pq(input) => {
+                                assert_eq!(input.coin().value(), PQ_VALUE);
+                                (true, *input.index())
+                            }
+                        };
+                        requests.borrow_mut().push(request);
+                        digests(input)
+                    },
+                    &signing_set,
+                    &KeySigner::new(vec![bonsai_key(1), bonsai_key(2)]),
+                )
+                .unwrap();
+            assert_eq!(
+                requests.into_inner(),
+                [(false, 0), (false, 1), (true, 0), (true, 1)]
+            );
+            for (index, key) in keys.iter().enumerate() {
+                assert_eq!(
+                    signed.pq_inputs()[index].script_sig(),
+                    &expected_script_sig(key, &pq_digest(index))
+                );
+            }
+        }
+
+        #[cfg(feature = "pq-verification")]
+        #[test]
+        fn a_signed_single_key_spend_verifies() {
+            let key = bonsai_key(1);
+            let input = single_key_input(0, &key, pq::Scheme::BONSAI);
+            let mut builder = TransparentBuilder::empty();
+            builder.add_pq_input(input.clone());
+            let signed = sign(
+                builder,
+                &TransparentSigningSet::new(),
+                &KeySigner::new(vec![key]),
+            )
+            .unwrap();
+            let pq_input = &signed.pq_inputs()[0];
+            assert_eq!(
+                input.coin().verify_spend(
+                    pq_input.script_sig(),
+                    &pq::verification::BonsaiSignatureChecker::new(
+                        pq_digest(0),
+                        0,
+                        pq_input.sequence(),
+                    ),
+                ),
+                Ok(())
+            );
+        }
+
+        #[test]
+        fn signing_rejects_a_pq_input_that_is_not_a_single_key_bonsai_spend() {
+            let key = bonsai_key(1);
+            let not_single_key = super::pq_input(0);
+            let not_bonsai = single_key_input(1, &key, pq::Scheme::from_byte(u8::MAX));
+            for input in [not_single_key, not_bonsai] {
+                let mut builder = TransparentBuilder::empty();
+                builder.add_pq_input(input);
+                let signer = KeySigner::new(vec![bonsai_key(1)]);
+                assert_eq!(
+                    builder.build().unwrap().try_apply_signatures(
+                        |_| -> Result<_, TestError> { panic!("must not hash") },
+                        &TransparentSigningSet::new(),
+                        &signer,
+                    ),
+                    Err(TestError::Builder(Error::UnsupportedScript))
+                );
+                assert!(signer.requests.borrow().is_empty());
+            }
+        }
+
+        #[test]
+        fn signing_reports_a_missing_pq_key() {
+            let mut builder = TransparentBuilder::empty();
+            builder.add_pq_input(single_key_input(0, &bonsai_key(1), pq::Scheme::BONSAI));
+            let signer = KeySigner::new(vec![bonsai_key(2)]);
+            assert_eq!(
+                sign(builder, &TransparentSigningSet::new(), &signer),
+                Err(TestError::Builder(Error::MissingSigningKey))
+            );
+            assert_eq!(*signer.requests.borrow(), [public_key(&bonsai_key(1))]);
+        }
+
+        #[test]
+        fn signing_converts_a_signer_failure() {
+            let mut builder = TransparentBuilder::empty();
+            builder.add_pq_input(single_key_input(0, &bonsai_key(1), pq::Scheme::BONSAI));
+            assert_eq!(
+                sign(builder, &TransparentSigningSet::new(), &FailingSigner),
+                Err(TestError::Signer(SignerFailure))
+            );
+        }
+
+        #[test]
+        fn a_missing_legacy_key_costs_no_pq_signature() {
+            let (_, legacy) = legacy_input(0);
+            let mut builder = TransparentBuilder::empty();
+            builder.add_input(legacy);
+            builder.add_pq_input(single_key_input(0, &bonsai_key(1), pq::Scheme::BONSAI));
+            let signer = KeySigner::new(vec![bonsai_key(1)]);
+            assert_eq!(
+                sign(builder, &TransparentSigningSet::new(), &signer),
+                Err(TestError::Builder(Error::MissingSigningKey))
+            );
+            assert!(signer.requests.borrow().is_empty());
+        }
+
+        #[test]
+        fn staged_signing_still_rejects_pq_inputs() {
+            let mut builder = TransparentBuilder::empty();
+            builder.add_pq_input(single_key_input(0, &bonsai_key(1), pq::Scheme::BONSAI));
+            assert!(matches!(
+                builder
+                    .build()
+                    .unwrap()
+                    .prepare_transparent_signatures(|_| panic!("must not hash")),
+                Err(Error::UnsupportedPq)
+            ));
+        }
+    }
 }
 
 #[cfg(all(test, feature = "std", feature = "transparent-inputs"))]
@@ -1209,10 +1725,22 @@ mod tests {
     use std::vec::Vec;
 
     use super::{
-        Error, OutPoint, SignableInput, TransparentBuilder, TransparentSigningSet, TxIn, TxOut,
+        Error, NoPqKeys, OutPoint, SignableInput, TransparentBuilder, TransparentSigningSet, TxIn,
+        TxOut,
     };
-    use crate::address::TransparentAddress;
+    use crate::{address::TransparentAddress, sighash::SignableTransparentInput};
     use secp256k1::{Message, SecretKey};
+
+    /// Adapts a sighash callback for legacy inputs to one for every input, for a bundle
+    /// without PQ inputs.
+    fn legacy_only<V, T>(
+        calculate_sighash: impl Fn(SignableInput<'_, V>) -> T,
+    ) -> impl Fn(SignableTransparentInput<'_, V>) -> T {
+        move |input| match input {
+            SignableTransparentInput::Legacy(input) => calculate_sighash(input),
+            SignableTransparentInput::Pq(_) => panic!("the bundle has no PQ inputs"),
+        }
+    }
 
     /// The pubkey hash of the P2PKH address that the tests pay. Its value is arbitrary.
     const RECIPIENT_PUBKEY_HASH: [u8; 20] = [0x11; 20];
@@ -1267,7 +1795,7 @@ mod tests {
             assert_eq!(
                 invalid
                     .clone()
-                    .apply_signatures(callback, &keys)
+                    .apply_signatures(legacy_only(callback), &keys, &NoPqKeys)
                     .err()
                     .as_ref(),
                 Some(&expected),
@@ -1275,7 +1803,11 @@ mod tests {
             assert_eq!(
                 invalid
                     .clone()
-                    .try_apply_signatures::<_, Error>(|_| panic!("must not hash"), &keys)
+                    .try_apply_signatures::<_, _, Error>(
+                        |_| panic!("must not hash"),
+                        &keys,
+                        &NoPqKeys
+                    )
                     .err()
                     .as_ref(),
                 Some(&expected),
@@ -1300,7 +1832,10 @@ mod tests {
             assert_eq!(*input.sequence(), SEQUENCE);
             [0; 32]
         };
-        let signed = bundle.clone().apply_signatures(callback, &keys).unwrap();
+        let signed = bundle
+            .clone()
+            .apply_signatures(legacy_only(callback), &keys, &NoPqKeys)
+            .unwrap();
         assert_eq!(signed.vin[0].sequence(), SEQUENCE);
         let staged = bundle.prepare_transparent_signatures(callback).unwrap();
         assert_eq!(staged.original_vin_unauthorized[0].sequence(), SEQUENCE);
@@ -1524,7 +2059,8 @@ mod tests {
             sighash
         };
 
-        let result = bundle.apply_signatures(calculate_sighash, &signing_set);
+        let result =
+            bundle.apply_signatures(legacy_only(calculate_sighash), &signing_set, &NoPqKeys);
         assert!(result.is_ok(), "P2SH apply_signatures failed: {result:?}");
     }
 
@@ -1552,7 +2088,8 @@ mod tests {
             sighash
         };
 
-        let result = bundle.apply_signatures(calculate_sighash, &signing_set);
+        let result =
+            bundle.apply_signatures(legacy_only(calculate_sighash), &signing_set, &NoPqKeys);
         assert!(matches!(result, Err(Error::MissingSigningKey)));
     }
 }

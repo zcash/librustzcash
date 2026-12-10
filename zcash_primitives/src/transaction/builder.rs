@@ -3,7 +3,7 @@
 //! PCZT construction, including [`DeferredPcztBuilder`], does not require
 //! `circuits`; `Builder::build` requires it.
 
-use core::{cmp::Ordering, fmt};
+use core::{cmp::Ordering, convert::Infallible, fmt};
 
 use corez::io;
 use rand_core::{CryptoRng, Rng};
@@ -39,18 +39,15 @@ use {
     },
     ::sapling::prover::{OutputProver, SpendProver},
     ::transparent::{
-        builder::TransparentSigningSet,
+        builder::{NoPqKeys, TransparentSigningSet},
         bundle::Bundle as TransactionTransparentBundle,
-        sighash::{SighashType, TransparentAuthorizingContext},
+        sighash::{SighashType, SignableTransparentInput, TransparentAuthorizingContext},
     },
     alloc::vec::Vec,
 };
 
 #[cfg(feature = "transparent-inputs")]
 use ::transparent::builder::TransparentInputInfo;
-
-#[cfg(not(feature = "transparent-inputs"))]
-use core::convert::Infallible;
 
 use super::components::sapling::zip212_enforcement;
 use super::sighash::SighashError;
@@ -309,6 +306,12 @@ impl<FE: fmt::Debug + fmt::Display> std::error::Error for Error<FE> {}
 impl<FE> From<BalanceError> for Error<FE> {
     fn from(e: BalanceError) -> Self {
         Error::Balance(e)
+    }
+}
+
+impl<FE> From<Infallible> for Error<FE> {
+    fn from(never: Infallible) -> Self {
+        match never {}
     }
 }
 
@@ -2530,28 +2533,41 @@ fn authorize_transparent<FE>(
     sighash_data: BuilderSighashData<'_, Unauthorized>,
     transparent_signing_set: &TransparentSigningSet,
 ) -> Result<TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>, Error<FE>> {
+    // The builder binds each callback input to this bundle before signing.
     b.clone().try_apply_signatures(
-        |input| {
-            match &sighash_data {
-                BuilderSighashData::PreV7(cache) => {
-                    cache.signature_hash(&SignableInput::Transparent(input))
-                }
-                BuilderSighashData::V7(cache) => {
-                    if *input.hash_type() != SighashType::ALL {
-                        return Err(Error::Sighash(SighashError::UnsupportedV7SighashType(
-                            *input.hash_type(),
-                        )));
-                    }
-                    // The builder binds the callback input to this bundle before signing.
-                    cache.signature_hash(&V7SignatureContext::Transparent {
-                        index: *input.index(),
-                    })
+        |input| match (&sighash_data, input) {
+            (BuilderSighashData::PreV7(cache), SignableTransparentInput::Legacy(input)) => cache
+                .signature_hash(&SignableInput::Transparent(input))
+                .map(|hash| *hash.as_ref())
+                .map_err(Error::Sighash),
+            // A transaction before V7 has no PQ inputs.
+            (BuilderSighashData::PreV7(_), SignableTransparentInput::Pq(_)) => {
+                Err(transparent::builder::Error::UnsupportedPq.into())
+            }
+            (BuilderSighashData::V7(cache), SignableTransparentInput::Legacy(input)) => {
+                if *input.hash_type() != SighashType::ALL {
+                    Err(Error::Sighash(SighashError::UnsupportedV7SighashType(
+                        *input.hash_type(),
+                    )))
+                } else {
+                    cache
+                        .signature_hash(&V7SignatureContext::Transparent {
+                            index: *input.index(),
+                        })
+                        .map(|hash| *hash.as_ref())
+                        .map_err(Error::Sighash)
                 }
             }
-            .map(|hash| *hash.as_ref())
-            .map_err(Error::Sighash)
+            (BuilderSighashData::V7(cache), SignableTransparentInput::Pq(input)) => cache
+                .signature_hash(&V7SignatureContext::Pq {
+                    index: *input.index(),
+                })
+                .map(|hash| *hash.as_ref())
+                .map_err(Error::Sighash),
         },
         transparent_signing_set,
+        // Signing the PQ inputs of a transaction built here needs a signer from the caller.
+        &NoPqKeys,
     )
 }
 
