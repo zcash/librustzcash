@@ -344,7 +344,7 @@ mod tests {
     fn bonsai_signing_key_spends_its_single_key_body() {
         let key = bonsai::SigningKey::from_seed(
             bonsai::KeyMode::Regular,
-            &[1; bonsai::SECRET_BYTES],
+            &bonsai::SigningSecret::from_bytes([1; bonsai::SECRET_BYTES]),
             &[2; bonsai::PUBLIC_SEED_BYTES],
         );
         let body = key.public_key().single_key_body();

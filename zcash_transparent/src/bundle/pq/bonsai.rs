@@ -17,6 +17,9 @@ use zcash_script::pq::OP_CHECKPQSIG;
 #[cfg(feature = "pq-verification")]
 use super::{SIGNATURE_DIGEST_BYTES, SIGNING_CONTEXT};
 
+#[cfg(feature = "pq-signing")]
+use zeroize::{Zeroize, Zeroizing};
+
 #[cfg(all(test, feature = "pq-signing"))]
 mod test_vectors;
 
@@ -232,6 +235,29 @@ const _: () = {
     assert!(zpq_blake2_160::KeyMode::Custody as u8 == KeyMode::HighVolume.to_byte());
 };
 
+/// The secret `K` from which a Bonsai signing key is generated, as specified in
+/// [ZIP 274].
+///
+/// The secret erases itself when it is dropped, and has no [`Debug`] output.
+///
+/// [ZIP 274]: https://zips.z.cash/zip-0274
+#[cfg(feature = "pq-signing")]
+pub struct SigningSecret(Zeroizing<[u8; SECRET_BYTES]>);
+
+#[cfg(feature = "pq-signing")]
+impl SigningSecret {
+    /// Constructs the secret from its bytes, which must be used for nothing but Bonsai key
+    /// generation.
+    ///
+    /// The function erases the copy of `bytes` that it receives. The caller is
+    /// responsible for erasing its own.
+    pub fn from_bytes(mut bytes: [u8; SECRET_BYTES]) -> Self {
+        let secret = Self(Zeroizing::new(bytes));
+        bytes.zeroize();
+        secret
+    }
+}
+
 /// A Bonsai signing key.
 ///
 /// The key erases its secrets when it is dropped. Its [`Debug`] output shows only its mode
@@ -251,18 +277,15 @@ impl SigningKey {
     ///
     /// Inputs:
     /// - `mode`: the key mode, which must be retained with the secrets.
-    /// - `secret`: the 40-byte secret `K`, used for nothing but Bonsai key generation.
+    /// - `secret`: the secret `K`.
     /// - `public_seed`: the 20-byte public seed `S`, which must be unique to this key and
     ///   chosen by no one else. It becomes the first half of the public key.
-    ///
-    /// The scheme erases the copy of `secret` that it receives. The caller is responsible
-    /// for erasing `secret`.
     ///
     /// [ZIP 274]: https://zips.z.cash/zip-0274
     #[must_use]
     pub fn from_seed(
         mode: KeyMode,
-        secret: &[u8; SECRET_BYTES],
+        secret: &SigningSecret,
         public_seed: &[u8; PUBLIC_SEED_BYTES],
     ) -> Self {
         let scheme_mode = match mode {
@@ -270,7 +293,8 @@ impl SigningKey {
             KeyMode::HighVolume => zpq_blake2_160::KeyMode::Custody,
         };
         Self {
-            inner: zpq_blake2_160::SigningKey::from_seed(scheme_mode, *secret, *public_seed),
+            // The scheme erases the copy of the secret that it receives.
+            inner: zpq_blake2_160::SigningKey::from_seed(scheme_mode, *secret.0, *public_seed),
             mode,
         }
     }
@@ -387,7 +411,7 @@ mod tests {
         use alloc::format;
 
         use super::super::{
-            KeyMode, PUBLIC_SEED_BYTES, PublicKey, SECRET_BYTES, SigningKey,
+            KeyMode, PUBLIC_SEED_BYTES, PublicKey, SECRET_BYTES, SigningKey, SigningSecret,
             test_vectors::TEST_VECTORS,
         };
 
@@ -398,7 +422,7 @@ mod tests {
         fn signing_key(seed: u8) -> SigningKey {
             SigningKey::from_seed(
                 KeyMode::Regular,
-                &[seed; SECRET_BYTES],
+                &SigningSecret::from_bytes([seed; SECRET_BYTES]),
                 &[seed.wrapping_add(1); PUBLIC_SEED_BYTES],
             )
         }
@@ -409,7 +433,7 @@ mod tests {
             for vector in TEST_VECTORS {
                 let key = SigningKey::from_seed(
                     vector.mode,
-                    &decode(vector.secret).try_into().unwrap(),
+                    &SigningSecret::from_bytes(decode(vector.secret).try_into().unwrap()),
                     &decode(vector.pk_seed).try_into().unwrap(),
                 );
                 assert_eq!(key.mode(), vector.mode);
@@ -435,8 +459,18 @@ mod tests {
         #[test]
         fn the_mode_changes_the_key() {
             assert_ne!(
-                SigningKey::from_seed(KeyMode::Regular, &SECRET, &PUBLIC_SEED).public_key(),
-                SigningKey::from_seed(KeyMode::HighVolume, &SECRET, &PUBLIC_SEED).public_key(),
+                SigningKey::from_seed(
+                    KeyMode::Regular,
+                    &SigningSecret::from_bytes(SECRET),
+                    &PUBLIC_SEED
+                )
+                .public_key(),
+                SigningKey::from_seed(
+                    KeyMode::HighVolume,
+                    &SigningSecret::from_bytes(SECRET),
+                    &PUBLIC_SEED
+                )
+                .public_key(),
             );
         }
 
@@ -452,7 +486,11 @@ mod tests {
 
         #[test]
         fn debug_shows_only_the_mode_and_public_key() {
-            let key = SigningKey::from_seed(KeyMode::Regular, &SECRET, &PUBLIC_SEED);
+            let key = SigningKey::from_seed(
+                KeyMode::Regular,
+                &SigningSecret::from_bytes(SECRET),
+                &PUBLIC_SEED,
+            );
             assert_eq!(
                 format!("{key:?}"),
                 format!(
