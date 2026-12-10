@@ -3,20 +3,14 @@
 use core::fmt;
 
 use zcash_script::{
-    pq::{MAX_BODY_BYTES, OP_CHECKPQSIG, check_body},
+    pq::{MAX_BODY_BYTES, check_body},
     script,
 };
 
 use crate::bundle::{
     EffectsOnly, OutPoint,
-    pq::{self, BONSAI_PUBLIC_KEY_BYTES},
+    pq::{self, bonsai},
 };
-
-/// The Bonsai key length fits in a minimal direct-push opcode.
-const PUSH_SINGLE_KEY: u8 = BONSAI_PUBLIC_KEY_BYTES as u8;
-/// One direct-push opcode, its public key, and one `OP_CHECKPQSIG`.
-#[cfg(test)]
-const SINGLE_KEY_BODY_BYTES: usize = 1 + BONSAI_PUBLIC_KEY_BYTES + 1;
 
 /// The scheme and encoded public key of a recognized single-key spending body.
 ///
@@ -144,22 +138,11 @@ impl<V> PqInputInfo<V> {
     /// Currently recognizes only [`pq::Scheme::BONSAI`]. The key bytes are not validated.
     pub fn single_key_body(&self) -> Option<SingleKeyBody<'_>> {
         let scheme = self.coin.scheme();
-        let key_len = match scheme {
-            pq::Scheme::BONSAI => BONSAI_PUBLIC_KEY_BYTES,
+        let public_key = match scheme {
+            pq::Scheme::BONSAI => bonsai::parse_single_key_body(&self.body.0)?,
             _ => return None,
         };
-        let body_len = 1 + key_len + 1;
-        if self.body.0.len() == body_len
-            && self.body.0[0] == PUSH_SINGLE_KEY
-            && self.body.0[body_len - 1] == OP_CHECKPQSIG
-        {
-            Some(SingleKeyBody {
-                scheme,
-                public_key: &self.body.0[1..=key_len],
-            })
-        } else {
-            None
-        }
+        Some(SingleKeyBody { scheme, public_key })
     }
 
     /// Returns whether [`Self::single_key_body`] recognizes this coin and body.
@@ -186,20 +169,24 @@ mod tests {
         script,
     };
 
-    use super::{PUSH_SINGLE_KEY, PqInputError, PqInputInfo, SINGLE_KEY_BODY_BYTES};
+    use super::{PqInputError, PqInputInfo};
     use crate::bundle::{
         OutPoint,
-        pq::{self, BONSAI_PUBLIC_KEY_BYTES},
+        pq::{
+            self,
+            bonsai::{self, PUBLIC_KEY_BYTES, SINGLE_KEY_BODY_BYTES},
+        },
     };
 
     /// Arbitrary bytes in the public-key slot; structural checks do not validate keys.
-    const TEST_KEY: [u8; BONSAI_PUBLIC_KEY_BYTES] = [0xab; BONSAI_PUBLIC_KEY_BYTES];
+    const TEST_KEY: [u8; PUBLIC_KEY_BYTES] = [0xab; PUBLIC_KEY_BYTES];
 
     fn single_key_body() -> script::Code {
-        let mut body = vec![PUSH_SINGLE_KEY];
-        body.extend_from_slice(&TEST_KEY);
-        body.push(OP_CHECKPQSIG);
-        script::Code(body)
+        script::Code(
+            bonsai::PublicKey::from_array(TEST_KEY)
+                .single_key_body()
+                .to_vec(),
+        )
     }
 
     fn coin(body: &script::Code) -> pq::Output<()> {
@@ -247,7 +234,8 @@ mod tests {
     fn rejects_invalid_committed_body_with_error_source() {
         let bodies = [
             script::Code(vec![Operation::OP_CHECKSIG as u8]),
-            script::Code(vec![PUSH_SINGLE_KEY]),
+            // The push of a key, without the key.
+            script::Code(single_key_body().0[..1].to_vec()),
             script::Code(vec![Control::OP_IF as u8]),
         ];
         for body in bodies {
@@ -340,15 +328,14 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_bonsai_single_key_with_arbitrary_key_bytes() {
+    fn recognizes_the_single_key_body_of_any_bonsai_key() {
         for byte in u8::MIN..=u8::MAX {
-            let mut body = single_key_body();
-            body.0[1..=BONSAI_PUBLIC_KEY_BYTES].fill(byte);
-            let input = record(body);
+            let public_key = bonsai::PublicKey::from_array([byte; PUBLIC_KEY_BYTES]);
+            let input = record(script::Code(public_key.single_key_body().to_vec()));
             assert!(input.is_single_key());
             let single_key = input.single_key_body().unwrap();
             assert_eq!(single_key.scheme(), pq::Scheme::BONSAI);
-            assert_eq!(single_key.public_key(), &[byte; BONSAI_PUBLIC_KEY_BYTES]);
+            assert_eq!(single_key.public_key(), public_key.as_bytes());
         }
     }
 
@@ -382,7 +369,7 @@ mod tests {
     #[test]
     fn single_key_recognition_rejects_near_misses() {
         // Preserve parseability when changing the key's direct-push length.
-        for key_len in [BONSAI_PUBLIC_KEY_BYTES - 1, BONSAI_PUBLIC_KEY_BYTES + 1] {
+        for key_len in [PUBLIC_KEY_BYTES - 1, PUBLIC_KEY_BYTES + 1] {
             let mut body = vec![u8::try_from(key_len).unwrap()];
             body.extend(vec![TEST_KEY[0]; key_len]);
             body.push(OP_CHECKPQSIG);

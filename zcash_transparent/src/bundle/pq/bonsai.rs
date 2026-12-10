@@ -153,6 +153,16 @@ impl PublicKey {
     }
 }
 
+/// Returns the encoded key if `body` is the single-key body of a Bonsai key, as
+/// [`PublicKey::single_key_body`] produces it, or `None` otherwise.
+#[cfg(any(test, feature = "transparent-inputs"))]
+pub(crate) fn parse_single_key_body(body: &[u8]) -> Option<&[u8; PUBLIC_KEY_BYTES]> {
+    match body {
+        [PUSH_PUBLIC_KEY, key @ .., OP_CHECKPQSIG] => key.try_into().ok(),
+        _ => None,
+    }
+}
+
 /// Returns whether `signature` is the signature of `signature_digest` under `public_key`
 /// and [`SIGNING_CONTEXT`].
 #[cfg(feature = "pq-verification")]
@@ -351,8 +361,47 @@ impl fmt::Debug for SigningKey {
 mod tests {
     use alloc::format;
 
-    use super::{KeyMode, LengthError, PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES, Signature};
+    use zcash_script::pq::{OP_CHECKPQSIG, OP_CHECKPQSIGVERIFY};
+
+    use super::{
+        KeyMode, LengthError, PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES, SINGLE_KEY_BODY_BYTES,
+        Signature, parse_single_key_body,
+    };
     use crate::bundle::pq::Commitment;
+
+    #[test]
+    fn parse_single_key_body_inverts_single_key_body() {
+        for byte in u8::MIN..=u8::MAX {
+            let public_key = PublicKey::from_array([byte; PUBLIC_KEY_BYTES]);
+            let body = public_key.single_key_body();
+            let parsed = parse_single_key_body(&body).unwrap();
+            assert_eq!(parsed, public_key.as_bytes());
+            assert_eq!(PublicKey::from_array(*parsed).single_key_body(), body);
+        }
+    }
+
+    #[test]
+    fn parse_single_key_body_rejects_other_bodies() {
+        let body = PublicKey::from_array([7; PUBLIC_KEY_BYTES]).single_key_body();
+        assert_eq!(parse_single_key_body(&[]), None);
+        assert_eq!(
+            parse_single_key_body(&body[..SINGLE_KEY_BODY_BYTES - 1]),
+            None
+        );
+
+        let mut longer = [7; SINGLE_KEY_BODY_BYTES + 1];
+        longer[0] = body[0];
+        longer[SINGLE_KEY_BODY_BYTES] = OP_CHECKPQSIG;
+        assert_eq!(parse_single_key_body(&longer), None);
+
+        let mut other_push = body;
+        other_push[0] += 1;
+        assert_eq!(parse_single_key_body(&other_push), None);
+
+        let mut other_check = body;
+        other_check[SINGLE_KEY_BODY_BYTES - 1] = OP_CHECKPQSIGVERIFY;
+        assert_eq!(parse_single_key_body(&other_check), None);
+    }
 
     #[test]
     fn single_key_body_matches_the_zip_273_worked_example() {
