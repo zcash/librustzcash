@@ -4904,6 +4904,7 @@ where
         .unwrap()
         .unwrap()
         .transparent()
+        .and_then(TransparentReceiver::legacy)
         .unwrap();
 
     let (h, _, _) = st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
@@ -5273,6 +5274,7 @@ pub fn shield_transparent_to_pool_consolidates_source_addresses<T: ShieldedPoolT
             .unwrap()
             .0
             .transparent()
+            .and_then(TransparentReceiver::legacy)
             .unwrap()
     });
     let taddr2 = next_taddrs.next().unwrap();
@@ -5572,6 +5574,7 @@ pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, 
         .unwrap()
         .unwrap()
         .transparent()
+        .and_then(TransparentReceiver::legacy)
         .unwrap();
     receive_utxo(
         st.wallet_mut(),
@@ -5658,6 +5661,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
         .unwrap()
         .unwrap()
         .transparent()
+        .and_then(TransparentReceiver::legacy)
         .unwrap();
     let foreign = receive_utxo(
         st.wallet_mut(),
@@ -5772,6 +5776,7 @@ where
         .unwrap()
         .unwrap()
         .transparent()
+        .and_then(TransparentReceiver::legacy)
         .unwrap();
     let utxo = WalletTransparentOutput::from_parts(
         OutPoint::fake(),
@@ -6031,7 +6036,9 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
     let input_scripts = pczt_proven
         .transparent_signing_context()
         .unwrap()
-        .input_scriptpubkeys();
+        .spent_outputs()
+        .map(|(_, output)| output.script_pubkey().clone())
+        .collect::<Vec<_>>();
     let mut signer = Signer::new(pczt_proven).unwrap();
     for (index, script) in input_scripts.iter().enumerate() {
         let (_, sk) = signing_keys
@@ -6483,6 +6490,7 @@ where
         .unwrap()
         .0
         .transparent()
+        .and_then(TransparentReceiver::legacy)
         .unwrap()
 }
 
