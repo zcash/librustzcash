@@ -1136,6 +1136,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_drains_input_cap_across_addresses() {
+        testing::pool::shield_transparent_to_pool_drains_input_cap_across_addresses::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_sums_funds_left_across_addresses() {
+        testing::pool::shield_transparent_to_pool_sums_funds_left_across_addresses::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_one_address_per_transaction() {
+        testing::pool::shield_transparent_to_pool_one_address_per_transaction::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses() {
+        testing::pool::shield_transparent_to_pool_from_internal_and_ephemeral_addresses::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_reads_source_list_as_set() {
+        testing::pool::shield_transparent_to_pool_reads_source_list_as_set::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_matches_model() {
+        testing::pool::shield_transparent_to_pool_matches_model::<OrchardPoolTester>()
+    }
+
+    #[test]
     fn birthday_in_anchor_shard() {
         testing::pool::birthday_in_anchor_shard::<OrchardPoolTester>()
     }
