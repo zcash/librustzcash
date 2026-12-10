@@ -67,8 +67,8 @@ pub enum DataTypecode {
     /// not permitted in a full viewing key of any revision, nor in a Revision 0 address,
     /// nor in a Revision 0 incoming viewing key.
     ///
-    /// A container that holds an item of this typecode may also hold an Orchard item, and
-    /// no other data item.
+    /// A container that holds an item of this typecode cannot also hold a P2PKH item, a
+    /// P2SH item or a Sapling item.
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     PqP2sh,
@@ -487,8 +487,8 @@ pub enum ParseError {
     /// bytes, which is outside the range [`f4jumble::VALID_LENGTH`] that F4Jumble accepts.
     InvalidEncodedLength(usize),
     /// The unified container holds a post-quantum P2SH item and a data item of this
-    /// typecode. Beside a post-quantum P2SH item, a container may hold an Orchard item
-    /// and no other data item.
+    /// typecode. A container that holds a post-quantum P2SH item cannot also hold a
+    /// P2PKH item, a P2SH item or a Sapling item.
     NotPermittedBesidePqP2sh(DataTypecode),
     /// The unified container holds a data item of this typecode, which is not permitted
     /// in a container of this type in any revision.
@@ -1045,18 +1045,19 @@ pub(crate) mod private {
 
     /// Checks the data items that a container holds beside a post-quantum P2SH item.
     ///
-    /// A container that holds a post-quantum P2SH item may also hold an Orchard item, and
-    /// no other data item.
+    /// A container that holds a post-quantum P2SH item cannot also hold a P2PKH item, a
+    /// P2SH item or a Sapling item. The container may hold an Orchard item, and data items
+    /// with typecodes that this crate does not recognize.
     ///
     /// Preconditions: None.
     ///
     /// Inputs:
     /// - `items`: the items of the container.
     ///
-    /// Outputs: `Ok(())` if `items` holds no post-quantum P2SH item, or if every other data
-    /// item in `items` is an Orchard item. Otherwise
+    /// Outputs: `Ok(())` if `items` holds no post-quantum P2SH item, or if `items` holds
+    /// no P2PKH item, no P2SH item and no Sapling item. Otherwise
     /// `Err(ParseError::NotPermittedBesidePqP2sh(t))`, where `t` is the typecode of the
-    /// first data item that is neither a post-quantum P2SH item nor an Orchard item.
+    /// first P2PKH, P2SH or Sapling item in `items`.
     ///
     /// Side effects: None.
     fn check_pq_p2sh_companions<T: SealedItem>(items: &[Uitem<T>]) -> Result<(), ParseError> {
@@ -1069,10 +1070,14 @@ pub(crate) mod private {
         let has_pq_p2sh = data_typecodes().any(|tc| tc == super::DataTypecode::PqP2sh);
         match data_typecodes().find(|tc| {
             has_pq_p2sh
-                && !matches!(
-                    tc,
-                    super::DataTypecode::PqP2sh | super::DataTypecode::Orchard
-                )
+                && match tc {
+                    super::DataTypecode::P2pkh
+                    | super::DataTypecode::P2sh
+                    | super::DataTypecode::Sapling => true,
+                    super::DataTypecode::Orchard
+                    | super::DataTypecode::PqP2sh
+                    | super::DataTypecode::Unknown(_) => false,
+                }
         }) {
             Some(tc) => Err(ParseError::NotPermittedBesidePqP2sh(tc)),
             None => Ok(()),

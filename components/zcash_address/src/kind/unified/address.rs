@@ -364,7 +364,7 @@ pub mod testing {
     /// A strategy to generate an arbitrary P2PKH or P2SH data typecode.
     ///
     /// The strategy never generates the post-quantum P2SH typecode. A container that holds
-    /// an item of that typecode may hold an Orchard item beside it, and no other data item.
+    /// an item of that typecode cannot also hold a P2PKH item, a P2SH item or a Sapling item.
     pub fn arb_transparent_typecode() -> impl Strategy<Value = DataTypecode> {
         select(vec![DataTypecode::P2pkh, DataTypecode::P2sh])
     }
@@ -1413,19 +1413,11 @@ mod tests {
         }
 
         #[test]
-        fn pq_p2sh_receiver_beside_receiver_other_than_orchard_is_rejected() {
-            // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316,
-            // which has no meaning in any revision.
-            const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
-
+        fn pq_p2sh_receiver_beside_p2pkh_p2sh_or_sapling_receiver_is_rejected() {
             for other in [
                 Receiver::P2pkh([0; 20]),
                 Receiver::P2sh([0; 20]),
                 Receiver::Sapling([0; 43]),
-                Receiver::Unknown {
-                    typecode: EXPERIMENTAL_TYPECODE,
-                    data: vec![0; 32],
-                },
             ] {
                 let other_typecode = other.typecode();
                 let mut items = vec![Uitem::Data(spec_example_receiver()), Uitem::Data(other)];
@@ -1443,6 +1435,33 @@ mod tests {
                 assert_eq!(
                     Address::parse_internal(Address::MAINNET_R2_TI, &encoded[..], Revision::R2),
                     Err(ParseError::NotPermittedBesidePqP2sh(other_typecode))
+                );
+            }
+        }
+
+        #[test]
+        fn pq_p2sh_receiver_beside_unrecognized_receiver_is_accepted() {
+            // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316,
+            // which has no meaning in any revision.
+            const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+            let unrecognized = Receiver::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: vec![0; 32],
+            };
+
+            // The two receivers alone, and then beside an Orchard receiver.
+            for mut items in [vec![], vec![Uitem::Data(Receiver::Orchard([1; 43]))]] {
+                items.push(Uitem::Data(spec_example_receiver()));
+                items.push(Uitem::Data(unrecognized.clone()));
+                let ua = Address::try_from_items(Revision::R2, items).unwrap();
+                assert!(ua.items().contains(&spec_example_receiver()));
+                assert!(ua.items().contains(&unrecognized));
+
+                let encoded = ua.encode(&NetworkType::Main);
+                assert_eq!(
+                    Address::decode(&encoded),
+                    Ok((NetworkType::Main, Revision::R2, ua))
                 );
             }
         }

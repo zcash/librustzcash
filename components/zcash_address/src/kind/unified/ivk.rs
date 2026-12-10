@@ -664,8 +664,8 @@ mod tests {
         use super::super::{Ivk, ParseError, Uivk};
         use super::{arb_metadata_items, uniform64};
         use crate::kind::unified::{
-            DataTypecode, Encoding, Item, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision,
-            Typecode, Uitem,
+            Container, DataTypecode, Encoding, Item, PqP2shReceiver, PqP2shReceivers, PqScheme,
+            Revision, Typecode, Uitem,
             address::testing::arb_pq_p2sh_receivers,
             private::{SealedContainer, SealedItem},
         };
@@ -795,10 +795,7 @@ mod tests {
         }
 
         #[test]
-        fn pq_p2sh_item_beside_item_other_than_orchard_is_rejected() {
-            // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316,
-            // which has no meaning in any revision.
-            const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+        fn pq_p2sh_item_beside_p2pkh_p2sh_or_sapling_item_is_rejected() {
             /// Chain code plus compressed pubkey.
             const KEY_INFO_LEN: usize = 65;
 
@@ -826,10 +823,6 @@ mod tests {
                 Ivk::P2pkh([0; 65]),
                 Ivk::P2sh(p2sh_policy),
                 Ivk::Sapling([0; 64]),
-                Ivk::Unknown {
-                    typecode: EXPERIMENTAL_TYPECODE,
-                    data: vec![0; 32],
-                },
             ] {
                 let other_typecode = other.typecode();
                 let mut items = vec![Uitem::Data(pq_item.clone()), Uitem::Data(other)];
@@ -847,6 +840,40 @@ mod tests {
                 assert_eq!(
                     Uivk::parse_internal(Uivk::MAINNET_R2, &encoded[..], Revision::R2),
                     Err(ParseError::NotPermittedBesidePqP2sh(other_typecode))
+                );
+            }
+        }
+
+        #[test]
+        fn pq_p2sh_item_beside_unrecognized_item_is_accepted() {
+            // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316,
+            // which has no meaning in any revision.
+            const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+            let pq_item = Ivk::PqP2sh(
+                PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
+                    PqScheme::BONSAI,
+                    [0; 32],
+                )])
+                .unwrap(),
+            );
+            let unrecognized = Ivk::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: vec![0; 32],
+            };
+
+            // The two items alone, and then beside an Orchard item.
+            for mut items in [vec![], vec![Uitem::Data(Ivk::Orchard([1; 64]))]] {
+                items.push(Uitem::Data(pq_item.clone()));
+                items.push(Uitem::Data(unrecognized.clone()));
+                let uivk = Uivk::try_from_items(Revision::R2, items).unwrap();
+                assert!(uivk.items().contains(&pq_item));
+                assert!(uivk.items().contains(&unrecognized));
+
+                let encoded = uivk.encode(&NetworkType::Main);
+                assert_eq!(
+                    Uivk::decode(&encoded),
+                    Ok((NetworkType::Main, Revision::R2, uivk))
                 );
             }
         }
