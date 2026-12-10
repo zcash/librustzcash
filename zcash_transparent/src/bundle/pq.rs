@@ -11,6 +11,12 @@ pub mod verification;
 pub const COMMITMENT_BYTES: usize = zcash_script::pq::COMMITMENT_BYTES;
 /// The size of an encoded PQ output.
 pub const OUTPUT_BYTES: usize = 42;
+/// The size of a Bonsai public key, as specified in ZIP 274.
+pub const BONSAI_PUBLIC_KEY_BYTES: usize = 40;
+
+#[cfg(feature = "pq-verification")]
+const _: () = assert!(BONSAI_PUBLIC_KEY_BYTES == zpq_blake2_160::PUBLIC_KEY_BYTES);
+
 /// The Bonsai signing context of every PQ input signature, as specified in [ZIP 273].
 ///
 /// The message that the signature signs is the input's ZIP 248 variant 0 signature
@@ -176,7 +182,7 @@ impl<A: Authorization> Input<A> {
         self.0.sequence()
     }
 
-    pub(super) fn map_script_sig<B: Authorization>(
+    pub(crate) fn map_script_sig<B: Authorization>(
         self,
         map: impl FnOnce(A::ScriptSig) -> B::ScriptSig,
     ) -> Input<B> {
