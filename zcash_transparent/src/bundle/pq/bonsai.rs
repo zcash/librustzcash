@@ -79,15 +79,10 @@ impl core::error::Error for LengthError {}
 
 /// Returns `bytes` as an array of `N` bytes, or the [`LengthError`] for its length.
 fn to_array<const N: usize>(bytes: &[u8]) -> Result<&[u8; N], LengthError> {
-    bytes.try_into().map_err(|_| wrong_length::<N>(bytes))
-}
-
-/// Returns the [`LengthError`] for `bytes`, given in place of `N` bytes.
-fn wrong_length<const N: usize>(bytes: &[u8]) -> LengthError {
-    LengthError {
+    bytes.try_into().map_err(|_| LengthError {
         expected: N,
         actual: bytes.len(),
-    }
+    })
 }
 
 /// A Bonsai public key: the public seed followed by the hypertree root, as specified in
@@ -177,11 +172,7 @@ impl Signature {
     ///
     /// Returns a [`LengthError`] if `bytes` is not [`SIGNATURE_BYTES`] long.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, LengthError> {
-        // Copying through a boxed slice puts the signature straight on the heap.
-        Box::<[u8]>::from(bytes)
-            .try_into()
-            .map(Self)
-            .map_err(|_| wrong_length::<SIGNATURE_BYTES>(bytes))
+        to_array(bytes).map(|bytes| Self(Box::new(*bytes)))
     }
 
     /// Returns the encoding.
