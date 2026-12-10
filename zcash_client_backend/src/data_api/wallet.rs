@@ -1285,19 +1285,21 @@ where
 /// Constructs a proposal to shield all of the funds held at the provided transparent
 /// addresses into a single note of `to_account` in the `to_pool` shielded pool.
 ///
-/// The value of that note is the total of the selected UTXOs less the fee. It is at least
-/// `fee_rule`'s marginal fee: if the selected UTXOs do not cover the fee and that much, this
-/// returns [`Error::Change`] with [`ChangeError::InsufficientFunds`] rather than a note that
-/// would be worth less, including one worth nothing.
+/// The value of that note is the total of the selected UTXOs less the fee, and must be at
+/// least `fee_rule`'s marginal fee, the dust limit. When the selected UTXOs are worth less
+/// than the fee plus the marginal fee, this returns [`Error::Change`] with
+/// [`ChangeError::InsufficientFunds`] instead of proposing a dust note, or a note worth
+/// nothing.
 ///
 /// Where [`propose_shielding`] lets its change strategy prefer a pool, here `to_pool` is a
 /// requirement: if the value cannot be placed in it, this returns
 /// [`ProposalError::ShieldingPoolUnavailable`] and locks no inputs. That happens when the
-/// account has no receiver in `to_pool`, when `to_pool` is the Ironwood pool before NU6.3
-/// activation, and when it is the Orchard pool after it.
+/// account has no receiver in `to_pool`, and when `to_pool` is not accepting deposits at the
+/// target height: the Ironwood pool before NU6.3 activation, and the Orchard pool after it,
+/// when it is withdrawal-only.
 ///
-/// Only funds of `to_account` are shielded: if any output at `from_addrs` that `output_filter`
-/// admits was received on behalf of another account, this returns
+/// Only funds of `to_account` are shielded: if `from_addrs` contains an address at which the
+/// wallet holds funds of another account, this returns
 /// [`ProposalError::ShieldingSourceNotOwned`].
 ///
 /// Spending outputs from several of `from_addrs` in one transaction links those addresses
