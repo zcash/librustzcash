@@ -1197,6 +1197,22 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
     }
 
     #[cfg(feature = "transparent-inputs")]
+    fn get_immature_coinbase_outputs_for_addresses(
+        &self,
+        addresses: &[TransparentAddress],
+        target_height: TargetHeight,
+        output_filter: CoinbaseFilter,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        wallet::transparent::get_immature_coinbase_outputs_for_addresses(
+            self.conn.borrow(),
+            &self.params,
+            addresses,
+            target_height,
+            output_filter,
+        )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
     fn select_spendable_transparent_outputs(
         &self,
         account: Self::AccountId,

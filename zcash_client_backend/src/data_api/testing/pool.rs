@@ -131,6 +131,7 @@ use {
     zcash_primitives::transaction::fees::{FeeRule, transparent::InputSize, zip317},
     zcash_protocol::{
         TxId,
+        consensus::COINBASE_MATURITY_BLOCKS,
         value::{BalanceError, ZatBalance},
     },
 };
@@ -154,7 +155,6 @@ use {
     rand::SeedableRng,
     rand_chacha::ChaChaRng,
     transparent::{address::Script, sighash::TransparentAuthorizingContext},
-    zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS,
 };
 
 pub mod dsl;
@@ -5819,6 +5819,84 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
     );
     assert_eq!(candidates.len(), 3);
     assert_matches!(check!(complete), Ok(()));
+}
+
+/// Checks that [`MaxSpendMode::Everything`] reports a coinbase output at a source address that
+/// has not reached maturity, as it does an output that lacks confirmations, and spends it once
+/// it has matured. [`MaxSpendMode::MaxSpendable`] leaves the immature output unspent, and an
+/// output filter that does not admit coinbase outputs does not count it.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_counts_immature_coinbase<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+
+    let coinbase_value = Zatoshis::const_from_u64(60_000);
+    let coinbase_tx = super::transparent::fake_transparent_coinbase_tx(0, coinbase_value, &taddr);
+    let coinbase = OutPoint::new(*coinbase_tx.txid().as_ref(), 0);
+    let (h, _) = st.generate_next_block_from_tx(0, &coinbase_tx);
+    st.scan_cached_blocks(h, 1);
+    let network = *st.network();
+    decrypt_and_store_transaction(&network, st.wallet_mut(), &coinbase_tx, Some(h)).unwrap();
+
+    macro_rules! propose {
+        ($mode:expr, $output_filter:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[taddr],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                ConfirmationsPolicy::MIN,
+                $output_filter,
+                None,
+            )
+        };
+    }
+
+    assert_matches!(
+        propose!(MaxSpendMode::Everything, CoinbaseFilter::AllTransparentOutputs),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == coinbase_value
+    );
+    for (mode, output_filter) in [
+        (
+            MaxSpendMode::MaxSpendable,
+            CoinbaseFilter::AllTransparentOutputs,
+        ),
+        (MaxSpendMode::Everything, CoinbaseFilter::NonCoinbaseOnly),
+    ] {
+        assert_eq!(
+            proposal_outpoints(&propose!(mode, output_filter).unwrap()),
+            BTreeSet::from([OutPoint::fake()]),
+            "{mode:?} with {output_filter:?}"
+        );
+    }
+
+    for _ in 0..COINBASE_MATURITY_BLOCKS {
+        st.generate_empty_block();
+    }
+    st.scan_cached_blocks(h + 1, COINBASE_MATURITY_BLOCKS as usize);
+    assert_eq!(
+        proposal_outpoints(
+            &propose!(
+                MaxSpendMode::Everything,
+                CoinbaseFilter::AllTransparentOutputs
+            )
+            .unwrap()
+        ),
+        BTreeSet::from([OutPoint::fake(), coinbase])
+    );
 }
 
 /// Checks that `propose_shielding_to_pool` rejects a pool in which the account has no

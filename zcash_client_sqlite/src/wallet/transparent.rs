@@ -1726,6 +1726,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
     params: &P,
     address_predicate_sql: &str,
     lock_eligible_sql: &str,
+    coinbase_maturity_sql: &str,
     order_by_sql: &str,
 ) -> String {
     format!(
@@ -1748,7 +1749,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
          AND ({}) -- the transaction is mined or unexpired with minconf 0
          AND u.id NOT IN ({}) -- and the output is unspent
          AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
-         AND ({}) -- exclude immature coinbase outputs
+         AND ({coinbase_maturity_sql}) -- the output is as mature as required
          AND (
              :coinbase_filter == 0
              OR (:coinbase_filter == 1 AND IFNULL(t.tx_index, 1) == 0)
@@ -1767,7 +1768,6 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
         tx_unexpired_condition_minconf_0("t"),
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
-        excluding_immature_coinbase_outputs("t"),
         foreign_scope = KeyScope::Foreign.encode(),
     )
 }
@@ -1844,6 +1844,64 @@ pub(crate) fn get_spendable_transparent_outputs_for_addresses<P: consensus::Para
     output_filter: CoinbaseFilter,
     lock_filter: LockFilter<'_>,
 ) -> Result<Vec<WalletTransparentOutput<AccountUuid>>, SqliteClientError> {
+    // We treat all transparent UTXOs as untrusted; however, if zero-conf shielding
+    // is enabled, we set the minimum number of confirmations to zero.
+    let min_confirmations = if confirmations_policy.allow_zero_conf_shielding() {
+        0u32
+    } else {
+        u32::from(confirmations_policy.untrusted())
+    };
+
+    transparent_outputs_for_addresses(
+        conn,
+        params,
+        addresses,
+        target_height,
+        min_confirmations,
+        output_filter,
+        lock_filter,
+        &excluding_immature_coinbase_outputs("t"),
+    )
+}
+
+/// Returns the coinbase outputs received by this wallet at any of the given `addresses` that
+/// are unspent and admitted by `output_filter`, but have not reached coinbase maturity as of
+/// `target_height`, whatever their lock state. Outputs worth no more than the ZIP 317 marginal
+/// fee at `target_height` are not returned.
+pub(crate) fn get_immature_coinbase_outputs_for_addresses<P: consensus::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    addresses: &[TransparentAddress],
+    target_height: TargetHeight,
+    output_filter: CoinbaseFilter,
+) -> Result<Vec<WalletTransparentOutput<AccountUuid>>, SqliteClientError> {
+    transparent_outputs_for_addresses(
+        conn,
+        params,
+        addresses,
+        target_height,
+        0,
+        output_filter,
+        LockFilter::Unfiltered,
+        &format!("NOT ({})", excluding_immature_coinbase_outputs("t")),
+    )
+}
+
+/// Returns the unspent transparent outputs received by this wallet at any of the given
+/// `addresses` that have at least `min_confirmations` confirmations as of `target_height`, are
+/// admitted by `output_filter` and `lock_filter`, satisfy `coinbase_maturity_sql`, and are worth
+/// more than the ZIP 317 marginal fee at `target_height`.
+#[allow(clippy::too_many_arguments)]
+fn transparent_outputs_for_addresses<P: consensus::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    addresses: &[TransparentAddress],
+    target_height: TargetHeight,
+    min_confirmations: u32,
+    output_filter: CoinbaseFilter,
+    lock_filter: LockFilter<'_>,
+    coinbase_maturity_sql: &str,
+) -> Result<Vec<WalletTransparentOutput<AccountUuid>>, SqliteClientError> {
     if addresses.is_empty() {
         return Ok(vec![]);
     }
@@ -1856,16 +1914,9 @@ pub(crate) fn get_spendable_transparent_outputs_for_addresses<P: consensus::Para
         params,
         "addresses.cached_transparent_receiver_address IN rarray(:addresses)",
         &output_eligible_condition(lock_filter, "u"),
+        coinbase_maturity_sql,
         "addresses.cached_transparent_receiver_address, u.output_index",
     ))?;
-
-    // We treat all transparent UTXOs as untrusted; however, if zero-conf shielding
-    // is enabled, we set the minimum number of confirmations to zero.
-    let min_confirmations = if confirmations_policy.allow_zero_conf_shielding() {
-        0u32
-    } else {
-        u32::from(confirmations_policy.untrusted())
-    };
 
     let address_values: Vec<Value> = addresses
         .iter()
@@ -2085,6 +2136,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
              OR addresses.cached_transparent_receiver_address IN rarray(:addresses)
          )",
         &output_eligible_condition(lock_filter, "u"),
+        &excluding_immature_coinbase_outputs("t"),
         &order_by_sql,
     ))?;
 

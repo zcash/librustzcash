@@ -850,6 +850,12 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_counts_immature_coinbase() {
+        testing::pool::shield_transparent_to_pool_counts_immature_coinbase::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_checks_everything_against_spent_inputs() {
         testing::pool::shield_transparent_to_pool_checks_everything_against_spent_inputs::<
             SaplingPoolTester,

@@ -1311,12 +1311,11 @@ where
 ///
 /// `mode` states what happens to outputs at `from_addrs` that `output_filter` admits but the
 /// proposal does not spend: those that lack the confirmations `confirmations_policy`
-/// requires, those locked by another proposal, and those beyond the number of inputs that
-/// fits in one transaction. [`MaxSpendMode::MaxSpendable`] leaves them unspent;
-/// [`MaxSpendMode::Everything`] returns [`ProposalError::ShieldingIncomplete`] instead. Outputs
-/// that the wallet does not consider spendable at all, such as coinbase outputs that have not
-/// yet matured, and outputs worth no more than `fee_rule`'s marginal fee, which cost more to
-/// spend than they are worth, are not counted.
+/// requires, coinbase outputs that have not reached maturity, those locked by another
+/// proposal, and those beyond the number of inputs that fits in one transaction.
+/// [`MaxSpendMode::MaxSpendable`] leaves them unspent; [`MaxSpendMode::Everything`] returns
+/// [`ProposalError::ShieldingIncomplete`] instead. Outputs worth no more than `fee_rule`'s
+/// marginal fee, which cost more to spend than they are worth, are not counted.
 ///
 /// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
 /// `output_filter` and `lock_inputs` have the meaning they have for [`propose_shielding`].
@@ -1387,9 +1386,9 @@ where
     }
 
     // Every output at `from_addrs` that `output_filter` admits, whatever its confirmation
-    // depth or lock state: the outputs that ownership and `MaxSpendMode::Everything` are
-    // judged against.
-    let candidate_utxos = wallet_db
+    // depth, lock state or coinbase maturity: the outputs that ownership and
+    // `MaxSpendMode::Everything` are judged against.
+    let mut candidate_utxos = wallet_db
         .get_spendable_transparent_outputs_for_addresses(
             from_addrs,
             target_height,
@@ -1398,6 +1397,11 @@ where
             LockFilter::Unfiltered,
         )
         .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?;
+    candidate_utxos.extend(
+        wallet_db
+            .get_immature_coinbase_outputs_for_addresses(from_addrs, target_height, output_filter)
+            .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?,
+    );
     if let Some(foreign) = candidate_utxos.iter().find(|utxo| {
         utxo.recipient_account()
             .is_some_and(|account| *account != to_account)
