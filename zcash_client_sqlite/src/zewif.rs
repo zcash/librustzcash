@@ -599,6 +599,7 @@ fn decode_seed_fingerprint<S>(encoding: &str) -> Result<SeedFingerprint, ZewifIm
     if checked.hrp().to_lowercase() != SEED_FP_HRP {
         return Err(err());
     }
+    checked.validate_segwit_padding().map_err(|_| err())?;
     let bytes = checked.byte_iter().collect::<Vec<_>>();
     let bytes: [u8; 32] = bytes.try_into().map_err(|_| err())?;
     Ok(SeedFingerprint::from_bytes(bytes))
@@ -1667,6 +1668,7 @@ mod tests {
         address::Script,
         bundle::{Authorized, OutPoint, TxIn, TxOut},
     };
+    use bech32::{Bech32m, Fe32, Fe32IterExt};
     use bip0039::{English, Mnemonic};
     use incrementalmerkletree::Hashable as _;
     use std::collections::BTreeMap;
@@ -2901,5 +2903,32 @@ mod tests {
 
         // Nothing was committed, so the wallet has no account and no birthday.
         assert_eq!(wdb.get_wallet_birthday().unwrap(), None);
+    }
+
+    #[test]
+    fn decode_seed_fingerprint_rejects_nonzero_padding() {
+        let fp = SeedFingerprint::from_bytes([0x42; 32]);
+        let encoded = encode_seed_fp(&fp);
+        assert_eq!(decode_seed_fingerprint::<()>(&encoded).unwrap(), fp);
+
+        // 32 bytes = 256 bits -> 52 5-bit groups with 4 trailing padding bits.
+        let parsed = CheckedHrpstring::new::<Bech32m>(&encoded).unwrap();
+        let mut groups = parsed
+            .data_part_ascii_no_checksum()
+            .iter()
+            .map(|&c| Fe32::from_char(c.into()).unwrap())
+            .collect::<Vec<_>>();
+        let last = groups.last_mut().unwrap();
+        *last = Fe32::try_from(last.to_u8() | 1).unwrap();
+        let mutated: String = groups
+            .into_iter()
+            .with_checksum::<Bech32m>(&parsed.hrp())
+            .chars()
+            .collect();
+
+        assert!(matches!(
+            decode_seed_fingerprint::<()>(&mutated),
+            Err(ZewifImportError::SeedFingerprintDecoding { .. })
+        ));
     }
 }
