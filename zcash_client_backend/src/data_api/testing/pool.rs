@@ -87,7 +87,6 @@ use zcash_protocol::PoolType;
 use {
     super::orchard::OrchardPoolTester,
     crate::data_api::{ORCHARD_SHARD_HEIGHT, wallet::propose_transfer},
-    std::collections::BTreeMap,
     zcash_primitives::transaction::{TxVersion, builder::BundlePadding},
     zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
 };
@@ -103,9 +102,9 @@ use zcash_address::{
 #[cfg(all(feature = "orchard", not(feature = "transparent-inputs")))]
 use crate::proposal::ProposalError;
 
-// `SpendPolicy` is used only by scenarios behind one of these two features.
+// `SpendPolicy` and `BTreeMap` are used only by scenarios behind one of these two features.
 #[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
-use crate::data_api::wallet::input_selection::SpendPolicy;
+use {crate::data_api::wallet::input_selection::SpendPolicy, std::collections::BTreeMap};
 
 #[cfg(feature = "transparent-inputs")]
 use {
