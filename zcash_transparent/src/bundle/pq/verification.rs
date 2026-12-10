@@ -14,11 +14,8 @@ use zcash_script::{
     script, signature,
 };
 
-use super::{Output, SIGNING_CONTEXT, Scheme};
+use super::{Output, SIGNATURE_DIGEST_BYTES, SIGNING_CONTEXT, Scheme, bonsai};
 use crate::address::Script;
-
-/// The size of the signature digest that a PQ input's signatures sign.
-const SIGNATURE_DIGEST_BYTES: usize = 32;
 
 /// The sequence number that marks an input as final, which disables
 /// `OP_CHECKLOCKTIMEVERIFY` for it.
@@ -26,14 +23,14 @@ const SEQUENCE_FINAL: u32 = u32::MAX;
 
 /// The key and signature sizes of Bonsai, ZIP 273's `PublicKeyBytes` and `SignatureBytes`.
 const BONSAI_SIZES: SchemeSizes = SchemeSizes {
-    public_key_bytes: zpq_blake2_160::PUBLIC_KEY_BYTES,
-    signature_bytes: NonZeroUsize::new(zpq_blake2_160::SIGNATURE_BYTES)
+    public_key_bytes: bonsai::PUBLIC_KEY_BYTES,
+    signature_bytes: NonZeroUsize::new(bonsai::SIGNATURE_BYTES)
         .expect("a Bonsai signature is not empty"),
 };
 
 // The evaluator bounds every argument of an input script by the largest signature of a
 // defined scheme. Bonsai is the only one, so the bound must be exactly its signature size.
-const _: () = assert!(pq::MAX_ARGUMENT_BYTES == zpq_blake2_160::SIGNATURE_BYTES);
+const _: () = assert!(pq::MAX_ARGUMENT_BYTES == bonsai::SIGNATURE_BYTES);
 
 /// Returns the key and signature sizes of `scheme` within format 0, or `None` if format 0
 /// defines no such scheme.
@@ -227,7 +224,7 @@ mod tests {
 
     use zcash_script::{
         Opcode, interpreter, op, pattern,
-        pq::{self, OP_CHECKPQSIG, SignatureChecker as _},
+        pq::{self, SignatureChecker as _},
         script::{self, Evaluable as _},
     };
     use zpq_blake2_160::{KeyMode, SigningKey, params::N};
@@ -235,8 +232,11 @@ mod tests {
     use super::{BonsaiSignatureChecker, SEQUENCE_FINAL, SpendError};
     use crate::{
         address::Script,
-        bundle::pq::{Commitment, Output, SIGNING_CONTEXT, Scheme},
+        bundle::pq::{Commitment, Output, SIGNING_CONTEXT, Scheme, bonsai::PublicKey},
     };
+
+    #[cfg(feature = "pq-signing")]
+    use crate::bundle::pq::bonsai;
 
     /// The largest item that a single opcode byte pushes directly.
     const MAX_DIRECT_PUSH: usize = 0x4b;
@@ -275,23 +275,21 @@ mod tests {
         out
     }
 
-    /// The single-key body of ZIP 273: a push of `public_key`, then `OP_CHECKPQSIG`.
-    fn single_key_body(public_key: &[u8]) -> Vec<u8> {
-        let mut body = push(public_key);
-        body.push(OP_CHECKPQSIG);
-        body
+    /// The public key of `key`.
+    fn public_key(key: &SigningKey) -> PublicKey {
+        PublicKey::from_array(key.public_key())
     }
 
     /// A body that requires a lock time of at least `height`, then a signature under
     /// `public_key`.
-    fn locked_body(height: i64, public_key: &[u8]) -> Vec<u8> {
+    fn locked_body(height: i64, public_key: &PublicKey) -> Vec<u8> {
         let mut body = script::Component(vec![
             Opcode::PushValue(pattern::push_num(height)),
             op::CHECKLOCKTIMEVERIFY,
             op::DROP,
         ])
         .to_bytes();
-        body.extend(single_key_body(public_key));
+        body.extend(public_key.single_key_body());
         body
     }
 
@@ -328,26 +326,9 @@ mod tests {
     }
 
     #[test]
-    fn commitment_matches_the_zip_273_worked_example() {
-        let public_key = hex::decode(
-            "c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07",
-        )
-        .unwrap();
-        let body = single_key_body(&public_key);
-        assert_eq!(
-            hex::encode(&body),
-            "28c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07ba"
-        );
-        assert_eq!(
-            hex::encode(Commitment::from_body(&body).as_bytes()),
-            "40ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303"
-        );
-    }
-
-    #[test]
     fn single_key_spend_verifies() {
         let key = signing_key(1);
-        let body = single_key_body(&key.public_key());
+        let body = public_key(&key).single_key_body();
         let signature = key.sign(&DIGEST, SIGNING_CONTEXT).unwrap();
         let script_sig = input_script(&[&signature], &body);
         // ZIP 273 gives the size of this input script.
@@ -358,10 +339,29 @@ mod tests {
         assert_eq!(output.spend_sigop_count(&script_sig), Ok(1));
     }
 
+    #[cfg(feature = "pq-signing")]
+    #[test]
+    fn bonsai_signing_key_spends_its_single_key_body() {
+        let key = bonsai::SigningKey::from_seed(
+            bonsai::KeyMode::Regular,
+            &[1; bonsai::SECRET_BYTES],
+            &[2; bonsai::PUBLIC_SEED_BYTES],
+        );
+        let body = key.public_key().single_key_body();
+        let signature = key.sign(&DIGEST);
+        assert_eq!(
+            output(&body).verify_spend(
+                &input_script(&[signature.as_bytes()], &body),
+                &checker(DIGEST)
+            ),
+            Ok(())
+        );
+    }
+
     #[test]
     fn spend_with_a_signature_of_another_digest_fails() {
         let key = signing_key(1);
-        let body = single_key_body(&key.public_key());
+        let body = public_key(&key).single_key_body();
         let signature = key.sign(&[0xa5; 32], SIGNING_CONTEXT).unwrap();
         let result =
             output(&body).verify_spend(&input_script(&[&signature], &body), &checker(DIGEST));
@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn spend_with_a_signature_under_another_context_fails() {
         let key = signing_key(1);
-        let body = single_key_body(&key.public_key());
+        let body = public_key(&key).single_key_body();
         let signature = key.sign(&DIGEST, b"ZcashX").unwrap();
         let result =
             output(&body).verify_spend(&input_script(&[&signature], &body), &checker(DIGEST));
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn spend_with_a_signature_by_another_key_fails() {
-        let body = single_key_body(&signing_key(1).public_key());
+        let body = public_key(&signing_key(1)).single_key_body();
         let signature = signing_key(2).sign(&DIGEST, SIGNING_CONTEXT).unwrap();
         let result =
             output(&body).verify_spend(&input_script(&[&signature], &body), &checker(DIGEST));
@@ -399,9 +399,9 @@ mod tests {
     #[test]
     fn spend_revealing_another_body_fails() {
         let key = signing_key(1);
-        let body = single_key_body(&key.public_key());
+        let body = public_key(&key).single_key_body();
         let signature = key.sign(&DIGEST, SIGNING_CONTEXT).unwrap();
-        let other = output(&single_key_body(&signing_key(2).public_key()));
+        let other = output(&public_key(&signing_key(2)).single_key_body());
         assert_eq!(
             other.verify_spend(&input_script(&[&signature], &body), &checker(DIGEST)),
             Err(SpendError::Script(pq::Error::Commitment))
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn spend_of_an_unsupported_scheme_fails() {
         let key = signing_key(1);
-        let body = single_key_body(&key.public_key());
+        let body = public_key(&key).single_key_body();
         let signature = key.sign(&DIGEST, SIGNING_CONTEXT).unwrap();
         let script_sig = input_script(&[&signature], &body);
         for scheme in (u8::MIN..=u8::MAX)
@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn spend_with_a_truncated_signature_fails() {
         let key = signing_key(1);
-        let body = single_key_body(&key.public_key());
+        let body = public_key(&key).single_key_body();
         let signature = key.sign(&DIGEST, SIGNING_CONTEXT).unwrap();
         // The input script is still long enough to pay for one check, so the size check
         // is reached.
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn spend_with_an_oversized_signature_fails() {
         let key = signing_key(1);
-        let body = single_key_body(&key.public_key());
+        let body = public_key(&key).single_key_body();
         let mut signature = key.sign(&DIGEST, SIGNING_CONTEXT).unwrap().to_vec();
         signature.push(0);
         assert_eq!(
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn spend_with_an_empty_signature_evaluates_to_false() {
-        let body = single_key_body(&signing_key(1).public_key());
+        let body = public_key(&signing_key(1)).single_key_body();
         assert_eq!(
             output(&body).verify_spend(&input_script(&[&[]], &body), &checker(DIGEST)),
             Err(SpendError::EvaluatedFalse)
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn locked_spend_requires_its_lock_time() {
         let key = signing_key(1);
-        let body = locked_body(i64::from(LOCK_HEIGHT), &key.public_key());
+        let body = locked_body(i64::from(LOCK_HEIGHT), &public_key(&key));
         let signature = key.sign(&DIGEST, SIGNING_CONTEXT).unwrap();
         let script_sig = input_script(&[&signature], &body);
         let output = output(&body);

@@ -81,5 +81,10 @@ test-dependencies = ["dep:proptest"]
 ## not been independently reviewed.
 pq-verification = ["dep:zpq-blake2-160"]
 
+## Enables Bonsai signing keys and the signing of post-quantum transparent
+## inputs, as specified in ZIP 274, and enables `pq-verification`. ZIP 274 is a
+## draft, and the scheme has not been independently reviewed.
+pq-signing = ["pq-verification", "zpq-blake2-160/sign"]
+
 [lints]
 workspace = true
