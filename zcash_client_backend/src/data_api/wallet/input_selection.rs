@@ -905,15 +905,29 @@ impl<DbT> Default for GreedyInputSelector<DbT> {
     }
 }
 
-impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
-    type Error = GreedyInputSelectorError;
-    type InputSource = DbT;
+/// The shielded notes a proposal of [`GreedyInputSelector`] is funded from.
+enum ShieldedSelection<'a, NoteRef> {
+    /// The oldest notes that cover the request, selected from the data source.
+    Greedy,
+    /// The given notes and no others, trimmed to the pools that cover `requirement` as a
+    /// selection for that requirement would be.
+    Fixed {
+        notes: &'a ReceivedNotes<NoteRef>,
+        requirement: Zatoshis,
+    },
+}
 
-    #[allow(clippy::type_complexity)]
-    fn propose_transaction<ParamsT, ChangeT>(
+impl<DbT: InputSource> GreedyInputSelector<DbT> {
+    /// Proposes a transaction for `transaction_request` funded as `selection` says. With
+    /// [`ShieldedSelection::Fixed`], notes that do not cover the request are reported as
+    /// [`InputSelectorError::InsufficientFunds`] with the change strategy's requirement, or
+    /// with the selection's own requirement when the change strategy reports one of the
+    /// notes as a dust input.
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    fn propose_from_selection<ParamsT, ChangeT>(
         &self,
         params: &ParamsT,
-        wallet_db: &Self::InputSource,
+        wallet_db: &DbT,
         target_height: TargetHeight,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
@@ -923,13 +937,18 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         change_strategy: &ChangeT,
         spend_policy: &SpendPolicy,
         proposed_version: Option<TxVersion>,
+        selection: ShieldedSelection<'_, DbT::NoteRef>,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, DbT::NoteRef>,
-        InputSelectorError<<DbT as InputSource>::Error, Self::Error, ChangeT::Error, DbT::NoteRef>,
+        InputSelectorError<
+            <DbT as InputSource>::Error,
+            GreedyInputSelectorError,
+            ChangeT::Error,
+            DbT::NoteRef,
+        >,
     >
     where
         ParamsT: consensus::Parameters,
-        Self::InputSource: InputSource,
         ChangeT: ChangeStrategy<MetaSource = DbT>,
     {
         let (sapling_supported, orchard_supported) =
@@ -1098,8 +1117,20 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         #[cfg(feature = "transparent-inputs")]
         let mut transparent_dust: BTreeSet<OutPoint> = BTreeSet::new();
 
-        let mut shielded_inputs = ReceivedNotes::empty();
-        let mut amount_required = Zatoshis::ZERO;
+        let (mut shielded_inputs, mut amount_required, reselect) = match selection {
+            ShieldedSelection::Greedy => (ReceivedNotes::empty(), Zatoshis::ZERO, true),
+            ShieldedSelection::Fixed { notes, requirement } => (
+                ReceivedNotes::new(
+                    notes.sapling().to_vec(),
+                    #[cfg(feature = "orchard")]
+                    notes.orchard().to_vec(),
+                    #[cfg(feature = "orchard")]
+                    notes.ironwood().to_vec(),
+                ),
+                requirement,
+                false,
+            ),
+        };
         let mut exclude: Vec<DbT::NoteRef> = vec![];
 
         // The single pool-preference order that governs both which pools notes are
@@ -1396,6 +1427,8 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             // selection lacks that note and may be worth less than this one, yet it has not
             // been balanced, so this too is progress.
             let mut shielded_dust_excluded = false;
+            // The change strategy's requirement, when it reports insufficient funds.
+            let mut tr0_required = None;
 
             // In the ZIP 320 case, this is the balance for transaction 0, taking into account
             // the ephemeral output.
@@ -1521,7 +1554,10 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             },
                         ));
                     }
-                    amount_required = required;
+                    tr0_required = Some(required);
+                    if reselect {
+                        amount_required = required;
+                    }
                     // The initial transparent-input gather was bounded by the payouts
                     // alone, but `required` includes the fee. If the bound was too
                     // low, re-gather transparents with the corrected value as a
@@ -1560,6 +1596,16 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     }
                 }
                 Err(other) => return Err(InputSelectorError::Change(other)),
+            }
+
+            if !reselect {
+                if transparent_inputs_changed {
+                    continue;
+                }
+                return Err(InputSelectorError::InsufficientFunds {
+                    required: tr0_required.unwrap_or(amount_required),
+                    available: available_value(balance_input_value, &transparent_inputs)?,
+                });
             }
 
             // Candidate notes are selected from the pools of `pool_preference` — the
@@ -1629,6 +1675,50 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 });
             }
         }
+    }
+}
+
+impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
+    type Error = GreedyInputSelectorError;
+    type InputSource = DbT;
+
+    #[allow(clippy::type_complexity)]
+    fn propose_transaction<ParamsT, ChangeT>(
+        &self,
+        params: &ParamsT,
+        wallet_db: &Self::InputSource,
+        target_height: TargetHeight,
+        anchor_height: BlockHeight,
+        zip318: &PoolMigrationParams,
+        confirmations_policy: ConfirmationsPolicy,
+        account: <DbT as InputSource>::AccountId,
+        transaction_request: TransactionRequest,
+        change_strategy: &ChangeT,
+        spend_policy: &SpendPolicy,
+        proposed_version: Option<TxVersion>,
+    ) -> Result<
+        Proposal<<ChangeT as ChangeStrategy>::FeeRule, DbT::NoteRef>,
+        InputSelectorError<<DbT as InputSource>::Error, Self::Error, ChangeT::Error, DbT::NoteRef>,
+    >
+    where
+        ParamsT: consensus::Parameters,
+        Self::InputSource: InputSource,
+        ChangeT: ChangeStrategy<MetaSource = DbT>,
+    {
+        self.propose_from_selection(
+            params,
+            wallet_db,
+            target_height,
+            anchor_height,
+            zip318,
+            confirmations_policy,
+            account,
+            transaction_request,
+            change_strategy,
+            spend_policy,
+            proposed_version,
+            ShieldedSelection::Greedy,
+        )
     }
 }
 
@@ -2085,6 +2175,380 @@ where
             }),
     )
     .map_err(InputSelectorError::Proposal)
+}
+
+/// The payments a fee-included proposal tries from one selection of notes. The fee of a
+/// fixed selection takes few values (with and without change, and per pool the change may
+/// go to), and each value points to at most two further payments, so the bound is not
+/// reached unless a change strategy's reports never settle.
+const FEE_INCLUDED_PAYMENTS_PER_SELECTION: usize = 12;
+
+/// The outcome of [`propose_fee_included`] when the account's inputs are worth the amount.
+pub(crate) enum FeeIncludedProposal<FeeRuleT, NoteRef> {
+    /// The proposal with the largest payment found.
+    Found(Box<Proposal<FeeRuleT, NoteRef>>),
+    /// No selection funds a payment whose debit is within the amount. `smallest_debit` is
+    /// the smallest debit above the amount that a selection funds, if any.
+    NoPaymentWithinAmount { smallest_debit: Option<Zatoshis> },
+}
+
+struct FeeIncludedSearch<FeeRuleT, NoteRef> {
+    /// The payment and debit of the best proposal so far.
+    best: Option<(Zatoshis, Zatoshis, Proposal<FeeRuleT, NoteRef>)>,
+    max_inputs: Zatoshis,
+    smallest_excess_debit: Option<Zatoshis>,
+}
+
+/// Returns the total value of the transparent and shielded inputs of every step of
+/// `proposal`, or `None` if the sum overflows.
+fn proposal_input_value<FeeRuleT, NoteRef>(
+    proposal: &Proposal<FeeRuleT, NoteRef>,
+) -> Option<Zatoshis> {
+    proposal
+        .steps()
+        .iter()
+        .try_fold(Zatoshis::ZERO, |total, step| {
+            let transparent = step
+                .transparent_inputs()
+                .iter()
+                .map(|input| input.value())
+                .sum::<Option<Zatoshis>>()?;
+            let shielded = step
+                .shielded_inputs()
+                .map_or(Some(Zatoshis::ZERO), |inputs| {
+                    inputs
+                        .notes()
+                        .iter()
+                        .map(|note| note.note().value())
+                        .sum::<Option<Zatoshis>>()
+                })?;
+            total + transparent + shielded
+        })
+}
+
+/// Returns `notes` in the order a selection for a target value draws on them: the lock tier
+/// the policy prefers first, and within a tier the oldest note first. `unlocked` is `None`
+/// when the policy admits no locked note, so there is a single tier.
+fn in_selection_order<NoteRef: Copy + Ord, NoteT: Clone>(
+    notes: &[ReceivedNote<NoteRef, NoteT>],
+    unlocked: Option<&BTreeSet<NoteRef>>,
+    prefers_locked: bool,
+) -> Vec<ReceivedNote<NoteRef, NoteT>> {
+    let mut ordered = notes.to_vec();
+    ordered.sort_by_key(|note| {
+        (
+            unlocked.is_some_and(|unlocked| {
+                unlocked.contains(note.internal_note_id()) == prefers_locked
+            }),
+            note.note_commitment_tree_position(),
+        )
+    });
+    ordered
+}
+
+fn pool_note_count<NoteRef>(notes: &ReceivedNotes<NoteRef>, pool: ShieldedPool) -> usize {
+    match pool {
+        ShieldedPool::Sapling => notes.sapling().len(),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Orchard => notes.orchard().len(),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Ironwood => notes.ironwood().len(),
+        #[cfg(not(feature = "orchard"))]
+        _ => 0,
+    }
+}
+
+/// Returns the first `length` notes of `pool` in `notes`, and no others.
+fn pool_prefix<NoteRef: Clone>(
+    notes: &ReceivedNotes<NoteRef>,
+    pool: ShieldedPool,
+    length: usize,
+) -> ReceivedNotes<NoteRef> {
+    fn prefix<NoteT: Clone>(pool_notes: &[NoteT], selected: bool, length: usize) -> Vec<NoteT> {
+        if selected {
+            pool_notes[..length].to_vec()
+        } else {
+            vec![]
+        }
+    }
+    ReceivedNotes::new(
+        prefix(notes.sapling(), pool == ShieldedPool::Sapling, length),
+        #[cfg(feature = "orchard")]
+        prefix(notes.orchard(), pool == ShieldedPool::Orchard, length),
+        #[cfg(feature = "orchard")]
+        prefix(notes.ironwood(), pool == ShieldedPool::Ironwood, length),
+    )
+}
+
+/// Proposes a payment to `recipient` whose value plus the fees of the proposal is at most
+/// `amount`, with the largest payment that one of these selections of shielded notes funds:
+/// * for each pool `spend_policy` permits, the oldest spendable notes of the pool up to
+///   each length, those of the lock tier `spend_policy` prefers first, until one of them
+///   debits exactly `amount`;
+/// * when no pool has such a selection, the notes of several pools together, as
+///   [`GreedyInputSelector`] combines them for a requirement no single pool covers.
+///
+/// For a fixed selection the largest payment leaves no change, debits exactly `amount`, or
+/// leaves the smallest change `change_strategy` accepts. Each of these is found from the
+/// fee or the shortfall `change_strategy` reports for the payment tried before it, starting
+/// from `amount`, and counts only once `change_strategy` has balanced it.
+///
+/// Returns [`InputSelectorError::InsufficientFunds`] with `required` equal to `amount` when
+/// no selection is worth `amount`.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub(crate) fn propose_fee_included<ParamsT, DbT, ChangeT>(
+    params: &ParamsT,
+    wallet_db: &DbT,
+    target_height: TargetHeight,
+    anchor_height: BlockHeight,
+    zip318: &PoolMigrationParams,
+    confirmations_policy: ConfirmationsPolicy,
+    account: <DbT as InputSource>::AccountId,
+    recipient: ZcashAddress,
+    memo: Option<MemoBytes>,
+    amount: Zatoshis,
+    change_strategy: &ChangeT,
+    spend_policy: &SpendPolicy,
+    proposed_version: Option<TxVersion>,
+) -> Result<
+    FeeIncludedProposal<ChangeT::FeeRule, DbT::NoteRef>,
+    InputSelectorError<
+        <DbT as InputSource>::Error,
+        GreedyInputSelectorError,
+        ChangeT::Error,
+        DbT::NoteRef,
+    >,
+>
+where
+    ParamsT: consensus::Parameters,
+    DbT: InputSource,
+    ChangeT: ChangeStrategy<MetaSource = DbT>,
+{
+    let overflow =
+        || InputSelectorError::Selection(GreedyInputSelectorError::Balance(BalanceError::Overflow));
+    let input_selector = GreedyInputSelector::<DbT>::new();
+    if !amount.is_positive() {
+        return Ok(FeeIncludedProposal::NoPaymentWithinAmount {
+            smallest_debit: None,
+        });
+    }
+    let mut search = FeeIncludedSearch {
+        best: None,
+        max_inputs: Zatoshis::ZERO,
+        smallest_excess_debit: None,
+    };
+
+    // Tries payments funded from `notes`, and returns whether one of them debits exactly
+    // `amount`.
+    let try_selection = |search: &mut FeeIncludedSearch<ChangeT::FeeRule, DbT::NoteRef>,
+                         notes: &ReceivedNotes<DbT::NoteRef>,
+                         requirement: Zatoshis|
+     -> Result<bool, _> {
+        let mut debits_amount = false;
+        let mut candidates = vec![amount];
+        let mut tried = BTreeSet::new();
+        while let Some(payment) = candidates.pop() {
+            if !payment.is_positive()
+                || payment > amount
+                || tried.len() == FEE_INCLUDED_PAYMENTS_PER_SELECTION
+                || !tried.insert(payment)
+            {
+                continue;
+            }
+            let transaction_request = TransactionRequest::new(vec![
+                zip321::Payment::new(
+                    recipient.clone(),
+                    Some(payment),
+                    memo.clone(),
+                    None,
+                    None,
+                    vec![],
+                )
+                .map_err(|e| {
+                    InputSelectorError::Proposal(ProposalError::Zip321(e.with_index(0)))
+                })?,
+            ])
+            .map_err(|e| InputSelectorError::Proposal(ProposalError::Zip321(e)))?;
+
+            match input_selector.propose_from_selection(
+                params,
+                wallet_db,
+                target_height,
+                anchor_height,
+                zip318,
+                confirmations_policy,
+                account,
+                transaction_request,
+                change_strategy,
+                spend_policy,
+                proposed_version,
+                ShieldedSelection::Fixed { notes, requirement },
+            ) {
+                Ok(proposal) => {
+                    let fee = proposal
+                        .steps()
+                        .iter()
+                        .map(|step| step.balance().fee_required())
+                        .sum::<Option<Zatoshis>>()
+                        .ok_or_else(overflow)?;
+                    let inputs = proposal_input_value(&proposal).ok_or_else(overflow)?;
+                    let debit = (payment + fee).ok_or_else(overflow)?;
+
+                    search.max_inputs = search.max_inputs.max(inputs);
+                    // The payment that leaves no change, and the one that debits `amount`, or
+                    // the smallest payment when this fee consumes `amount`, so that the
+                    // smallest debit reported is the least `amount` that would do.
+                    candidates.extend(inputs - fee);
+                    candidates.push(
+                        (amount - fee)
+                            .filter(|payment| payment.is_positive())
+                            .unwrap_or(Zatoshis::const_from_u64(1)),
+                    );
+                    if debit > amount {
+                        search.smallest_excess_debit = Some(
+                            search
+                                .smallest_excess_debit
+                                .map_or(debit, |smallest| smallest.min(debit)),
+                        );
+                    } else {
+                        debits_amount |= debit == amount;
+                        if search
+                            .best
+                            .as_ref()
+                            .is_none_or(|(best_payment, best_debit, _)| {
+                                (payment, *best_debit) > (*best_payment, debit)
+                            })
+                        {
+                            search.best = Some((payment, debit, proposal));
+                        }
+                    }
+                }
+                Err(InputSelectorError::InsufficientFunds {
+                    required,
+                    available,
+                }) => {
+                    search.max_inputs = search.max_inputs.max(available);
+                    // The shortfall is what the notes lack for this payment: the fee, a
+                    // further change output, or the value the change is short of the dust
+                    // threshold by.
+                    candidates
+                        .extend((required - available).and_then(|shortfall| payment - shortfall));
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(debits_amount)
+    };
+
+    #[cfg(feature = "transparent-inputs")]
+    if spend_policy.transparent().is_some() {
+        try_selection(&mut search, &ReceivedNotes::empty(), Zatoshis::ZERO)?;
+    }
+
+    let pools = spend_policy.shielded().iter().copied().collect::<Vec<_>>();
+    let select_all = |locked_input_policy: &LockedInputPolicy| {
+        let notes = wallet_db
+            .select_spendable_notes(
+                account,
+                TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                &pools,
+                target_height,
+                confirmations_policy,
+                &[],
+                LockFilter::Policy(locked_input_policy),
+            )
+            .map_err(InputSelectorError::DataSource)?;
+        check_selection(&notes, &pools, &[])?;
+        Ok::<_, InputSelectorError<_, _, _, _>>(notes)
+    };
+    let locked_input_policy = spend_policy.locked_input_policy();
+    let spendable = select_all(locked_input_policy)?;
+    let unlocked = if locked_input_policy.admits_locked() {
+        let unlocked = select_all(&LockedInputPolicy::Exclude)?;
+        let ids = unlocked
+            .sapling()
+            .iter()
+            .map(|note| *note.internal_note_id());
+        #[cfg(feature = "orchard")]
+        let ids = ids.chain(
+            unlocked
+                .orchard()
+                .iter()
+                .chain(unlocked.ironwood())
+                .map(|note| *note.internal_note_id()),
+        );
+        Some(ids.collect::<BTreeSet<_>>())
+    } else {
+        None
+    };
+    let prefers_locked = locked_input_policy.prefers_locked();
+    let notes = ReceivedNotes::new(
+        in_selection_order(spendable.sapling(), unlocked.as_ref(), prefers_locked),
+        #[cfg(feature = "orchard")]
+        in_selection_order(spendable.orchard(), unlocked.as_ref(), prefers_locked),
+        #[cfg(feature = "orchard")]
+        in_selection_order(spendable.ironwood(), unlocked.as_ref(), prefers_locked),
+    );
+    let wallet_value = notes.total_value()?;
+
+    // Notes worth less than `amount` reach it only with transparent inputs, which the
+    // selector adds when it balances every note.
+    if wallet_value < amount {
+        if wallet_value.is_positive() {
+            try_selection(&mut search, &notes, wallet_value)?;
+        }
+        if search.max_inputs < amount {
+            return Err(InputSelectorError::InsufficientFunds {
+                required: amount,
+                available: search.max_inputs,
+            });
+        }
+    }
+
+    let mut pool_values = vec![];
+    let mut every_pool_exhausted = true;
+    for pool in &pools {
+        let mut pool_value = Zatoshis::ZERO;
+        for length in 1..=pool_note_count(&notes, *pool) {
+            let prefix = pool_prefix(&notes, *pool, length);
+            pool_value = prefix.total_value()?;
+            if try_selection(&mut search, &prefix, pool_value)? {
+                every_pool_exhausted = false;
+                break;
+            }
+        }
+        if pool_value.is_positive() {
+            pool_values.push(pool_value);
+        }
+    }
+
+    if every_pool_exhausted && pool_values.len() > 1 {
+        // The selector takes pools in its preference order until they cover the requirement,
+        // so the sum of two pools' values selects the first two pools of that order when
+        // they cover it, and every pool otherwise.
+        let mut requirements = BTreeSet::from([wallet_value]);
+        for (index, first_value) in pool_values.iter().enumerate() {
+            for second_value in &pool_values[index + 1..] {
+                requirements.insert((*first_value + *second_value).ok_or_else(overflow)?);
+            }
+        }
+        for requirement in requirements {
+            try_selection(&mut search, &notes, requirement)?;
+        }
+    }
+
+    if search.max_inputs < amount {
+        return Err(InputSelectorError::InsufficientFunds {
+            required: amount,
+            available: search.max_inputs,
+        });
+    }
+    Ok(match search.best {
+        Some((_, _, proposal)) => FeeIncludedProposal::Found(Box::new(proposal)),
+        None => FeeIncludedProposal::NoPaymentWithinAmount {
+            smallest_debit: search.smallest_excess_debit,
+        },
+    })
 }
 
 #[cfg(feature = "transparent-inputs")]
