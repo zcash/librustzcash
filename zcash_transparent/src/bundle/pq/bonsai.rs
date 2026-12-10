@@ -221,6 +221,16 @@ pub enum KeyMode {
     HighVolume = 1,
 }
 
+impl Default for KeyMode {
+    /// Returns [`KeyMode::Regular`], the mode that [ZIP 333] requires a wallet to use for
+    /// an account unless its user chooses the high-volume mode.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
+    fn default() -> Self {
+        Self::Regular
+    }
+}
+
 impl KeyMode {
     /// Returns the mode that `byte` encodes in [ZIP 274], or `None` if ZIP 274 defines no
     /// mode with that encoding.

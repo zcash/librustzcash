@@ -2830,7 +2830,7 @@ mod tests {
     #[cfg(feature = "unstable")]
     use secrecy::ExposeSecret;
 
-    #[cfg(feature = "zeroize")]
+    #[cfg(all(feature = "zeroize", any(feature = "sapling", feature = "orchard")))]
     use zeroize::ZeroizeOnDrop;
 
     #[cfg(feature = "sapling")]
@@ -4101,7 +4101,7 @@ mod tests {
 
     /// Fails to compile unless the shielded spending keys held by a
     /// `UnifiedSpendingKey` erase themselves on drop.
-    #[cfg(feature = "zeroize")]
+    #[cfg(all(feature = "zeroize", any(feature = "sapling", feature = "orchard")))]
     #[test]
     fn shielded_spending_keys_zeroize_on_drop() {
         fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}

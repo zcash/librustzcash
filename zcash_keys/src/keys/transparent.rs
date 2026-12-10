@@ -35,6 +35,9 @@ use secp256k1::PublicKey;
 #[cfg(feature = "transparent-inputs")]
 pub mod gap_limits;
 
+#[cfg(feature = "pq-transparent")]
+pub mod pq;
+
 #[cfg(feature = "transparent-inputs")]
 pub mod zip48;
 
