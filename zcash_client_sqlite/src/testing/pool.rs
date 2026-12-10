@@ -467,6 +467,16 @@ pub(crate) fn shield_transparent_to_pool_follows_ironwood_activation<T: Shielded
 }
 
 #[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_checks_inputs_selected_after_read<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_checks_inputs_selected_after_read::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
 pub(crate) fn shield_transparent_to_pool_drains_input_cap_across_addresses<
     T: ShieldedPoolTester,
 >() {

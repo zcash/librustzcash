@@ -1455,6 +1455,14 @@ where
         )
         .map_err(Error::from)?;
 
+    // The ownership check above read the outputs before selection, so an output recorded at
+    // `from_addrs` since then may have been selected without being checked.
+    let checked = candidate_utxos
+        .iter()
+        .map(|utxo| utxo.outpoint())
+        .collect::<BTreeSet<_>>();
+    check_shielding_inputs_owned(wallet_db, &proposal, &checked, &to_account, target_height)?;
+
     // The change strategy only prefers `to_pool`: it falls back to another pool when the
     // account cannot receive in `to_pool`, so the outcome is checked here, as the single
     // note in `to_pool` that this function promises.
@@ -1493,6 +1501,59 @@ where
     }
 
     Ok(proposal)
+}
+
+/// Returns [`ProposalError::ShieldingSourceNotOwned`] if `proposal` spends a transparent
+/// output that is not in `checked` and that the wallet does not record as received by
+/// `to_account` and spendable at `target_height`. The outputs in `checked` are not looked up.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+pub(crate) fn check_shielding_inputs_owned<
+    DbT,
+    FeeRuleT,
+    CommitmentTreeErrT,
+    SelectionErrT,
+    FeeErrT,
+    ChangeErrT,
+>(
+    wallet_db: &DbT,
+    proposal: &Proposal<FeeRuleT, Infallible>,
+    checked: &BTreeSet<&OutPoint>,
+    to_account: &<DbT as InputSource>::AccountId,
+    target_height: TargetHeight,
+) -> Result<
+    (),
+    Error<
+        <DbT as InputSource>::Error,
+        CommitmentTreeErrT,
+        SelectionErrT,
+        FeeErrT,
+        ChangeErrT,
+        Infallible,
+    >,
+>
+where
+    DbT: InputSource,
+{
+    for input in proposal
+        .steps()
+        .iter()
+        .flat_map(|step| step.transparent_inputs())
+        .filter(|input| !checked.contains(input.outpoint()))
+    {
+        // An output's account never changes once recorded, so reading it after selection
+        // is sound. An output no longer spendable cannot be confirmed as `to_account`'s.
+        let owned = wallet_db
+            .get_unspent_transparent_output(input.outpoint(), target_height)
+            .map_err(Error::DataSource)?
+            .is_some_and(|output| output.recipient_account() == Some(to_account));
+        if !owned {
+            return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
+                *input.recipient_address(),
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Errors that may be generated in construction of proposals for shielding coinbase

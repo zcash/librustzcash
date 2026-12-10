@@ -5613,6 +5613,115 @@ pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, 
     );
 }
 
+/// Checks the ownership check that `propose_shielding_to_pool` applies after selection, to the
+/// inputs that its first read of the source addresses did not contain, as when a UTXO is
+/// recorded between that read and selection.
+///
+/// A proposal spending another account's UTXO, which `propose_shielding` builds without any
+/// ownership check, is rejected unless that UTXO was among the outputs already checked, and a
+/// proposal spending only the account's own UTXOs passes whether or not they were.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+
+    // Born at the chain tip, so that importing it does not require a rescan.
+    let birthday = AccountBirthday::from_parts(
+        st.latest_cached_block().unwrap().chain_state().clone(),
+        None,
+    );
+    let other_usk =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x4d; 32], zip32::AccountId::ZERO).unwrap();
+    let other_id = st
+        .wallet_mut()
+        .import_account_ufvk(
+            "other",
+            &other_usk.to_unified_full_viewing_key(),
+            &birthday,
+            crate::data_api::AccountPurpose::ViewOnly,
+            None,
+        )
+        .unwrap()
+        .id();
+    let foreign_taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(other_id, UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .unwrap();
+    let foreign = receive_utxo(
+        st.wallet_mut(),
+        other_id,
+        foreign_taddr,
+        Zatoshis::const_from_u64(80_000),
+        h,
+        1,
+    );
+
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+    let mut proposals = vec![];
+    for from_addr in [taddr, foreign_taddr] {
+        proposals.push(
+            st.propose_shielding(
+                &GreedyInputSelector::new(),
+                &change_strategy,
+                Zatoshis::ZERO,
+                &[from_addr],
+                account_id,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+            )
+            .unwrap(),
+        );
+    }
+    let [own_proposal, foreign_proposal] = &proposals[..] else {
+        unreachable!("one proposal per address");
+    };
+    assert_eq!(
+        proposal_outpoints(foreign_proposal),
+        BTreeSet::from([foreign.clone()])
+    );
+
+    let target_height = foreign_proposal.min_target_height();
+    macro_rules! check {
+        ($proposal:expr, $checked:expr) => {
+            crate::data_api::wallet::check_shielding_inputs_owned::<
+                _,
+                _,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+            >(st.wallet(), $proposal, $checked, &account_id, target_height)
+        };
+    }
+
+    let own_outpoint = OutPoint::fake();
+    for checked in [BTreeSet::new(), BTreeSet::from([&own_outpoint])] {
+        assert_matches!(check!(own_proposal, &checked), Ok(()));
+    }
+    assert_matches!(
+        check!(foreign_proposal, &BTreeSet::new()),
+        Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
+            if address == foreign_taddr
+    );
+    assert_matches!(
+        check!(foreign_proposal, &BTreeSet::from([&foreign])),
+        Ok(())
+    );
+}
+
 /// Checks that `propose_shielding_to_pool` rejects a pool in which the account has no
 /// receiver, rather than shielding into another pool: an account imported from a viewing
 /// key with transparent and Sapling components cannot shield into the Orchard pool, but can
