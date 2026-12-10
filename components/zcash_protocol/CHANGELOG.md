@@ -10,6 +10,11 @@ workspace.
 
 ## [Unreleased]
 
+## [0.12.0-pre.1] - 2026-12-10
+
+### Changed
+- `zcash_protocol::consensus::TestNetwork` now activates NU8 at height `4726000`.
+
 ## [0.12.0-pre.0] - 2026-12-09
 
 ### Added

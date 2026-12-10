@@ -57,6 +57,33 @@ Never edit its `CHANGELOG.md` directly. For such a crate:
 `zcash_client_sqlite` has no `[workspace.dependencies]` entry, since nothing in
 the workspace depends on it; its release commit is one file smaller.
 
+`zcash_protocol` and `zcash_encoding` take a caret requirement on a pre-release
+version (`version = "0.12.0-pre.1"`), not the equality requirement that
+`SKILL.md` Phase 3 gives. A crate that is published with a caret requirement
+accepts each later pre-release and the final release of that dependency. A
+release of `zcash_protocol` or `zcash_encoding` then needs no new pre-release of
+the dependent crates.
+
+In return, neither crate takes a breaking change between its first pre-release
+that dependents require with a caret and the final release of the same version.
+Before each release of either crate in that span, check the crate against its
+previous pre-release:
+
+```sh
+cargo +stable semver-checks check-release -p <crate> \
+  --baseline-version <previous pre-release> --release-type minor --all-features \
+  > <scratch>/semver-<crate>.log 2>&1; echo "EXIT: $?"
+```
+
+`--release-type minor` is required. Without it, `cargo-semver-checks` skips its
+checks when the new version is a pre-release.
+
+At each release of either crate, raise the workspace requirement to the new
+version. Otherwise a dependent can be published with a requirement that admits
+a version which lacks an item that the dependent uses.
+
+Every other in-workspace crate keeps the equality requirement on a pre-release.
+
 ## Supply chain (Phase 4)
 
 ```sh
