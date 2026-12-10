@@ -16,8 +16,12 @@ use transparent::{
 use zcash_keys::{
     address::{Address, TransparentReceiver},
     keys::{
+        ReceiverRequirement::{Allow, Require},
         UnifiedAddressRequest,
-        transparent::{NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits},
+        transparent::{
+            IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope,
+            gap_limits::GapLimits, window::SETTLEMENT_DEPTH,
+        },
     },
 };
 use zcash_primitives::{
@@ -80,6 +84,35 @@ use crate::{
 };
 
 pub use super::pool::locking::transparent_note_locking;
+
+/// Mines and scans empty blocks until a payment mined at `paid_at` has [`SETTLEMENT_DEPTH`]
+/// confirmations.
+///
+/// Preconditions: the block cache holds at least one block, and the wallet has scanned every
+/// block of the block cache.
+///
+/// Inputs: the test state, and the height at which the payment is mined.
+///
+/// Outputs: None.
+///
+/// Side effects: mines and scans empty blocks up to height `paid_at + SETTLEMENT_DEPTH - 1`, if
+/// the block cache ends below that height.
+pub fn settle_payment_at<DSF>(
+    st: &mut TestState<impl TestCache, <DSF as DataStoreFactory>::DataStore, LocalNetwork>,
+    paid_at: BlockHeight,
+) where
+    DSF: DataStoreFactory,
+{
+    let tip = st.latest_cached_block().map_or(paid_at, |b| b.height());
+    let settled_tip = paid_at + (SETTLEMENT_DEPTH - 1);
+    if tip < settled_tip {
+        let blocks = usize::try_from(u32::from(settled_tip) - u32::from(tip)).unwrap();
+        for _ in 0..blocks {
+            st.generate_empty_block();
+        }
+        st.scan_cached_blocks(tip + 1, blocks);
+    }
+}
 
 /// Checks whether the transparent balance of the given test `account` is as `expected`
 /// considering the `confirmations_policy`.
@@ -1443,6 +1476,147 @@ where
     // sent to any of the set of {addresses in the gap limit range | address prior to the gap}.
     let query_height = st.wallet().utxo_query_height(account_uuid).unwrap();
     assert_eq!(query_height, h0);
+}
+
+/// Funds the test account, pays its external transparent address at index 0 in a new block,
+/// and issues every other index of the external issue window while that payment is unsettled.
+///
+/// The funding output goes to the internal Sapling receiver of the account, so the payment to
+/// index 0 is the only use of an external index.
+///
+/// Preconditions: `st` holds a test account whose UFVK has Sapling and P2PKH items, whose
+/// default Sapling address has a diversifier index below the external gap limit, and whose
+/// wallet uses `gap_limits`.
+///
+/// Inputs:
+/// - `st`, `gap_limits`: the test state and its gap limits.
+/// - `is_reached_gap_limit`: returns `true` if and only if the error is the backend's "reached
+///   gap limit" error for the external scope with the given first index past the window.
+///
+/// Outputs: the height of the block that holds the payment.
+///
+/// Side effects: mines and scans two blocks; issues each external address in `[1, W)` except
+/// the one at the index of the default address, which account creation issued, where `W` is
+/// the external gap limit. Panics if the wallet issues an index other than the next one that
+/// it has not issued, or if a further request does not fail with the "reached gap limit" error
+/// at index `W`.
+pub fn pay_external_index_zero_and_fill_issue_window<DSF>(
+    st: &mut TestState<impl TestCache, <DSF as DataStoreFactory>::DataStore, LocalNetwork>,
+    gap_limits: &GapLimits,
+    is_reached_gap_limit: impl Fn(&<DSF as DataStoreFactory>::DsError, u32) -> bool,
+) -> BlockHeight
+where
+    DSF: DataStoreFactory,
+{
+    let test_account = st.test_account().cloned().unwrap();
+    let account_uuid = test_account.account().id();
+    let ufvk = test_account.account().ufvk().unwrap().clone();
+    let p2pkh_request = UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require);
+
+    let (h0, _, _) = st.generate_next_block(
+        &ufvk.sapling().unwrap(),
+        AddressType::Internal,
+        Zatoshis::const_from_u64(1_000_000),
+    );
+    st.scan_cached_blocks(h0, 1);
+    let index_0 = ufvk
+        .p2pkh()
+        .unwrap()
+        .derive_external_ivk()
+        .unwrap()
+        .derive_address(NonHardenedChildIndex::ZERO)
+        .unwrap();
+    let txids = st
+        .create_standard_transaction(
+            &test_account,
+            Address::from(index_0).to_zcash_address(st.network()),
+            Zatoshis::const_from_u64(20_000),
+        )
+        .unwrap();
+    let (h1, _) = st.generate_next_block_including(txids.head);
+    st.scan_cached_blocks(h1, 1);
+    let tx = st.wallet().get_transaction(txids.head).unwrap().unwrap();
+    decrypt_and_store_transaction(&st.network().clone(), st.wallet_mut(), &tx, Some(h1)).unwrap();
+
+    // The payment is mined but unsettled, so the issue window still starts at index 0. The
+    // payment issued index 0 and account creation issued the index of the default address, so
+    // the wallet issues the other indices below `W` and then reports that the window is full.
+    let default_index = u32::try_from(ufvk.sapling().unwrap().default_address().0).unwrap();
+    assert!(default_index < gap_limits.external().get());
+    for expected in (1..gap_limits.external().get()).filter(|i| *i != default_index) {
+        let (_, j) = st
+            .wallet_mut()
+            .get_next_available_address(account_uuid, p2pkh_request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(u32::try_from(j).unwrap(), expected);
+    }
+    assert_matches!(
+        st.wallet_mut()
+            .get_next_available_address(account_uuid, p2pkh_request),
+        Err(e) if is_reached_gap_limit(&e, gap_limits.external().get())
+    );
+    h1
+}
+
+/// Tests that an external address beyond the issue window is issued only after a payment to an
+/// earlier address has [`SETTLEMENT_DEPTH`] confirmations, even though the wallet watches it as
+/// soon as the payment is mined.
+///
+/// The `is_reached_gap_limit` predicate is that of
+/// [`pay_external_index_zero_and_fill_issue_window`].
+pub fn issue_window_follows_settled_payments<DSF>(
+    ds_factory: DSF,
+    cache: impl TestCache,
+    is_reached_gap_limit: impl Fn(&<DSF as DataStoreFactory>::DsError, u32) -> bool,
+) where
+    DSF: DataStoreFactory,
+{
+    let gap_limits = GapLimits::default();
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(ds_factory)
+        .with_block_cache(cache)
+        .with_gap_limits(gap_limits)
+        .with_account_from_sapling_activation(BlockHash([0; 32]))
+        .build();
+    let account_uuid = st.test_account().cloned().unwrap().account().id();
+    let h1 = pay_external_index_zero_and_fill_issue_window::<DSF>(
+        &mut st,
+        &gap_limits,
+        &is_reached_gap_limit,
+    );
+    let p2pkh_request = UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require);
+
+    // One block short of SETTLEMENT_DEPTH confirmations, the payment is unsettled and the
+    // window is still full.
+    let unsettled_blocks = SETTLEMENT_DEPTH - 2;
+    for _ in 0..unsettled_blocks {
+        st.generate_empty_block();
+    }
+    st.scan_cached_blocks(h1 + 1, usize::try_from(unsettled_blocks).unwrap());
+    assert_eq!(
+        st.latest_cached_block().map(|b| b.height()),
+        Some(h1 + unsettled_blocks)
+    );
+    assert_matches!(
+        st.wallet_mut()
+            .get_next_available_address(account_uuid, p2pkh_request),
+        Err(e) if is_reached_gap_limit(&e, gap_limits.external().get())
+    );
+
+    // With one more block, the payment has SETTLEMENT_DEPTH confirmations, and the window
+    // starts after index 0.
+    settle_payment_at::<DSF>(&mut st, h1);
+    assert_eq!(
+        st.latest_cached_block().map(|b| b.height()),
+        Some(h1 + (SETTLEMENT_DEPTH - 1))
+    );
+    let (_, j) = st
+        .wallet_mut()
+        .get_next_available_address(account_uuid, p2pkh_request)
+        .unwrap()
+        .unwrap();
+    assert_eq!(u32::try_from(j).unwrap(), gap_limits.external().get());
 }
 
 /// Builds a test 1-of-1 multisig redeem script from a single keypair.

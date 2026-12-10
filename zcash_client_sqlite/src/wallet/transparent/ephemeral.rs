@@ -17,7 +17,10 @@ use crate::{
 use {
     crate::{
         AccountRef, GapLimits,
-        wallet::transparent::{gap_metadata_in_window, watch_window},
+        wallet::{
+            chain_tip_height,
+            transparent::{gap_metadata_in_window, issue_window},
+        },
     },
     ::transparent::address::TransparentAddress,
     std::{ops::Range, time::SystemTime},
@@ -69,11 +72,12 @@ pub(crate) fn get_known_ephemeral_addresses<P: consensus::Parameters>(
     account_id: AccountRef,
     index_range: Option<Range<NonHardenedChildIndex>>,
 ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, SqliteClientError> {
-    let window = watch_window(
+    let window = issue_window(
         conn,
         account_id,
         TransparentKeyScope::EPHEMERAL,
         gap_limits.ephemeral(),
+        chain_tip_height(conn)?,
     )?;
 
     let mut stmt = conn.prepare(

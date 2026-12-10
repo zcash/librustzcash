@@ -699,6 +699,7 @@ pub(crate) mod tests {
     };
     use zcash_keys::keys::transparent::{
         IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope,
+        window::SETTLEMENT_DEPTH,
     };
     use zcash_keys::{
         address::TransparentReceiver,
@@ -735,12 +736,15 @@ pub(crate) mod tests {
             db::{TestDb, TestDbFactory},
         },
         wallet::{
-            encoding::pool_code,
+            chain_tip_height,
+            encoding::{KeyScope, pool_code},
             get_account_ref,
-            scanning::{insert_queue_entries, priority_code, suggest_scan_ranges},
+            scanning::{
+                insert_queue_entries, priority_code, suggest_scan_ranges, update_chain_tip,
+            },
             transparent::{
                 generate_address_range, generate_gap_addresses, reconcile_and_extend_gaps,
-                watch_window,
+                select_addrs_to_reserve, watch_window,
             },
         },
     };
@@ -1411,6 +1415,247 @@ pub(crate) mod tests {
         });
     }
 
+    /// The external index at which [`pay_into_issue_window_hole`] leaves no stored address.
+    const HOLE_INDEX: u32 = 3;
+
+    /// The external index that [`pay_into_issue_window_hole`] pays to move the watch window.
+    const MOVING_INDEX: u32 = 5;
+
+    /// The number of blocks above the account birthday at which the payment to
+    /// [`HOLE_INDEX`] is mined; the payment to [`MOVING_INDEX`] is mined one block later.
+    const HOLE_PAYMENT_OFFSET: u32 = 10;
+
+    /// Deletes the stored external address at [`HOLE_INDEX`], stores a transaction paying it,
+    /// and stores and reconciles a mined payment to [`MOVING_INDEX`], which moves the watch
+    /// window past the hole while the issue window still covers it.
+    ///
+    /// Returns the address at the hole index.
+    fn pay_into_issue_window_hole(
+        conn: &rusqlite::Transaction<'_>,
+        network: &LocalNetwork,
+        ufvk: &UnifiedFullViewingKey,
+        account_ref: crate::AccountRef,
+        birthday_height: u32,
+    ) -> TransparentAddress {
+        let hole_address = external_address(ufvk, HOLE_INDEX);
+        conn.execute(
+            "DELETE FROM addresses
+             WHERE account_id = :account_id AND key_scope = :key_scope
+             AND transparent_child_index = :index",
+            named_params![
+                ":account_id": account_ref.0,
+                ":key_scope": KeyScope::EXTERNAL.encode(),
+                ":index": HOLE_INDEX,
+            ],
+        )
+        .unwrap();
+        store_tx(
+            conn,
+            network,
+            &paying_tx(hole_address, 10_000, OutPoint::new([1; 32], 0)),
+            Some(birthday_height + HOLE_PAYMENT_OFFSET),
+        );
+        store_tx(
+            conn,
+            network,
+            &paying_tx(
+                external_address(ufvk, MOVING_INDEX),
+                10_000,
+                OutPoint::new([2; 32], 0),
+            ),
+            Some(birthday_height + HOLE_PAYMENT_OFFSET + 1),
+        );
+        reconcile_and_extend_gaps(
+            conn,
+            network,
+            &GapLimits::default(),
+            ReconcileScope::AllAddresses,
+        )
+        .unwrap();
+        let watched = watch_window(
+            conn,
+            account_ref,
+            TransparentKeyScope::EXTERNAL,
+            GapLimits::default().external(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(watched.start().index() > HOLE_INDEX);
+        assert!(!output_recorded_at(conn, network, &hole_address));
+        hole_address
+    }
+
+    /// Returns `true` if the wallet has recorded a transparent output received at `address`.
+    fn output_recorded_at(
+        conn: &rusqlite::Connection,
+        network: &LocalNetwork,
+        address: &TransparentAddress,
+    ) -> bool {
+        received_outputs(conn)
+            .iter()
+            .any(|(recorded, _, _)| recorded == &address.encode(network))
+    }
+
+    /// Selecting addresses to reserve stores the addresses of the issue window that are missing
+    /// below the watch window, and recognizes the stored involvement of each, so that it never
+    /// selects an address that a stored transaction pays.
+    #[test]
+    fn reservation_recognizes_involvement_in_an_issue_window_hole() {
+        let st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let network = *st.network();
+        let account = st.test_account().unwrap();
+        let birthday_height = u32::from(account.birthday().height());
+        let ufvk = account.usk().to_unified_full_viewing_key();
+
+        let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
+        let account_ref = get_account_ref(&conn, account.id()).unwrap();
+        // No chain tip is set, so no payment is settled.
+        assert_eq!(chain_tip_height(&conn).unwrap(), None);
+        let hole_address =
+            pay_into_issue_window_hole(&conn, &network, &ufvk, account_ref, birthday_height);
+
+        let (issue_window, selected) = select_addrs_to_reserve(
+            &conn,
+            &network,
+            &GapLimits::default(),
+            account_ref,
+            TransparentKeyScope::EXTERNAL,
+            usize::try_from(GapLimits::default().external().get()).unwrap(),
+        )
+        .unwrap();
+        let hole = NonHardenedChildIndex::from_index(HOLE_INDEX).unwrap();
+        assert!(issue_window.contains(hole));
+        assert!(selected.iter().all(|(_, _, index, _)| *index != hole));
+        assert!(output_recorded_at(&conn, &network, &hole_address));
+    }
+
+    /// When the payment that reconciliation recognizes at a hole is settled, selection computes
+    /// the issue window again after the reconciliation and selects from the moved window.
+    #[test]
+    fn reservation_recomputes_the_issue_window_after_reconciling_a_hole() {
+        let st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let network = *st.network();
+        let account = st.test_account().unwrap();
+        let birthday_height = u32::from(account.birthday().height());
+        let ufvk = account.usk().to_unified_full_viewing_key();
+
+        let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
+        let account_ref = get_account_ref(&conn, account.id()).unwrap();
+        let hole_address =
+            pay_into_issue_window_hole(&conn, &network, &ufvk, account_ref, birthday_height);
+
+        // At this tip the payment to the hole index, mined at `birthday + 10`, has exactly
+        // SETTLEMENT_DEPTH confirmations, and the payment to the moving index, mined one block
+        // later, has one fewer.
+        let tip = BlockHeight::from(birthday_height + HOLE_PAYMENT_OFFSET + SETTLEMENT_DEPTH - 1);
+        update_chain_tip(&conn, &network, tip).unwrap();
+
+        let (issue_window, selected) = select_addrs_to_reserve(
+            &conn,
+            &network,
+            &GapLimits::default(),
+            account_ref,
+            TransparentKeyScope::EXTERNAL,
+            usize::try_from(GapLimits::default().external().get()).unwrap(),
+        )
+        .unwrap();
+        assert!(output_recorded_at(&conn, &network, &hole_address));
+
+        // With W = 10: before the reconciliation no payment is settled, so the issue window is
+        // [0, 9]. The reconciliation records the settled payment to index 3, so the issue
+        // window over the settled set {3} is [4, 13]. The watch window over the mined set
+        // {3, 5} is [6, 15], so rows 10 through 13 are stored.
+        let index = NonHardenedChildIndex::const_from_index;
+        assert_eq!(issue_window.start(), index(4));
+        assert_eq!(issue_window.last(), index(13));
+        let stored = (10..=13)
+            .map(|i| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM addresses
+                     WHERE account_id = :account_id AND key_scope = :key_scope
+                     AND transparent_child_index = :index",
+                    named_params![
+                        ":account_id": account_ref.0,
+                        ":key_scope": KeyScope::EXTERNAL.encode(),
+                        ":index": i,
+                    ],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(stored, vec![1; 4]);
+        // The selection reads the recomputed window: it includes index 10, outside [0, 9].
+        assert!(selected.iter().any(|(_, _, i, _)| *i == index(10)));
+    }
+
+    /// Selection never returns an address that has received an output in a mined transaction,
+    /// even when the address has no exposure height.
+    #[test]
+    fn reservation_skips_a_mined_used_address_without_exposure() {
+        const USED_INDEX: u32 = 2;
+        let st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let network = *st.network();
+        let account = st.test_account().unwrap();
+        let birthday_height = u32::from(account.birthday().height());
+        let ufvk = account.usk().to_unified_full_viewing_key();
+
+        let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
+        let account_ref = get_account_ref(&conn, account.id()).unwrap();
+        let used_address = external_address(&ufvk, USED_INDEX);
+        store_tx(
+            &conn,
+            &network,
+            &paying_tx(used_address, 10_000, OutPoint::new([1; 32], 0)),
+            Some(birthday_height + HOLE_PAYMENT_OFFSET),
+        );
+        reconcile_and_extend_gaps(
+            &conn,
+            &network,
+            &GapLimits::default(),
+            ReconcileScope::AllAddresses,
+        )
+        .unwrap();
+        assert!(output_recorded_at(&conn, &network, &used_address));
+
+        // A receipt path that does not set the exposure height leaves the row unexposed.
+        conn.execute(
+            "UPDATE addresses SET exposed_at_height = NULL
+             WHERE account_id = :account_id AND key_scope = :key_scope
+             AND transparent_child_index = :index",
+            named_params![
+                ":account_id": account_ref.0,
+                ":key_scope": KeyScope::EXTERNAL.encode(),
+                ":index": USED_INDEX,
+            ],
+        )
+        .unwrap();
+
+        let (issue_window, selected) = select_addrs_to_reserve(
+            &conn,
+            &network,
+            &GapLimits::default(),
+            account_ref,
+            TransparentKeyScope::EXTERNAL,
+            usize::try_from(GapLimits::default().external().get()).unwrap(),
+        )
+        .unwrap();
+        // No payment is settled, so the issue window [0, 9] contains the used index; only the
+        // mined-use condition of the selection excludes it.
+        let used = NonHardenedChildIndex::from_index(USED_INDEX).unwrap();
+        assert!(issue_window.contains(used));
+        assert!(selected.iter().all(|(_, _, index, _)| *index != used));
+    }
+
     /// Advancing the gap limit recognizes stored involvement with each address the advance
     /// exposes, and an address recognized in one window moves the gap far enough to expose the
     /// next, so a single call converges on involvement straddling several windows.
@@ -1509,17 +1754,18 @@ pub(crate) mod tests {
 
         let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
         let account_ref = get_account_ref(&conn, account.id()).unwrap();
-        let range_end = used_indices.iter().max().map_or(0, |i| i + 1);
-        generate_address_range(
-            &conn,
-            &network,
-            account_ref,
-            TransparentKeyScope::EXTERNAL,
-            UnifiedAddressRequest::ALLOW_ALL,
-            NonHardenedChildIndex::ZERO..NonHardenedChildIndex::from_index(range_end).unwrap(),
-            false,
-        )
-        .unwrap();
+        if let Some(&last_used) = used_indices.iter().max() {
+            generate_address_range(
+                &conn,
+                &network,
+                account_ref,
+                TransparentKeyScope::EXTERNAL,
+                UnifiedAddressRequest::ALLOW_ALL,
+                NonHardenedChildIndex::ZERO..=NonHardenedChildIndex::from_index(last_used).unwrap(),
+                false,
+            )
+            .unwrap();
+        }
         for (n, index) in used_indices.iter().enumerate() {
             let n = u32::try_from(n).unwrap();
             store_tx(

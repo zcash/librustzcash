@@ -1,5 +1,5 @@
 //! Functions for transparent input support in the wallet.
-use core::ops::Range;
+use core::ops::RangeInclusive;
 use std::{
     collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
     num::{NonZeroU32, TryFromIntError},
@@ -38,7 +38,7 @@ use zcash_keys::{
         transparent::{
             IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::{GapLimits, ReconcileOutcome, generate_address_list},
-            window::Window,
+            window::{SETTLEMENT_DEPTH, Window},
             zip48::P2shFullViewingKey,
         },
     },
@@ -300,14 +300,15 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
         .ok_or(SqliteClientError::AccountUnknown)?
         .id;
 
-    // The watch window of each requested key scope that has a gap limit.
-    let mut watch_windows: HashMap<TransparentKeyScope, Window<NonHardenedChildIndex>> =
+    // The issue window of each requested key scope that has a gap limit.
+    let chain_tip = chain_tip_height(conn)?;
+    let mut issue_windows: HashMap<TransparentKeyScope, Window<NonHardenedChildIndex>> =
         HashMap::new();
     for t_key_scope in scopes.iter().filter_map(KeyScope::as_transparent) {
         if let Some(limit) = gap_limits.limit_for(t_key_scope)
-            && let Some(window) = watch_window(conn, account_id, t_key_scope, limit)?
+            && let Some(window) = issue_window(conn, account_id, t_key_scope, limit, chain_tip)?
         {
-            watch_windows.insert(t_key_scope, window);
+            issue_windows.insert(t_key_scope, window);
         }
     }
 
@@ -378,7 +379,7 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
                     at_height: BlockHeight::from(h),
                     gap_metadata: match key_scope
                         .as_transparent()
-                        .and_then(|t_key_scope| watch_windows.get(&t_key_scope))
+                        .and_then(|t_key_scope| issue_windows.get(&t_key_scope))
                         .zip(address_index_opt)
                     {
                         None => GapMetadata::DerivationUnknown,
@@ -548,6 +549,50 @@ pub(crate) fn get_legacy_transparent_address<P: consensus::Parameters>(
     Ok(None)
 }
 
+/// Expands to a SQL condition that holds when the address with row id `a.id` has received an
+/// output, transparent or shielded, in a transaction mined at height `:max_height` or below, or
+/// at any height if `:max_height` is NULL.
+///
+/// The condition reads each received-output table through its `address_id` index.
+macro_rules! mined_use_of_address {
+    () => {
+        "(
+            EXISTS (
+                SELECT 1
+                FROM orchard_received_notes rn
+                JOIN transactions t ON t.id_tx = rn.transaction_id
+                WHERE rn.address_id = a.id
+                AND t.mined_height IS NOT NULL
+                AND (:max_height IS NULL OR t.mined_height <= :max_height)
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM ironwood_received_notes rn
+                JOIN transactions t ON t.id_tx = rn.transaction_id
+                WHERE rn.address_id = a.id
+                AND t.mined_height IS NOT NULL
+                AND (:max_height IS NULL OR t.mined_height <= :max_height)
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM sapling_received_notes rn
+                JOIN transactions t ON t.id_tx = rn.transaction_id
+                WHERE rn.address_id = a.id
+                AND t.mined_height IS NOT NULL
+                AND (:max_height IS NULL OR t.mined_height <= :max_height)
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM transparent_received_outputs rn
+                JOIN transactions t ON t.id_tx = rn.transaction_id
+                WHERE rn.address_id = a.id
+                AND t.mined_height IS NOT NULL
+                AND (:max_height IS NULL OR t.mined_height <= :max_height)
+            )
+        )"
+    };
+}
+
 /// Returns the child indices in one account and transparent key scope whose addresses have
 /// received an output in a mined transaction, optionally only those mined at or below a height.
 ///
@@ -555,8 +600,8 @@ pub(crate) fn get_legacy_transparent_address<P: consensus::Parameters>(
 ///
 /// Inputs:
 /// - `account_id`, `key_scope`: the account and scope to read.
-/// - `mined_at_or_below`: if `Some(h)`, only indices whose first mined use is at height `h` or
-///   below count; if `None`, every mined use counts.
+/// - `mined_at_or_below`: if `Some(h)`, only an output in a transaction mined at height `h` or
+///   below counts; if `None`, an output in any mined transaction counts.
 ///
 /// Outputs: the set of indices. Returns an error in these cases:
 /// - [`SqliteClientError::AddressGeneration`] with
@@ -573,13 +618,19 @@ pub(crate) fn used_child_indices(
     mined_at_or_below: Option<BlockHeight>,
 ) -> Result<BTreeSet<NonHardenedChildIndex>, SqliteClientError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT transparent_child_index
-         FROM v_address_first_use
-         WHERE account_id = :account_id
-         AND key_scope = :key_scope
-         AND transparent_child_index IS NOT NULL
-         AND first_use_height IS NOT NULL
-         AND (:max_height IS NULL OR first_use_height <= :max_height)",
+        // This query reads the received-output tables directly instead of
+        // `v_address_first_use`, because SQLite does not apply the account and key scope
+        // filter to the tables beneath that view's GROUP BY: reading the view scans the
+        // received outputs of every account in the wallet.
+        concat!(
+            "SELECT a.transparent_child_index
+             FROM addresses a
+             WHERE a.account_id = :account_id
+             AND a.key_scope = :key_scope
+             AND a.transparent_child_index IS NOT NULL
+             AND ",
+            mined_use_of_address!(),
+        ),
     )?;
     stmt.query_and_then(
         named_params![
@@ -621,12 +672,68 @@ pub(crate) fn watch_window(
     Ok(Window::compute(&used, size))
 }
 
-/// Returns the position of a derived address relative to the watch window of its key scope.
+/// Returns the greatest height at which a mined payment is settled at the given chain tip.
+///
+/// Preconditions: None.
+///
+/// Inputs: `tip`: the chain tip height.
+///
+/// Outputs: the greatest height `h` with `tip + 1 - h >= SETTLEMENT_DEPTH`, or `None` if no
+/// height satisfies that bound. Under [ZIP 333], both the block that holds a payment and the
+/// tip count as confirmations.
+///
+/// Side effects: None.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+fn settled_at_or_below(tip: BlockHeight) -> Option<BlockHeight> {
+    u32::from(tip)
+        .checked_add(1)?
+        .checked_sub(SETTLEMENT_DEPTH)
+        .map(BlockHeight::from)
+}
+
+/// Returns the issue window of an account and transparent key scope: [`Window::compute`]
+/// applied to the set of child indices in that scope that have received a settled payment.
+///
+/// A payment is settled once it has [`SETTLEMENT_DEPTH`] confirmations. The wallet issues and
+/// reserves addresses, and reports gap metadata, only within this window. Settled payments are
+/// a subset of mined payments, so this window never ends after the [`watch_window`].
 ///
 /// Preconditions: None.
 ///
 /// Inputs:
-/// - `window`: the watch window of the key scope, whose size is the gap limit.
+/// - `account_id`, `key_scope`, `size`: the account, the key scope and the window size.
+/// - `chain_tip`: the chain tip height; `None` means that no payment counts as settled. The
+///   wallet passes the scan-queue tip ([`chain_tip_height`]). [ZIP 333] does not specify
+///   whether only blocks that the wallet scanned may count; a transparent output that a UTXO query
+///   finds has no scanned block, so the scan-queue tip is the only height that covers it.
+///
+/// Outputs: the window, or `None` if the index space is exhausted. Returns the errors of
+/// [`used_child_indices`].
+///
+/// Side effects: None.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+pub(crate) fn issue_window(
+    conn: &rusqlite::Connection,
+    account_id: AccountRef,
+    key_scope: TransparentKeyScope,
+    size: NonZeroU32,
+    chain_tip: Option<BlockHeight>,
+) -> Result<Option<Window<NonHardenedChildIndex>>, SqliteClientError> {
+    let settled = match chain_tip.and_then(settled_at_or_below) {
+        Some(height) => used_child_indices(conn, account_id, key_scope, Some(height))?,
+        None => BTreeSet::new(),
+    };
+    Ok(Window::compute(&settled, size))
+}
+
+/// Returns the position of a derived address relative to the issue window of its key scope.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `window`: the [`issue_window`] of the key scope, whose size is the gap limit.
 /// - `index`: the child index of the address.
 ///
 /// Outputs: [`GapMetadata::GapRecoverable`] if `index` lies before the window,
@@ -662,64 +769,176 @@ pub(crate) fn decode_transparent_child_index(
         })
 }
 
-/// Returns the current gap start, along with a vector with at most the next `n` previously
-/// unreserved transparent addresses for the given account. These addresses must have been
-/// previously generated using [`generate_gap_addresses`].
+/// Returns the child indices within a range at whose diversifier index the wallet stores an
+/// address row for one account and transparent key scope, whether or not that row has a
+/// transparent receiver.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `account_id`, `key_scope`: the account and the key scope.
+/// - `indices`: the inclusive range of child indices to read.
+///
+/// Outputs: the set of indices in `indices` that have a row. Returns an error in these cases:
+/// - [`SqliteClientError::AddressGeneration`] with
+///   [`AddressGenerationError::UnsupportedTransparentKeyScope`], if `key_scope` has no database
+///   encoding.
+/// - [`SqliteClientError::DbError`], if the query fails.
+/// - [`SqliteClientError::CorruptedData`], if the database holds an invalid diversifier index.
+///
+/// Side effects: None.
+fn stored_child_indices(
+    conn: &rusqlite::Connection,
+    account_id: AccountRef,
+    key_scope: TransparentKeyScope,
+    indices: RangeInclusive<NonHardenedChildIndex>,
+) -> Result<BTreeSet<NonHardenedChildIndex>, SqliteClientError> {
+    // The unique key of a row is its diversifier index, so this query reads that column: a row
+    // without a transparent receiver still prevents the insertion of an address at its index.
+    // The big-endian encoding orders the blobs as the indices.
+    let mut stmt = conn.prepare_cached(
+        "SELECT diversifier_index_be
+         FROM addresses
+         WHERE account_id = :account_id
+         AND key_scope = :key_scope
+         AND diversifier_index_be BETWEEN :first AND :last",
+    )?;
+    let rows = stmt.query_and_then(
+        named_params![
+            ":account_id": account_id.0,
+            ":key_scope": KeyScope::try_from(key_scope)?.encode(),
+            ":first": encode_diversifier_index_be((*indices.start()).into()),
+            ":last": encode_diversifier_index_be((*indices.end()).into()),
+        ],
+        |row| decode_diversifier_index_be(row.get(0)?),
+    )?;
+    let mut stored = BTreeSet::new();
+    for row in rows {
+        if let Some(index) = row?.and_then(|di| NonHardenedChildIndex::try_from(di).ok()) {
+            stored.insert(index);
+        }
+    }
+    Ok(stored)
+}
+
+/// An address of the issue window that the wallet has not issued: its row id, its address, its
+/// child index and its metadata.
+pub(crate) type UnissuedAddress = (
+    AddressRef,
+    TransparentAddress,
+    NonHardenedChildIndex,
+    TransparentAddressMetadata,
+);
+
+/// Returns the issue window of an account and transparent key scope, together with at most `n`
+/// addresses of that window that the wallet has not yet issued, in index order.
 ///
 /// WARNING: the addresses returned by this method have not been marked as exposed; it is the
 /// responsibility of the caller to correctly update the `exposed_at_height` value for each
 /// returned address before such an address is exposed to a user.
 ///
-/// # Errors
+/// Preconditions: None.
 ///
-/// * `SqliteClientError::AccountUnknown`, if there is no account with the given id.
-/// * `SqliteClientError::AddressGeneration(AddressGenerationError::DiversifierSpaceExhausted)`,
-///   if the limit on transparent address indices has been reached.
-#[allow(clippy::type_complexity)]
+/// Inputs:
+/// - `gap_limits`: the wallet's gap limits; the limit of `key_scope` is the window size.
+/// - `account_id`, `key_scope`: the account and the key scope.
+/// - `n`: the greatest number of addresses to return.
+///
+/// Outputs: the [`issue_window`] and the addresses within it whose `exposed_at_height` is unset
+/// and that have not received an output in a mined transaction. Returns an error in these
+/// cases:
+/// - [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
+/// - [`SqliteClientError::AddressGeneration`] with
+///   [`AddressGenerationError::UnsupportedTransparentKeyScope`], if `gap_limits` has no limit
+///   for `key_scope` or the account does not derive addresses in that scope.
+/// - [`SqliteClientError::AddressGeneration`] with
+///   [`AddressGenerationError::DiversifierSpaceExhausted`], if the index space of the scope is
+///   exhausted.
+///
+/// Side effects: derives, stores and reconciles the addresses of the watch window of the scope,
+/// as [`generate_gap_addresses`] does, and then those addresses of the issue window that are
+/// not yet stored, so that the selection sees every address of the issue window. An account
+/// without the key that the scope requires stores no addresses.
 pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
+    gap_limits: &GapLimits,
     account_id: AccountRef,
     key_scope: TransparentKeyScope,
-    gap_limit: NonZeroU32,
     n: usize,
-) -> Result<
-    (
-        NonHardenedChildIndex,
-        Vec<(AddressRef, TransparentAddress, TransparentAddressMetadata)>,
-    ),
-    SqliteClientError,
-> {
+) -> Result<(Window<NonHardenedChildIndex>, Vec<UnissuedAddress>), SqliteClientError> {
     let derivation = AddressDerivation::of_account(conn, account_id)?;
     derivation.check_scope(key_scope)?;
-
-    let gap_start = watch_window(conn, account_id, key_scope, gap_limit)?
-        .map(|w| w.start())
-        .ok_or(SqliteClientError::AddressGeneration(
-            AddressGenerationError::DiversifierSpaceExhausted,
-        ))?;
-
-    let mut stmt_addrs_to_reserve = conn.prepare(
-        "SELECT id, transparent_child_index, cached_transparent_receiver_address
-         FROM addresses
-         WHERE account_id = :account_id
-         AND key_scope = :key_scope
-         AND transparent_child_index >= :gap_start
-         AND transparent_child_index < :gap_end
-         AND exposed_at_height IS NULL
-         ORDER BY transparent_child_index
-         LIMIT :n",
+    let gap_limit = gap_limits.limit_for(key_scope).ok_or(
+        AddressGenerationError::UnsupportedTransparentKeyScope(key_scope),
     )?;
+    let request = UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require);
+    let chain_tip = chain_tip_height(conn)?;
+    let account =
+        get_account_internal(conn, params, account_id)?.ok_or(SqliteClientError::AccountUnknown)?;
+    let derives = derives_addresses(conn, account_id, &account.uivk())?;
+
+    // The stored rows may skip indices of the issue window below the watch window, for example
+    // where a shielded payment to a higher index moved the watch window; each pass stores the
+    // missing addresses of the issue window and reconciles them against the observed
+    // transactions, which may move both windows. A pass that does not stop inserts a row at a
+    // diversifier index of the account and scope that had none, and the index space is finite,
+    // so the loop terminates.
+    let window = loop {
+        generate_gap_addresses(
+            conn, params, gap_limits, account_id, key_scope, request, false,
+        )?;
+        let window = issue_window(conn, account_id, key_scope, gap_limit, chain_tip)?.ok_or(
+            SqliteClientError::AddressGeneration(AddressGenerationError::DiversifierSpaceExhausted),
+        )?;
+        if !derives {
+            break window;
+        }
+        let stored = stored_child_indices(conn, account_id, key_scope, window.indices())?;
+        let added = generate_address_list(
+            &account.uivk(),
+            account.ufvk(),
+            key_scope,
+            request,
+            window.indices(),
+            false,
+        )?
+        .into_iter()
+        .filter(|(_, _, index)| !stored.contains(index))
+        .collect::<Vec<_>>();
+        if added.is_empty() {
+            break window;
+        }
+        store_address_range(conn, params, account_id, key_scope, added.clone())?;
+        observations::reconcile_address_range(conn, params, gap_limits, &added)?;
+    };
+
+    let mut stmt_addrs_to_reserve = conn.prepare_cached(concat!(
+        "SELECT a.id, a.transparent_child_index, a.cached_transparent_receiver_address
+         FROM addresses a
+         WHERE a.account_id = :account_id
+         AND a.key_scope = :key_scope
+         AND a.transparent_child_index >= :gap_start
+         AND a.transparent_child_index <= :gap_last
+         AND a.exposed_at_height IS NULL
+         -- An address that has received an output in a mined transaction is never issued
+         -- again, even where the path that recorded the output did not set
+         -- `exposed_at_height`.
+         AND NOT ",
+        mined_use_of_address!(),
+        "
+         ORDER BY a.transparent_child_index
+         LIMIT :n",
+    ))?;
 
     let addresses_to_reserve = stmt_addrs_to_reserve
         .query_and_then(
             named_params! {
                 ":account_id": account_id.0,
                 ":key_scope": KeyScope::try_from(key_scope)?.encode(),
-                ":gap_start": gap_start.index(),
-                // NOTE: this approach means that the address at index 2^31 - 1 will never be
-                // allocated. I think that's fine.
-                ":gap_end": gap_start.saturating_add(gap_limit.get()).index(),
+                ":gap_start": window.start().index(),
+                ":gap_last": window.last().index(),
+                ":max_height": Option::<u32>::None,
                 ":n": n
             },
             |row| {
@@ -739,6 +958,7 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
                         Ok::<_, SqliteClientError>((
                             address_id,
                             a,
+                            i,
                             derivation.metadata(key_scope, i, Exposure::Unknown, None)?,
                         ))
                     })
@@ -748,7 +968,7 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
         .filter_map(|r| r.transpose())
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok((gap_start, addresses_to_reserve))
+    Ok((window, addresses_to_reserve))
 }
 
 /// The internal-scope addresses of an account that [`recognize_internal_addresses`] finds.
@@ -858,7 +1078,7 @@ pub(crate) fn recognize_internal_addresses<P: consensus::Parameters>(
                 account.ufvk(),
                 key_scope,
                 UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
-                next_index..next_index.saturating_add(gap_limits.internal().get()),
+                next_index..=next_index.saturating_add(gap_limits.internal().get() - 1),
                 false,
             )?;
             // The untracked addresses up to the last one recognized are to be tracked.
@@ -962,40 +1182,41 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
 
 /// Returns a vector with the next `n` previously unreserved transparent addresses for the given
 /// account, having marked each address as having been exposed at the current chain-tip height.
-/// These addresses must have been previously generated using [`generate_gap_addresses`].
 ///
-/// # Errors
+/// Preconditions: None.
 ///
-/// * [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
-/// * [`SqliteClientError::ReachedGapLimit`], if it is not possible to reserve `n` addresses
-///   within the gap limit after the last address in this account that is known to have an
-///   output in a mined transaction.
-/// * [`SqliteClientError::AddressGeneration(AddressGenerationError::DiversifierSpaceExhausted)`]
-///   if the limit on transparent address indices has been reached.
+/// Inputs:
+/// - `gap_limits`: the wallet's gap limits; the limit of `key_scope` is the window size.
+/// - `account_id`, `key_scope`: the account and the key scope.
+/// - `n`: the number of addresses to reserve.
 ///
-/// [`SqliteClientError::AddressGeneration(AddressGenerationError::DiversifierSpaceExhausted)`]:
-/// SqliteClientError::AddressGeneration
+/// Outputs: `n` addresses of the [`issue_window`] of the scope, in index order, with their
+/// metadata. Returns an error in these cases, and the errors of [`select_addrs_to_reserve`]:
+/// - [`SqliteClientError::ReachedGapLimit`], if the issue window holds fewer than `n` addresses
+///   that the wallet has not issued; the error reports the first index after the window.
+/// - [`SqliteClientError::ChainHeightUnknown`], if the chain tip height is not known.
+///
+/// Side effects: derives and stores addresses as [`select_addrs_to_reserve`] does, and sets the
+/// `exposed_at_height` of each returned address to the chain tip height.
 pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
+    gap_limits: &GapLimits,
     account_id: AccountRef,
     key_scope: TransparentKeyScope,
-    gap_limit: NonZeroU32,
     n: usize,
 ) -> Result<Vec<(AddressRef, TransparentAddress, TransparentAddressMetadata)>, SqliteClientError> {
     if n == 0 {
         return Ok(vec![]);
     }
 
-    let (gap_start, addresses_to_reserve) =
-        select_addrs_to_reserve(conn, params, account_id, key_scope, gap_limit, n)?;
+    let (window, addresses_to_reserve) =
+        select_addrs_to_reserve(conn, params, gap_limits, account_id, key_scope, n)?;
 
-    let gap_end = gap_start.index().saturating_add(gap_limit.get());
     if addresses_to_reserve.len() < n {
         return Err(SqliteClientError::ReachedGapLimit(
-            <Option<TransparentKeyScope>>::from(key_scope)
-                .expect("reservation relies on key derivation"),
-            gap_end,
+            key_scope,
+            window.last().index().saturating_add(1),
         ));
     }
 
@@ -1003,7 +1224,7 @@ pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
 
     let reserve_id_values: Vec<Value> = addresses_to_reserve
         .iter()
-        .map(|(id, _, _)| Value::Integer(id.0))
+        .map(|(id, _, _, _)| Value::Integer(id.0))
         .collect();
     let reserved_ptr = Rc::new(reserve_id_values);
     conn.execute(
@@ -1018,26 +1239,20 @@ pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
 
     Ok(addresses_to_reserve
         .into_iter()
-        .map(|(id, addr, meta)| {
-            let address_index = meta
-                .address_index()
-                .expect("gap addresses are always produced by derivation");
+        .map(|(id, addr, address_index, meta)| {
             (
                 id,
                 addr,
                 meta.with_exposure_at(
                     current_chain_tip,
-                    GapMetadata::InGap {
-                        gap_position: address_index.index().saturating_sub(gap_start.index()),
-                        gap_limit: gap_limit.get(),
-                    },
+                    gap_metadata_in_window(&window, address_index),
                 ),
             )
         })
         .collect())
 }
 
-/// Generates addresses to fill the specified non-hardened child index range.
+/// Generates addresses to fill the specified inclusive range of non-hardened child indices.
 ///
 /// The provided [`UnifiedAddressRequest`] is used to pre-generate unified addresses that correspond
 /// to each transparent address index in question; such unified addresses need not internally
@@ -1055,7 +1270,7 @@ pub(crate) fn generate_address_range<P: consensus::Parameters>(
     account_id: AccountRef,
     key_scope: TransparentKeyScope,
     request: UnifiedAddressRequest,
-    range_to_store: Range<NonHardenedChildIndex>,
+    range_to_store: RangeInclusive<NonHardenedChildIndex>,
     require_key: bool,
 ) -> Result<(), SqliteClientError> {
     let account = get_account_internal(conn, params, account_id)?
@@ -1083,7 +1298,7 @@ pub(crate) fn generate_address_range_internal<P: consensus::Parameters>(
     account_ufvk: Option<&UnifiedFullViewingKey>,
     key_scope: TransparentKeyScope,
     request: UnifiedAddressRequest,
-    range_to_store: Range<NonHardenedChildIndex>,
+    range_to_store: RangeInclusive<NonHardenedChildIndex>,
     require_key: bool,
 ) -> Result<(), SqliteClientError> {
     if !derives_addresses(conn, account_id, account_uivk)? {
@@ -1298,7 +1513,7 @@ pub(crate) fn generate_gap_addresses<P: consensus::Parameters>(
             account.ufvk(),
             key_scope,
             request,
-            window.start()..window.start().saturating_add(gap_limit.get()),
+            window.indices(),
             require_key,
         )?;
         store_address_range(conn, params, account_id, key_scope, address_list.clone())?;
@@ -3127,11 +3342,25 @@ pub(crate) fn get_transparent_addresses_metadata<P: consensus::Parameters>(
          WHERE accounts.uuid = :account_uuid
          AND cached_transparent_receiver_address IN rarray(:addresses)",
     )?;
+    // The issue window of each account and key scope is computed once, on the first row in it.
+    let chain_tip = chain_tip_height(conn)?;
+    let mut issue_windows: HashMap<
+        (AccountRef, TransparentKeyScope),
+        Option<Window<NonHardenedChildIndex>>,
+    > = HashMap::new();
+    let mut issue_window_of = |account_id, key_scope, size| {
+        Ok::<_, SqliteClientError>(match issue_windows.entry((account_id, key_scope)) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                *entry.insert(issue_window(conn, account_id, key_scope, size, chain_tip)?)
+            }
+        })
+    };
     let tracked = stmt
         .query_and_then(
             named_params![":account_uuid": account_uuid.0, ":addresses": &addresses_ptr],
             |row| {
-                let metadata = address_metadata_from_row(conn, gap_limits, row)?;
+                let metadata = address_metadata_from_row(gap_limits, &mut issue_window_of, row)?;
                 Ok::<_, SqliteClientError>((row.get::<_, String>(0)?, metadata))
             },
         )?
@@ -3167,11 +3396,30 @@ pub(crate) fn get_transparent_addresses_metadata<P: consensus::Parameters>(
         .collect())
 }
 
-/// Returns the metadata of the address of `row`, which selects the columns of the `addresses`
-/// table that it reads, and `has_p2sh_item` for its account.
+/// Returns the metadata of the address of a row of the `addresses` table.
+///
+/// Preconditions: `row` selects the columns of the `addresses` table that this function reads,
+/// and `has_p2sh_item` for the account of the address.
+///
+/// Inputs:
+/// - `gap_limits`: the wallet's gap limits; the limit of a key scope is its window size.
+/// - `issue_window_of`: returns the [`issue_window`] of the given account, key scope and
+///   window size.
+/// - `row`: the row to read.
+///
+/// Outputs: the metadata, whose gap metadata places the address relative to the issue window
+/// of its key scope. Returns the errors of `issue_window_of`, and an error if the row holds
+/// invalid data.
+///
+/// Side effects: those of `issue_window_of`.
 fn address_metadata_from_row(
-    conn: &rusqlite::Connection,
     gap_limits: &GapLimits,
+    issue_window_of: &mut impl FnMut(
+        AccountRef,
+        TransparentKeyScope,
+        NonZeroU32,
+    )
+        -> Result<Option<Window<NonHardenedChildIndex>>, SqliteClientError>,
     row: &Row,
 ) -> Result<TransparentAddressMetadata, SqliteClientError> {
     let account_id = row.get("account_id").map(AccountRef)?;
@@ -3198,7 +3446,7 @@ fn address_metadata_from_row(
                         let gap_metadata = match gap_limits.limit_for(t_key_scope) {
                             None => GapMetadata::DerivationUnknown,
                             Some(window_size) => {
-                                match watch_window(conn, account_id, t_key_scope, window_size)? {
+                                match issue_window_of(account_id, t_key_scope, window_size)? {
                                     // The index space of the scope is exhausted.
                                     None => GapMetadata::GapRecoverable {
                                         gap_limit: window_size.get(),
@@ -3765,7 +4013,7 @@ mod tests {
     use zcash_client_backend::{
         data_api::{
             Account as _, AddressSource, TransactionDataRequest, WalletRead, WalletWrite,
-            testing::TestBuilder,
+            testing::{TestBuilder, transparent::pay_external_index_zero_and_fill_issue_window},
         },
         wallet::{Exposure, GapMetadata, TransparentAddressMetadata, WalletTransparentOutput},
     };
@@ -3777,10 +4025,12 @@ mod tests {
         error::SqliteClientError,
         testing::{BlockCache, db::TestDbFactory},
         wallet::{
+            chain_tip_height,
             encoding::{KeyScope, ReceiverFlags, encode_diversifier_index_be},
             get_account_ref,
             transparent::{
-                ephemeral, gap_metadata_in_window, reserve_next_n_addresses, watch_window,
+                ephemeral, gap_metadata_in_window, issue_window, reserve_next_n_addresses,
+                used_child_indices, watch_window,
             },
             upsert_address,
         },
@@ -4530,6 +4780,164 @@ mod tests {
             BlockCache::new(),
             GapLimits::default(),
         );
+    }
+
+    /// Returns `true` if `e` is [`SqliteClientError::ReachedGapLimit`] for the external scope
+    /// at `expected_index`.
+    fn is_external_reached_gap_limit(e: &SqliteClientError, expected_index: u32) -> bool {
+        matches!(
+            e,
+            SqliteClientError::ReachedGapLimit(scope, index)
+            if scope == &TransparentKeyScope::EXTERNAL && index == &expected_index
+        )
+    }
+
+    #[test]
+    fn issue_window_follows_settled_payments() {
+        zcash_client_backend::data_api::testing::transparent::issue_window_follows_settled_payments(
+            TestDbFactory::default(),
+            BlockCache::new(),
+            is_external_reached_gap_limit,
+        );
+    }
+
+    /// A payment that a reorg removes before it settles leaves every issued external index at
+    /// or below the last index of the window that a restore computes from the surviving chain.
+    #[test]
+    fn reorged_payment_leaves_every_issued_index_watched() {
+        let gap_limits = GapLimits::default();
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_gap_limits(gap_limits)
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account_uuid = st.test_account().unwrap().id();
+        let h1 = pay_external_index_zero_and_fill_issue_window::<TestDbFactory>(
+            &mut st,
+            &gap_limits,
+            is_external_reached_gap_limit,
+        );
+        let account_ref = get_account_ref(&st.wallet().db().conn, account_uuid).unwrap();
+        let external_window_last = gap_limits.external().get() - 1;
+
+        // The mined payment to index 0 has moved the watch window past the issue window, so a
+        // wallet that issued from the watch window would have issued an index past `W - 1`.
+        {
+            let conn = &st.wallet().db().conn;
+            assert!(
+                used_child_indices(conn, account_ref, TransparentKeyScope::EXTERNAL, None)
+                    .unwrap()
+                    .contains(&NonHardenedChildIndex::ZERO)
+            );
+            let watched = watch_window(
+                conn,
+                account_ref,
+                TransparentKeyScope::EXTERNAL,
+                gap_limits.external(),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(watched.start(), NonHardenedChildIndex::const_from_index(1));
+            assert!(watched.last().index() > external_window_last);
+        }
+
+        // Remove block h1, then mine one empty block in its place.
+        st.truncate_to_height(h1 - 1);
+        st.generate_empty_block();
+        st.scan_cached_blocks(h1, 1);
+
+        // The payment to index 0 is no longer mined.
+        let conn = &st.wallet().db().conn;
+        assert!(
+            !used_child_indices(conn, account_ref, TransparentKeyScope::EXTERNAL, None)
+                .unwrap()
+                .contains(&NonHardenedChildIndex::ZERO)
+        );
+
+        // The windows over the surviving payments cover every issued index: the watch window is
+        // the one that a restore derives and watches, and the issue window bounds issuance.
+        let watched = watch_window(
+            conn,
+            account_ref,
+            TransparentKeyScope::EXTERNAL,
+            gap_limits.external(),
+        )
+        .unwrap()
+        .unwrap();
+        let restored = issue_window(
+            conn,
+            account_ref,
+            TransparentKeyScope::EXTERNAL,
+            gap_limits.external(),
+            chain_tip_height(conn).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        let max_issued: u32 = conn
+            .query_row(
+                "SELECT MAX(transparent_child_index) FROM addresses
+                 WHERE account_id = :account_id AND key_scope = :key_scope
+                 AND exposed_at_height IS NOT NULL",
+                named_params![
+                    ":account_id": account_ref.0,
+                    ":key_scope": KeyScope::EXTERNAL.encode(),
+                ],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(watched.last().index(), external_window_last);
+        assert!(max_issued <= watched.last().index());
+        assert!(max_issued <= restored.last().index());
+    }
+
+    /// Returns the number of address rows and the number of exposed address rows.
+    fn address_row_counts(conn: &rusqlite::Connection) -> (i64, i64) {
+        conn.query_row(
+            "SELECT COUNT(*), COUNT(exposed_at_height) FROM addresses",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    /// A reservation inside a transaction that then returns an error stores and exposes no
+    /// address.
+    #[test]
+    fn reservation_rolls_back_on_error() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account_uuid = st.test_account().unwrap().id();
+        // Reservation records the chain tip height as the exposure height.
+        st.generate_and_scan_empty_blocks(1);
+
+        // Without stored internal addresses, the reservation must store them before it exposes
+        // any, so that it both inserts and updates rows.
+        st.wallet()
+            .db()
+            .conn
+            .execute(
+                "DELETE FROM addresses WHERE key_scope = :key_scope",
+                named_params![":key_scope": KeyScope::INTERNAL.encode()],
+            )
+            .unwrap();
+        let before = address_row_counts(&st.wallet().db().conn);
+
+        let result: Result<(), SqliteClientError> =
+            st.wallet_mut().db_mut().transactionally(|wdb| {
+                let reserved = wdb.reserve_next_n_internal_addresses(account_uuid, 2)?;
+                assert_eq!(reserved.len(), 2);
+                let (rows, exposed) = address_row_counts(wdb.conn.0);
+                assert!(rows > before.0);
+                assert_eq!(exposed, before.1 + 2);
+                Err(SqliteClientError::AccountUnknown)
+            });
+        assert_matches!(result, Err(SqliteClientError::AccountUnknown));
+
+        assert_eq!(address_row_counts(&st.wallet().db().conn), before);
     }
 
     /// Every unified address that gap-limit generation stores keeps the transparent receiver
@@ -5629,9 +6037,9 @@ mod tests {
             let reserved = reserve_next_n_addresses(
                 transaction,
                 &db.params,
+                &db.gap_limits,
                 account_id,
                 TransparentKeyScope::EPHEMERAL,
-                db.gap_limits.ephemeral(),
                 (db.gap_limits.ephemeral().get() / 2) as usize,
             )
             .unwrap();
@@ -5647,9 +6055,9 @@ mod tests {
                 reserve_next_n_addresses(
                     transaction,
                     &db.params,
+                    &db.gap_limits,
                     account_id,
                     TransparentKeyScope::EPHEMERAL,
-                    db.gap_limits.ephemeral(),
                     db.gap_limits.ephemeral().get() as usize
                 ),
                 Err(SqliteClientError::ReachedGapLimit(..))

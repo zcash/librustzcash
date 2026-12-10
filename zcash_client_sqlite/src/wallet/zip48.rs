@@ -160,6 +160,7 @@ pub(crate) mod tests {
     };
     use zcash_keys::keys::transparent::{
         NonHardenedChildIndex, TransparentKeyScope,
+        window::SETTLEMENT_DEPTH,
         zip48::{self, AccountPrivKey},
     };
     use zcash_keys::{
@@ -227,6 +228,7 @@ pub(crate) mod tests {
         zcash_client_backend::{
             data_api::{
                 error::PcztError,
+                testing::transparent::settle_payment_at,
                 wallet::{
                     Zip48AccountAddress, Zip48OutputRecipient, add_zip48_cosigner_derivations,
                     expose_pczt_change,
@@ -879,9 +881,15 @@ pub(crate) mod tests {
             ))
         );
 
-        // An output received at the last reserved address advances the window.
+        // An output received at the last reserved address advances the window once it has
+        // SETTLEMENT_DEPTH confirmations. This wallet has no block cache, so the test moves the
+        // chain tip.
         let (last_address, _) = reserved.last().unwrap();
+        let received_at = st.wallet().chain_height().unwrap().unwrap();
         receive(&mut st, last_address, INTERNAL_LAST_OUTPOINT);
+        st.wallet_mut()
+            .update_chain_tip(received_at + (SETTLEMENT_DEPTH - 1))
+            .unwrap();
         assert_matches!(
             st.wallet_mut()
                 .reserve_next_n_internal_addresses(account.id(), SINGLE_ADDRESS)
@@ -1901,16 +1909,18 @@ pub(crate) mod tests {
         let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
         let (mut st, account) = funded_zip48_account(&fvk);
 
-        // The creator's wallet has observed an output at the last internal address of its
-        // initial gap window, and so allocates change beyond the window of the cosigners'
+        // The creator's wallet has observed a settled output at the last internal address of
+        // its initial gap window, and so allocates change beyond the window of the cosigners'
         // wallets, which have not.
         let internal_limit = KeysGapLimits::default().internal().get();
+        let received_at = st.wallet().chain_height().unwrap().unwrap();
         receive(
             &mut st,
             &fvk.derive_address(zip32::Scope::Internal, last_index(internal_limit))
                 .0,
             INTERNAL_LAST_OUTPOINT,
         );
+        settle_payment_at::<TestDbFactory>(&mut st, received_at);
         let request = transparent_and_shielded_request(&st);
         let proposal = propose(
             &mut st,

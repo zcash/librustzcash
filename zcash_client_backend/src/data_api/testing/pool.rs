@@ -111,6 +111,7 @@ use {crate::data_api::wallet::input_selection::SpendPolicy, std::collections::BT
 
 #[cfg(feature = "transparent-inputs")]
 use {
+    super::transparent::settle_payment_at,
     crate::{
         data_api::{
             CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionStatus,
@@ -3404,6 +3405,11 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
     st.wallet_mut()
         .set_transaction_status(txids.head, TransactionStatus::Mined(h))
         .unwrap();
+
+    // The wallet issues ephemeral addresses only within the window over settled payments, so
+    // mine blocks until the payments to the ephemeral addresses have `SETTLEMENT_DEPTH`
+    // confirmations.
+    settle_payment_at::<Dsf>(&mut st, h);
 
     // At this point the start of the gap should be at index `gap_limits.ephemeral()` and the new
     // size of the known address set should be `gap_limits.ephemeral() * 2`.

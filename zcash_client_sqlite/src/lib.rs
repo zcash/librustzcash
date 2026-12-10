@@ -2811,9 +2811,9 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         let reserved = wallet::transparent::reserve_next_n_addresses(
             self.conn.0,
             &self.params,
+            &self.gap_limits,
             account_id,
             TransparentKeyScope::EPHEMERAL,
-            self.gap_limits.ephemeral(),
             n,
         )?;
 
@@ -2831,9 +2831,9 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         let reserved = wallet::transparent::reserve_next_n_addresses(
             self.conn.0,
             &self.params,
+            &self.gap_limits,
             account_id,
             TransparentKeyScope::INTERNAL,
-            self.gap_limits.internal(),
             n,
         )?;
 
@@ -6245,9 +6245,9 @@ mod tests {
                 transparent::reserve_next_n_addresses(
                     wdb.conn.0,
                     wdb.params(),
+                    &GapLimits::default(),
                     AccountRef(account_rowid),
                     TransparentKeyScope::EXTERNAL,
-                    GapLimits::default().external(),
                     1,
                 )?;
                 Ok::<_, SqliteClientError>(())

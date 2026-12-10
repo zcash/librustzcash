@@ -4,7 +4,7 @@
 //! [`BIP 44`]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
 
 use alloc::vec::Vec;
-use core::{hash::Hash, num::NonZeroU32, ops::Range};
+use core::{hash::Hash, num::NonZeroU32, ops::RangeInclusive};
 
 use crate::{
     address::Address,
@@ -12,8 +12,8 @@ use crate::{
         AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey,
         UnifiedIncomingViewingKey,
         transparent::{
-            AccountPubKey, IncomingViewingKey, NonHardenedChildIndex, NonHardenedChildRange,
-            TransparentKeyScope, window::Window, zip48::P2shFullViewingKey,
+            AccountPubKey, IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
+            window::Window, zip48::P2shFullViewingKey,
         },
     },
 };
@@ -260,7 +260,7 @@ enum TransparentKey<'a> {
     P2sh(&'a P2shFullViewingKey),
 }
 
-/// Generates a list of addresses for the given range of transparent child indices.
+/// Generates a list of addresses for the given inclusive range of transparent child indices.
 ///
 /// For external-scoped addresses, a unified address is generated using the provided
 /// [`UnifiedAddressRequest`]; for internal and ephemeral scopes, the raw transparent address is
@@ -282,7 +282,7 @@ pub fn generate_address_list(
     account_ufvk: Option<&UnifiedFullViewingKey>,
     key_scope: TransparentKeyScope,
     request: UnifiedAddressRequest,
-    range_to_store: Range<NonHardenedChildIndex>,
+    range_to_store: RangeInclusive<NonHardenedChildIndex>,
     require_key: bool,
 ) -> Result<Vec<(Address, TransparentAddress, NonHardenedChildIndex)>, AddressGenerationError> {
     let account_key = match (
@@ -351,8 +351,8 @@ pub fn generate_address_list(
         )),
     };
 
-    NonHardenedChildRange::from(range_to_store)
-        .into_iter()
+    (range_to_store.start().index()..=range_to_store.end().index())
+        .filter_map(NonHardenedChildIndex::from_index)
         .map(|transparent_child_index| {
             let (address, transparent_address) = gen_addrs(key_scope, transparent_child_index)?;
             Ok((address, transparent_address, transparent_child_index))
@@ -422,7 +422,7 @@ where
             account_ufvk,
             key_scope,
             request,
-            window.start()..window.start().saturating_add(gap_limit.get()),
+            window.indices(),
             require_key,
         )
         .map_err(GapAddressesError::AddressGeneration)?;
@@ -481,8 +481,8 @@ mod tests {
     /// The number of signatures the test multisig account requires.
     const THRESHOLD: u8 = 2;
 
-    /// The end of the range of address indices generated for each scope.
-    const RANGE_END: NonHardenedChildIndex = NonHardenedChildIndex::const_from_index(3);
+    /// The last address index generated for each scope.
+    const RANGE_LAST: NonHardenedChildIndex = NonHardenedChildIndex::const_from_index(2);
 
     fn multisig_fvk() -> FullViewingKey {
         let key_info = PARTICIPANT_SEEDS
@@ -507,7 +507,7 @@ mod tests {
             Some(ufvk),
             key_scope,
             UnifiedAddressRequest::ALLOW_ALL,
-            NonHardenedChildIndex::ZERO..RANGE_END,
+            NonHardenedChildIndex::ZERO..=RANGE_LAST,
             require_key,
         )
     }
@@ -522,7 +522,10 @@ mod tests {
             (TransparentKeyScope::INTERNAL, Scope::Internal),
         ] {
             let addresses = generate(&ufvk, key_scope, true).unwrap();
-            assert_eq!(addresses.len(), usize::try_from(RANGE_END.index()).unwrap());
+            assert_eq!(
+                addresses.len(),
+                usize::try_from(RANGE_LAST.index() + 1).unwrap()
+            );
             for (address, taddr, index) in addresses {
                 assert_eq!(taddr, fvk.derive_address(scope, index).0);
                 assert_eq!(address.to_transparent_address(), Some(taddr));
