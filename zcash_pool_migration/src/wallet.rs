@@ -55,9 +55,8 @@ use zcash_client_backend::data_api::{
 };
 use zcash_client_backend::wallet::OutputRef;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_primitives::transaction::TxId;
 use zcash_primitives::transaction::builder::cached_orchard_proving_key;
-use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight, value::Zatoshis};
+use zcash_protocol::{PoolType, ShieldedPool, TxId, consensus::BlockHeight, value::Zatoshis};
 
 use crate::build::AccountDerivation;
 use crate::engine::{

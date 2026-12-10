@@ -39,7 +39,9 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 use {
     common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
-        Authorization, TransactionBalanceError, TransactionData, TxVersion, sighash::SighashError,
+        Authorization, TransactionBalanceError, TransactionData, TxVersion,
+        parts::{Absent, BundleSet, Ironwood, Orchard, Sapling, Transparent},
+        sighash::SighashError,
         zip248::V7DigestError,
     },
     zcash_protocol::{
@@ -57,6 +59,7 @@ use {
     },
     alloc::boxed::Box,
     zcash_primitives::transaction::{
+        parts::NativeEffectsBundles,
         sighash::{
             PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext, Zip244Error,
         },
@@ -654,7 +657,7 @@ impl Pczt {
         let mut prevouts = transparent.inputs().iter();
 
         let tx_data = match version {
-            TxVersion::V6 => TransactionData::from_parts_v6(
+            TxVersion::V6 => TransactionData::<PcztBundles<A>>::from_parts_v6(
                 consensus_branch_id,
                 lock_time,
                 global.expiry_height.into(),
@@ -664,7 +667,7 @@ impl Pczt {
                 ironwood_bundle,
             ),
             // PCZT does not carry a ZIP 233 amount or an explicit fee.
-            TxVersion::V7 => TransactionData::from_parts_v7_balanced(
+            TxVersion::V7 => TransactionData::<PcztBundles<A>>::from_parts_v7_balanced(
                 consensus_branch_id,
                 lock_time,
                 global.expiry_height.into(),
@@ -682,7 +685,7 @@ impl Pczt {
                 ironwood_bundle,
             )
             .map_err(ExtractError::TransactionBalance)?,
-            _ => TransactionData::from_parts(
+            _ => TransactionData::<PcztBundles<A>>::from_parts(
                 version,
                 consensus_branch_id,
                 lock_time,
@@ -717,7 +720,7 @@ impl Pczt {
     /// at most 65,536 transparent inputs, Sapling Spends, or actions in each Orchard
     /// protocol pool.
     #[cfg(any(feature = "io-finalizer", feature = "signer"))]
-    pub fn into_effects(self) -> Result<TransactionData<EffectsOnly>, ExtractError> {
+    pub fn into_effects(self) -> Result<TransactionData<NativeEffectsBundles>, ExtractError> {
         self.into_parsed_effects().map(|parsed| parsed.tx_data)
     }
 
@@ -767,7 +770,7 @@ impl Pczt {
         let anchor_requirement =
             common::AnchorRequirement::for_pre_authorization(self.global.tx_version);
 
-        self.extract_tx_data(
+        self.extract_tx_data::<EffectsOnly, ExtractError>(
             anchor_requirement,
             |t| {
                 t.extract_effects()
@@ -908,6 +911,16 @@ impl From<ExtractError> for TransparentSignatureStatusError {
     }
 }
 
+/// Native PCZT slots; the format cannot contain a Sprout bundle.
+#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
+type PcztBundles<A> = BundleSet<
+    Transparent<<A as Authorization>::TransparentAuth>,
+    Absent,
+    Sapling<<A as Authorization>::SaplingAuth>,
+    Orchard<<A as Authorization>::OrchardAuth>,
+    Ironwood<<A as Authorization>::OrchardAuth>,
+>;
+
 /// The result of parsing a PCZT and constructing its `TransactionData`.
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 #[cfg_attr(
@@ -920,7 +933,7 @@ pub(crate) struct ParsedPczt<A: Authorization> {
     pub(crate) sapling: crate::sapling::Parsed,
     pub(crate) orchard: crate::orchard::Parsed,
     pub(crate) ironwood: crate::orchard::Parsed,
-    pub(crate) tx_data: TransactionData<A>,
+    pub(crate) tx_data: TransactionData<PcztBundles<A>>,
 }
 
 /// The net value the PCZT's transparent inputs and outputs move through the
@@ -974,7 +987,7 @@ pub(crate) fn is_v7_version(tx_version: u32) -> bool {
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub(crate) enum PcztSighashData {
-    PreV7(Box<PrecomputedSighashData<EffectsOnly>>),
+    PreV7(Box<PrecomputedSighashData<NativeEffectsBundles>>),
     V7(Box<V7SighashData>),
 }
 
@@ -1027,7 +1040,7 @@ impl PcztSighashData {
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub(crate) fn precompute_sighash_data(
     global: &Global,
-    tx_data: TransactionData<EffectsOnly>,
+    tx_data: TransactionData<NativeEffectsBundles>,
     transparent: &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
 ) -> Result<PcztSighashData, ExtractError> {
     let context = transparent.signing_context();
@@ -1260,7 +1273,8 @@ impl core::error::Error for ParseError {}
 #[cfg(all(test, any(feature = "io-finalizer", feature = "signer")))]
 mod extraction_tests {
     use zcash_primitives::transaction::{
-        EffectsOnly, TransactionBalanceError, TransactionData, TxVersion,
+        TransactionBalanceError, TransactionData, TxVersion,
+        parts::NativeEffectsBundles,
         sighash::{PrecomputedSighashData, SignableInput},
         txid::{TxIdDigester, to_txid},
     };
@@ -1301,8 +1315,8 @@ mod extraction_tests {
             .unwrap()
             .build()
             .unwrap();
-        let data: TransactionData<EffectsOnly> = pczt.into_effects().unwrap();
-        let _: &TransactionData<crate::EffectsOnly> = &data;
+        let data: TransactionData<NativeEffectsBundles> = pczt.into_effects().unwrap();
+        let _: &TransactionData<NativeEffectsBundles> = &data;
         assert_eq!(data.version(), TxVersion::V6);
         let digests = data.digest(TxIdDigester, &()).unwrap();
         let expected = hex::decode(EXPECTED_DIGEST).unwrap();
@@ -1391,7 +1405,7 @@ mod extraction_tests {
             .build()
             .unwrap();
 
-        let tx_data: TransactionData<EffectsOnly> = pczt.into_effects().unwrap();
+        let tx_data: TransactionData<NativeEffectsBundles> = pczt.into_effects().unwrap();
         assert_eq!(tx_data.version(), TxVersion::V7);
         assert_eq!(tx_data.consensus_branch_id(), BranchId::Nu8);
     }

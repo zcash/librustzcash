@@ -500,6 +500,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check additive protocol features from downstream crates
+        run: scripts/check-protocol-additivity.sh
       # Direct `--lib` checks, without workspace dev-dependency feature
       # unification, of each feature whose availability the crate's API depends
       # on, including V7 support.
@@ -507,19 +509,40 @@ jobs:
         shell: bash
         run: |
           cargo check -p zcash_primitives --lib --no-default-features
-          for feature in circuits test-dependencies transparent-inputs; do
+          for feature in circuits test-dependencies transparent-inputs sapling orchard sapling,orchard; do
             cargo check \
               -p zcash_primitives \
               --lib \
               --no-default-features \
               --features "$feature"
           done
-      - name: Test zcash_primitives typed and byte APIs without default features
+      - name: Test zcash_primitives transaction representations
         shell: bash
         run: |
           cargo test -p zcash_primitives --lib --no-default-features -- \
             transaction::bytes::tests:: \
+            transaction::bytes::parts::tests:: \
+            transaction::bytes::codec_tests:: \
             transaction::zip248::tests:: \
+            transaction::legacy_structure:: \
+            transaction::representation_tests:: \
+            transaction::builder::subset_tests::
+          for protocol in sapling orchard; do
+            cargo test -p zcash_primitives --lib --no-default-features --features "$protocol" -- \
+              transaction::bytes::tests:: \
+              transaction::bytes::parts::tests:: \
+              transaction::bytes::codec_tests:: \
+              transaction::representation_tests:: \
+              transaction::builder::subset_tests:: \
+              transaction::components::sapling::tests::v4_empty_sapling_rejects_nonzero_balances
+          done
+          cargo test -p zcash_primitives --lib --no-default-features \
+            --features sapling,orchard -- \
+            transaction::bytes::tests:: \
+            transaction::bytes::parts::tests:: \
+            transaction::bytes::codec_tests:: \
+            transaction::representation_tests:: \
+            transaction::builder::subset_tests:: \
             transaction::tests::tx_serialization_roundtrip_canopy \
             transaction::tests::tx_serialization_roundtrip_nu5 \
             transaction::tests::tx_serialization_roundtrip_nu7 \
@@ -545,7 +568,7 @@ jobs:
               roles::signer::tests::io_finalizer_and_signer_succeed_with_absent_ironwood_anchor \
               extraction_tests::
           done
-      # The `circuits` feature adds proof creation to both shielded protocols.
+      # The `circuits` feature adds proof creation to selected shielded protocols.
       # Probe it outside the workspace to avoid feature unification.
       - name: Check standalone proving feature boundaries from a downstream crate
         shell: bash
@@ -578,7 +601,8 @@ jobs:
           cat >> Cargo.toml <<'TOML'
 
           [features]
-          circuits = ["zcash_primitives/circuits"]
+          protocols = ["zcash_primitives/sapling", "zcash_primitives/orchard"]
+          circuits = ["protocols", "zcash_primitives/circuits"]
           TOML
           cat > src/lib.rs <<'RS'
           //! Probes `zcash_primitives` proof creation for Sapling and Orchard.
@@ -660,6 +684,7 @@ jobs:
           cat >> Cargo.toml <<'TOML'
 
           [features]
+          default = ["zcash_primitives/sapling", "zcash_primitives/orchard"]
           test-dependencies = ["zcash_primitives/test-dependencies"]
           TOML
           cat > src/lib.rs <<'RS'
@@ -672,6 +697,7 @@ jobs:
               Authorized, TransactionData,
               builder::{BuildConfig, Builder, BundlePadding},
               fees::zip317,
+              parts::NativeBundles,
           };
           use zcash_protocol::consensus::{BlockHeight, MainNetwork};
 
@@ -692,7 +718,7 @@ jobs:
           }
 
           /// Resolves all typed bundle slots and transaction-local validation.
-          pub fn probe_typed_v7(tx: &TransactionData<Authorized>) {
+          pub fn probe_typed_v7(tx: &TransactionData<NativeBundles<Authorized>>) {
               let _ = (
                   tx.sapling_bundle(),
                   tx.orchard_bundle(),
@@ -764,30 +790,45 @@ jobs:
           cat >> Cargo.toml <<'TOML'
           [features]
           default = ["zcash/default"]
+          orchard = ["zcash/orchard"]
+          sapling = ["zcash/sapling"]
           transparent-inputs = ["zcash/transparent-inputs"]
           TOML
           cat > src/lib.rs <<'RS'
           //! Requires the typed API of the `zcash` facade.
 
-          use rand_core::{CryptoRng, Rng};
-          use zcash::primitives::{
-              block::Block,
-              transaction::{
+          use zcash::primitives::block::Block;
+          use zcash_protocol::consensus::MainNetwork;
+
+          #[cfg(any(feature = "default", all(feature = "sapling", feature = "orchard")))]
+          use {
+              rand_core::{CryptoRng, Rng},
+              zcash::primitives::transaction::{
                   TxVersion,
                   builder::{BuildConfig, Builder, BundlePadding},
-                  components::{orchard, sapling},
                   fees::zip317,
               },
           };
-          use zcash_protocol::consensus::{BlockHeight, BranchId, MainNetwork};
+          #[cfg(any(feature = "default", feature = "sapling"))]
+          use {
+              zcash::primitives::transaction::components::sapling,
+              zcash_protocol::consensus::BlockHeight,
+          };
+          #[cfg(any(feature = "default", feature = "orchard"))]
+          use {
+              zcash::primitives::transaction::components::orchard,
+              zcash_protocol::consensus::BranchId,
+          };
 
-          /// Resolves the block module and its typed reader.
+          /// Resolves the independent byte-backed reader.
           pub fn probe_block() {
               let _ = Block::read(&[][..], &MainNetwork);
           }
 
-          /// Resolves the builder and the typed Sapling module.
-          pub fn probe_builder(rng: impl Rng + CryptoRng) {
+          /// Resolves the native block reader and the mixed builder.
+          #[cfg(any(feature = "default", all(feature = "sapling", feature = "orchard")))]
+          pub fn probe_native(rng: impl Rng + CryptoRng) {
+              let _ = Block::read_native(&[][..], &MainNetwork);
               let mut builder = Builder::new(
                   MainNetwork,
                   BlockHeight::from_u32(1),
@@ -800,16 +841,22 @@ jobs:
                   },
               );
               let _ = builder.propose_version::<zip317::FeeRule>(TxVersion::V6);
-              let _ = sapling::zip212_enforcement(&MainNetwork, BlockHeight::from_u32(1));
               let _ = builder.build_for_pczt(rng, &zip317::FeeRule::standard());
           }
 
+          /// Resolves the independently enabled native Sapling module.
+          #[cfg(any(feature = "default", feature = "sapling"))]
+          pub fn probe_sapling() {
+              let _ = sapling::zip212_enforcement(&MainNetwork, BlockHeight::from_u32(1));
+          }
+
           /// Resolves the typed Orchard module and its bundle reader.
+          #[cfg(any(feature = "default", feature = "orchard"))]
           pub fn probe_orchard() {
               let _ = orchard::read_v5_bundle(&[][..], BranchId::Nu5);
           }
           RS
-          for features in default none transparent-inputs; do
+          for features in default none transparent-inputs sapling orchard sapling,orchard; do
             flags=()
             if [[ "$features" != default ]]; then
               flags+=(--no-default-features)

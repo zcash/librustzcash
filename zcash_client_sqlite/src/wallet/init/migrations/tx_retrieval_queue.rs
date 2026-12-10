@@ -30,7 +30,7 @@ use {
     transparent::address::TransparentAddress,
     zcash_client_backend::data_api::DecryptedTransaction,
     zcash_keys::encoding::AddressCodec,
-    zcash_primitives::transaction::{Transaction, coinbase::is_coinbase},
+    zcash_primitives::transaction::{AllNativeTransaction, coinbase::is_coinbase},
     zcash_protocol::{
         TxId,
         consensus::{BlockHeight, BranchId},
@@ -127,7 +127,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                 let mined_height = row.get::<_, Option<u32>>(2)?.map(BlockHeight::from);
 
                 if let Some(tx_data) = tx_data {
-                    let tx = Transaction::read(
+                    let tx = AllNativeTransaction::read(
                         &tx_data[..],
                         // We assume unmined transactions are created with the current consensus branch ID.
                         mined_height.map_or(BranchId::Sapling, |h| {
@@ -195,7 +195,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                         }
                     }
 
-                    let d_tx = DecryptedTransaction::<Transaction, Infallible>::new(
+                    let d_tx = DecryptedTransaction::<AllNativeTransaction, Infallible>::new(
                         mined_height,
                         &tx,
                         vec![],
@@ -256,7 +256,7 @@ fn queue_transparent_spend_detection<P: consensus::Parameters>(
 fn queue_transparent_input_retrieval<AccountId>(
     conn: &rusqlite::Transaction<'_>,
     tx_ref: TxRef,
-    d_tx: &DecryptedTransaction<Transaction, AccountId>,
+    d_tx: &DecryptedTransaction<AllNativeTransaction, AccountId>,
 ) -> Result<(), SqliteClientError> {
     if let Some(b) = d_tx.tx().transparent_bundle()
         && !is_coinbase(d_tx.tx())
@@ -275,7 +275,7 @@ fn queue_transparent_input_retrieval<AccountId>(
 #[cfg(feature = "transparent-inputs")]
 fn queue_unmined_tx_retrieval<AccountId>(
     conn: &rusqlite::Transaction<'_>,
-    d_tx: &DecryptedTransaction<Transaction, AccountId>,
+    d_tx: &DecryptedTransaction<AllNativeTransaction, AccountId>,
 ) -> Result<(), SqliteClientError> {
     let detectable_via_scanning = d_tx.tx().sapling_bundle().is_some();
     #[cfg(feature = "orchard")]
@@ -340,7 +340,7 @@ mod tests {
         address::{Script, TransparentAddress},
         bundle::{OutPoint, TxIn, TxOut},
     };
-    use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion};
+    use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion, parts::NativeBundles};
     use zcash_protocol::{
         consensus::{BranchId, Network},
         value::Zatoshis,
@@ -380,7 +380,7 @@ mod tests {
             .unwrap();
 
         // Add transactions to the wallet that exercise the data migration.
-        let add_tx_to_wallet = |tx: TransactionData<Authorized>| {
+        let add_tx_to_wallet = |tx: TransactionData<NativeBundles<Authorized>>| {
             let tx = tx.freeze().unwrap();
             let txid = tx.txid();
             let mut raw_tx = vec![];

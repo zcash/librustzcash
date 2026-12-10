@@ -9,9 +9,9 @@ use core::num::{NonZeroU32, NonZeroUsize};
 
 use proptest::prelude::*;
 
-use zcash_primitives::transaction::testing::arb_txid;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::consensus::testing::arb_block_height;
+use zcash_protocol::testing::arb_txid;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::value::testing::arb_zatoshis;
 

@@ -1,0 +1,24 @@
+[package]
+name = "protocol-subject"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+blake2b_simd = { version = "1", default-features = false }
+corez = { version = "0.1.1", default-features = false, features = ["alloc"] }
+zcash_primitives.workspace = true
+zcash_protocol.workspace = true
+transparent.workspace = true
+zcash_encoding.workspace = true
+
+# The sibling package checks the primitives-only dependency graph independently.
+sapling = { package = "sapling-crypto", version = "=0.10.0-pre.0", default-features = false, optional = true }
+orchard = { version = "=0.17.0-pre.0", default-features = false, optional = true }
+
+[features]
+runtime = ["zcash_protocol/local-consensus"]
+sapling = ["zcash_primitives/sapling", "dep:sapling"]
+orchard = ["zcash_primitives/orchard", "dep:orchard"]
+sapling-circuits = ["sapling", "zcash_primitives/circuits"]
+orchard-circuits = ["orchard", "zcash_primitives/circuits"]

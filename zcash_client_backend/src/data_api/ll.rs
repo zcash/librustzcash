@@ -17,7 +17,7 @@ use zcash_address::ZcashAddress;
 use zcash_keys::address::Receiver;
 use zcash_primitives::{
     block::BlockHash,
-    transaction::{Transaction, TransactionData},
+    transaction::{AllNativeTransaction, TransactionData},
 };
 use zcash_protocol::{
     ShieldedPool, TxId,
@@ -87,7 +87,7 @@ pub trait TxMeta {
         F: FnMut(&OutPoint) -> Result<Option<Zatoshis>, E>;
 }
 
-impl TxMeta for Transaction {
+impl TxMeta for AllNativeTransaction {
     #[cfg(feature = "transparent-inputs")]
     fn transparent_spends(&self) -> impl Iterator<Item = &OutPoint> {
         self.transparent_bundle()
@@ -293,7 +293,7 @@ pub trait LowLevelWalletRead {
     fn get_unknown_fee_spenders_of(
         &self,
         tx_ref: Self::TxRef,
-    ) -> Result<Vec<(Self::TxRef, Transaction)>, Self::Error>;
+    ) -> Result<Vec<(Self::TxRef, AllNativeTransaction)>, Self::Error>;
 
     /// Finds the reference to the transaction that reveals the given Sapling nullifier in the
     /// backing data store, if known.
@@ -397,7 +397,7 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     ///   the chain tip height at the time of observation.
     fn put_tx_data(
         &mut self,
-        tx: &Transaction,
+        tx: &AllNativeTransaction,
         fee: Option<Zatoshis>,
         created_at: Option<time::OffsetDateTime>,
         target_height: Option<TargetHeight>,
@@ -763,7 +763,7 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     fn queue_transparent_input_retrieval(
         &mut self,
         tx_ref: Self::TxRef,
-        d_tx: &super::DecryptedTransaction<Transaction, Self::AccountId>,
+        d_tx: &super::DecryptedTransaction<AllNativeTransaction, Self::AccountId>,
     ) -> Result<(), Self::Error>;
 
     /// Deletes the [`TransactionDataRequest::Enhancement`] request for the given transaction ID

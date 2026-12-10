@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use zcash_client_backend::decrypt_transaction;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllNativeTransaction;
 use zcash_protocol::{
     TxId,
     consensus::{self, BlockHeight},
@@ -239,7 +239,7 @@ fn get_transaction<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
     txid: TxId,
-) -> Result<Option<(BlockHeight, Transaction)>, SqliteClientError> {
+) -> Result<Option<(BlockHeight, AllNativeTransaction)>, SqliteClientError> {
     conn.query_row(
         "SELECT raw, block, expiry_height FROM transactions
         WHERE txid = ?",

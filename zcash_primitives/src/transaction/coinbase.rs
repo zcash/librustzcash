@@ -18,9 +18,8 @@ use zcash_script::{
     script::{self, Evaluable as _},
 };
 
-use crate::transaction::{Authorization, TransactionData, TxVersion};
+use crate::transaction::{Bundles, TransactionData, TxVersion, parts::TransparentInputEffects};
 
-#[cfg(feature = "circuits")]
 use ::transparent::builder::TransparentBuilder;
 
 /// The minimum length of the coinbase transaction script.
@@ -213,7 +212,10 @@ pub fn coinbase_input(
 /// exactly one input, and that input's `prevout` is [`OutPoint::NULL`]. The
 /// consensus rules place further requirements on the shielded parts of a
 /// coinbase transaction; this function does not check them.
-pub fn is_coinbase<A: Authorization>(tx: &TransactionData<A>) -> bool {
+pub fn is_coinbase<B: Bundles>(tx: &TransactionData<B>) -> bool
+where
+    B::Transparent: TransparentInputEffects,
+{
     match tx.version() {
         TxVersion::V7 => {
             tx.coinbase_bundle().is_some()
@@ -221,13 +223,19 @@ pub fn is_coinbase<A: Authorization>(tx: &TransactionData<A>) -> bool {
                     .uninterpreted_bundles()
                     .contains_key(&super::zip248::BundleType::COINBASE)
         }
-        _ => tx
-            .transparent_bundle()
-            .is_some_and(transparent_bundle_is_coinbase),
+        _ => tx.transparent_bundle().is_some_and(|bundle| {
+            let mut inputs = B::Transparent::legacy_input_effects(bundle);
+            inputs
+                .next()
+                .is_some_and(|input| *input.prevout() == (&OutPoint::NULL).into())
+                && inputs.next().is_none()
+                && B::Transparent::pq_input_effects(bundle).len() == 0
+        }),
     }
 }
 
 /// Returns `true` if `bundle` is the transparent part of a coinbase transaction.
+#[cfg(test)]
 pub(crate) fn transparent_bundle_is_coinbase<A: TransparentAuthorization>(
     bundle: &Bundle<A, Zatoshis>,
 ) -> bool {
@@ -241,7 +249,6 @@ pub(crate) fn transparent_bundle_is_coinbase<A: TransparentAuthorization>(
 ///
 /// Returns [`Error::UnexpectedInputs`] if any inputs were added to `builder`, and
 /// otherwise any error of [`coinbase_input`].
-#[cfg(feature = "circuits")]
 pub(crate) fn build_transparent_bundle(
     builder: TransparentBuilder<Zatoshis>,
     height: BlockHeight,
@@ -278,7 +285,11 @@ mod tests {
         Error, MAX_COINBASE_HEIGHT_LEN, MAX_COINBASE_SCRIPT_LEN, coinbase_input, is_coinbase,
         transparent_bundle_is_coinbase,
     };
+    use crate::transaction::parts::{Absent, BundleSet, Transparent};
     use crate::transaction::{TransactionData, TxVersion};
+
+    type TransparentData =
+        TransactionData<BundleSet<Transparent<Authorized>, Absent, Absent, Absent, Absent>>;
 
     /// `OP_1`. Heights 1 to 16 are encoded as the single byte `0x50 + height`.
     const OP_1: u8 = 0x51;
@@ -426,9 +437,7 @@ mod tests {
     const NO_EXPIRY_HEIGHT: u32 = 0;
 
     /// Returns a transaction that has only the given transparent bundle.
-    fn transaction(
-        transparent_bundle: Option<Bundle<Authorized, Zatoshis>>,
-    ) -> TransactionData<crate::transaction::Authorized> {
+    fn transaction(transparent_bundle: Option<Bundle<Authorized, Zatoshis>>) -> TransparentData {
         TransactionData::from_parts(
             TxVersion::V5,
             BranchId::Nu5,
@@ -457,7 +466,7 @@ mod tests {
     fn v7_transaction(
         transparent_bundle: Option<Bundle<Authorized, Zatoshis>>,
         coinbase: bool,
-    ) -> TransactionData<crate::transaction::Authorized> {
+    ) -> TransparentData {
         let coinbase_bundle = coinbase.then(|| {
             crate::transaction::zip248::CoinbaseBundle::from_parts(
                 BlockHeight::from_u32(100),

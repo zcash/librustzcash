@@ -27,10 +27,16 @@ zcash_primitives.workspace = true
 document-features.workspace = true
 
 [features]
-default = ["multicore"]
+default = ["multicore", "orchard", "sapling"]
 
 ## Enables multithreading support for creating proofs.
 multicore = ["zcash_primitives/multicore"]
+
+## Enables native Orchard and Ironwood bundle APIs.
+orchard = ["zcash_primitives/orchard"]
+
+## Enables native Sapling bundle APIs.
+sapling = ["zcash_primitives/sapling"]
 
 ## Enables use of the transparent payment protocol for inputs.
 transparent-inputs = ["zcash_primitives/transparent-inputs"]

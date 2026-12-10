@@ -13,7 +13,7 @@ use zcash_keys::{
     keys::UnifiedSpendingKey,
 };
 use zcash_note_encryption::try_output_recovery_with_ovk;
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::{Authorized, Transaction, parts::NativeBundles};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
@@ -165,12 +165,14 @@ impl ShieldedPoolTester for OrchardPoolTester {
             .map(|n| n.take_orchard())
     }
 
-    fn decrypted_pool_outputs_count<A>(d_tx: &DecryptedTransaction<Transaction, A>) -> usize {
+    fn decrypted_pool_outputs_count<A>(
+        d_tx: &DecryptedTransaction<Transaction<NativeBundles<Authorized>>, A>,
+    ) -> usize {
         d_tx.orchard_outputs().len()
     }
 
     fn with_decrypted_pool_memos<A>(
-        d_tx: &DecryptedTransaction<Transaction, A>,
+        d_tx: &DecryptedTransaction<Transaction<NativeBundles<Authorized>>, A>,
         mut f: impl FnMut(&MemoBytes),
     ) {
         for output in d_tx.orchard_outputs() {
@@ -181,7 +183,7 @@ impl ShieldedPoolTester for OrchardPoolTester {
     fn try_output_recovery<P: consensus::Parameters>(
         _params: &P,
         _: BlockHeight,
-        tx: &Transaction,
+        tx: &Transaction<NativeBundles<Authorized>>,
         fvk: &Self::Fvk,
     ) -> Option<(Note, Address, MemoBytes)> {
         for action in tx.orchard_bundle().unwrap().actions() {

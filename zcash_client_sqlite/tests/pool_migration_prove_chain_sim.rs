@@ -57,7 +57,7 @@ use zcash_client_sqlite::util::SystemClock;
 use zcash_keys::keys::UnifiedSpendingKey;
 
 use zcash_primitives::block::BlockHash;
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllNativeTransaction;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::testing::zats;
@@ -467,7 +467,7 @@ impl Run {
         &mut self,
         state: &mut MigrationState,
         id: MigrationTransferId,
-    ) -> (Transaction, BlockHeight) {
+    ) -> (AllNativeTransaction, BlockHeight) {
         let stored_txid = state
             .transactions()
             .iter()
@@ -994,7 +994,7 @@ impl Run {
     /// crossing value — which is the amount a wallet should display for it.
     fn assert_mined_crossing(
         &mut self,
-        tx: &zcash_primitives::transaction::Transaction,
+        tx: &AllNativeTransaction,
         scenario: &Scenario,
     ) -> Zatoshis {
         let ironwood = tx
@@ -2571,7 +2571,7 @@ fn a_rejected_broadcast_is_withheld_until_the_wallet_can_adjudicate_it() {
 }
 
 /// The transaction the stored proven PCZT for `id` extracts to.
-fn extract_proven(state: &MigrationState, id: MigrationTransferId) -> Transaction {
+fn extract_proven(state: &MigrationState, id: MigrationTransferId) -> AllNativeTransaction {
     let proven = state
         .transactions()
         .iter()

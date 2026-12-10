@@ -21,8 +21,9 @@ use zcash_keys::{
 use zcash_primitives::{
     block::BlockHash,
     transaction::{
-        Transaction,
+        Authorized, Transaction,
         fees::zip317::{FeeRule as Zip317FeeRule, marginal_fee, minimum_fee},
+        parts::NativeBundles,
     },
 };
 use zcash_protocol::{
@@ -873,17 +874,19 @@ pub trait ShieldedPoolTester {
         exclude: &[DbT::NoteRef],
     ) -> Result<Vec<ReceivedNote<DbT::NoteRef, Self::Note>>, <DbT as InputSource>::Error>;
 
-    fn decrypted_pool_outputs_count<A>(d_tx: &DecryptedTransaction<Transaction, A>) -> usize;
+    fn decrypted_pool_outputs_count<A>(
+        d_tx: &DecryptedTransaction<Transaction<NativeBundles<Authorized>>, A>,
+    ) -> usize;
 
     fn with_decrypted_pool_memos<A>(
-        d_tx: &DecryptedTransaction<Transaction, A>,
+        d_tx: &DecryptedTransaction<Transaction<NativeBundles<Authorized>>, A>,
         f: impl FnMut(&MemoBytes),
     );
 
     fn try_output_recovery<P: consensus::Parameters>(
         params: &P,
         height: BlockHeight,
-        tx: &Transaction,
+        tx: &Transaction<NativeBundles<Authorized>>,
         fvk: &Self::Fvk,
     ) -> Option<(Note, Address, MemoBytes)>;
 

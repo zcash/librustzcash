@@ -5,6 +5,7 @@ use core::borrow::Borrow;
 
 use corez::io::{self, Read, Write};
 use zcash_encoding::{Array, CompactSize, Vector};
+#[cfg(feature = "orchard")]
 use zcash_protocol::value::ZatBalance;
 
 use super::sapling::SighashInfo;
@@ -309,6 +310,7 @@ impl OrchardBundleBytes {
     ///
     /// Returns an error if the bundle is empty, if the pool is not supported
     /// under the supplied bundle version, or if a field is invalid.
+    #[cfg(feature = "orchard")]
     pub fn to_authorized(
         &self,
         bundle_version: Option<orchard::bundle::BundleVersion>,
@@ -317,6 +319,7 @@ impl OrchardBundleBytes {
     }
 
     /// Interprets this bundle, moving its proof buffer into the domain type.
+    #[cfg(feature = "orchard")]
     pub(crate) fn into_authorized(
         mut self,
         bundle_version: Option<orchard::bundle::BundleVersion>,
@@ -485,6 +488,21 @@ pub struct V7OrchardAuthBytes {
 }
 
 impl V7OrchardAuthBytes {
+    pub(super) fn validate_for(&self, effects: &V7OrchardBundleBytes) -> io::Result<()> {
+        let actions = effects.actions().len();
+        if self.anchor.is_none()
+            || self.binding_sig.is_none()
+            || self.spend_auth_sigs.len() != actions
+            || Some(self.proof.len()) != expected_proof_size(actions)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Orchard authorizing fields do not correspond to effecting fields",
+            ));
+        }
+        Ok(())
+    }
+
     /// Constructs Orchard-protocol authorizing data from its wire fields.
     ///
     /// The enclosing transaction body checks that these fields correspond to
@@ -604,6 +622,7 @@ impl V7OrchardAuthBytes {
     }
 
     /// Interprets effecting and authorizing data as an authorized typed bundle.
+    #[cfg(feature = "orchard")]
     pub fn to_authorized(
         &self,
         effects: &V7OrchardBundleBytes,
@@ -619,6 +638,7 @@ impl V7OrchardAuthBytes {
     }
 
     /// Interprets the bundle, moving its proof buffer into the domain type.
+    #[cfg(feature = "orchard")]
     pub(crate) fn into_authorized(
         mut self,
         effects: &V7OrchardBundleBytes,

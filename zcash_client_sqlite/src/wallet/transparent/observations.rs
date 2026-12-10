@@ -34,7 +34,7 @@ use zcash_keys::{
         gap_limits::{GapLimits, ReconcileOutcome},
     },
 };
-use zcash_primitives::transaction::{Transaction, coinbase::is_coinbase};
+use zcash_primitives::transaction::{AllNativeTransaction, coinbase::is_coinbase};
 use zcash_protocol::{
     TxId,
     consensus::{self, BlockHeight},
@@ -145,7 +145,7 @@ pub(crate) fn put_observations<P: consensus::Parameters>(
 fn stored_transaction(
     conn: &rusqlite::Connection,
     txid: TxId,
-) -> Result<Option<Transaction>, SqliteClientError> {
+) -> Result<Option<AllNativeTransaction>, SqliteClientError> {
     Ok(conn
         .query_row(
             "SELECT raw FROM transactions WHERE txid = :txid",
@@ -706,9 +706,10 @@ pub(crate) mod tests {
     use zcash_primitives::{
         block::BlockHash,
         transaction::{
-            Authorized, Transaction, TransactionData, TxVersion,
+            AllNativeTransaction, Authorized, TransactionData, TxVersion,
             builder::{BuildConfig, Builder, BundlePadding},
             fees::zip317,
+            parts::NativeBundles,
         },
     };
     use zcash_protocol::{
@@ -762,14 +763,14 @@ pub(crate) mod tests {
     fn transaction(
         vin: Vec<TxIn<TransparentAuthorized>>,
         vout: Vec<TxOut<Zatoshis>>,
-    ) -> Transaction {
+    ) -> AllNativeTransaction {
         let bundle = Bundle::<TransparentAuthorized, Zatoshis>::from_legacy_parts(
             vin,
             vout,
             TransparentAuthorized,
         );
 
-        TransactionData::<Authorized>::from_parts(
+        TransactionData::<NativeBundles<Authorized>>::from_parts(
             TxVersion::V5,
             BranchId::Nu5,
             0,
@@ -785,7 +786,7 @@ pub(crate) mod tests {
     }
 
     /// A transaction paying `recipient` and spending `prevout` with a P2PKH `scriptSig`.
-    fn test_transaction(recipient: TransparentAddress, prevout: OutPoint) -> Transaction {
+    fn test_transaction(recipient: TransparentAddress, prevout: OutPoint) -> AllNativeTransaction {
         paying_tx(recipient, 100_000, prevout)
     }
 
@@ -947,7 +948,7 @@ pub(crate) mod tests {
     pub(crate) fn store_tx<P: consensus::Parameters>(
         conn: &rusqlite::Transaction<'_>,
         params: &P,
-        tx: &Transaction,
+        tx: &AllNativeTransaction,
         mined_height: Option<u32>,
     ) -> TxRef {
         let mut raw = vec![];
@@ -979,7 +980,7 @@ pub(crate) mod tests {
         recipient: TransparentAddress,
         value: u64,
         prevout: OutPoint,
-    ) -> Transaction {
+    ) -> AllNativeTransaction {
         transaction(
             vec![TxIn::from_parts(
                 prevout,
@@ -996,7 +997,11 @@ pub(crate) mod tests {
     /// A transaction spending `prevout` with a `scriptSig` that reveals `pubkey`, and paying its
     /// whole value to an address the wallet does not control.
     #[cfg(feature = "transparent-key-import")]
-    fn spending_tx(pubkey: &secp256k1::PublicKey, prevout: OutPoint, value: u64) -> Transaction {
+    fn spending_tx(
+        pubkey: &secp256k1::PublicKey,
+        prevout: OutPoint,
+        value: u64,
+    ) -> AllNativeTransaction {
         transaction(
             vec![TxIn::from_parts(
                 prevout,
@@ -1035,7 +1040,10 @@ pub(crate) mod tests {
     /// A transaction spending `prevout` and paying each `(recipient, value)` in order. Its
     /// `scriptSig` reveals an address no test wallet controls, so the transaction is recognized
     /// only through the output it spends.
-    fn spending_tx_paying(prevout: OutPoint, outputs: &[(TransparentAddress, u64)]) -> Transaction {
+    fn spending_tx_paying(
+        prevout: OutPoint,
+        outputs: &[(TransparentAddress, u64)],
+    ) -> AllNativeTransaction {
         transaction(
             vec![TxIn::from_parts(
                 prevout,
@@ -1914,7 +1922,7 @@ pub(crate) mod tests {
             vec![],
             TransparentAuthorized,
         );
-        let tx = TransactionData::from_parts_v7(
+        let tx = TransactionData::<NativeBundles<Authorized>>::from_parts_v7(
             BranchId::Nu8,
             0,
             height + 100,
@@ -2709,7 +2717,7 @@ pub(crate) mod tests {
         let funding_txid = funding_tx.txid();
 
         // Three outputs of the whole money supply sum past the representable range, so
-        // `Transaction::fee_paid` reports an overflow rather than a fee.
+        // `AllNativeTransaction::fee_paid` reports an overflow rather than a fee.
         let overflow_tx = transaction(
             vec![TxIn::from_parts(
                 OutPoint::new(funding_txid.into(), 0),
@@ -2786,7 +2794,7 @@ pub(crate) mod tests {
         st: &mut TestState<C, TestDb, LocalNetwork>,
         host_address: TransparentAddress,
         stranger: TransparentAddress,
-    ) -> (Transaction, UnifiedFullViewingKey) {
+    ) -> (AllNativeTransaction, UnifiedFullViewingKey) {
         let network = *st.network();
         let birthday_height = u32::from(st.test_account().unwrap().birthday().height());
 
@@ -3084,7 +3092,7 @@ pub(crate) mod tests {
         shielded_output: &ShieldedPayment,
         transparent_outputs: &[(TransparentAddress, u64)],
         change_address: TransparentAddress,
-    ) -> Transaction {
+    ) -> AllNativeTransaction {
         let SpentP2pkh {
             signing_key,
             outpoint: prevout,
@@ -3193,7 +3201,7 @@ pub(crate) mod tests {
         st: &mut TestState<C, TestDb, LocalNetwork>,
         host_address: TransparentAddress,
         shielded_output: &ShieldedPayment,
-    ) -> (Transaction, BlockHeight, UnifiedFullViewingKey) {
+    ) -> (AllNativeTransaction, BlockHeight, UnifiedFullViewingKey) {
         let network = *st.network();
         let birthday_height = u32::from(st.test_account().unwrap().birthday().height());
         let mined_height = BlockHeight::from(birthday_height + 6);

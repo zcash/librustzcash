@@ -82,7 +82,7 @@ use zcash_keys::{
         UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedIncomingViewingKey, UnifiedSpendingKey,
     },
 };
-use zcash_primitives::{block::BlockHash, transaction::Transaction};
+use zcash_primitives::{block::BlockHash, transaction::AllNativeTransaction};
 use zcash_protocol::{
     PoolType, ShieldedPool, TxId,
     consensus::{self, BlockHeight, TxIndex},
@@ -2476,7 +2476,7 @@ pub trait WalletRead {
     ///
     /// Returns `None` if the txid is not known to the wallet or if the raw transaction data is not
     /// available.
-    fn get_transaction(&self, txid: TxId) -> Result<Option<Transaction>, Self::Error>;
+    fn get_transaction(&self, txid: TxId) -> Result<Option<AllNativeTransaction>, Self::Error>;
 
     /// Returns the nullifiers for Sapling notes that the wallet is tracking, along with their
     /// associated account IDs, that are either unspent or have not yet been confirmed as spent (in
@@ -3231,7 +3231,7 @@ pub trait DecryptableTransaction<AccountId> {
     type DecryptedOrchardOutput;
 }
 
-impl<AccountId> DecryptableTransaction<AccountId> for Transaction {
+impl<AccountId> DecryptableTransaction<AccountId> for AllNativeTransaction {
     type DecryptedSaplingOutput = DecryptedOutput<sapling::Note, AccountId>;
     #[cfg(feature = "orchard")]
     type DecryptedOrchardOutput = DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>;
@@ -3319,7 +3319,7 @@ impl<'a, Tx: DecryptableTransaction<AccountId>, AccountId> DecryptedTransaction<
 /// wallet database when transactions are created and submitted
 /// to the network.
 pub struct SentTransaction<'a, AccountId> {
-    tx: &'a Transaction,
+    tx: &'a AllNativeTransaction,
     created: time::OffsetDateTime,
     target_height: TargetHeight,
     funding_account: AccountId,
@@ -3342,7 +3342,7 @@ impl<'a, AccountId> SentTransaction<'a, AccountId> {
     /// - `fee_amount`: the fee value paid by the transaction
     /// - `utxos_spent`: the UTXOs controlled by the wallet that were spent in this transaction
     pub fn new(
-        tx: &'a Transaction,
+        tx: &'a AllNativeTransaction,
         created: time::OffsetDateTime,
         target_height: TargetHeight,
         funding_account: AccountId,
@@ -3363,7 +3363,7 @@ impl<'a, AccountId> SentTransaction<'a, AccountId> {
     }
 
     /// Returns the transaction that was sent.
-    pub fn tx(&self) -> &Transaction {
+    pub fn tx(&self) -> &AllNativeTransaction {
         self.tx
     }
     /// Returns the timestamp of the transaction's creation.
@@ -4318,7 +4318,7 @@ pub trait WalletWrite:
     /// an error the caller may assume that nothing was persisted.
     fn store_decrypted_tx(
         &mut self,
-        received_tx: DecryptedTransaction<Transaction, <Self as WalletRead>::AccountId>,
+        received_tx: DecryptedTransaction<AllNativeTransaction, <Self as WalletRead>::AccountId>,
     ) -> Result<(), <Self as WalletRead>::Error>;
 
     /// Sets the trust status of the given transaction to either trusted or untrusted.

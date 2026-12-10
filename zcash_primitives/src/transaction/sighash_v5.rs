@@ -4,25 +4,28 @@ use blake2b_simd::{Hash as Blake2bHash, Params};
 use corez::io::Write;
 
 use ::transparent::{
-    bundle::{self as transparent, OutPoint, TxOut},
-    sighash::{
-        SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE,
-        TransparentAuthorizingContext,
-    },
+    bundle::{OutPoint, TxOut},
+    sighash::{SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE},
 };
 use zcash_protocol::value::Zatoshis;
+
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+use {
+    super::coinbase::transparent_bundle_is_coinbase,
+    ::transparent::{bundle as transparent, sighash::TransparentAuthorizingContext},
+};
 
 use crate::{
     encoding::StateWrite,
     transaction::{
-        Authorization, TransactionData, TransparentDigests, Zip244Digests,
+        Bundles, TransactionData, TransparentDigests, Zip244Digests,
         bytes::TransparentOutPointBytes,
-        coinbase::transparent_bundle_is_coinbase,
         components::transparent::{write_outpoint, write_script},
-        sighash::SignableInput,
+        sighash::{SignableInput, TransparentSigningData},
         txid::{
-            ZCASH_TRANSPARENT_HASH_PERSONALIZATION, hash_transparent_txid_data, to_hash,
-            transparent_outputs_hash, transparent_prevout_hash, transparent_sequence_hash,
+            ZCASH_OUTPUTS_HASH_PERSONALIZATION, ZCASH_PREVOUTS_HASH_PERSONALIZATION,
+            ZCASH_SEQUENCE_HASH_PERSONALIZATION, ZCASH_TRANSPARENT_HASH_PERSONALIZATION,
+            hash_transparent_txid_data, to_hash,
         },
         zip248::V7DigestError,
     },
@@ -90,6 +93,7 @@ impl TransparentInputsDigests {
     /// Returns `None` for a bundle with no inputs or a coinbase bundle.
     ///
     /// [ZIP 244]: https://zips.z.cash/zip-0244#s-2-transparent-sig-digest
+    #[cfg(all(test, feature = "sapling", feature = "orchard"))]
     pub(crate) fn for_bundle<A: transparent::Authorization>(
         bundle: Option<&transparent::Bundle<A, Zatoshis>>,
         context: &impl TransparentAuthorizingContext<Zatoshis>,
@@ -117,7 +121,7 @@ impl TransparentInputsDigests {
 
     /// Returns the digests of a transaction with no transparent inputs: a personalized
     /// hash of the empty byte array for each field.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sapling", feature = "orchard"))]
     pub(crate) fn empty() -> Self {
         TransparentInputsDigests {
             amounts: hasher(ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION).finalize(),
@@ -148,24 +152,10 @@ impl TransparentInputsDigests {
 /// Implements [ZIP 244 section S.2](https://zips.z.cash/zip-0244#s-2-transparent-sig-digest).
 ///
 /// `inputs_digests` are the digests of the inputs of the bundle in `tx_data`, as computed
-/// by [`TransparentInputsDigests::for_bundle`]. They are required for non-coinbase
+/// by [`TransparentInputsDigests::for_inputs`]. They are required for non-coinbase
 /// inputs unless `SIGHASH_ANYONECANPAY` is selected.
-pub(super) fn transparent_sig_digest<A: transparent::Authorization>(
-    tx_data: Option<(
-        &transparent::Bundle<A, Zatoshis>,
-        &TransparentDigests<Blake2bHash>,
-    )>,
-    inputs_digests: Option<&TransparentInputsDigests>,
-    input: &SignableInput<'_>,
-) -> Blake2bHash {
-    transparent_sig_digest_inner(tx_data, inputs_digests, input)
-}
-
-fn transparent_sig_digest_inner<A: transparent::Authorization>(
-    tx_data: Option<(
-        &transparent::Bundle<A, Zatoshis>,
-        &TransparentDigests<Blake2bHash>,
-    )>,
+pub(super) fn transparent_sig_digest(
+    tx_data: Option<(&TransparentSigningData, &TransparentDigests<Blake2bHash>)>,
     inputs_digests: Option<&TransparentInputsDigests>,
     input: &SignableInput<'_>,
 ) -> Blake2bHash {
@@ -174,7 +164,7 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
         None => hash_transparent_txid_data(None),
         // No transparent inputs, or coinbase.
         Some((bundle, txid_digests))
-            if transparent_bundle_is_coinbase(bundle) || bundle.vin().is_empty() =>
+            if bundle.is_legacy_coinbase() || bundle.inputs().is_empty() =>
         {
             hash_transparent_txid_data(Some(txid_digests))
         }
@@ -186,7 +176,7 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
             let flag_none = hash_type & SIGHASH_MASK == SIGHASH_NONE;
 
             let prevouts_digest = if flag_anyonecanpay {
-                transparent_prevout_hash::<A>(&[])
+                hasher(ZCASH_PREVOUTS_HASH_PERSONALIZATION).finalize()
             } else {
                 txid_digests.prevouts_digest
             };
@@ -208,20 +198,18 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
             };
 
             let sequence_digest = if flag_anyonecanpay {
-                transparent_sequence_hash::<A>(&[])
+                hasher(ZCASH_SEQUENCE_HASH_PERSONALIZATION).finalize()
             } else {
                 txid_digests.sequence_digest
             };
 
             let outputs_digest = if let SignableInput::Transparent(input) = input {
                 if flag_single {
-                    if *input.index() < bundle.vout().len() {
-                        transparent_outputs_hash(&[&bundle.vout()[*input.index()]])
-                    } else {
-                        transparent_outputs_hash::<TxOut<Zatoshis>>(&[])
-                    }
+                    bundle
+                        .single_output(*input.index())
+                        .unwrap_or_else(|| hasher(ZCASH_OUTPUTS_HASH_PERSONALIZATION).finalize())
                 } else if flag_none {
-                    transparent_outputs_hash::<TxOut<Zatoshis>>(&[])
+                    hasher(ZCASH_OUTPUTS_HASH_PERSONALIZATION).finalize()
                 } else {
                     txid_digests.outputs_digest
                 }
@@ -235,11 +223,10 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
             //S.2g.iv:  nSequence    (4-byte unsigned little-endian)
             let mut ch = hasher(ZCASH_TRANSPARENT_INPUT_HASH_PERSONALIZATION);
             if let SignableInput::Transparent(input) = input {
-                let txin = &bundle.vin()[*input.index()];
-                write_outpoint(&mut ch, txin.prevout()).unwrap();
+                write_outpoint(&mut ch, input.prevout()).unwrap();
                 ch.write_all(&input.value().to_i64_le_bytes()).unwrap();
                 write_script(&mut ch, input.script_pubkey()).unwrap();
-                ch.write_all(&txin.sequence().to_le_bytes()).unwrap();
+                ch.write_all(&input.sequence().to_le_bytes()).unwrap();
             }
             let txin_sig_digest = ch.finalize();
 
@@ -258,14 +245,12 @@ fn transparent_sig_digest_inner<A: transparent::Authorization>(
 
 /// Implements the [Signature Digest section of ZIP 244](https://zips.z.cash/zip-0244#signature-digest),
 /// using the `txid_parts` and transparent `inputs_digests` of `tx`.
-pub(crate) fn v5_signature_hash<
-    TA: transparent::Authorization,
-    A: Authorization<TransparentAuth = TA>,
->(
-    tx: &TransactionData<A>,
+pub(crate) fn v5_signature_hash_precomputed<B: Bundles>(
+    tx: &TransactionData<B>,
     signable_input: &SignableInput<'_>,
     txid_parts: &Zip244Digests<Blake2bHash>,
     inputs_digests: Option<&TransparentInputsDigests>,
+    transparent: Option<&TransparentSigningData>,
 ) -> Blake2bHash {
     // The caller must provide the transparent digests if and only if the transaction has a
     // transparent component.
@@ -279,12 +264,33 @@ pub(crate) fn v5_signature_hash<
         tx.consensus_branch_id,
         txid_parts.header_digest,
         transparent_sig_digest(
-            tx.transparent_bundle()
-                .zip(txid_parts.transparent_digests.as_ref()),
+            transparent.zip(txid_parts.transparent_digests.as_ref()),
             inputs_digests,
             signable_input,
         ),
         txid_parts.sapling_digest,
         txid_parts.orchard_digest,
+    )
+}
+
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+pub(crate) fn v5_signature_hash<B: Bundles>(
+    tx: &TransactionData<B>,
+    signable_input: &SignableInput<'_>,
+    txid_parts: &Zip244Digests<Blake2bHash>,
+    inputs_digests: Option<&TransparentInputsDigests>,
+) -> Blake2bHash
+where
+    B::Transparent: super::parts::TransparentSigningPart,
+{
+    let transparent = tx
+        .transparent_bundle()
+        .map(|b| TransparentSigningData::new::<B::Transparent>(b, tx.version()).unwrap());
+    v5_signature_hash_precomputed(
+        tx,
+        signable_input,
+        txid_parts,
+        inputs_digests,
+        transparent.as_ref(),
     )
 }

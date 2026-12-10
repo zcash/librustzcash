@@ -58,6 +58,7 @@ use alloc::vec::Vec;
 use rand_core::{CryptoRng, Rng};
 
 use orchard::keys::FullViewingKey;
+use zcash_primitives::transaction::builder::PcztResult;
 use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
 use zcash_protocol::{
     consensus::{BlockHeight, Parameters},
@@ -214,9 +215,10 @@ where
             .map_err(|e| BuildError::Build(format!("preparation: add output: {e}")))?;
     }
 
-    let build_result = builder
+    let build_result: PcztResult<_> = builder
         .build_for_pczt(&mut rng, &Zip317FeeRule::standard())
-        .map_err(|e| BuildError::Build(format!("preparation: build: {e}")))?;
+        .map_err(|e| BuildError::Build(format!("preparation: build: {e}")))?
+        .into();
 
     // Un-shuffle and recover: each requested output's index in the built bundle (padding
     // occupies the rest) and its note, which the engine signs this output's future spender with.

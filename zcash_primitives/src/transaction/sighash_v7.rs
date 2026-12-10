@@ -10,21 +10,30 @@ use zcash_encoding::CompactSize;
 use zcash_protocol::value::Zatoshis;
 
 use crate::transaction::{
-    Authorization, TransactionData, TxId, TxVersion,
+    Bundles, IronwoodBundle, OrchardBundle, SaplingBundle, TransactionData, TransactionDigest,
+    TransparentBundle, TxId, TxVersion, Zip244Digests,
     bytes::{
         OrchardSignatureBytes, PqOutputBytes, SaplingSignatureBytes, SighashInfo, TransactionBytes,
-        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentOutPointBytes,
-        V7AuthBundleBytes, V7EffectBundleBytes,
+        TransparentInputEffectingBytes, TransparentOutPointBytes, V7AuthBundleBytes,
+        V7EffectBundleBytes,
     },
     components::transparent::write_script,
-    sighash::{SighashError, SignatureHash, V7SignatureContext},
+    parts::{CheckV7Effects, ShieldedBalance, TransparentAccounting},
+    sighash::{EmbeddedTransparentSigningPart, SighashError, SignatureHash, V7SignatureContext},
     sighash_v5::TransparentInputsDigests,
-    txid::{hasher, to_txid_v7},
+    txid::{TxIdDigester, hasher, to_txid_v7},
     zip248::{BundleDigestProvider, BundleId, BundleType, V7DigestError},
 };
 
-#[cfg(test)]
+mod bundle_views;
+
+pub use bundle_views::{V7ShieldedSigningPart, V7SigningInput, V7TransparentSigningPart};
+
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
 use crate::transaction::zip248::BundleVariant;
+
+#[cfg(test)]
+mod bundle_view_tests;
 
 /// The personalization of every [ZIP 248 variant 0] signature digest.
 ///
@@ -106,17 +115,48 @@ struct TransparentSigningData {
 }
 
 impl TransparentSigningData {
-    /// The variants for typed bundles and byte bundles without authorization.
-    fn variant0(
-        legacy: Vec<TransparentInputEffectingBytes>,
-        pq: Vec<TransparentInputEffectingBytes>,
-    ) -> Self {
-        Self {
-            legacy_variants: alloc::vec![SighashVariant::Variant0; legacy.len()],
-            pq_variants: alloc::vec![SighashVariant::Variant0; pq.len()],
+    fn from_inputs<'a>(
+        legacy: impl ExactSizeIterator<Item = TransparentInputEffectingBytes>,
+        legacy_info: impl ExactSizeIterator<Item = Option<&'a SighashInfo>>,
+        pq: impl ExactSizeIterator<Item = TransparentInputEffectingBytes>,
+        pq_info: impl ExactSizeIterator<Item = Option<&'a SighashInfo>>,
+    ) -> Result<Self, V7DigestError> {
+        fn collect_inputs<'a>(
+            inputs: impl ExactSizeIterator<Item = TransparentInputEffectingBytes>,
+            info: impl ExactSizeIterator<Item = Option<&'a SighashInfo>>,
+        ) -> Result<(Vec<TransparentInputEffectingBytes>, Vec<SighashVariant>), V7DigestError>
+        {
+            if inputs.len() != info.len() {
+                return Err(V7DigestError::InvalidAuthEncoding {
+                    key: V7EffectBundleBytes::TRANSPARENT_ID,
+                });
+            }
+            let mut effects = Vec::with_capacity(inputs.len());
+            let mut variants = Vec::with_capacity(inputs.len());
+            for (effect, info) in inputs.zip(info) {
+                effects.push(effect);
+                variants.push(info.map_or(SighashVariant::Variant0, SighashVariant::from_info));
+            }
+            Ok((effects, variants))
+        }
+
+        let (legacy, legacy_variants) = collect_inputs(legacy, legacy_info)?;
+        let (pq, pq_variants) = collect_inputs(pq, pq_info)?;
+        Ok(Self {
             legacy,
             pq,
-        }
+            legacy_variants,
+            pq_variants,
+        })
+    }
+
+    fn from_part<P: V7TransparentSigningPart>(bundle: &P::Bundle) -> Result<Self, V7DigestError> {
+        Self::from_inputs(
+            P::legacy_input_effects(bundle),
+            P::v7_legacy_signing_info(bundle)?,
+            P::pq_input_effects(bundle),
+            P::v7_pq_signing_info(bundle)?,
+        )
     }
 
     fn from_effects(
@@ -128,30 +168,19 @@ impl TransparentSigningData {
                 effects.digest_key(),
             ));
         };
-        let variants = |items: &[TransparentInputAuthBytes]| {
-            items
-                .iter()
-                .map(|input| SighashVariant::from_info(input.sighash_info()))
-                .collect()
-        };
-        let (legacy_variants, pq_variants) = match auth {
+        let (legacy_auth, pq_auth) = match auth {
             Some(V7AuthBundleBytes::Transparent(auth)) => {
-                (variants(auth.inputs()), variants(auth.pq_inputs()))
+                (Some(auth.inputs()), Some(auth.pq_inputs()))
             }
-            None => {
-                return Ok(Self::variant0(
-                    effects.inputs().to_vec(),
-                    effects.pq_inputs().to_vec(),
-                ));
-            }
+            None => (None, None),
             Some(_) => unreachable!("authorization matches recognized effects"),
         };
-        Ok(Self {
-            legacy: effects.inputs().to_vec(),
-            pq: effects.pq_inputs().to_vec(),
-            legacy_variants,
-            pq_variants,
-        })
+        Self::from_inputs(
+            effects.inputs().iter().cloned(),
+            bundle_views::signing_info(legacy_auth, effects.inputs().len()),
+            effects.pq_inputs().iter().cloned(),
+            bundle_views::signing_info(pq_auth, effects.pq_inputs().len()),
+        )
     }
 }
 
@@ -181,6 +210,16 @@ impl SighashVariant {
 }
 
 impl ShieldedSigningData {
+    fn from_part<P: V7ShieldedSigningPart<B>, B>(bundle: &B) -> Result<Self, V7DigestError> {
+        Ok(Self::Known {
+            spend_variants: P::v7_spend_signing_info(bundle)?
+                .map(|info| info.map_or(SighashVariant::Variant0, SighashVariant::from_info))
+                .collect(),
+            binding_variant: P::v7_binding_signing_info(bundle)
+                .map_or(SighashVariant::Variant0, SighashVariant::from_info),
+        })
+    }
+
     /// The variants for typed bundles and byte bundles without authorization.
     fn variant0(count: usize) -> Self {
         Self::Known {
@@ -229,15 +268,30 @@ impl V7SighashData {
     /// Returns the errors of [`Self::from_transaction`]. If the transaction stores
     /// transparent effects as a retained bundle, supply the coins separately with
     /// [`Self::from_transaction`].
-    pub fn from_authorizing_context<A: Authorization>(
-        tx: &TransactionData<A>,
+    pub fn from_authorizing_context<B: Bundles>(
+        tx: &TransactionData<B>,
         provider: &impl BundleDigestProvider,
     ) -> Result<Self, V7DigestError>
     where
-        A::TransparentAuth: TransparentAuthorizingContext<Zatoshis>,
+        B::Transparent: EmbeddedTransparentSigningPart
+            + V7TransparentSigningPart
+            + TransparentAccounting
+            + CheckV7Effects<TransparentBundle<B>>,
+        B::Sapling: V7ShieldedSigningPart<SaplingBundle<B>>
+            + ShieldedBalance<SaplingBundle<B>>
+            + CheckV7Effects<SaplingBundle<B>>,
+        B::Orchard: V7ShieldedSigningPart<OrchardBundle<B>>
+            + ShieldedBalance<OrchardBundle<B>>
+            + CheckV7Effects<OrchardBundle<B>>,
+        B::Ironwood: V7ShieldedSigningPart<IronwoodBundle<B>>
+            + ShieldedBalance<IronwoodBundle<B>>
+            + CheckV7Effects<IronwoodBundle<B>>,
+        TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
     {
         match tx.transparent_bundle() {
-            Some(bundle) => Self::from_transaction(tx, provider, bundle.authorization()),
+            Some(bundle) => {
+                Self::from_transaction(tx, provider, B::Transparent::embedded_context(bundle))
+            }
             None => Self::from_transaction(
                 tx,
                 provider,
@@ -256,11 +310,25 @@ impl V7SighashData {
     ///
     /// Returns an error for another transaction version, opaque transparent effects,
     /// invalid or unresolved effecting data, or missing, mismatched or unencodable coins.
-    pub fn from_transaction<A: Authorization>(
-        tx: &TransactionData<A>,
+    pub fn from_transaction<B: Bundles>(
+        tx: &TransactionData<B>,
         provider: &impl BundleDigestProvider,
         spent_outputs: &impl TransparentAuthorizingContext<Zatoshis>,
-    ) -> Result<Self, V7DigestError> {
+    ) -> Result<Self, V7DigestError>
+    where
+        B::Transparent:
+            V7TransparentSigningPart + TransparentAccounting + CheckV7Effects<TransparentBundle<B>>,
+        B::Sapling: V7ShieldedSigningPart<SaplingBundle<B>>
+            + ShieldedBalance<SaplingBundle<B>>
+            + CheckV7Effects<SaplingBundle<B>>,
+        B::Orchard: V7ShieldedSigningPart<OrchardBundle<B>>
+            + ShieldedBalance<OrchardBundle<B>>
+            + CheckV7Effects<OrchardBundle<B>>,
+        B::Ironwood: V7ShieldedSigningPart<IronwoodBundle<B>>
+            + ShieldedBalance<IronwoodBundle<B>>
+            + CheckV7Effects<IronwoodBundle<B>>,
+        TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
+    {
         if tx.version() != TxVersion::V7 {
             return Err(V7DigestError::NotV7);
         }
@@ -273,28 +341,21 @@ impl V7SighashData {
                 bundle.effects(),
                 bundle.auth(),
             )?),
-            None => tx.transparent_bundle().map(|bundle| {
-                TransparentSigningData::variant0(
-                    bundle
-                        .vin()
-                        .iter()
-                        .map(TransparentInputEffectingBytes::from)
-                        .collect(),
-                    bundle
-                        .pq_inputs()
-                        .iter()
-                        .map(TransparentInputEffectingBytes::from)
-                        .collect(),
-                )
-            }),
+            None => tx
+                .transparent_bundle()
+                .map(TransparentSigningData::from_part::<B::Transparent>)
+                .transpose()?,
         };
-        let shielded = |bundle_type, count: Option<usize>| match retained(bundle_type) {
-            Some(bundle) => Some(ShieldedSigningData::from_effects(
-                bundle.effects(),
-                bundle.auth(),
-            )),
-            None => count.map(ShieldedSigningData::variant0),
-        };
+        let shielded =
+            |bundle_type, selected: Option<Result<ShieldedSigningData, V7DigestError>>| {
+                match retained(bundle_type) {
+                    Some(bundle) => Ok(Some(ShieldedSigningData::from_effects(
+                        bundle.effects(),
+                        bundle.auth(),
+                    ))),
+                    None => selected.transpose(),
+                }
+            };
         Self::prepare(
             || {
                 Ok(to_txid_v7(
@@ -306,16 +367,19 @@ impl V7SighashData {
             transparent,
             shielded(
                 BundleType::SAPLING,
-                tx.sapling_bundle().map(|b| b.shielded_spends().len()),
-            ),
+                tx.sapling_bundle()
+                    .map(ShieldedSigningData::from_part::<B::Sapling, _>),
+            )?,
             shielded(
                 BundleType::ORCHARD,
-                tx.orchard_bundle().map(|b| b.actions().len()),
-            ),
+                tx.orchard_bundle()
+                    .map(ShieldedSigningData::from_part::<B::Orchard, _>),
+            )?,
             shielded(
                 BundleType::IRONWOOD,
-                tx.ironwood_bundle().map(|b| b.actions().len()),
-            ),
+                tx.ironwood_bundle()
+                    .map(ShieldedSigningData::from_part::<B::Ironwood, _>),
+            )?,
         )
     }
 
@@ -382,7 +446,7 @@ impl V7SighashData {
         self.txid
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sapling", feature = "orchard"))]
     pub(super) fn spent_outputs(&self) -> &V7SpentOutputs {
         &self.spent_outputs
     }
@@ -605,9 +669,9 @@ pub(super) fn v7_signature_hash_precomputed(
 }
 
 /// Computes uncached digests for direct digest-vector tests.
-#[cfg(test)]
-pub(crate) fn v7_signature_hash<A: Authorization>(
-    tx: &TransactionData<A>,
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+pub(crate) fn v7_signature_hash<B: Bundles>(
+    tx: &TransactionData<B>,
     context: &V7SignatureContext,
     txid_parts: &crate::transaction::Zip244Digests<Blake2bHash>,
 ) -> Blake2bHash {
@@ -644,13 +708,15 @@ mod transparent_variant_tests {
 
     use super::{
         BundleType, SighashError, SighashInfo, SighashVariant, TransactionBytes, TransactionData,
-        TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentOutPointBytes,
-        TransparentSigningContext, TxId, V7AuthBundleBytes, V7EffectBundleBytes, V7SighashData,
-        V7SignatureContext,
+        TransparentInputEffectingBytes, TransparentOutPointBytes, TransparentSigningContext, TxId,
+        V7AuthBundleBytes, V7EffectBundleBytes, V7SighashData, V7SignatureContext,
     };
     use crate::transaction::{
-        EffectsOnly,
-        bytes::{TransparentAuthBytes, TransparentEffectsBytes, V7TransactionBodyBytes},
+        bytes::{
+            TransparentAuthBytes, TransparentEffectsBytes, TransparentInputAuthBytes,
+            V7TransactionBodyBytes,
+        },
+        parts::{Absent, BundleSet, Transparent},
     };
 
     const LEGACY_COUNT: usize = 5;
@@ -746,7 +812,15 @@ mod transparent_variant_tests {
     #[test]
     fn typed_and_absent_auth_store_one_variant_per_transparent_input() {
         let effects = effects();
-        let tx = TransactionData::<EffectsOnly>::from_parts_v7(
+        let tx = TransactionData::<
+            BundleSet<
+                Transparent<transparent::bundle::EffectsOnly>,
+                Absent,
+                Absent,
+                Absent,
+                Absent,
+            >,
+        >::from_parts_v7(
             BranchId::Nu8,
             0,
             BlockHeight::from_u32(100),

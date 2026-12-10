@@ -2,11 +2,12 @@
 //!
 //! The byte parser in this module's parent enforces only the ZIP 248 parsing
 //! rules and the bundle encodings. This module adds the consensus rules that
-//! can be checked from a single transaction, including the registry rules for
-//! entries the byte layer retains without interpretation. It then converts
-//! every known bundle to its typed representation, which enforces the bundle's
-//! domain and canonical field checks, and applies the typed transaction-local
-//! consensus rules.
+//! can be checked from a single transaction. Native field interpretation is a
+//! separate capability and is required by the full validation entry points.
+
+mod fields;
+
+use blake2b_simd::Hash as Blake2bHash;
 
 use transparent::bundle::OutPoint;
 use zcash_protocol::{
@@ -15,15 +16,30 @@ use zcash_protocol::{
 };
 
 use crate::transaction::{
-    Transaction, TxVersion, V7BundleMap, V7ConsensusError, V7ValidationError,
+    IronwoodBundle, OrchardBundle, SaplingBundle, Transaction, TransactionDigest,
+    TransparentBundle, TxVersion, V7BundleMap, V7ConsensusError, V7ValidationError, Zip244Digests,
     bytes::{TransactionBytes, V7TransactionBodyBytes},
     check_pq_output_protocol,
+    parts::{
+        BundleFieldValidators, Bundles, ByteBundles, CheckV7Effects, DecodeBundle, EncodeBundle,
+        OrchardWire, SaplingWire, ShieldedBalance, TransparentAccounting, TransparentWire,
+        ValidateBundleFields,
+    },
+    txid::TxIdDigester,
     zip248::{self, BundleType, BundleVariant},
 };
 
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+use crate::transaction::{
+    AllNativeTransaction, Authorized,
+    parts::{
+        NativeBundles, NativeIronwoodFields, NativeOrchardFields, NativeSaplingFields,
+        NativeTransparentFields,
+    },
+};
+
 impl TransactionBytes {
-    /// Validates a version 7 transaction against the transaction-local
-    /// consensus rules of [ZIP 248] and returns its typed representation.
+    /// Checks the wire, structural, and transaction-local consensus rules of [ZIP 248].
     ///
     /// The byte parser has already enforced the parsing rules. This method
     /// additionally enforces:
@@ -45,11 +61,10 @@ impl TransactionBytes {
     ///   equality of coinbase expiry and encoded block heights, value conservation,
     ///   and the input- and output-side conditions.
     ///
-    /// Every known bundle is converted to its typed representation, so the
-    /// bundle's domain and canonical field checks (curve points, proof
-    /// encodings, flag bits) are applied. A bundle whose type or
+    /// These checks use byte-backed rule facts. Native field validity, proof and
+    /// signature verification are excluded. A bundle whose type or
     /// variant is not registered is rejected rather than converted.
-    /// Network activation requires [`Self::validate_v7_at`], using the actual
+    /// Network activation requires [`Self::check_v7_rules_at`], using the actual
     /// containing or target block height. The encoded branch ID and expiry height
     /// alone do not establish activation.
     ///
@@ -90,7 +105,7 @@ impl TransactionBytes {
     ///
     /// [ZIP 219]: https://zips.z.cash/zip-0219
     /// [ZIP 248]: https://zips.z.cash/zip-0248
-    pub fn validate_v7(&self) -> Result<Transaction, V7ValidationError> {
+    pub fn check_v7_rules(&self) -> Result<(), V7ValidationError> {
         if self.version() != TxVersion::V7 {
             return Err(V7ValidationError::NotV7);
         }
@@ -145,31 +160,36 @@ impl TransactionBytes {
             }
         }
 
-        let transaction =
-            Transaction::from_v7_body_ref(body, branch_id, self.lock_time(), self.expiry_height())?;
+        let transaction = Transaction::<ByteBundles>::from_v7_body_ref(
+            body,
+            branch_id,
+            self.lock_time(),
+            self.expiry_height(),
+        )?;
 
         transaction
             .check_v7_consensus_rules()
             .map_err(V7ValidationError::Consensus)?;
 
-        Ok(transaction)
+        Ok(())
     }
 
-    /// Validates V7 transaction-local rules and availability on a network.
+    /// Checks V7 wire and transaction-local rules and network availability.
     ///
     /// `height` is the containing or target block height, not the expiry height.
-    /// Checks [`Self::validate_v7`] and
+    /// Checks [`Self::check_v7_rules`] and
     /// [`Transaction::check_v7_contextual_rules`](crate::transaction::TransactionData::check_v7_contextual_rules).
-    /// Other block- and UTXO-context checks described by [`Self::validate_v7`]
+    /// Native field validity, proof and signature verification, and other block-
+    /// and UTXO-context checks described by [`Self::check_v7_rules`]
     /// remain the caller's responsibility.
     ///
-    /// Returns the errors of [`Self::validate_v7`] and contextual errors wrapped
+    /// Returns the errors of [`Self::check_v7_rules`] and contextual errors wrapped
     /// in [`V7ValidationError::Consensus`].
-    pub fn validate_v7_at<P: Parameters>(
+    pub fn check_v7_rules_at<P: Parameters>(
         &self,
         params: &P,
         height: BlockHeight,
-    ) -> Result<Transaction, V7ValidationError> {
+    ) -> Result<(), V7ValidationError> {
         if self.version() != TxVersion::V7 {
             return Err(V7ValidationError::NotV7);
         }
@@ -183,11 +203,168 @@ impl TransactionBytes {
         })?;
         crate::transaction::check_v7_network_context(params, height, branch_id)
             .map_err(V7ValidationError::Consensus)?;
-        let transaction = self.validate_v7()?;
-        transaction
-            .check_v7_contextual_rules(params, height)
-            .map_err(V7ValidationError::Consensus)?;
+        self.check_v7_rules()?;
+        let body = self.body().as_v7().ok_or(V7ValidationError::NotV7)?;
+        for bundle_type in body
+            .value_pool_deltas()
+            .iter()
+            .map(|entry| entry.bundle_type())
+            .chain(
+                body.effect_bundles()
+                    .iter()
+                    .map(|entry| entry.bundle_type()),
+            )
+        {
+            if !bundle_type.is_available(params, height) {
+                return Err(V7ValidationError::Consensus(
+                    V7ConsensusError::BundleNotActivated { bundle_type },
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TransactionBytes {
+    /// Validates V7 local rules and native fields, retaining the selected representations.
+    ///
+    /// Includes [`Self::check_v7_rules`] and native domain and canonical-field
+    /// checks for every present selected bundle using `validators`. Byte-backed
+    /// storage is retained. Validators are selected independently of storage and
+    /// enabled features; absent slots are skipped. An unavailable validator
+    /// returns an error for present data.
+    /// Unsupported signing declarations and uninterpreted entries are rejected.
+    /// This does not verify proofs or signatures, establish network activation,
+    /// or perform the block- and UTXO-context checks documented by
+    /// [`Self::check_v7_rules`].
+    ///
+    /// Returns rule, conversion, digest, and typed field-validation errors.
+    ///
+    /// ```
+    /// use zcash_primitives::transaction::{
+    ///     bytes::TransactionBytes,
+    ///     parts::{BundleFieldValidators, ByteBundles, NativeTransparentFields, UnavailableFields},
+    /// };
+    ///
+    /// # fn validate(bytes: &TransactionBytes) -> Result<(), zcash_primitives::transaction::V7ValidationError> {
+    /// let validators = BundleFieldValidators::new(
+    ///     NativeTransparentFields, UnavailableFields, UnavailableFields, UnavailableFields,
+    /// );
+    /// // Present shielded data reports unavailable, even with native features enabled.
+    /// let transaction = bytes.validate_v7_as::<ByteBundles>(&validators)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn validate_v7_as<B: Bundles>(
+        &self,
+        validators: &BundleFieldValidators<
+            impl ValidateBundleFields<TransparentWire>,
+            impl ValidateBundleFields<SaplingWire>,
+            impl ValidateBundleFields<OrchardWire>,
+            impl ValidateBundleFields<OrchardWire>,
+        >,
+    ) -> Result<Transaction<B>, V7ValidationError>
+    where
+        B::Transparent: TransparentAccounting
+            + CheckV7Effects<TransparentBundle<B>>
+            + DecodeBundle<TransparentWire, TransparentBundle<B>>
+            + EncodeBundle<TransparentWire, TransparentBundle<B>>,
+        B::Sapling: ShieldedBalance<SaplingBundle<B>>
+            + CheckV7Effects<SaplingBundle<B>>
+            + DecodeBundle<SaplingWire, SaplingBundle<B>>
+            + EncodeBundle<SaplingWire, SaplingBundle<B>>,
+        B::Orchard: ShieldedBalance<OrchardBundle<B>>
+            + CheckV7Effects<OrchardBundle<B>>
+            + DecodeBundle<OrchardWire, OrchardBundle<B>>
+            + EncodeBundle<OrchardWire, OrchardBundle<B>>,
+        B::Ironwood: ShieldedBalance<IronwoodBundle<B>>
+            + CheckV7Effects<IronwoodBundle<B>>
+            + DecodeBundle<OrchardWire, IronwoodBundle<B>>
+            + EncodeBundle<OrchardWire, IronwoodBundle<B>>,
+        TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
+    {
+        self.check_v7_rules()?;
+        let transaction = Transaction::<B>::from_v7_body_ref(
+            self.body().as_v7().ok_or(V7ValidationError::NotV7)?,
+            self.consensus_branch_id().ok_or(V7ValidationError::NotV7)?,
+            self.lock_time(),
+            self.expiry_height(),
+        )?;
+        fields::validate_transaction_fields(&transaction, validators)?;
         Ok(transaction)
+    }
+
+    /// Validates V7 local rules, native fields, and activation at the inclusion height.
+    ///
+    /// Returns the errors of [`Self::validate_v7_as`] and [`Self::check_v7_rules_at`].
+    /// Proof, signature, and remaining block- and UTXO-context checks are excluded.
+    pub fn validate_v7_as_at<B: Bundles, P: Parameters>(
+        &self,
+        params: &P,
+        height: BlockHeight,
+        validators: &BundleFieldValidators<
+            impl ValidateBundleFields<TransparentWire>,
+            impl ValidateBundleFields<SaplingWire>,
+            impl ValidateBundleFields<OrchardWire>,
+            impl ValidateBundleFields<OrchardWire>,
+        >,
+    ) -> Result<Transaction<B>, V7ValidationError>
+    where
+        B::Transparent: TransparentAccounting
+            + CheckV7Effects<TransparentBundle<B>>
+            + DecodeBundle<TransparentWire, TransparentBundle<B>>
+            + EncodeBundle<TransparentWire, TransparentBundle<B>>,
+        B::Sapling: ShieldedBalance<SaplingBundle<B>>
+            + CheckV7Effects<SaplingBundle<B>>
+            + DecodeBundle<SaplingWire, SaplingBundle<B>>
+            + EncodeBundle<SaplingWire, SaplingBundle<B>>,
+        B::Orchard: ShieldedBalance<OrchardBundle<B>>
+            + CheckV7Effects<OrchardBundle<B>>
+            + DecodeBundle<OrchardWire, OrchardBundle<B>>
+            + EncodeBundle<OrchardWire, OrchardBundle<B>>,
+        B::Ironwood: ShieldedBalance<IronwoodBundle<B>>
+            + CheckV7Effects<IronwoodBundle<B>>
+            + DecodeBundle<OrchardWire, IronwoodBundle<B>>
+            + EncodeBundle<OrchardWire, IronwoodBundle<B>>,
+        TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
+    {
+        self.check_v7_rules_at(params, height)?;
+        self.validate_v7_as::<B>(validators)
+    }
+
+    /// Validates V7 local rules and native fields and constructs all-native bundles.
+    ///
+    /// See [`Self::validate_v7_as`] for checks and errors. No proof or signature
+    /// verification is performed.
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
+    pub fn validate_v7(&self) -> Result<AllNativeTransaction, V7ValidationError> {
+        self.validate_v7_as::<NativeBundles<Authorized>>(&BundleFieldValidators::new(
+            NativeTransparentFields,
+            NativeSaplingFields,
+            NativeOrchardFields,
+            NativeIronwoodFields,
+        ))
+    }
+
+    /// Validates V7 local rules, native fields, and network activation.
+    ///
+    /// See [`Self::validate_v7_as_at`] for checks and errors.
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
+    pub fn validate_v7_at<P: Parameters>(
+        &self,
+        params: &P,
+        height: BlockHeight,
+    ) -> Result<AllNativeTransaction, V7ValidationError> {
+        self.validate_v7_as_at::<NativeBundles<Authorized>, P>(
+            params,
+            height,
+            &BundleFieldValidators::new(
+                NativeTransparentFields,
+                NativeSaplingFields,
+                NativeOrchardFields,
+                NativeIronwoodFields,
+            ),
+        )
     }
 }
 
@@ -367,4 +544,327 @@ fn check_orchard_cross_address(body: &V7TransactionBodyBytes) -> Result<(), V7Va
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU8;
+
+    use zcash_protocol::consensus::{BlockHeight, BranchId, MAIN_NETWORK};
+
+    use crate::transaction::{
+        V7ConsensusError, V7ValidationError,
+        bytes::{
+            CoinbaseBundleBytes, OrchardActionBytes, OrchardSignatureBytes, SaplingOutputBytes,
+            SaplingSignatureBytes, SighashInfo, TransactionBytes, TransparentEffectsBytes,
+            TransparentOutputBytes, TransparentOutputValueBytes, TransparentScriptBytes,
+            V7AuthBundleBytes, V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes,
+            V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
+        },
+        parts::{
+            Absent, BundleFieldValidationError, BundleFieldValidators, BundleSet, ByteBundles,
+            NativeTransparentFields, Transparent, UnavailableFields,
+        },
+        zip248::BundleType,
+    };
+
+    /// A height encoded identically by the expiry and coinbase fields.
+    const HEIGHT: BlockHeight = BlockHeight::from_u32(1);
+
+    const TRANSPARENT_FIELDS: BundleFieldValidators<
+        NativeTransparentFields,
+        UnavailableFields,
+        UnavailableFields,
+        UnavailableFields,
+    > = BundleFieldValidators::new(
+        NativeTransparentFields,
+        UnavailableFields,
+        UnavailableFields,
+        UnavailableFields,
+    );
+
+    fn coinbase() -> V7EffectBundleBytes {
+        V7EffectBundleBytes::Coinbase(
+            CoinbaseBundleBytes::from_parts(HEIGHT, 0, vec![], vec![], None).unwrap(),
+        )
+    }
+
+    fn bytes(
+        effects: alloc::vec::Vec<V7EffectBundleBytes>,
+        auth: alloc::vec::Vec<V7AuthBundleBytes>,
+    ) -> TransactionBytes {
+        TransactionBytes::from_v7_parts(
+            BranchId::Nu8.into(),
+            HEIGHT,
+            V7TransactionBodyBytes::from_parts(vec![], effects, auth).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn sapling(sighash_info: SighashInfo) -> TransactionBytes {
+        bytes(
+            vec![
+                coinbase(),
+                V7EffectBundleBytes::Sapling(V7SaplingBundleBytes::from_parts(
+                    vec![],
+                    vec![SaplingOutputBytes::from_parts(
+                        [0xff; 32], [0; 32], [0; 32], [0; 580], [0; 80],
+                    )],
+                )),
+            ],
+            vec![V7AuthBundleBytes::Sapling(V7SaplingAuthBytes::from_parts(
+                None,
+                vec![],
+                vec![],
+                vec![[0; 192]],
+                Some(SaplingSignatureBytes::from_parts(sighash_info, [0; 64])),
+            ))],
+        )
+    }
+
+    fn check_field_error_source(error: &V7ValidationError) {
+        let source = core::error::Error::source(error)
+            .unwrap()
+            .downcast_ref::<BundleFieldValidationError>()
+            .unwrap();
+        match source {
+            BundleFieldValidationError::Unavailable => {
+                assert!(core::error::Error::source(source).is_none());
+            }
+            BundleFieldValidationError::InvalidFields(_) => {
+                assert!(
+                    core::error::Error::source(source)
+                        .unwrap()
+                        .is::<corez::io::Error>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transparent_full_validation_needs_no_native_shielded_features() {
+        let transaction = bytes(
+            vec![
+                V7EffectBundleBytes::Transparent(TransparentEffectsBytes::from_parts(
+                    vec![],
+                    vec![TransparentOutputBytes::from_parts(
+                        TransparentOutputValueBytes::from_i64(0),
+                        TransparentScriptBytes::from_bytes(vec![]),
+                    )],
+                    vec![],
+                    vec![],
+                    0,
+                )),
+                coinbase(),
+            ],
+            vec![],
+        );
+        transaction.check_v7_rules().unwrap();
+        let checked = transaction
+            .validate_v7_as::<ByteBundles>(&TRANSPARENT_FIELDS)
+            .unwrap();
+        assert!(checked.transparent_bundle().is_some());
+        assert!(checked.sapling_bundle().is_none());
+
+        type Selected =
+            BundleSet<Transparent<transparent::bundle::Authorized>, Absent, Absent, Absent, Absent>;
+        let selected = transaction
+            .validate_v7_as::<Selected>(&TRANSPARENT_FIELDS)
+            .unwrap();
+        assert_eq!(selected.txid(), checked.txid());
+        let mut encoded = alloc::vec::Vec::new();
+        transaction.write(&mut encoded).unwrap();
+        let read = crate::transaction::Transaction::<Selected>::read_and_validate_v7(
+            &encoded[..],
+            &TRANSPARENT_FIELDS,
+        )
+        .unwrap();
+        assert_eq!(read.txid(), selected.txid());
+        let mut transparent = alloc::vec::Vec::new();
+        read.write_transparent(&mut transparent).unwrap();
+        assert!(!transparent.is_empty());
+        let unavailable = BundleFieldValidators::new(
+            UnavailableFields,
+            UnavailableFields,
+            UnavailableFields,
+            UnavailableFields,
+        );
+        assert!(matches!(
+            transaction.validate_v7_as::<Selected>(&unavailable),
+            Err(V7ValidationError::BundleFields {
+                source: BundleFieldValidationError::Unavailable,
+                ..
+            }),
+        ));
+    }
+
+    #[cfg(feature = "sapling")]
+    #[test]
+    fn explicit_native_sapling_fields_preserve_byte_storage() {
+        let fixture = include_str!("../tests/data/zip_0248/signature_effects.txt")
+            .lines()
+            .find_map(|line| line.strip_prefix("sapling="))
+            .unwrap();
+        let effects = V7SaplingBundleBytes::read(&hex::decode(fixture).unwrap()).unwrap();
+        let transaction = bytes(
+            vec![
+                coinbase(),
+                V7EffectBundleBytes::Sapling(V7SaplingBundleBytes::from_parts(
+                    vec![],
+                    vec![effects.outputs()[0].clone()],
+                )),
+            ],
+            vec![V7AuthBundleBytes::Sapling(V7SaplingAuthBytes::from_parts(
+                None,
+                vec![],
+                vec![],
+                vec![[0; 192]],
+                Some(SaplingSignatureBytes::from_parts(SighashInfo::V0, [0; 64])),
+            ))],
+        );
+        transaction.check_v7_rules().unwrap();
+        assert!(matches!(
+            transaction.validate_v7_as::<ByteBundles>(&TRANSPARENT_FIELDS),
+            Err(V7ValidationError::BundleFields {
+                source: BundleFieldValidationError::Unavailable,
+                ..
+            }),
+        ));
+        let native = BundleFieldValidators::new(
+            UnavailableFields,
+            crate::transaction::parts::NativeSaplingFields,
+            UnavailableFields,
+            UnavailableFields,
+        );
+        let checked = transaction.validate_v7_as::<ByteBundles>(&native).unwrap();
+        assert_eq!(checked.to_bytes().unwrap(), transaction);
+        type Selected =
+            BundleSet<Absent, Absent, crate::transaction::parts::ByteSapling, Absent, Absent>;
+        let selected = transaction.validate_v7_as::<Selected>(&native).unwrap();
+        assert_eq!(selected.to_bytes().unwrap(), transaction);
+        assert_eq!(selected.txid(), checked.txid());
+    }
+
+    #[test]
+    fn structural_validation_does_not_claim_native_sapling_fields() {
+        let transaction = sapling(SighashInfo::V0);
+        transaction.check_v7_rules().unwrap();
+        let error = transaction
+            .validate_v7_as::<ByteBundles>(&TRANSPARENT_FIELDS)
+            .unwrap_err();
+        check_field_error_source(&error);
+        let V7ValidationError::BundleFields { bundle, source } = error else {
+            panic!("expected typed native field failure, got {error:?}");
+        };
+        assert_eq!(bundle.bundle_type(), BundleType::SAPLING);
+        assert!(matches!(source, BundleFieldValidationError::Unavailable));
+        #[cfg(feature = "sapling")]
+        {
+            let native = BundleFieldValidators::new(
+                NativeTransparentFields,
+                crate::transaction::parts::NativeSaplingFields,
+                UnavailableFields,
+                UnavailableFields,
+            );
+            let error = transaction
+                .validate_v7_as::<ByteBundles>(&native)
+                .unwrap_err();
+            check_field_error_source(&error);
+            assert!(matches!(
+                error,
+                V7ValidationError::BundleFields {
+                    source: BundleFieldValidationError::InvalidFields(_),
+                    ..
+                },
+            ));
+        }
+    }
+
+    #[test]
+    fn structural_validation_does_not_claim_native_ironwood_fields() {
+        let transaction = bytes(
+            vec![
+                coinbase(),
+                V7EffectBundleBytes::Ironwood(V7OrchardBundleBytes::from_parts(
+                    vec![OrchardActionBytes::from_parts(
+                        [0xff; 32], [0; 32], [0; 32], [0; 32], [0; 32], [0; 580], [0; 80],
+                    )],
+                    0b0000_0010,
+                )),
+            ],
+            vec![V7AuthBundleBytes::Ironwood(V7OrchardAuthBytes::from_parts(
+                Some([0; 32]),
+                vec![0; crate::transaction::bytes::orchard::expected_proof_size(1).unwrap()],
+                vec![OrchardSignatureBytes::from_parts(SighashInfo::V0, [0; 64])],
+                Some(OrchardSignatureBytes::from_parts(SighashInfo::V0, [0; 64])),
+            ))],
+        );
+        transaction.check_v7_rules().unwrap();
+        let error = transaction
+            .validate_v7_as::<ByteBundles>(&TRANSPARENT_FIELDS)
+            .unwrap_err();
+        check_field_error_source(&error);
+        let V7ValidationError::BundleFields { bundle, source } = error else {
+            panic!("expected typed native field failure, got {error:?}");
+        };
+        assert_eq!(bundle.bundle_type(), BundleType::IRONWOOD);
+        assert!(matches!(source, BundleFieldValidationError::Unavailable));
+        #[cfg(feature = "orchard")]
+        {
+            let native = BundleFieldValidators::new(
+                NativeTransparentFields,
+                UnavailableFields,
+                UnavailableFields,
+                crate::transaction::parts::NativeIronwoodFields,
+            );
+            let error = transaction
+                .validate_v7_as::<ByteBundles>(&native)
+                .unwrap_err();
+            check_field_error_source(&error);
+            assert!(matches!(
+                error,
+                V7ValidationError::BundleFields {
+                    source: BundleFieldValidationError::InvalidFields(_),
+                    ..
+                },
+            ));
+        }
+    }
+
+    #[test]
+    fn structural_validation_rejects_unsupported_known_sighash_declarations() {
+        let transaction = sapling(SighashInfo::Unrecognized {
+            variant: NonZeroU8::new(1).unwrap(),
+            associated_data: vec![],
+        });
+        assert!(matches!(
+            transaction.check_v7_rules(),
+            Err(V7ValidationError::UnsupportedSighashInfo { .. })
+        ));
+        assert!(matches!(
+            transaction.validate_v7_as::<ByteBundles>(&TRANSPARENT_FIELDS),
+            Err(V7ValidationError::UnsupportedSighashInfo { .. })
+        ));
+    }
+
+    #[test]
+    fn contextual_validation_checks_activation_before_native_fields() {
+        let transaction = sapling(SighashInfo::V0);
+        assert!(matches!(
+            transaction.check_v7_rules_at(&MAIN_NETWORK, HEIGHT),
+            Err(V7ValidationError::Consensus(
+                V7ConsensusError::NotActivatedAtHeight { .. }
+            ))
+        ));
+        assert!(matches!(
+            transaction.validate_v7_as_at::<ByteBundles, _>(
+                &MAIN_NETWORK,
+                HEIGHT,
+                &TRANSPARENT_FIELDS
+            ),
+            Err(V7ValidationError::Consensus(
+                V7ConsensusError::NotActivatedAtHeight { .. }
+            ))
+        ));
+    }
 }

@@ -26,6 +26,7 @@
 use rand_core::{CryptoRng, Rng};
 
 use orchard::keys::FullViewingKey;
+use zcash_primitives::transaction::builder::PcztResult;
 use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 use zcash_protocol::value::Zatoshis;
@@ -187,9 +188,10 @@ where
         }
     };
 
-    let build_result = builder
+    let build_result: PcztResult<_> = builder
         .build_for_pczt(&mut rng, &Zip317FeeRule::standard())
-        .map_err(|e| BuildError::Build(format!("transfer: build: {e}")))?;
+        .map_err(|e| BuildError::Build(format!("transfer: build: {e}")))?
+        .into();
 
     let pczt = finalize_pczt(rng, params, build_result.pczt_parts, account_derivation)?;
     Ok((pczt, source_change))

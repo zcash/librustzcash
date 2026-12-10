@@ -2,13 +2,14 @@
 //!
 //! - Creates bindingSig and extracts the final transaction.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{cell::RefCell, marker::PhantomData};
 
 use rand_core::{CryptoRng, Rng};
 
 use zcash_primitives::transaction::{
-    Authorization, Transaction, TxVersion,
+    AllNativeTransaction, Authorization, Authorized, BundleMapError, TxVersion,
+    parts::NativeBundles,
     sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
 };
 
@@ -137,7 +138,7 @@ impl<'a> TransactionExtractor<'a> {
     /// validation of the extracted transaction.
     ///
     /// Returns [`Error::Transaction`] if the transaction cannot be serialized.
-    pub fn extract<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Transaction, Error> {
+    pub fn extract<R: Rng + CryptoRng>(self, mut rng: R) -> Result<AllNativeTransaction, Error> {
         let Self {
             pczt,
             sapling_vk,
@@ -224,12 +225,14 @@ impl<'a> TransactionExtractor<'a> {
         let ironwood_sighashes = sighashes.ironwood();
 
         // Create the binding signatures. The bundle mappers each need the RNG, and
-        // `try_map_bundles` calls them one at a time.
+        // the authorization mappers are called one at a time.
         let binding_rng = RefCell::new(&mut rng);
-        let tx_data = tx_data.try_map_bundles(
-            |t| Ok(t.map(|t| t.map_authorization(transparent::RemoveInputInfo))),
-            |s| {
-                s.map(|s| match sapling_sighashes.ok_or(Error::SighashMismatch)? {
+        let tx_data = tx_data
+            .try_map_authorization_checked::<NativeBundles<Authorized>, Error>(
+                &(),
+                |t| Ok(t.map_authorization(transparent::RemoveInputInfo)),
+                |never| match never {},
+                |s| match sapling_sighashes.ok_or(Error::SighashMismatch)? {
                     ShieldedSighashes::Shared(sighash) => s
                         .apply_binding_signature(*sighash, &mut **binding_rng.borrow_mut())
                         .ok_or(Error::SighashMismatch),
@@ -240,43 +243,14 @@ impl<'a> TransactionExtractor<'a> {
                             &mut **binding_rng.borrow_mut(),
                         )
                         .ok_or(Error::SighashMismatch),
-                })
-                .transpose()
-            },
-            |o| {
-                // `try_map_bundles` applies this closure to the Orchard bundle and then
-                // the Ironwood bundle, which have distinct digests. The bundle's own pool
-                // selects which set applies.
-                o.map(|o| {
-                    let value_pool = o.bundle_version().value_pool();
-                    let sighashes = match value_pool {
-                        ::orchard::ValuePool::Orchard => orchard_sighashes,
-                        ::orchard::ValuePool::Ironwood => ironwood_sighashes,
-                    }
-                    .ok_or(Error::SighashMismatch)?;
-                    match sighashes {
-                        ShieldedSighashes::Shared(sighash) => o
-                            .apply_binding_signature(*sighash, &mut **binding_rng.borrow_mut())
-                            .ok_or(Error::SighashMismatch),
-                        ShieldedSighashes::PerItem { items, binding } => o
-                            .apply_binding_signature_with_sighashes(
-                                items,
-                                *binding,
-                                &mut **binding_rng.borrow_mut(),
-                            )
-                            .map_err(|e| match value_pool {
-                                ::orchard::ValuePool::Orchard => {
-                                    Error::Orchard(OrchardError::Extract(e))
-                                }
-                                ::orchard::ValuePool::Ironwood => {
-                                    Error::Ironwood(IronwoodError::Extract(e))
-                                }
-                            }),
-                    }
-                })
-                .transpose()
-            },
-        )?;
+                },
+                |o| bind_orchard_bundle(o, orchard_sighashes, &mut **binding_rng.borrow_mut()),
+                |i| bind_orchard_bundle(i, ironwood_sighashes, &mut **binding_rng.borrow_mut()),
+            )
+            .map_err(|error| match error {
+                BundleMapError::Mapper(error) => error,
+                other => Error::AuthorizationMapping(Box::new(other)),
+            })?;
 
         let tx = tx_data.freeze().map_err(Error::Transaction)?;
 
@@ -342,6 +316,28 @@ fn v7_bundle_sighashes(
     })
 }
 
+fn bind_orchard_bundle<R: Rng + CryptoRng>(
+    bundle: ::orchard::Bundle<::orchard::pczt::Unbound, zcash_protocol::value::ZatBalance>,
+    sighashes: Option<ShieldedSighashes<'_>>,
+    rng: &mut R,
+) -> Result<
+    ::orchard::Bundle<::orchard::bundle::Authorized, zcash_protocol::value::ZatBalance>,
+    Error,
+> {
+    let value_pool = bundle.bundle_version().value_pool();
+    match sighashes.ok_or(Error::SighashMismatch)? {
+        ShieldedSighashes::Shared(sighash) => bundle
+            .apply_binding_signature(*sighash, rng)
+            .ok_or(Error::SighashMismatch),
+        ShieldedSighashes::PerItem { items, binding } => bundle
+            .apply_binding_signature_with_sighashes(items, *binding, rng)
+            .map_err(|error| match value_pool {
+                ::orchard::ValuePool::Orchard => Error::Orchard(OrchardError::Extract(error)),
+                ::orchard::ValuePool::Ironwood => Error::Ironwood(IronwoodError::Extract(error)),
+            }),
+    }
+}
+
 struct Unbound;
 
 impl Authorization for Unbound {
@@ -361,6 +357,8 @@ pub enum Error {
     SighashMismatch,
     /// The extracted transaction cannot be serialized.
     Transaction(corez::io::Error),
+    /// Binding signatures could not be attached without changing the effects.
+    AuthorizationMapping(Box<BundleMapError<Error>>),
     Transparent(TransparentError),
 }
 

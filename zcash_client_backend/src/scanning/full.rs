@@ -11,7 +11,10 @@ use tracing::{debug, trace, warn};
 use zcash_note_encryption::{Domain, batch};
 use zcash_primitives::{
     block::{Block, BlockHeader},
-    transaction::{Transaction, components::sapling::zip212_enforcement},
+    transaction::{
+        AllNativeTransaction, Authorized, components::sapling::zip212_enforcement,
+        parts::NativeBundles,
+    },
 };
 use zcash_protocol::{
     ShieldedPool,
@@ -202,7 +205,7 @@ where
         &mut self,
         params: &P,
         height: BlockHeight,
-        tx: Transaction,
+        tx: AllNativeTransaction,
     ) -> PendingBatch<IvkTag>
     where
         P: consensus::Parameters + Send + 'static,
@@ -253,7 +256,7 @@ where
 
 /// A pending batch decryption result for a single transaction.
 pub(crate) struct PendingBatch<IvkTag> {
-    tx: Transaction,
+    tx: AllNativeTransaction,
     sapling_batch: Option<BatchReceiver<IvkTag, SaplingDomain, <SaplingDomain as Domain>::Memo>>,
     #[cfg(feature = "orchard")]
     orchard_batch: Option<BatchReceiver<IvkTag, OrchardDomain, <OrchardDomain as Domain>::Memo>>,
@@ -319,7 +322,7 @@ impl<IvkTag> PendingBatch<IvkTag> {
 /// This is an opaque value, produced by [`decrypt_block`] (or the `sync::decryptor`
 /// engine) and consumed by [`scan_block`]; it is not intended to be inspected directly.
 pub struct BatchResult<IvkTag> {
-    tx: Transaction,
+    tx: AllNativeTransaction,
     sapling:
         HashMap<usize, DecryptedOutput<IvkTag, SaplingDomain, <SaplingDomain as Domain>::Memo>>,
     #[cfg(feature = "orchard")]
@@ -332,6 +335,8 @@ pub struct BatchResult<IvkTag> {
 
 /// Decrypts a block with a set of [`ScanningKeys`].
 ///
+/// Use [`Block::read_native`] to decode the native bundles required by scanning.
+///
 /// This is an inline, synchronous alternative to the batch decryption engine in the
 /// `sync::decryptor` module (available behind the `sync-decryptor` feature flag): it
 /// internally spins up batch runners to process the block, and discards them afterwards.
@@ -340,7 +345,7 @@ pub struct BatchResult<IvkTag> {
 /// second half.
 pub fn decrypt_block<P, AccountId, IvkTag>(
     params: &P,
-    block: Block,
+    block: Block<NativeBundles<Authorized>>,
     scanning_keys: &ScanningKeys<AccountId, IvkTag>,
 ) -> (BlockHeader, Vec<BatchResult<IvkTag>>)
 where
@@ -799,7 +804,7 @@ fn tree_sizes_around(
 ///
 /// Note commitment tree sizes are `u32`-bounded by the protocol, so a valid transaction
 /// can never contain more than `u32::MAX` outputs.
-fn sapling_output_count(tx: &Transaction) -> u32 {
+fn sapling_output_count(tx: &AllNativeTransaction) -> u32 {
     tx.sapling_bundle().map_or(0, |b| {
         u32::try_from(b.shielded_outputs().len()).expect("Sapling output count cannot exceed a u32")
     })
@@ -810,7 +815,7 @@ fn sapling_output_count(tx: &Transaction) -> u32 {
 /// Note commitment tree sizes are `u32`-bounded by the protocol, so a valid transaction
 /// can never contain more than `u32::MAX` actions.
 #[cfg(feature = "orchard")]
-fn orchard_action_count(tx: &Transaction) -> u32 {
+fn orchard_action_count(tx: &AllNativeTransaction) -> u32 {
     tx.orchard_bundle().map_or(0, |b| {
         u32::try_from(b.actions().len()).expect("Orchard action count cannot exceed a u32")
     })
@@ -821,7 +826,7 @@ fn orchard_action_count(tx: &Transaction) -> u32 {
 /// Note commitment tree sizes are `u32`-bounded by the protocol, so a valid transaction
 /// can never contain more than `u32::MAX` actions.
 #[cfg(feature = "orchard")]
-fn ironwood_action_count(tx: &Transaction) -> u32 {
+fn ironwood_action_count(tx: &AllNativeTransaction) -> u32 {
     tx.ironwood_bundle().map_or(0, |b| {
         u32::try_from(b.actions().len()).expect("Ironwood action count cannot exceed a u32")
     })
@@ -889,7 +894,7 @@ impl PositionTracker {
         self.sapling_tree_position + sapling_output_count == self.sapling_final_tree_size
     }
 
-    fn tx_contains_last_sapling_outputs_in_block(&self, tx: &Transaction) -> bool {
+    fn tx_contains_last_sapling_outputs_in_block(&self, tx: &AllNativeTransaction) -> bool {
         self.contains_last_sapling_outputs(sapling_output_count(tx))
     }
 
@@ -902,7 +907,7 @@ impl PositionTracker {
     }
 
     #[cfg(feature = "orchard")]
-    fn tx_contains_last_orchard_actions_in_block(&self, tx: &Transaction) -> bool {
+    fn tx_contains_last_orchard_actions_in_block(&self, tx: &AllNativeTransaction) -> bool {
         self.contains_last_orchard_actions(orchard_action_count(tx))
     }
 
@@ -915,7 +920,7 @@ impl PositionTracker {
     }
 
     #[cfg(feature = "orchard")]
-    fn tx_contains_last_ironwood_actions_in_block(&self, tx: &Transaction) -> bool {
+    fn tx_contains_last_ironwood_actions_in_block(&self, tx: &AllNativeTransaction) -> bool {
         self.contains_last_ironwood_actions(ironwood_action_count(tx))
     }
 
@@ -935,7 +940,7 @@ impl PositionTracker {
         }
     }
 
-    fn increment_over_tx(&mut self, tx: &Transaction) {
+    fn increment_over_tx(&mut self, tx: &AllNativeTransaction) {
         self.increment(
             sapling_output_count(tx),
             #[cfg(feature = "orchard")]
@@ -1012,7 +1017,7 @@ mod tests {
 
         let recipient = TransparentAddress::PublicKeyHash([0x22; 20]);
         let prevout = OutPoint::new([0x33; 32], 7);
-        let tx = TransactionData::<Authorized>::from_parts(
+        let tx = TransactionData::<zcash_primitives::transaction::parts::NativeBundles<Authorized>>::from_parts(
             TxVersion::V5,
             BranchId::Nu5,
             0,

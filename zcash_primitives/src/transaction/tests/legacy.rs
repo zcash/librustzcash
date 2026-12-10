@@ -22,7 +22,7 @@ use zcash_protocol::{
 
 use super::with_test_transparent_auth;
 use crate::transaction::{
-    Authorized, Transaction, TransactionData, TxVersion,
+    AllNativeTransaction, Authorized, TransactionData, TxVersion,
     bytes::{
         LegacyTransparentBundleBytes, SproutJoinSplitBytes, SproutProofBytes, TransactionBytes,
     },
@@ -46,13 +46,7 @@ use {
     zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK},
 };
 
-#[allow(non_snake_case)] // Generated field names match the wire specification.
-#[path = "data/legacy/transaction_legacy.rs"]
-mod transaction_legacy;
-
-#[allow(non_snake_case, dead_code)] // The generated v5 txid is not used by the byte-layer test.
-#[path = "data/legacy/transaction_v5.rs"]
-mod transaction_v5;
+use super::super::legacy_structure::{transaction_legacy, transaction_v5};
 
 /// The high bit of a transaction version header indicates an Overwintered format.
 const OVERWINTERED_FLAG: u32 = 1 << 31;
@@ -185,7 +179,7 @@ fn upstream_legacy_transaction_structure() {
             _ => unreachable!(),
         };
         let mut reader = vector.tx;
-        let typed = Transaction::read(&mut reader, branch)
+        let typed = AllNativeTransaction::read(&mut reader, branch)
             .unwrap_or_else(|err| panic!("vector {i}: typed read failed: {err}"));
         assert!(reader.is_empty(), "vector {i}: unread transaction bytes");
         assert_eq!(typed.txid().as_ref(), &vector.txid, "vector {i}");
@@ -336,8 +330,8 @@ fn transparent_bundle() -> TransparentBundle<TransparentAuthorized, Zatoshis> {
     )
 }
 
-fn transaction(version: TxVersion, branch_id: BranchId) -> Transaction {
-    TransactionData::<Authorized>::from_parts(
+fn transaction(version: TxVersion, branch_id: BranchId) -> AllNativeTransaction {
+    TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts(
         version,
         branch_id,
         0xf0e0_d0c0,
@@ -352,7 +346,7 @@ fn transaction(version: TxVersion, branch_id: BranchId) -> Transaction {
     .unwrap()
 }
 
-fn wire(tx: &Transaction) -> Vec<u8> {
+fn wire(tx: &AllNativeTransaction) -> Vec<u8> {
     let mut bytes = Vec::new();
     tx.write(&mut bytes).unwrap();
     bytes
@@ -429,7 +423,7 @@ fn legacy_versions_keep_their_wire_txid_and_sighash() {
         assert_eq!(hex::encode(&encoded), vector.wire);
         assert_eq!(hex::encode(tx.txid().as_ref()), vector.txid);
 
-        let parsed = Transaction::read(&encoded[..], vector.branch_id).unwrap();
+        let parsed = AllNativeTransaction::read(&encoded[..], vector.branch_id).unwrap();
         assert_eq!(parsed.version(), vector.version);
         assert_eq!(parsed.txid(), tx.txid());
         assert_eq!(wire(&parsed), encoded);
@@ -479,7 +473,7 @@ fn sprout_bundle() -> sprout::Bundle {
 
 #[test]
 fn v4_sprout_bundle_round_trips_through_typed_data() {
-    let tx = TransactionData::<Authorized>::from_parts(
+    let tx = TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts(
         TxVersion::V4,
         BranchId::Sapling,
         0,
@@ -494,7 +488,7 @@ fn v4_sprout_bundle_round_trips_through_typed_data() {
     .unwrap();
 
     let encoded = wire(&tx);
-    let parsed = Transaction::read(&encoded[..], BranchId::Sapling).unwrap();
+    let parsed = AllNativeTransaction::read(&encoded[..], BranchId::Sapling).unwrap();
     assert_eq!(parsed.version(), TxVersion::V4);
     assert_eq!(parsed.sprout_bundle().unwrap().joinsplits.len(), 1);
     assert_eq!(parsed.txid(), tx.txid());
@@ -557,7 +551,7 @@ fn builder_signs_v4_with_the_shared_shielded_sighash() {
     assert!(tx.sprout_bundle().is_none());
 
     let encoded = wire(tx);
-    let parsed = Transaction::read(&encoded[..], BranchId::Sapling).unwrap();
+    let parsed = AllNativeTransaction::read(&encoded[..], BranchId::Sapling).unwrap();
     assert_eq!(parsed.txid(), tx.txid());
     assert_eq!(wire(&parsed), encoded);
 

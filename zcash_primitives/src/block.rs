@@ -8,6 +8,7 @@
 use alloc::{string::ToString, vec::Vec};
 use core::{fmt, ops::Deref};
 
+use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, ErrorKind, Read, Write};
 use memuse::DynamicUsage;
 use nonempty::NonEmpty;
@@ -19,8 +20,22 @@ use zcash_script::{Opcode, opcode::PossiblyBad};
 
 use crate::{
     encoding::{ReadBytesExt, WriteBytesExt},
-    transaction::{Transaction, TxVersion, coinbase::is_coinbase},
+    transaction::{
+        Transaction, TransactionDigest, TxVersion, Zip244Digests,
+        coinbase::is_coinbase,
+        parts::{
+            Absent, Bundles, ByteBundles, ByteTransparent, CheckV7Effects, DecodeBundle,
+            DecodeSprout, EncodeBundle, EncodeSprout, IronwoodPart, OrchardPart, OrchardWire,
+            SaplingPart, SaplingWire, ShieldedBalance, Transparent, TransparentAccounting,
+            TransparentInputEffects, TransparentPart, TransparentWire, WriteBundle, WriteSprout,
+            WriteV4Sapling,
+        },
+        txid::TxIdDigester,
+    },
 };
+
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+use crate::transaction::{Authorized, parts::NativeBundles};
 
 pub use equihash;
 
@@ -182,21 +197,183 @@ impl BlockHeader {
 }
 
 /// A Zcash block.
-#[derive(Debug)]
-pub struct Block {
+///
+/// [`Block::read`] retains transaction bundles in their wire representation.
+/// `B` selects the bundle representations for the transactions in the block.
+pub struct Block<B: Bundles = ByteBundles> {
     header: BlockHeader,
-    vtx: NonEmpty<Transaction>,
+    vtx: NonEmpty<Transaction<B>>,
     claimed_height: BlockHeight,
 }
 
-impl Block {
+impl<B: Bundles> fmt::Debug for Block<B>
+where
+    Transaction<B>: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Block")
+            .field("header", &self.header)
+            .field("vtx", &self.vtx)
+            .field("claimed_height", &self.claimed_height)
+            .finish()
+    }
+}
+
+/// Provides the legacy coinbase height script for a selected transparent representation.
+///
+/// The returned script must belong to the first legacy input exposed by
+/// [`TransparentInputEffects::legacy_input_effects`]. The block reader uses this only
+/// for pre-V7 coinbase transactions.
+pub trait LegacyCoinbaseScript: TransparentInputEffects {
+    /// The script of the first transparent input in the legacy format.
+    fn first_script_sig(bundle: &Self::Bundle) -> Option<&[u8]>;
+}
+
+impl LegacyCoinbaseScript for ByteTransparent {
+    fn first_script_sig(bundle: &Self::Bundle) -> Option<&[u8]> {
+        let TransparentWire::Legacy(bundle) = bundle.wire() else {
+            return None;
+        };
+        bundle
+            .inputs()
+            .first()
+            .map(|input| input.script_sig().as_bytes())
+    }
+}
+
+impl LegacyCoinbaseScript for Transparent<::transparent::bundle::Authorized> {
+    fn first_script_sig(bundle: &Self::Bundle) -> Option<&[u8]> {
+        bundle
+            .vin()
+            .first()
+            .map(|input| input.script_sig().0.0.as_slice())
+    }
+}
+
+impl LegacyCoinbaseScript for Absent {
+    fn first_script_sig(bundle: &Self::Bundle) -> Option<&[u8]> {
+        match *bundle {}
+    }
+}
+
+impl Block<ByteBundles> {
     /// Parses a block from bytes.
     ///
-    /// A null transparent input is accepted only in the first transaction of
-    /// a block when that transaction uses the pre-v7 coinbase format.
+    /// The transactions retain their bundle wire encodings. This does not validate the
+    /// shielded bundle contents or verify that the block is valid in any chain.
     ///
-    /// Limitation: currently this method returns an error if given a genesis block.
-    pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
+    /// A null transparent input is accepted only in the first transaction of
+    /// a block when that transaction uses the pre-V7 coinbase format.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid wire encodings, invalid coinbase placement or
+    /// height, or I/O errors. This includes the genesis block, whose coinbase does
+    /// not encode a height.
+    pub fn read<R: Read, P: consensus::Parameters>(reader: R, params: &P) -> io::Result<Self> {
+        Self::read_selected(reader, params)
+    }
+}
+
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+impl Block<NativeBundles<Authorized>> {
+    /// Parses a block from bytes, decoding the transactions into native bundles.
+    ///
+    /// Returns the same structural errors as [`Block::read`], and an error if a
+    /// transaction cannot be decoded into native bundles.
+    pub fn read_native<R: Read, P: consensus::Parameters>(
+        reader: R,
+        params: &P,
+    ) -> io::Result<Self> {
+        Self::read_selected(reader, params)
+    }
+}
+
+type TransparentBundle<B> = <<B as Bundles>::Transparent as TransparentPart>::Bundle;
+type SaplingBundle<B> = <<B as Bundles>::Sapling as SaplingPart>::Bundle;
+type OrchardBundle<B> = <<B as Bundles>::Orchard as OrchardPart>::Bundle;
+type IronwoodBundle<B> = <<B as Bundles>::Ironwood as IronwoodPart>::Bundle;
+
+impl<B: Bundles> Block<B>
+where
+    B::Transparent: TransparentAccounting
+        + CheckV7Effects<TransparentBundle<B>>
+        + EncodeBundle<TransparentWire, TransparentBundle<B>>
+        + WriteBundle<TransparentWire, TransparentBundle<B>>,
+    B::Sprout: EncodeSprout + WriteSprout,
+    B::Sapling: ShieldedBalance<SaplingBundle<B>>
+        + CheckV7Effects<SaplingBundle<B>>
+        + EncodeBundle<SaplingWire, SaplingBundle<B>>
+        + WriteBundle<SaplingWire, SaplingBundle<B>>
+        + WriteV4Sapling<SaplingBundle<B>>,
+    B::Orchard: ShieldedBalance<OrchardBundle<B>>
+        + CheckV7Effects<OrchardBundle<B>>
+        + EncodeBundle<OrchardWire, OrchardBundle<B>>
+        + WriteBundle<OrchardWire, OrchardBundle<B>>,
+    B::Ironwood: ShieldedBalance<IronwoodBundle<B>>
+        + CheckV7Effects<IronwoodBundle<B>>
+        + EncodeBundle<OrchardWire, IronwoodBundle<B>>
+        + WriteBundle<OrchardWire, IronwoodBundle<B>>,
+{
+    /// Writes the complete block in its wire format.
+    ///
+    /// Returns an error if a transaction cannot be encoded or if writing fails.
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+        self.header.write(&mut writer)?;
+        Vector::write_nonempty(writer, &self.vtx, |w, tx| tx.write(w))
+    }
+}
+
+impl<B: Bundles> Block<B>
+where
+    B::Transparent: LegacyCoinbaseScript
+        + TransparentAccounting
+        + CheckV7Effects<TransparentBundle<B>>
+        + DecodeBundle<TransparentWire, TransparentBundle<B>>,
+    B::Sprout: DecodeSprout,
+    B::Sapling: ShieldedBalance<SaplingBundle<B>>
+        + CheckV7Effects<SaplingBundle<B>>
+        + DecodeBundle<SaplingWire, SaplingBundle<B>>,
+    B::Orchard: ShieldedBalance<OrchardBundle<B>>
+        + CheckV7Effects<OrchardBundle<B>>
+        + DecodeBundle<OrchardWire, OrchardBundle<B>>,
+    B::Ironwood: ShieldedBalance<IronwoodBundle<B>>
+        + CheckV7Effects<IronwoodBundle<B>>
+        + DecodeBundle<OrchardWire, IronwoodBundle<B>>,
+    TxIdDigester: TransactionDigest<B, Digest = Zip244Digests<Blake2bHash>>,
+{
+    /// Parses a block using the selected transaction bundle representations.
+    ///
+    /// Checks the same coinbase placement, height, and branch rules as [`Block::read`].
+    /// Bundle decoding checks depend on the selected representations; byte-backed
+    /// shielded bundles do not establish native field validity. No proofs or
+    /// signatures are verified.
+    ///
+    /// Returns an error for invalid framing, unavailable selected bundles, invalid
+    /// interpreted fields, coinbase placement or height, branch mismatches, or I/O.
+    pub fn read_selected<R: Read, P: consensus::Parameters>(
+        reader: R,
+        params: &P,
+    ) -> io::Result<Self> {
+        Self::read_with(
+            reader,
+            params,
+            |r, branch| Transaction::<B>::read(r, branch),
+            |tx, branch| Ok(tx.fix_consensus_branch_id(branch)),
+        )
+    }
+}
+
+impl<B: Bundles> Block<B> {
+    fn read_with<R: Read, P: consensus::Parameters>(
+        mut reader: R,
+        params: &P,
+        read_transaction: impl Fn(&mut R, consensus::BranchId) -> io::Result<Transaction<B>>,
+        rebranch: impl FnOnce(Transaction<B>, consensus::BranchId) -> io::Result<Transaction<B>>,
+    ) -> io::Result<Self>
+    where
+        B::Transparent: LegacyCoinbaseScript,
+    {
         let header = BlockHeader::read(&mut reader)?;
 
         // Instead of using `Vector::read`, we manually read the length, so we can then
@@ -210,7 +387,7 @@ impl Block {
         }
 
         // Parse with an arbitrary consensus branch ID initially; we will fix it later.
-        let coinbase = Transaction::read(&mut reader, consensus::BranchId::Sprout)?;
+        let coinbase = read_transaction(&mut reader, consensus::BranchId::Sprout)?;
 
         // Verify some simple structural consensus rules on the coinbase transaction.
         if coinbase.sprout_bundle().is_some() {
@@ -227,22 +404,16 @@ impl Block {
         let claimed_height = match coinbase.coinbase_bundle() {
             Some(coinbase_bundle) => coinbase_bundle.block_height(),
             None => {
-                let coinbase_transparent = coinbase
+                let script_sig = coinbase
                     .transparent_bundle()
-                    .filter(|_| is_coinbase(&coinbase))
+                    .filter(|_| coinbase.version() != TxVersion::V7 && is_coinbase(&coinbase))
+                    .and_then(B::Transparent::first_script_sig)
                     .ok_or_else(|| {
                         corez::io::Error::new(ErrorKind::Other, "first tx of block is not coinbase")
                     })?;
 
-                let coinbase_txin = coinbase_transparent.vin().first().ok_or_else(|| {
-                    corez::io::Error::new(
-                        ErrorKind::Other,
-                        "coinbase tx has no transparent input to carry its height",
-                    )
-                })?;
-
-                match coinbase_txin.script_sig().0.parse().next() {
-                    Some(Ok(PossiblyBad::Good(Opcode::PushValue(height)))) => height
+                match PossiblyBad::parse(script_sig).0 {
+                    Ok(PossiblyBad::Good(Opcode::PushValue(height))) => height
                         .to_num()
                         .map_err(|_| {
                             corez::io::Error::new(
@@ -271,11 +442,9 @@ impl Block {
         // Fix the coinbase tx's consensus branch ID if necessary.
         let consensus_branch_id = consensus::BranchId::for_height(params, claimed_height);
         let coinbase = match coinbase.version() {
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => coinbase
-                .into_data()
-                .fix_consensus_branch_id(consensus_branch_id)
-                .freeze()
-                .expect("valid"),
+            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
+                rebranch(coinbase, consensus_branch_id)?
+            }
             // All later tx versions directly commit to the consensus branch ID.
             _ => {
                 if coinbase.consensus_branch_id() != consensus_branch_id {
@@ -289,8 +458,8 @@ impl Block {
         };
 
         // Now parse the rest of the transactions with the expected consensus branch ID.
-        let mut non_coinbase = Array::read(&mut reader, n_tx - 1, |r| {
-            Transaction::read(r, consensus_branch_id)
+        let mut non_coinbase = Array::read(reader, n_tx - 1, |r| {
+            read_transaction(r, consensus_branch_id)
         })?;
 
         // Only a pre-v7 coinbase uses a null transparent input to mark coinbase
@@ -304,9 +473,10 @@ impl Block {
                 ));
             }
             if (is_v7 || index != 0)
-                && tx
-                    .transparent_bundle()
-                    .is_some_and(|b| b.vin().iter().any(|txin| txin.prevout() == &OutPoint::NULL))
+                && tx.transparent_bundle().is_some_and(|bundle| {
+                    B::Transparent::legacy_input_effects(bundle)
+                        .any(|input| *input.prevout() == (&OutPoint::NULL).into())
+                })
             {
                 return Err(corez::io::Error::new(
                     ErrorKind::Other,
@@ -329,13 +499,6 @@ impl Block {
         })
     }
 
-    /// Writes the block to the given writer.
-    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        self.header.write(&mut writer)?;
-        Vector::write_nonempty(&mut writer, &self.vtx, |w, tx| tx.write(w))?;
-        Ok(())
-    }
-
     /// Constructs a block from its component parts.
     ///
     /// This does not validate any consensus rules; in particular, `claimed_height` is not
@@ -344,7 +507,7 @@ impl Block {
     #[cfg(feature = "test-dependencies")]
     pub fn from_parts(
         header: BlockHeader,
-        vtx: NonEmpty<Transaction>,
+        vtx: NonEmpty<Transaction<B>>,
         claimed_height: BlockHeight,
     ) -> Self {
         Block {
@@ -355,7 +518,7 @@ impl Block {
     }
 
     /// Breaks this block into its component parts for further processing.
-    pub fn into_parts(self) -> (BlockHeader, NonEmpty<Transaction>) {
+    pub fn into_parts(self) -> (BlockHeader, NonEmpty<Transaction<B>>) {
         (self.header, self.vtx)
     }
 
@@ -368,7 +531,7 @@ impl Block {
     /// in the block and applied to chain state).
     ///
     /// The first transaction is always the coinbase transaction.
-    pub fn vtx(&self) -> &NonEmpty<Transaction> {
+    pub fn vtx(&self) -> &NonEmpty<Transaction<B>> {
         &self.vtx
     }
 
@@ -405,10 +568,16 @@ mod tests {
     use alloc::vec::Vec;
 
     use proptest::prelude::*;
+    use zcash_encoding::CompactSize;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId, MAIN_NETWORK},
+        local_consensus::LocalNetwork,
+    };
 
-    use super::{BlockHash, BlockHeader, testing::arb_block_hash};
-
-    use {super::Block, zcash_protocol::consensus::MAIN_NETWORK};
+    use super::{Block, BlockHash, BlockHeader, BlockHeaderData, testing::arb_block_hash};
+    use crate::transaction::bytes::{
+        CoinbaseBundleBytes, TransactionBytes, V7EffectBundleBytes, V7TransactionBodyBytes,
+    };
 
     const BLOCK_MAINNET_415000: [u8; 1640] = [
         0x04, 0x00, 0x00, 0x00, 0x52, 0x74, 0xb4, 0x3b, 0x9e, 0x4a, 0xd8, 0xf4, 0x3e, 0x93, 0xf7,
@@ -546,10 +715,35 @@ mod tests {
         );
         assert_eq!(block.claimed_height(), 415000.into());
         assert_eq!(block.vtx().len(), 1);
+        assert_eq!(
+            block.vtx().first().consensus_branch_id(),
+            BranchId::Overwinter
+        );
 
         let mut encoded = Vec::with_capacity(BLOCK_MAINNET_415000.len());
-        block.write(&mut encoded).unwrap();
+        Block::write(&block, &mut encoded).unwrap();
         assert_eq!(&BLOCK_MAINNET_415000[..], &encoded[..]);
+    }
+
+    #[test]
+    fn selected_native_transparent_block_read_write() {
+        type Selected = crate::transaction::parts::BundleSet<
+            crate::transaction::parts::Transparent<transparent::bundle::Authorized>,
+            crate::transaction::parts::ByteSprout,
+            crate::transaction::parts::ByteSapling,
+            crate::transaction::parts::ByteOrchard,
+            crate::transaction::parts::ByteIronwood,
+        >;
+        let block =
+            Block::<Selected>::read_selected(&BLOCK_MAINNET_415000[..], &MAIN_NETWORK).unwrap();
+        assert_eq!(block.claimed_height(), BlockHeight::from_u32(415_000));
+        assert_eq!(
+            block.vtx().first().consensus_branch_id(),
+            BranchId::Overwinter
+        );
+        let mut encoded = Vec::new();
+        block.write(&mut encoded).unwrap();
+        assert_eq!(encoded, BLOCK_MAINNET_415000);
     }
 
     #[test]
@@ -578,6 +772,77 @@ mod tests {
         }
     }
 
+    /// A height in the test network's NU8 epoch.
+    const TEST_HEIGHT: BlockHeight = BlockHeight::from_u32(500_000);
+
+    /// A regtest network with NU8 active from height 1 and no later upgrades.
+    fn nu8_test_network() -> LocalNetwork {
+        let height = || Some(1u32.into());
+        let network = LocalNetwork {
+            overwinter: height(),
+            sapling: height(),
+            blossom: height(),
+            heartwood: height(),
+            canopy: height(),
+            nu5: height(),
+            nu6: height(),
+            nu6_1: height(),
+            nu6_2: height(),
+            nu6_3: height(),
+            nu7: height(),
+            nu8: height(),
+            #[cfg(zcash_unstable = "nutachyon")]
+            nu_tachyon: None,
+        };
+        assert_eq!(BranchId::for_height(&network, TEST_HEIGHT), BranchId::Nu8);
+        network
+    }
+
+    fn block_prefix(n_tx: usize) -> Vec<u8> {
+        let header = BlockHeaderData {
+            version: 4,
+            prev_block: BlockHash([0; 32]),
+            merkle_root: [0; 32],
+            final_sapling_root: [0; 32],
+            time: 0,
+            bits: 0,
+            nonce: [0; 32],
+            solution: vec![],
+        }
+        .freeze()
+        .unwrap();
+
+        let mut buf = Vec::new();
+        header.write(&mut buf).unwrap();
+        CompactSize::write(&mut buf, n_tx).unwrap();
+        buf
+    }
+
+    #[test]
+    fn v7_coinbase_wire_round_trips_without_a_transparent_bundle() {
+        let coinbase =
+            CoinbaseBundleBytes::from_parts(TEST_HEIGHT, 0, vec![], vec![], None).unwrap();
+        let body = V7TransactionBodyBytes::from_parts(
+            vec![],
+            vec![V7EffectBundleBytes::Coinbase(coinbase)],
+            vec![],
+        )
+        .unwrap();
+        let transaction =
+            TransactionBytes::from_v7_parts(BranchId::Nu8.into(), TEST_HEIGHT, body).unwrap();
+        let mut encoded = block_prefix(1);
+        transaction.write(&mut encoded).unwrap();
+
+        let block = Block::read(&encoded[..], &nu8_test_network()).unwrap();
+        assert_eq!(block.claimed_height(), TEST_HEIGHT);
+        assert!(block.vtx().first().transparent_bundle().is_none());
+
+        let mut reencoded = Vec::new();
+        block.write(&mut reencoded).unwrap();
+        assert_eq!(reencoded, encoded);
+    }
+
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     mod nu8 {
         use alloc::vec::Vec;
 
@@ -585,65 +850,26 @@ mod tests {
             address::Script,
             bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxIn, TxOut},
         };
-        use zcash_encoding::CompactSize;
         use zcash_protocol::{
             consensus::{BlockHeight, BranchId},
-            local_consensus::LocalNetwork,
             value::{ZatBalance, Zatoshis},
         };
 
-        use super::super::{Block, BlockHash, BlockHeaderData};
+        use super::{Block, TEST_HEIGHT, block_prefix, nu8_test_network};
         use crate::transaction::{
             Authorized, Transaction, TransactionData, TxVersion,
             coinbase::coinbase_input,
+            parts::NativeBundles,
             zip248::{self, ValuePoolDeltasBuilder},
         };
 
-        /// A height in the test network's NU8 epoch.
-        const TEST_HEIGHT: BlockHeight = BlockHeight::from_u32(500_000);
+        type NativeTransaction = Transaction<NativeBundles<Authorized>>;
+
         /// The transparent output value used by the test transactions.
         const TEST_OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000);
 
-        /// A regtest network with NU8 active from height 1 and no later upgrades.
-        fn nu8_test_network() -> LocalNetwork {
-            let height = || Some(1u32.into());
-            let network = LocalNetwork {
-                overwinter: height(),
-                sapling: height(),
-                blossom: height(),
-                heartwood: height(),
-                canopy: height(),
-                nu5: height(),
-                nu6: height(),
-                nu6_1: height(),
-                nu6_2: height(),
-                nu6_3: height(),
-                nu7: height(),
-                nu8: height(),
-                #[cfg(zcash_unstable = "nutachyon")]
-                nu_tachyon: None,
-            };
-            assert_eq!(BranchId::for_height(&network, TEST_HEIGHT), BranchId::Nu8);
-            network
-        }
-
-        fn block_bytes(txs: &[Transaction]) -> Vec<u8> {
-            let header = BlockHeaderData {
-                version: 4,
-                prev_block: BlockHash([0; 32]),
-                merkle_root: [0; 32],
-                final_sapling_root: [0; 32],
-                time: 0,
-                bits: 0,
-                nonce: [0; 32],
-                solution: vec![],
-            }
-            .freeze()
-            .unwrap();
-
-            let mut buf = Vec::new();
-            header.write(&mut buf).unwrap();
-            CompactSize::write(&mut buf, txs.len()).unwrap();
+        fn block_bytes(txs: &[NativeTransaction]) -> Vec<u8> {
+            let mut buf = block_prefix(txs.len());
             for tx in txs {
                 tx.write(&mut buf).unwrap();
             }
@@ -652,14 +878,14 @@ mod tests {
 
         /// A v7 coinbase transaction with transparent outputs, no transparent inputs, and
         /// balanced value pool deltas.
-        fn v7_coinbase(height: BlockHeight) -> Transaction {
+        fn v7_coinbase(height: BlockHeight) -> NativeTransaction {
             v7_coinbase_with_inputs(height, vec![])
         }
 
         fn v7_coinbase_with_inputs(
             height: BlockHeight,
             vin: Vec<TxIn<TransparentAuthorized>>,
-        ) -> Transaction {
+        ) -> NativeTransaction {
             let coinbase =
                 zip248::CoinbaseBundle::from_parts(height, TEST_OUTPUT_VALUE, vec![], vec![], None)
                     .unwrap();
@@ -679,7 +905,7 @@ mod tests {
             )
             .unwrap();
 
-            TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+            TransactionData::<NativeBundles<Authorized>>::from_parts_with_value_pool_deltas(
                 TxVersion::V7,
                 BranchId::Nu8,
                 0,
@@ -713,7 +939,7 @@ mod tests {
         fn transparent_transaction(
             version: TxVersion,
             vin: Vec<TxIn<TransparentAuthorized>>,
-        ) -> Transaction {
+        ) -> NativeTransaction {
             let funded_prevout = vin.first().map(|input| input.prevout().clone());
             let transparent_bundle = Some(Bundle::from_legacy_parts(
                 vin,
@@ -721,7 +947,7 @@ mod tests {
                 TransparentAuthorized,
             ));
             let data = if version == TxVersion::V7 {
-                TransactionData::<Authorized>::from_parts_v7(
+                TransactionData::<NativeBundles<Authorized>>::from_parts_v7(
                     BranchId::Nu8,
                     0,
                     TEST_HEIGHT,
@@ -741,7 +967,7 @@ mod tests {
                     None,
                 )
             } else {
-                TransactionData::<Authorized>::from_parts(
+                TransactionData::<NativeBundles<Authorized>>::from_parts(
                     version,
                     BranchId::Nu8,
                     0,
@@ -759,7 +985,7 @@ mod tests {
             TxIn::from_parts(prevout, Script::default(), u32::MAX)
         }
 
-        fn legacy_coinbase() -> Transaction {
+        fn legacy_coinbase() -> NativeTransaction {
             let input = coinbase_input(TEST_HEIGHT, None).unwrap();
             transparent_transaction(
                 TxVersion::V5,
@@ -782,9 +1008,17 @@ mod tests {
             assert_eq!(block.claimed_height(), height);
             assert!(block.vtx().first().coinbase_bundle().is_some());
 
+            let native = Block::read_native(&bytes[..], &nu8_test_network()).unwrap();
+            assert_eq!(native.claimed_height(), height);
+            assert_eq!(native.vtx().first().txid(), block.vtx().first().txid());
+
             let mut reencoded = Vec::new();
             block.write(&mut reencoded).unwrap();
             assert_eq!(reencoded, bytes);
+
+            let mut native_encoded = Vec::new();
+            native.write(&mut native_encoded).unwrap();
+            assert_eq!(native_encoded, bytes);
         }
 
         /// The first transaction of a block must be a coinbase transaction, which for v7
@@ -839,6 +1073,8 @@ mod tests {
                 vec![spending_input(OutPoint::NULL)],
             )]);
             let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            assert!(alloc::format!("{error}").contains("v7 tx has null transparent input"));
+            let error = Block::read_native(&bytes[..], &nu8_test_network()).unwrap_err();
             assert!(alloc::format!("{error}").contains("v7 tx has null transparent input"));
         }
 

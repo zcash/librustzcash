@@ -1,4 +1,4 @@
-//! Transaction-layer interoperability with the pinned Zakura PQ corpus.
+//! AllNativeTransaction-layer interoperability with the pinned Zakura PQ corpus.
 
 use alloc::{format, vec::Vec};
 use core::num::NonZeroU8;
@@ -8,7 +8,7 @@ use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 use zcash_script::script;
 
 use super::{
-    Authorized, Transaction, TransactionBytes, TransactionData,
+    AllNativeTransaction, Authorized, TransactionBytes, TransactionData,
     bytes::{
         PqOutputBytes, TransparentAuthBytes, TransparentInputAuthBytes, TransparentSighashInfo,
         V7AuthBundleBytes, V7EffectBundleBytes, V7TransactionBodyBytes,
@@ -58,7 +58,7 @@ fn zakura_pq_vectors_match_wire_and_digests() {
             "{name}: byte counts"
         );
 
-        let decoded = Transaction::read(vector.tx, BranchId::Nu8).unwrap();
+        let decoded = AllNativeTransaction::read(vector.tx, BranchId::Nu8).unwrap();
         let validated = raw
             .validate_v7()
             .unwrap_or_else(|err| panic!("{name}: {err:?}"));
@@ -88,7 +88,7 @@ fn zakura_pq_vectors_match_wire_and_digests() {
     }
 }
 
-fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Transaction) {
+fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: AllNativeTransaction) {
     let name = vector.name;
     let bundle = raw.body().as_v7().unwrap().transparent().unwrap();
     let legacy_count = bundle.inputs().len();
@@ -212,7 +212,11 @@ fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Tra
         )
         .unwrap();
         let typed =
-            TransactionData::<Authorized>::from_bytes(modified.clone(), BranchId::Nu8).unwrap();
+            TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_bytes(
+                modified.clone(),
+                BranchId::Nu8,
+            )
+            .unwrap();
         assert!(typed.transparent_bundle().is_none());
         let unsupported = SighashError::UnsupportedSighashInfo {
             bundle: V7EffectBundleBytes::TRANSPARENT_ID,

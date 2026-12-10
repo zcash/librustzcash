@@ -31,7 +31,7 @@ zcash_client_backend = { workspace = true, features = ["unstable-serialization",
 zcash_encoding.workspace = true
 zcash_keys = { workspace = true, features = ["sapling"] }
 zcash_pool_migration.workspace = true
-zcash_primitives.workspace = true
+zcash_primitives = { workspace = true, features = ["orchard", "sapling"] }
 zcash_protocol.workspace = true
 zcash_script.workspace = true
 zip32.workspace = true

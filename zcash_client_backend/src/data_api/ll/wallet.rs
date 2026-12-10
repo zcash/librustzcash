@@ -23,7 +23,7 @@ use shardtree::{
 };
 use transparent::{address::TransparentAddress, bundle::OutPoint};
 use zcash_keys::{address::Receiver, encoding::AddressCodec as _};
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::AllNativeTransaction;
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight},
@@ -986,7 +986,7 @@ pub fn store_decrypted_tx<DbT, P>(
     params: &P,
     #[cfg(feature = "transparent-inputs")] gap_limits: GapLimits,
     chain_tip_height: BlockHeight,
-    d_tx: DecryptedTransaction<Transaction, <DbT as LowLevelWalletRead>::AccountId>,
+    d_tx: DecryptedTransaction<AllNativeTransaction, <DbT as LowLevelWalletRead>::AccountId>,
 ) -> Result<(), <DbT as LowLevelWalletRead>::Error>
 where
     DbT: StoreDecryptedTxDbT,
@@ -1246,7 +1246,7 @@ where
 /// it, and the key scope at which it was derived.
 pub fn detect_wallet_transparent_outputs<P, AccountId, E>(
     params: &P,
-    tx: &Transaction,
+    tx: &AllNativeTransaction,
     mined_height: Option<BlockHeight>,
     funding_account: Option<AccountId>,
     #[cfg(feature = "transparent-inputs")] find_account_for_address: impl Fn(
