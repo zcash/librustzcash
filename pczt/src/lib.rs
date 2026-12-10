@@ -1644,7 +1644,7 @@ mod extraction_tests {
             common::{MAX_V7_EXPIRY_HEIGHT, MAX_V7_SIGNATURE_COUNT},
             roles::creator::{Creator, Error as CreatorError},
             transparent::{Input, Output},
-            validation::{V7HeaderError, check_v7_signature_counts, v7_valid_in_branch},
+            validation::{V7HeaderError, check_v7_signature_counts},
         };
 
         /// A non-expiring transaction with no keys or addresses.
@@ -1820,7 +1820,7 @@ mod extraction_tests {
                 BranchId::NuTachyon,
             ] {
                 assert_eq!(
-                    v7_valid_in_branch(branch),
+                    branch.supports_v7_transactions(),
                     TxVersion::V7.valid_in_branch(branch),
                     "{branch:?}"
                 );

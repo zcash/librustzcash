@@ -2,12 +2,13 @@
 
 use alloc::collections::BTreeSet;
 
-use zcash_protocol::{PoolType, consensus::BranchId, constants::V7_VERSION_GROUP_ID};
-
-use crate::{
-    Pczt,
-    common::{MAX_V7_EXPIRY_HEIGHT, MAX_V7_SIGNATURE_COUNT},
+use zcash_protocol::{
+    PoolType,
+    consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT},
+    constants::V7_VERSION_GROUP_ID,
 };
+
+use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
 
 /// Errors in the transaction-wide invariants of a PCZT.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,31 +73,6 @@ pub(crate) enum V7HeaderError {
     InvalidExpiryHeight,
     /// A sequence has more entries than its signature indices can address.
     TooManySignatures { pool: PoolType, count: usize },
-}
-
-/// Whether `branch` permits V7 transactions.
-///
-/// This restates `TxVersion::V7.valid_in_branch` for builds without
-/// `zcash_primitives`; a test keeps the two equal. The match is exhaustive so that a
-/// new branch must be classified here.
-pub(crate) fn v7_valid_in_branch(branch: BranchId) -> bool {
-    match branch {
-        BranchId::Sprout
-        | BranchId::Overwinter
-        | BranchId::Sapling
-        | BranchId::Blossom
-        | BranchId::Heartwood
-        | BranchId::Canopy
-        | BranchId::Nu5
-        | BranchId::Nu6
-        | BranchId::Nu6_1
-        | BranchId::Nu6_2
-        | BranchId::Nu6_3
-        | BranchId::Nu7 => false,
-        BranchId::Nu8 => true,
-        #[cfg(zcash_unstable = "nutachyon")]
-        BranchId::NuTachyon => true,
-    }
 }
 
 /// Checks that every V7 signature sequence is addressable by a `u16` index.
@@ -261,10 +237,10 @@ impl Pczt {
     /// Checks the ZIP 248 rules on a V7 transaction's branch, expiry height and
     /// signature counts. The caller has checked the transaction version.
     pub(crate) fn check_v7_header(&self, branch: BranchId) -> Result<(), V7HeaderError> {
-        if !v7_valid_in_branch(branch) {
+        if !branch.supports_v7_transactions() {
             return Err(V7HeaderError::UnsupportedBranch);
         }
-        if self.global.expiry_height > MAX_V7_EXPIRY_HEIGHT {
+        if BlockHeight::from_u32(self.global.expiry_height) > MAX_TX_EXPIRY_HEIGHT {
             return Err(V7HeaderError::InvalidExpiryHeight);
         }
         check_v7_signature_counts([
