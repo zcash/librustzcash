@@ -1457,8 +1457,10 @@ where
 
     // A P2SH address, imported without its redeem script.
     let (redeem_script, _) = build_test_redeem_script();
-    let p2sh_addr =
-        TransparentAddress::from_script_pubkey(&sh(&redeem_script)).expect("valid P2SH address");
+    let p2sh_addr = TransparentAddress::from_script_pubkey(
+        &sh(&redeem_script).expect("1-of-1 redeem script fits P2SH"),
+    )
+    .expect("valid P2SH address");
     assert_matches!(
         st.wallet_mut()
             .import_standalone_transparent_address(account_id, p2sh_addr),
@@ -1653,8 +1655,10 @@ where
     let p2pkh_addr = TransparentAddress::from_pubkey(&pubkey);
 
     let (redeem_script, _) = build_test_redeem_script();
-    let p2sh_addr =
-        TransparentAddress::from_script_pubkey(&sh(&redeem_script)).expect("valid P2SH address");
+    let p2sh_addr = TransparentAddress::from_script_pubkey(
+        &sh(&redeem_script).expect("1-of-1 redeem script fits P2SH"),
+    )
+    .expect("valid P2SH address");
 
     // Import both addresses without key material.
     st.wallet_mut()
@@ -2049,7 +2053,7 @@ where
         .unwrap();
 
     // The P2SH address derived from the redeem script should be present
-    let script_pubkey = sh(&redeem_script);
+    let script_pubkey = sh(&redeem_script).expect("1-of-1 redeem script fits P2SH");
     let expected_addr =
         TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
 
@@ -2104,7 +2108,7 @@ where
 
     assert_eq!(receivers_before.len(), receivers_after.len());
 
-    let script_pubkey = sh(&redeem_script);
+    let script_pubkey = sh(&redeem_script).expect("1-of-1 redeem script fits P2SH");
     let expected_addr =
         TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
     let metadata = receivers_after
@@ -2185,7 +2189,7 @@ where
         .unwrap();
 
     // Derive the expected transparent address from the redeem script.
-    let script_pubkey = sh(&redeem_script);
+    let script_pubkey = sh(&redeem_script).expect("1-of-1 redeem script fits P2SH");
     let taddr = TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
 
     let height = birthday + 1000;
@@ -2278,7 +2282,7 @@ where
         .unwrap();
 
     // Derive the P2SH address.
-    let script_pubkey = sh(&redeem_script);
+    let script_pubkey = sh(&redeem_script).expect("1-of-1 redeem script fits P2SH");
     let taddr = TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
 
     // Initialize chain data with blocks (needed for shielding transaction creation).

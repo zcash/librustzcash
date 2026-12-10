@@ -4,8 +4,11 @@ use core::fmt;
 
 use super::{Authorization, OutPoint, TxIn};
 
+#[cfg(feature = "pq-verification")]
+pub mod verification;
+
 /// The size of a format-0 commitment.
-pub const COMMITMENT_BYTES: usize = 32;
+pub const COMMITMENT_BYTES: usize = zcash_script::pq::COMMITMENT_BYTES;
 /// The size of an encoded PQ output.
 pub const OUTPUT_BYTES: usize = 42;
 /// The Bonsai signing context of every PQ input signature, as specified in [ZIP 273].
@@ -29,6 +32,18 @@ impl Commitment {
     /// Returns the hash encoding.
     pub const fn as_bytes(&self) -> &[u8; COMMITMENT_BYTES] {
         &self.0
+    }
+
+    /// Returns the format-0 commitment to `body`: its BLAKE2b-256 hash with
+    /// personalization `ZcashIP273Script`, as specified in [ZIP 273].
+    ///
+    /// The commitment places no constraint on `body`. A body that no input can spend,
+    /// which [`zcash_script::pq::check_body`] partially detects, gives an output that
+    /// can never be spent.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273#pq-outputs
+    pub fn from_body(body: &[u8]) -> Self {
+        Self(zcash_script::pq::script_commitment(body))
     }
 }
 

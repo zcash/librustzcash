@@ -1163,16 +1163,11 @@ pub(crate) fn import_standalone_transparent_script<P: consensus::Parameters>(
     // inferred from a zero-row INSERT below.
     let account_id = get_account_ref(conn, account_uuid)?;
 
-    // This mirrors `zcash_script::opcode::push_value::LargeValue::MAX_SIZE`, which is
-    // currently `pub(crate)`. Replace with a direct reference if it becomes public.
-    const MAX_P2SH_REDEEM_SCRIPT_SIZE: usize = 520;
+    // `sh` refuses a redeem script too large for a P2SH spend to push.
+    let script_pubkey = sh(&redeem_script).map_err(|e| {
+        SqliteClientError::BadAccountData(format!("Redeem script is not usable for P2SH: {e}"))
+    })?;
     let rs_bytes = redeem_script.to_bytes();
-    if rs_bytes.len() > MAX_P2SH_REDEEM_SCRIPT_SIZE {
-        return Err(SqliteClientError::BadAccountData(format!(
-            "Redeem script exceeds maximum P2SH size of {MAX_P2SH_REDEEM_SCRIPT_SIZE} bytes (got {} bytes)",
-            rs_bytes.len()
-        )));
-    }
 
     // Do not import script types which do not have a supported spend flow.
     match zcash_script::solver::standard(&redeem_script) {
@@ -1184,7 +1179,6 @@ pub(crate) fn import_standalone_transparent_script<P: consensus::Parameters>(
         }
     }
 
-    let script_pubkey = sh(&redeem_script);
     // `sh()` always produces a valid P2SH scriptPubKey, so `from_script_pubkey`
     // should always succeed here. This is a defensive check.
     let addr = TransparentAddress::from_script_pubkey(&script_pubkey).ok_or_else(|| {
