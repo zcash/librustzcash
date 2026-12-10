@@ -231,20 +231,14 @@ mod tests {
     use super::{BonsaiSignatureChecker, SEQUENCE_FINAL, SpendError};
     use crate::{
         address::Script,
-        bundle::pq::{Commitment, Output, SIGNING_CONTEXT, Scheme, bonsai::PublicKey},
+        bundle::pq::{
+            self as pq_bundle, Commitment, OP_PUSHDATA2, Output, SIGNING_CONTEXT, Scheme,
+            bonsai::PublicKey,
+        },
     };
 
     #[cfg(feature = "pq-signing")]
     use crate::bundle::pq::bonsai;
-
-    /// The largest item that a single opcode byte pushes directly.
-    const MAX_DIRECT_PUSH: usize = 0x4b;
-    /// `OP_0`, which pushes an empty item.
-    const OP_0: u8 = 0x00;
-    /// `OP_PUSHDATA1`, followed by a one-byte length.
-    const OP_PUSHDATA1: u8 = 0x4c;
-    /// `OP_PUSHDATA2`, followed by a two-byte little-endian length.
-    const OP_PUSHDATA2: u8 = 0x4d;
 
     /// The signature digest that the tests sign.
     const DIGEST: [u8; 32] = [0x5a; 32];
@@ -254,25 +248,6 @@ mod tests {
     const SEQUENCE_NOT_FINAL: u32 = 0;
     /// The value of the outputs that the tests spend; it is arbitrary.
     const VALUE: u64 = 1;
-
-    /// Returns the minimal push of `data`, for items too long for `op::push_value`.
-    fn push(data: &[u8]) -> Vec<u8> {
-        let len = data.len();
-        let mut out = match len {
-            0 => vec![OP_0],
-            1..=MAX_DIRECT_PUSH => vec![u8::try_from(len).unwrap()],
-            _ => match u8::try_from(len) {
-                Ok(len) => vec![OP_PUSHDATA1, len],
-                Err(_) => {
-                    let mut out = vec![OP_PUSHDATA2];
-                    out.extend_from_slice(&u16::try_from(len).unwrap().to_le_bytes());
-                    out
-                }
-            },
-        };
-        out.extend_from_slice(data);
-        out
-    }
 
     /// The public key of `key`.
     fn public_key(key: &SigningKey) -> PublicKey {
@@ -294,12 +269,7 @@ mod tests {
 
     /// An input script pushing each of `arguments`, then `body`.
     fn input_script(arguments: &[&[u8]], body: &[u8]) -> Script {
-        let mut bytes = arguments
-            .iter()
-            .flat_map(|argument| push(argument))
-            .collect::<Vec<_>>();
-        bytes.extend(push(body));
-        Script(script::Code(bytes))
+        pq_bundle::input_script(arguments, &script::Code(body.to_vec())).unwrap()
     }
 
     /// A Bonsai key determined by `seed`.
@@ -452,8 +422,13 @@ mod tests {
         let body = public_key(&key).single_key_body();
         let mut signature = key.sign(&DIGEST, SIGNING_CONTEXT).unwrap().to_vec();
         signature.push(0);
+        // The encoder refuses an oversized argument, so push it by hand before the body.
+        let mut script_sig = vec![OP_PUSHDATA2];
+        script_sig.extend_from_slice(&u16::try_from(signature.len()).unwrap().to_le_bytes());
+        script_sig.extend_from_slice(&signature);
+        script_sig.extend_from_slice(&input_script(&[], &body).0.0);
         assert_eq!(
-            output(&body).verify_spend(&input_script(&[&signature], &body), &checker(DIGEST)),
+            output(&body).verify_spend(&Script(script::Code(script_sig)), &checker(DIGEST)),
             Err(SpendError::Script(pq::Error::PushSize))
         );
     }
