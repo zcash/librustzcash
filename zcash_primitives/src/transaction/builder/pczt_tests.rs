@@ -1,7 +1,11 @@
 use core::convert::Infallible;
 
 use incrementalmerkletree::witness::IncrementalWitness;
-use orchard::{bundle::BundleVersion, keys::Scope, note::NoteVersion};
+use orchard::{
+    bundle::BundleVersion,
+    keys::{FullViewingKey, Scope, SpendingKey},
+    note::NoteVersion,
+};
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
 use transparent::address::TransparentAddress;
@@ -23,7 +27,6 @@ use crate::transaction::{TxVersion, V7ConsensusError, fees::fixed};
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::transaction::TransactionBalanceError,
-    orchard::keys::{FullViewingKey, SpendingKey},
     transparent::{builder::TransparentSigningSet, bundle::OutPoint, bundle::TxOut},
 };
 
@@ -333,7 +336,7 @@ fn v7_pczt_allows_ironwood_deposits_without_proofs() {
 }
 
 #[test]
-fn v7_pczt_allows_sapling_funded_outputs_without_proofs() {
+fn v7_pczt_allows_sapling_withdrawal_with_change_and_ironwood_deposit_without_proofs() {
     let (params, height) = network();
     let extsk = sapling::zip32::ExtendedSpendingKey::master(&[0; 32]).unwrap();
     let (_, recipient) = extsk.default_address();
@@ -350,7 +353,7 @@ fn v7_pczt_allows_sapling_funded_outputs_without_proofs() {
         BuildConfig::Standard {
             sapling_anchor: Some(witness.root().into()),
             orchard_anchor: None,
-            ironwood_anchor: None,
+            ironwood_anchor: Some(orchard::Anchor::empty_tree()),
             orchard_padding: BundlePadding::DEFAULT,
             ironwood_padding: BundlePadding::DEFAULT,
         },
@@ -365,21 +368,45 @@ fn v7_pczt_allows_sapling_funded_outputs_without_proofs() {
             witness.path().unwrap(),
         )
         .unwrap();
+    let half = Zatoshis::from_u64(NOTE_VALUE.into_u64() / 2).unwrap();
     builder
-        .add_sapling_output::<Infallible>(None, recipient, NOTE_VALUE, MemoBytes::empty())
+        .add_sapling_output::<Infallible>(None, recipient, half, MemoBytes::empty())
+        .unwrap();
+    let fvk = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
+    builder
+        .add_ironwood_output::<Infallible>(
+            None,
+            fvk.address_at(0u32, Scope::External),
+            half,
+            MemoBytes::empty(),
+        )
         .unwrap();
     let parts = builder
         .build_for_pczt(UnwrapErr(SysRng), &fee_rule())
         .unwrap()
         .pczt_parts;
     let sapling = parts.sapling.unwrap();
+    assert_eq!(sapling.value_sum().to_raw(), i128::from(half.into_u64()));
+    assert_eq!(sapling.spends().len(), 1);
     assert!(!sapling.outputs().is_empty());
+    assert!(
+        sapling
+            .spends()
+            .iter()
+            .all(|spend| spend.zkproof().is_none())
+    );
     assert!(
         sapling
             .outputs()
             .iter()
             .all(|output| output.zkproof().is_none())
     );
+    let ironwood = parts.ironwood.unwrap();
+    assert_eq!(
+        i64::try_from(*ironwood.value_sum()).unwrap(),
+        i64::from(-half)
+    );
+    assert!(ironwood.zkproof().is_none());
 }
 
 #[test]
