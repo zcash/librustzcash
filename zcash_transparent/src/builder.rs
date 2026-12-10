@@ -8,7 +8,7 @@ use zcash_script::script;
 
 use crate::{
     address::TransparentAddress,
-    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut},
+    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut, pq as pq_bundle},
     pczt,
     sighash::{SignableInput, TransparentAuthorizingContext},
 };
@@ -39,7 +39,7 @@ pub enum Error {
     /// A bundle could not be built because a required signing key was missing, or
     /// insufficient keys were provided to meet a multisig threshold.
     MissingSigningKey,
-    /// The legacy signing builder cannot authorize a bundle with PQ inputs or outputs.
+    /// Legacy signing does not support PQ inputs, and PCZT does not support PQ data.
     UnsupportedPq,
     /// The number of transaction inputs does not match the number of signing records.
     InputCountMismatch,
@@ -69,7 +69,7 @@ impl fmt::Display for Error {
             Error::InvalidAddress => write!(f, "Invalid address"),
             Error::InvalidAmount => write!(f, "Invalid amount"),
             Error::MissingSigningKey => write!(f, "Missing signing key"),
-            Error::UnsupportedPq => write!(f, "PQ data requires a PQ-capable signer"),
+            Error::UnsupportedPq => write!(f, "PQ data is unsupported by this operation"),
             Error::InputCountMismatch => write!(
                 f,
                 "The number of inputs does not match the number of signing records"
@@ -236,13 +236,18 @@ impl<V> TransparentInputInfo<V> {
 pub struct TransparentBuilder<V> {
     #[cfg(feature = "transparent-inputs")]
     inputs: Vec<TransparentInputInfo<V>>,
+    #[cfg(feature = "transparent-inputs")]
+    pq_inputs: Vec<PqInputInfo<V>>,
     vout: Vec<TxOut<V>>,
+    pq_vout: Vec<pq_bundle::Output<V>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Unauthorized<V> {
     #[cfg(feature = "transparent-inputs")]
     inputs: Vec<TransparentInputInfo<V>>,
+    #[cfg(feature = "transparent-inputs")]
+    pq_inputs: Vec<PqInputInfo<V>>,
     #[cfg(not(feature = "transparent-inputs"))]
     _value: PhantomData<V>,
 }
@@ -256,6 +261,7 @@ pub struct TransparentSignatureContext<V: fmt::Debug> {
     // Data from the original Bundle<Unauthorized>, needed to reconstruct Bundle<Authorized>
     original_vin_unauthorized: Vec<TxIn<Unauthorized<V>>>,
     original_vout: Vec<TxOut<V>>,
+    original_pq_vout: Vec<pq_bundle::Output<V>>,
     authorization_inputs: Vec<TransparentInputInfo<V>>,
 
     // External data references
@@ -271,7 +277,10 @@ impl<V> TransparentBuilder<V> {
         TransparentBuilder {
             #[cfg(feature = "transparent-inputs")]
             inputs: vec![],
+            #[cfg(feature = "transparent-inputs")]
+            pq_inputs: vec![],
             vout: vec![],
+            pq_vout: vec![],
         }
     }
 
@@ -285,6 +294,28 @@ impl<V> TransparentBuilder<V> {
     /// Returns the transparent outputs that will be produced by the transaction being constructed.
     pub fn outputs(&self) -> &[TxOut<V>] {
         &self.vout
+    }
+
+    /// Returns the PQ input records in independent PQ input order.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn pq_inputs(&self) -> &[PqInputInfo<V>] {
+        &self.pq_inputs
+    }
+
+    /// Returns the PQ outputs in insertion order.
+    pub fn pq_outputs(&self) -> &[pq_bundle::Output<V>] {
+        &self.pq_vout
+    }
+
+    /// Appends a validated PQ input record to the independent PQ input list.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn add_pq_input(&mut self, input: PqInputInfo<V>) {
+        self.pq_inputs.push(input);
+    }
+
+    /// Appends a PQ output without restricting its signature scheme.
+    pub fn add_pq_output(&mut self, output: pq_bundle::Output<V>) {
+        self.pq_vout.push(output);
     }
 
     /// Adds an input (the output of a previous transaction) to be spent in the transaction.
@@ -338,6 +369,9 @@ impl<V> TransparentBuilder<V> {
 }
 
 impl<V: fmt::Debug> TransparentBuilder<V> {
+    /// Builds the legacy and PQ lists, preserving insertion order within each list.
+    ///
+    /// Returns `None` when all four lists are empty.
     pub fn build(self) -> Option<Bundle<Unauthorized<V>, V>> {
         #[cfg(feature = "transparent-inputs")]
         let vin: Vec<TxIn<Unauthorized<V>>> = self
@@ -349,17 +383,31 @@ impl<V: fmt::Debug> TransparentBuilder<V> {
         #[cfg(not(feature = "transparent-inputs"))]
         let vin: Vec<TxIn<Unauthorized<V>>> = vec![];
 
-        if vin.is_empty() && self.vout.is_empty() {
+        #[cfg(feature = "transparent-inputs")]
+        let pq_vin = self
+            .pq_inputs
+            .iter()
+            .map(|input| {
+                pq_bundle::Input::new(input.outpoint().clone(), (), u32::MAX)
+                    .expect("PQ input records have non-null outpoints")
+            })
+            .collect::<Vec<_>>();
+        #[cfg(not(feature = "transparent-inputs"))]
+        let pq_vin = vec![];
+
+        if vin.is_empty() && self.vout.is_empty() && pq_vin.is_empty() && self.pq_vout.is_empty() {
             None
         } else {
             Some(Bundle {
                 vin,
                 vout: self.vout,
-                pq_vin: vec![],
-                pq_vout: vec![],
+                pq_vin,
+                pq_vout: self.pq_vout,
                 authorization: Unauthorized {
                     #[cfg(feature = "transparent-inputs")]
                     inputs: self.inputs,
+                    #[cfg(feature = "transparent-inputs")]
+                    pq_inputs: self.pq_inputs,
                     #[cfg(not(feature = "transparent-inputs"))]
                     _value: PhantomData,
                 },
@@ -370,7 +418,17 @@ impl<V: fmt::Debug> TransparentBuilder<V> {
 
 impl<V: Copy> TransparentBuilder<V> {
     /// Builds a bundle containing the given inputs and outputs, for inclusion in a PCZT.
-    pub fn build_for_pczt(self) -> Option<pczt::Bundle<V>> {
+    ///
+    /// Returns [`Error::UnsupportedPq`] if either PQ list is nonempty.
+    pub fn build_for_pczt(self) -> Result<Option<pczt::Bundle<V>>, Error> {
+        if !self.pq_vout.is_empty() {
+            return Err(Error::UnsupportedPq);
+        }
+        #[cfg(feature = "transparent-inputs")]
+        if !self.pq_inputs.is_empty() {
+            return Err(Error::UnsupportedPq);
+        }
+
         #[cfg(feature = "transparent-inputs")]
         let inputs = self
             .inputs
@@ -404,7 +462,7 @@ impl<V: Copy> TransparentBuilder<V> {
         let inputs = vec![];
 
         if inputs.is_empty() && self.vout.is_empty() {
-            None
+            Ok(None)
         } else {
             let outputs = self
                 .vout
@@ -422,7 +480,7 @@ impl<V: Copy> TransparentBuilder<V> {
                 })
                 .collect();
 
-            Some(pczt::Bundle { inputs, outputs })
+            Ok(Some(pczt::Bundle { inputs, outputs }))
         }
     }
 }
@@ -435,6 +493,24 @@ impl<V: fmt::Debug> TxIn<Unauthorized<V>> {
 }
 
 impl<V: fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
+    fn spent_pq_outputs<'a>(
+        &'a self,
+    ) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a pq_bundle::Output<V>)>
+    where
+        V: 'a,
+    {
+        #[cfg(feature = "transparent-inputs")]
+        {
+            self.pq_inputs
+                .iter()
+                .map(|input| (input.outpoint(), input.coin()))
+        }
+        #[cfg(not(feature = "transparent-inputs"))]
+        {
+            core::iter::empty()
+        }
+    }
+
     #[cfg(feature = "transparent-inputs")]
     fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<V>)>
     where
@@ -454,11 +530,14 @@ impl<V: fmt::Debug> TransparentAuthorizingContext<V> for Unauthorized<V> {
 
 impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     fn check_signing_inputs(&self) -> Result<(), Error> {
-        if self.has_pq() {
+        if !self.pq_vin.is_empty() {
             return Err(Error::UnsupportedPq);
         }
         #[cfg(feature = "transparent-inputs")]
         {
+            if !self.authorization.pq_inputs.is_empty() {
+                return Err(Error::UnsupportedPq);
+            }
             if self.vin.len() != self.authorization.inputs.len() {
                 return Err(Error::InputCountMismatch);
             }
@@ -482,7 +561,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     /// signing flow.
     ///
     /// Returns an error without calling `calculate_sighash` if the inputs do not
-    /// match the builder's signing records or either PQ list is nonempty.
+    /// match the builder's signing records or PQ inputs are present.
     #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
     pub fn apply_signatures<F>(
         self,
@@ -499,7 +578,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ///
     /// Returns any signing or callback error instead of a partially signed bundle.
     /// Checks that the inputs match the builder's signing records before calling
-    /// `calculate_sighash`. Rejects nonempty PQ lists.
+    /// `calculate_sighash`. Rejects PQ inputs and preserves PQ outputs.
     #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_variables))]
     pub fn try_apply_signatures<F, E>(
         self,
@@ -625,7 +704,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                 .collect::<Result<_, _>>()?,
             vout: self.vout,
             pq_vin: vec![],
-            pq_vout: vec![],
+            pq_vout: self.pq_vout,
             authorization: Authorized,
         })
     }
@@ -636,7 +715,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     /// `calculate_sighash` closure.
     ///
     /// Returns an error without calling `calculate_sighash` if the inputs do not
-    /// match the builder's signing records or either PQ list is nonempty.
+    /// match the builder's signing records or PQ inputs are present.
     #[cfg(feature = "transparent-inputs")]
     pub fn prepare_transparent_signatures<F>(
         self,
@@ -671,6 +750,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
         Ok(TransparentSignatureContext {
             original_vin_unauthorized: self.vin,
             original_vout: self.vout,
+            original_pq_vout: self.pq_vout,
             authorization_inputs: self.authorization.inputs,
             sighashes,
             final_script_sigs: vec![None; num_inputs],
@@ -784,7 +864,7 @@ impl<V: fmt::Debug> TransparentSignatureContext<V> {
                 .collect(),
             vout: self.original_vout,
             pq_vin: vec![],
-            pq_vout: vec![],
+            pq_vout: self.original_pq_vout,
             authorization: Authorized,
         })
     }
@@ -796,28 +876,233 @@ mod pq_tests {
     use crate::{
         address::TransparentAddress,
         bundle::{OutPoint, pq},
+        sighash::TransparentAuthorizingContext,
     };
 
+    #[cfg(feature = "transparent-inputs")]
+    use {
+        super::{PqInputInfo, SpendInfo, TransparentInputInfo},
+        crate::bundle::TxOut,
+        alloc::vec::Vec,
+        secp256k1::{Message, PublicKey, SecretKey},
+        zcash_script::script,
+    };
+
+    /// An arbitrary legacy recipient shared by the builder fixtures.
+    const RECIPIENT: TransparentAddress = TransparentAddress::PublicKeyHash([7; 20]);
+    /// An arbitrary value shared by the legacy output fixtures.
+    const LEGACY_VALUE: u64 = 3;
+    /// Arbitrary output values used to distinguish PQ list positions.
+    const PQ_VALUES: [u64; 2] = [5, 9];
+    /// An unassigned scheme byte that the builder must preserve.
+    const UNKNOWN_SCHEME: pq::Scheme = pq::Scheme::from_byte(u8::MAX);
+
+    fn outputs() -> [pq::Output<u64>; 2] {
+        PQ_VALUES.map(|value| {
+            pq::Output::new(
+                value,
+                UNKNOWN_SCHEME,
+                pq::Commitment::from_bytes([0; pq::COMMITMENT_BYTES]),
+            )
+        })
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn pq_input(index: u32) -> PqInputInfo<u64> {
+        let body = script::Code(vec![]);
+        let coin = pq::Output::new(
+            PQ_VALUES[index as usize],
+            UNKNOWN_SCHEME,
+            pq::Commitment::from_body(&body.0),
+        );
+        PqInputInfo::from_parts(OutPoint::new([0; 32], index), coin, body).unwrap()
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn legacy_input(index: u32) -> (SecretKey, TransparentInputInfo<u64>) {
+        let key = SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let pubkey = PublicKey::from_secret_key(&key);
+        let address =
+            TransparentAddress::PublicKeyHash(crate::util::hash160::hash(&pubkey.serialize()));
+        let input = TransparentInputInfo::from_parts(
+            OutPoint::new([1; 32], index),
+            TxOut::new(LEGACY_VALUE, address.script().into()),
+            SpendInfo::P2pkh { pubkey },
+        )
+        .unwrap();
+        (key, input)
+    }
+
     #[test]
-    fn legacy_signers_reject_either_pq_list_before_hashing() {
-        for pq_input in [true, false] {
+    fn build_preserves_pq_outputs_and_empty_spent_context() {
+        for legacy_output in [false, true] {
+            let mut builder = TransparentBuilder::<u64>::empty();
+            assert!(builder.pq_outputs().is_empty());
+            if legacy_output {
+                builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+            }
+            let expected = outputs();
+            for output in expected.clone() {
+                builder.add_pq_output(output);
+            }
+            assert_eq!(builder.pq_outputs(), &expected);
+            let bundle = builder.build().unwrap();
+            assert_eq!(bundle.pq_outputs(), &expected);
+            assert_eq!(bundle.vout().len(), usize::from(legacy_output));
+            assert!(bundle.pq_inputs().is_empty());
+            assert_eq!(bundle.authorization.spent_outputs().len(), 0);
+            assert_eq!(bundle.authorization.spent_pq_outputs().len(), 0);
+        }
+        assert!(TransparentBuilder::<u64>::empty().build().is_none());
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn build_preserves_independent_input_orders_and_records() {
+        for legacy_inputs in [false, true] {
+            let mut builder = TransparentBuilder::empty();
+            assert!(builder.pq_inputs().is_empty());
+            let expected = [pq_input(1), pq_input(0)];
+            for (index, input) in expected.iter().enumerate() {
+                builder.add_pq_input(input.clone());
+                if legacy_inputs {
+                    builder.add_input(legacy_input(index as u32).1);
+                }
+            }
+            assert_eq!(builder.pq_inputs()[0].outpoint(), expected[0].outpoint());
+            let bundle = builder.build().unwrap();
+            assert!(bundle.vout().is_empty());
+            assert!(bundle.pq_outputs().is_empty());
+            assert_eq!(bundle.vin().len(), if legacy_inputs { 2 } else { 0 });
+            let mut spent = bundle.authorization.spent_pq_outputs();
+            assert_eq!(spent.len(), expected.len());
+            for ((wire, record), expected) in bundle
+                .pq_inputs()
+                .iter()
+                .zip(&bundle.authorization.pq_inputs)
+                .zip(&expected)
+            {
+                assert_eq!(wire.prevout(), expected.outpoint());
+                assert_eq!(wire.sequence(), u32::MAX);
+                assert_eq!(wire.script_sig(), &());
+                assert_eq!(record.body().0, expected.body().0);
+                let (outpoint, coin) = spent.next().unwrap();
+                assert_eq!(outpoint, expected.outpoint());
+                assert_eq!(coin, expected.coin());
+                assert!(core::ptr::eq(outpoint, record.outpoint()));
+                assert!(core::ptr::eq(coin, record.coin()));
+            }
+            assert_eq!(spent.len(), 0);
+            assert!(spent.next().is_none());
+            let legacy = bundle.authorization.spent_outputs().collect::<Vec<_>>();
+            for (index, (outpoint, _)) in legacy.iter().enumerate() {
+                assert_eq!(*outpoint, legacy_input(index as u32).1.outpoint());
+            }
+        }
+    }
+
+    #[test]
+    fn output_only_signing_preserves_pq_outputs_without_callbacks() {
+        let mut builder = TransparentBuilder::<u64>::empty();
+        let expected = outputs();
+        for output in expected.clone() {
+            builder.add_pq_output(output);
+        }
+        let bundle = builder.build().unwrap();
+        let signing_set = TransparentSigningSet::new();
+        let direct = bundle
+            .clone()
+            .apply_signatures(|_| panic!("no inputs to hash"), &signing_set)
+            .unwrap();
+        assert_eq!(direct.pq_outputs(), &expected);
+        let fallible = bundle
+            .clone()
+            .try_apply_signatures::<_, Error>(|_| panic!("no inputs to hash"), &signing_set)
+            .unwrap();
+        assert_eq!(fallible.pq_outputs(), &expected);
+        #[cfg(feature = "transparent-inputs")]
+        {
+            let staged = bundle
+                .prepare_transparent_signatures(|_| panic!("no inputs to hash"))
+                .unwrap()
+                .append_external_signatures(&[])
+                .unwrap()
+                .finalize_signatures()
+                .unwrap();
+            assert!(staged.vin().is_empty());
+            assert_eq!(staged.pq_outputs(), &expected);
+        }
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn legacy_signing_preserves_pq_outputs_direct_and_staged() {
+        let mut builder = TransparentBuilder::empty();
+        let (key, input) = legacy_input(0);
+        builder.add_input(input);
+        builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+        let expected = outputs();
+        for output in expected.clone() {
+            builder.add_pq_output(output);
+        }
+        let bundle = builder.build().unwrap();
+        let mut keys = TransparentSigningSet::new();
+        keys.add_key(key);
+        let digest = [42; 32];
+        let direct = bundle.clone().apply_signatures(|_| digest, &keys).unwrap();
+        let fallible = bundle
+            .clone()
+            .try_apply_signatures::<_, Error>(|_| Ok(digest), &keys)
+            .unwrap();
+        let signature = secp256k1::ecdsa::sign(Message::from_digest(digest), &key);
+        let staged = bundle
+            .prepare_transparent_signatures(|_| digest)
+            .unwrap()
+            .append_external_signatures(&[signature])
+            .unwrap()
+            .finalize_signatures()
+            .unwrap();
+        for signed in [direct, fallible, staged] {
+            assert_eq!(signed.pq_outputs(), &expected);
+            assert_eq!(signed.vout().len(), 1);
+            assert_eq!(signed.vin().len(), 1);
+            assert!(!signed.vin()[0].script_sig().0.0.is_empty());
+        }
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn fallible_signing_propagates_callback_error() {
+        let mut builder = TransparentBuilder::empty();
+        let (key, input) = legacy_input(0);
+        builder.add_input(input);
+        let mut keys = TransparentSigningSet::new();
+        keys.add_key(key);
+        assert!(matches!(
+            builder
+                .build()
+                .unwrap()
+                .try_apply_signatures(|_| Err(Error::InvalidAmount), &keys),
+            Err(Error::InvalidAmount)
+        ));
+    }
+
+    #[test]
+    fn legacy_signers_reject_pq_inputs_before_hashing() {
+        for legacy_input in [false, true] {
             let bundle = || {
                 let mut builder = TransparentBuilder::<u64>::empty();
-                builder
-                    .add_output(&TransparentAddress::PublicKeyHash([7; 20]), 1)
-                    .unwrap();
-                let mut bundle = builder.build().unwrap();
-                if pq_input {
-                    bundle
-                        .pq_vin
-                        .push(pq::Input::new(OutPoint::fake(), (), 1).unwrap());
-                } else {
-                    bundle.pq_vout.push(pq::Output::new(
-                        2,
-                        pq::Scheme::BONSAI,
-                        pq::Commitment::from_bytes([0; pq::COMMITMENT_BYTES]),
-                    ));
+                #[cfg(feature = "transparent-inputs")]
+                if legacy_input {
+                    builder.add_input(self::legacy_input(0).1);
                 }
+                #[cfg(not(feature = "transparent-inputs"))]
+                let _ = legacy_input;
+                builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+                let mut bundle = builder.build().unwrap();
+                bundle
+                    .pq_vin
+                    .push(pq::Input::new(OutPoint::fake(), (), u32::MAX).unwrap());
                 bundle
             };
             let signing_set = TransparentSigningSet::new();
@@ -833,6 +1118,86 @@ mod pq_tests {
             #[cfg(feature = "transparent-inputs")]
             assert!(matches!(
                 bundle().prepare_transparent_signatures(|_| panic!("must not hash")),
+                Err(Error::UnsupportedPq)
+            ));
+        }
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn signing_rejects_retained_pq_records_if_wire_inputs_are_removed() {
+        let mut builder = TransparentBuilder::empty();
+        builder.add_pq_input(pq_input(0));
+        let mut bundle = builder.build().unwrap();
+        bundle.pq_vin.clear();
+        let keys = TransparentSigningSet::new();
+        assert!(matches!(
+            bundle
+                .clone()
+                .apply_signatures(|_| panic!("must not hash"), &keys),
+            Err(Error::UnsupportedPq)
+        ));
+        assert!(matches!(
+            bundle
+                .clone()
+                .try_apply_signatures::<_, Error>(|_| panic!("must not hash"), &keys),
+            Err(Error::UnsupportedPq)
+        ));
+        assert!(matches!(
+            bundle.prepare_transparent_signatures(|_| panic!("must not hash")),
+            Err(Error::UnsupportedPq)
+        ));
+    }
+
+    #[test]
+    fn pczt_accepts_empty_and_legacy_bundles() {
+        assert!(
+            TransparentBuilder::<u64>::empty()
+                .build_for_pczt()
+                .unwrap()
+                .is_none()
+        );
+        let mut builder = TransparentBuilder::empty();
+        builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+        #[cfg(feature = "transparent-inputs")]
+        builder.add_input(legacy_input(0).1);
+        let bundle = builder.build_for_pczt().unwrap().unwrap();
+        assert_eq!(bundle.outputs.len(), 1);
+        assert_eq!(bundle.outputs[0].value, LEGACY_VALUE);
+        #[cfg(feature = "transparent-inputs")]
+        assert_eq!(bundle.inputs.len(), 1);
+        #[cfg(not(feature = "transparent-inputs"))]
+        assert!(bundle.inputs.is_empty());
+    }
+
+    #[test]
+    fn pczt_rejects_pq_outputs_with_or_without_legacy_data() {
+        for legacy_output in [false, true] {
+            let mut builder = TransparentBuilder::empty();
+            if legacy_output {
+                builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+            }
+            builder.add_pq_output(outputs()[0].clone());
+            assert!(matches!(
+                builder.build_for_pczt(),
+                Err(Error::UnsupportedPq)
+            ));
+        }
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn pczt_rejects_pq_inputs_with_or_without_other_data() {
+        for other_data in [false, true] {
+            let mut builder = TransparentBuilder::empty();
+            builder.add_pq_input(pq_input(0));
+            if other_data {
+                builder.add_input(legacy_input(0).1);
+                builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+                builder.add_pq_output(outputs()[0].clone());
+            }
+            assert!(matches!(
+                builder.build_for_pczt(),
                 Err(Error::UnsupportedPq)
             ));
         }
@@ -903,6 +1268,14 @@ mod tests {
                 invalid
                     .clone()
                     .apply_signatures(callback, &keys)
+                    .err()
+                    .as_ref(),
+                Some(&expected),
+            );
+            assert_eq!(
+                invalid
+                    .clone()
+                    .try_apply_signatures::<_, Error>(|_| panic!("must not hash"), &keys)
                     .err()
                     .as_ref(),
                 Some(&expected),
