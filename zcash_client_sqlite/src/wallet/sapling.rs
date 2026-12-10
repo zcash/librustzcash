@@ -807,6 +807,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_pool_follows_nu5_activation() {
+        zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_nu5_activation(
+            crate::testing::db::TestDbFactory::default,
+            crate::testing::BlockCache::new,
+        )
+    }
+
+    #[test]
     #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_drains_input_cap_across_addresses() {
         testing::pool::shield_transparent_to_pool_drains_input_cap_across_addresses::<

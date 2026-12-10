@@ -1295,8 +1295,8 @@ where
 /// requirement: if the value cannot be placed in it, this returns
 /// [`ProposalError::ShieldingPoolUnavailable`] and locks no inputs. That happens when the
 /// account has no receiver in `to_pool`, and when `to_pool` is not accepting deposits at the
-/// target height: the Ironwood pool before NU6.3 activation, and the Orchard pool after it,
-/// when it is withdrawal-only.
+/// target height: the Ironwood pool before NU6.3 activation, and the Orchard pool before NU5
+/// activation or once NU6.3 makes it withdrawal-only.
 ///
 /// Only funds of `account` are shielded: if `from_addrs` contains an address at which the
 /// wallet holds funds of another account, this returns
@@ -1360,7 +1360,10 @@ where
     let pool_open = match to_pool {
         ShieldedPool::Sapling => true,
         #[cfg(feature = "orchard")]
-        ShieldedPool::Orchard => !ironwood_active_at(params, target_height),
+        ShieldedPool::Orchard => {
+            params.is_nu_active(NetworkUpgrade::Nu5, target_height.into())
+                && !ironwood_active_at(params, target_height)
+        }
         #[cfg(feature = "orchard")]
         ShieldedPool::Ironwood => ironwood_active_at(params, target_height),
         #[cfg(not(feature = "orchard"))]

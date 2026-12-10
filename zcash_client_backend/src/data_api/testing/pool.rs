@@ -5155,6 +5155,74 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
 }
 
 /// Checks that `propose_shielding_to_pool` rejects a pool that cannot accept value at the
+/// target height before NU5, and permits an Orchard transaction at NU5 activation.
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub fn shield_transparent_to_pool_follows_nu5_activation<Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let target = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap() + 1;
+    for nu5 in [target + 1, target] {
+        let network = LocalNetwork {
+            nu5: Some(nu5),
+            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+        };
+        // The funding note is Sapling, which is active before NU5.
+        let (mut st, taddr, _) = wallet_with_shieldable_utxo::<
+            super::sapling::SaplingPoolTester,
+            _,
+            _,
+        >(ds_factory(), cache(), network);
+        let account = st.test_account().cloned().unwrap();
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x12; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        let result = st.propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[taddr],
+            account.id(),
+            ShieldedPool::Orchard,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            Some(lock),
+        );
+        if nu5 > target {
+            assert_matches!(
+                result,
+                Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+                    ShieldedPool::Orchard
+                )))
+            );
+            assert!(
+                crate::data_api::OutputLockStore::get_locked_outputs(st.wallet(), account.id())
+                    .unwrap()
+                    .is_empty()
+            );
+        } else {
+            let proposal = result.unwrap();
+            assert_eq!(BlockHeight::from(proposal.min_target_height()), nu5);
+            assert_eq!(
+                proposal.steps().first().balance().proposed_change()[0].output_pool(),
+                PoolType::ORCHARD
+            );
+            st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+                account.usk(),
+                OvkPolicy::Sender,
+                &proposal,
+            )
+            .unwrap();
+        }
+    }
+}
+
+/// Checks that `propose_shielding_to_pool` rejects a pool that cannot accept value at the
 /// target height (the Ironwood pool before NU6.3 activation, and the Orchard pool after it)
 /// without locking the inputs it selected, and accepts the pool that can.
 ///
