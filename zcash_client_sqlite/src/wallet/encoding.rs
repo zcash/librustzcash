@@ -230,8 +230,10 @@ bitflags! {
         const SAPLING = 0b00000100;
         /// The associated address can receive Orchard outputs.
         const ORCHARD = 0b00001000;
-        /// The associated address holds a post-quantum P2SH receiver, as specified in the
-        /// draft ZIP *Post-Quantum Transparent Protocol*.
+        /// The associated address holds a post-quantum P2SH receiver, as specified in
+        /// [ZIP 273].
+        ///
+        /// [ZIP 273]: https://zips.z.cash/zip-0273
         const PQ_P2SH = 0b00010000;
     }
 }

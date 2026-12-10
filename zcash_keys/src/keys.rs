@@ -751,8 +751,10 @@ pub enum ReceiverRequirementError {
     /// permits no shielded receiver.
     NoShieldedReceiver,
     /// A set of receiver requirements would permit a post-quantum P2SH receiver beside a
-    /// Sapling or a P2PKH receiver. The draft ZIP *Post-Quantum Transparent Protocol*
-    /// permits only an Orchard receiver beside a post-quantum P2SH receiver.
+    /// Sapling or a P2PKH receiver. Under [ZIP 273], a producer may place only an Orchard
+    /// receiver beside a post-quantum P2SH receiver.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     IncompatibleWithPqP2sh,
 }
 
@@ -895,7 +897,7 @@ impl ReceiverRequirements {
     }
 
     /// Returns these requirements with the given requirement for a post-quantum P2SH
-    /// receiver, as specified in the draft ZIP *Post-Quantum Transparent Protocol*.
+    /// receiver, as specified in [ZIP 273].
     ///
     /// Preconditions: None.
     ///
@@ -904,14 +906,14 @@ impl ReceiverRequirements {
     ///
     /// Outputs: the requirements, or [`ReceiverRequirementError::IncompatibleWithPqP2sh`] if
     /// `pq_p2sh` is not [`Omit`] and these requirements do not omit both the Sapling and the
-    /// P2PKH receiver. The draft ZIP permits only an Orchard receiver beside a post-quantum
-    /// P2SH receiver. Use [`Self::PQ_P2SH_ONLY`] to request no receiver besides the
-    /// post-quantum P2SH receiver.
+    /// P2PKH receiver. Under ZIP 273, a producer may place only an Orchard receiver beside
+    /// a post-quantum P2SH receiver. Use [`Self::PQ_P2SH_ONLY`] to request no receiver
+    /// besides the post-quantum P2SH receiver.
     ///
     /// Side effects: None.
     ///
     /// [`Omit`]: ReceiverRequirement::Omit
-    // TODO(zcash/zips#1518): Link the ZIP once it has a number, and drop "draft".
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     pub fn with_pq_p2sh(
         self,
         pq_p2sh: ReceiverRequirement,
@@ -1922,10 +1924,10 @@ impl UnifiedIncomingViewingKey {
     }
 
     /// Returns this key with the given list of post-quantum P2SH receivers, as specified in
-    /// the draft ZIP *Post-Quantum Transparent Protocol*.
+    /// [ZIP 273].
     ///
     /// A watch-only wallet cannot derive a post-quantum P2SH receiver from a key, so the
-    /// holder of the spending keys adds the receivers themselves. Under the draft ZIP, a
+    /// holder of the spending keys adds the receivers themselves. Under ZIP 273, a
     /// Unified Address derived from the result at diversifier index `j` holds entry `j` of
     /// `receivers`.
     ///
@@ -1937,15 +1939,15 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Outputs: the key. Returns [`UnifiedEncodingError::NotRepresentable`] if the result
     /// has no [ZIP 316] Revision 2 encoding, or if this key holds an unknown data item.
-    /// The draft ZIP permits a producer only an Orchard item and metadata items beside a
-    /// post-quantum P2SH item, so a key with a Sapling item, a transparent item or an
+    /// Under ZIP 273, a producer may place only an Orchard item and metadata items beside
+    /// a post-quantum P2SH item, so a key with a Sapling item, a transparent item or an
     /// unknown data item cannot gain the list. A decoded key can hold an unknown data item
     /// beside the list, because a consumer must ignore such an item.
     ///
     /// Side effects: None.
     ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
-    // TODO(zcash/zips#1518): Link the ZIP once it has a number, and drop "draft".
     pub fn with_pq_p2sh_receivers(
         self,
         receivers: unified::PqP2shReceivers,
@@ -2284,8 +2286,10 @@ impl UnifiedIncomingViewingKey {
     ///
     /// A list of post-quantum P2SH receivers in `self` matches the list in `other` if it
     /// holds every receiver of the list in `other` at the same index, and possibly further
-    /// receivers after them. This is the append-only rule of the draft ZIP *Post-Quantum
-    /// Transparent Protocol* for an updated export of the list.
+    /// receivers after them. This is the append-only rule of [ZIP 273] for an updated
+    /// export of the list.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     pub fn subsumes(&self, other: &UnifiedIncomingViewingKey) -> bool {
         #[cfg(feature = "orchard")]
         match (other.orchard(), &self.orchard) {
@@ -2445,8 +2449,8 @@ impl UnifiedIncomingViewingKey {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent = None;
 
-        // Under the draft ZIP *Post-Quantum Transparent Protocol*, the address at index `j`
-        // holds entry `j` of the key's list of post-quantum P2SH receivers.
+        // Under ZIP 273, the address at index `j` holds entry `j` of the key's list of
+        // post-quantum P2SH receivers.
         if request.pq_p2sh != Omit {
             let entry = match &self.pq_p2sh {
                 Some(list) => usize::try_from(_j).ok().and_then(|index| list.get(index)),
@@ -4079,8 +4083,7 @@ mod tests {
         assert_zeroize_on_drop::<::orchard::keys::SpendingKey>();
     }
 
-    /// Tests of the post-quantum P2SH receiver support of the draft ZIP *Post-Quantum
-    /// Transparent Protocol*.
+    /// Tests of the post-quantum P2SH receiver support of ZIP 273.
     mod pq_p2sh {
         use alloc::vec::Vec;
 

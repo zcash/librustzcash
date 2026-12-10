@@ -56,10 +56,10 @@ impl std::error::Error for PruneError {}
 
 /// The transparent receiver of a [`UnifiedAddress`].
 ///
-/// A Unified Address holds at most one transparent receiver. Under the draft ZIP
-/// *Post-Quantum Transparent Protocol*, a Unified Address that holds a post-quantum P2SH
-/// receiver holds no P2PKH or P2SH receiver.
-// TODO(zcash/zips#1518): Link the ZIP once it has a number, and drop "draft".
+/// A Unified Address holds at most one transparent receiver. Under [ZIP 273], a Unified
+/// Address that holds a post-quantum P2SH receiver holds no P2PKH or P2SH receiver.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransparentReceiver {
     /// A P2PKH or P2SH receiver. A sender pays this receiver with a legacy transparent
@@ -268,10 +268,10 @@ impl UnifiedAddress {
     }
 
     /// Constructs a Unified Address that holds a post-quantum P2SH receiver, as specified in
-    /// the draft ZIP *Post-Quantum Transparent Protocol*.
+    /// [ZIP 273].
     ///
-    /// The draft ZIP permits only an Orchard receiver beside a post-quantum P2SH receiver,
-    /// so this function takes no other receiver.
+    /// Under ZIP 273, a producer may place only an Orchard receiver beside a post-quantum
+    /// P2SH receiver, so this function takes no other receiver.
     ///
     /// Preconditions: None.
     ///
@@ -287,8 +287,8 @@ impl UnifiedAddress {
     ///
     /// Side effects: None.
     ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
-    // TODO(zcash/zips#1518): Link the ZIP once it has a number, and drop "draft".
     pub fn from_pq_p2sh_receiver(
         #[cfg(feature = "orchard")] orchard: Option<orchard::Address>,
         pq_p2sh: unified::PqP2shReceiver,
@@ -673,9 +673,9 @@ pub enum Receiver {
     #[cfg(feature = "sapling")]
     Sapling(PaymentAddress),
     Transparent(TransparentAddress),
-    /// A post-quantum P2SH receiver, as specified in the draft ZIP *Post-Quantum
-    /// Transparent Protocol*.
-    // TODO(zcash/zips#1518): Link the ZIP once it has a number, and drop "draft".
+    /// A post-quantum P2SH receiver, as specified in [ZIP 273].
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     PqP2sh(unified::PqP2shReceiver),
 }
 
