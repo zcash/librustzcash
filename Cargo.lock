@@ -7790,7 +7790,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_proofs"
-version = "0.31.0"
+version = "0.32.0-pre.0"
 dependencies = [
  "bellman",
  "blake2b_simd",
