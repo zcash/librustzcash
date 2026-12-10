@@ -3,18 +3,14 @@
 use core::fmt;
 
 use zcash_script::{
-    pq::{MAX_BODY_BYTES, OP_CHECKPQSIG, check_body},
+    pq::{MAX_BODY_BYTES, check_body},
     script,
 };
 
-use crate::bundle::{OutPoint, pq};
-
-/// The public-key payload length in the single-key body template of ZIP 273.
-const SINGLE_KEY_BYTES: usize = 40;
-/// The minimal direct-push opcode for the template's 40-byte public key.
-const PUSH_SINGLE_KEY: u8 = 0x28;
-/// One direct-push opcode, its public key, and one `OP_CHECKPQSIG`.
-const SINGLE_KEY_BODY_BYTES: usize = 1 + SINGLE_KEY_BYTES + 1;
+use crate::bundle::{
+    OutPoint,
+    pq::{self, bonsai},
+};
 
 /// An error constructing an unsigned PQ input record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,12 +118,24 @@ impl<V> PqInputInfo<V> {
         &self.body
     }
 
-    /// Returns whether the body is exactly a minimal push of 40 key bytes followed by
-    /// `OP_CHECKPQSIG`, independently of the coin's signature scheme.
+    /// Returns the key whose single-key body of [ZIP 273] is this record's body, or `None`
+    /// if the body is not a single-key body. The coin's signature scheme is not consulted.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273#single-key-body
+    pub fn single_key_public_key(&self) -> Option<bonsai::PublicKey> {
+        self.body
+            .0
+            .get(1..=bonsai::PUBLIC_KEY_BYTES)
+            .and_then(|key| bonsai::PublicKey::from_bytes(key).ok())
+            .filter(|key| key.single_key_body()[..] == self.body.0[..])
+    }
+
+    /// Returns whether the body is a single-key body of [ZIP 273], as
+    /// [`Self::single_key_public_key`] determines.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273#single-key-body
     pub fn is_single_key(&self) -> bool {
-        self.body.0.len() == SINGLE_KEY_BODY_BYTES
-            && self.body.0[0] == PUSH_SINGLE_KEY
-            && self.body.0[SINGLE_KEY_BODY_BYTES - 1] == OP_CHECKPQSIG
+        self.single_key_public_key().is_some()
     }
 }
 
@@ -145,19 +153,33 @@ mod tests {
         script,
     };
 
-    use super::{
-        PUSH_SINGLE_KEY, PqInputError, PqInputInfo, SINGLE_KEY_BODY_BYTES, SINGLE_KEY_BYTES,
-    };
-    use crate::bundle::{OutPoint, pq};
+    use proptest::prelude::*;
 
+    use super::{PqInputError, PqInputInfo};
+    use crate::bundle::{
+        OutPoint,
+        pq::{
+            self,
+            bonsai::{PUBLIC_KEY_BYTES as SINGLE_KEY_BYTES, PublicKey, SINGLE_KEY_BODY_BYTES},
+        },
+    };
+
+    /// The direct push of a 40-byte public key, which opens a single-key body.
+    const PUSH_SINGLE_KEY: u8 = 0x28;
     /// Arbitrary bytes in the public-key slot; structural checks do not validate keys.
     const TEST_KEY: [u8; SINGLE_KEY_BYTES] = [0xab; SINGLE_KEY_BYTES];
 
     fn single_key_body() -> script::Code {
-        let mut body = vec![PUSH_SINGLE_KEY];
-        body.extend_from_slice(&TEST_KEY);
-        body.push(OP_CHECKPQSIG);
-        script::Code(body)
+        script::Code(PublicKey::from_array(TEST_KEY).single_key_body().to_vec())
+    }
+
+    proptest! {
+        #[test]
+        fn single_key_public_key_inverts_single_key_body(key in any::<[u8; SINGLE_KEY_BYTES]>()) {
+            let key = PublicKey::from_array(key);
+            let input = record(script::Code(key.single_key_body().to_vec()));
+            prop_assert_eq!(input.single_key_public_key(), Some(key));
+        }
     }
 
     fn coin(body: &script::Code) -> pq::Output<()> {
