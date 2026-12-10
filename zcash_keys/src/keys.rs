@@ -1938,11 +1938,14 @@ impl UnifiedIncomingViewingKey {
     ///   serve. They replace any list that this key holds.
     ///
     /// Outputs: the key. Returns [`UnifiedEncodingError::NotRepresentable`] if the result
-    /// has no [ZIP 316] Revision 2 encoding, or if this key holds an unknown data item.
-    /// Under ZIP 273, a producer may place only an Orchard item and metadata items beside
-    /// a post-quantum P2SH item, so a key with a Sapling item, a transparent item or an
-    /// unknown data item cannot gain the list. A decoded key can hold an unknown data item
-    /// beside the list, because a consumer must ignore such an item.
+    /// has no [ZIP 316] Revision 2 encoding, or if this key holds a data item with a
+    /// typecode that this crate does not recognize. Under ZIP 273, a producer may place
+    /// only an Orchard item and metadata items beside a post-quantum P2SH item, so a key
+    /// with a Sapling item, a transparent item or an item with an unrecognized typecode
+    /// cannot gain the list. A key with an Orchard item can gain the list in every build,
+    /// including a build without the `orchard` feature. A decoded key can hold an item
+    /// with an unrecognized typecode beside the list, because a consumer must ignore such
+    /// an item.
     ///
     /// Side effects: None.
     ///
@@ -1952,13 +1955,25 @@ impl UnifiedIncomingViewingKey {
         self,
         receivers: unified::PqP2shReceivers,
     ) -> Result<Self, UnifiedEncodingError> {
-        // `render` accepts an unknown data item beside the list, as a decoder must. A
-        // producer must not create that combination.
-        if let Some((typecode, _)) = self.unknown.first() {
+        // `render` accepts a data item with an unrecognized typecode beside the list, as a
+        // decoder must. A producer must not create that combination. `render` rejects
+        // every other data item that cannot accompany the list. Without the `orchard`
+        // feature, `self.unknown` also holds an Orchard item, which may accompany the list.
+        let unrecognized_typecode =
+            self.unknown
+                .iter()
+                .map(|(typecode, _)| *typecode)
+                .find(|typecode| {
+                    matches!(
+                        unified::Typecode::try_from(*typecode),
+                        Ok(unified::Typecode::Data(unified::DataTypecode::Unknown(_)))
+                    )
+                });
+        if let Some(typecode) = unrecognized_typecode {
             return Err(UnifiedEncodingError::NotRepresentable {
                 revision: Revision::R2,
                 cause: unified::ParseError::NotPermittedBesidePqP2sh(
-                    unified::DataTypecode::Unknown(*typecode),
+                    unified::DataTypecode::Unknown(typecode),
                 ),
             });
         }
@@ -4299,6 +4314,20 @@ mod tests {
                         unified::DataTypecode::Unknown(EXPERIMENTAL_TYPECODE)
                     ),
                 })
+            );
+        }
+
+        #[cfg(not(feature = "orchard"))]
+        #[test]
+        fn pq_p2sh_receivers_may_be_added_to_an_orchard_key_without_the_orchard_feature() {
+            // Without the `orchard` feature, this crate keeps an Orchard item as opaque data.
+            let list = receivers(&[1, 2]);
+            let with_list = uivk_from_items(vec![orchard_ivk_item()])
+                .with_pq_p2sh_receivers(list.clone())
+                .expect("an Orchard item may accompany a post-quantum P2SH item");
+            assert_eq!(
+                with_list,
+                uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(list)])
             );
         }
 
