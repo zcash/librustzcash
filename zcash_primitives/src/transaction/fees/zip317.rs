@@ -122,8 +122,8 @@ pub const MINIMUM_FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
 
 /// A [`FeeRule`] implementation that implements the [ZIP 317] fee rule.
 ///
-/// This fee rule supports Ironwood, Orchard, Sapling, and (P2PKH only) transparent
-/// inputs. Returns an error if a coin containing a non-P2PKH script is provided as an input.
+/// This fee rule supports Ironwood, Orchard, Sapling, and transparent inputs of known
+/// serialized size. Returns an error if a transparent input's size is unknown.
 ///
 /// This fee rule may slightly overestimate fees in case where the user is attempting
 /// to spend a large number of transparent inputs. This is intentional and is relied
@@ -227,8 +227,8 @@ impl FeeRule {
 pub enum FeeError {
     /// An overflow or underflow of amount computation occurred.
     Balance(BalanceError),
-    /// Transparent inputs provided to the fee calculation included coins that pay to
-    /// unknown P2SH redeem scripts.
+    /// Transparent inputs provided to the fee calculation included inputs of unknown size,
+    /// such as unknown P2SH redeem scripts or unsupported PQ bodies.
     UnknownP2shInputs(Vec<OutPoint>),
 }
 
@@ -246,7 +246,10 @@ impl core::fmt::Display for FeeError {
                 "A balance calculation violated amount validity bounds: {e}."
             ),
             FeeError::UnknownP2shInputs(_) => {
-                write!(f, "Only P2PKH or known-P2SH inputs are supported.")
+                write!(
+                    f,
+                    "Only transparent inputs of known serialized size are supported."
+                )
             }
         }
     }
