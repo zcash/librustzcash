@@ -67,6 +67,9 @@ use crate::{
 
 use super::{DataStoreFactory, Reset, TestCache, TestFvk, TestState};
 
+#[cfg(all(feature = "transparent-inputs", feature = "test-dependencies"))]
+mod shielding;
+
 use crate::data_api::ll::wallet::PRUNING_DEPTH;
 use crate::data_api::wallet::input_selection::GreedyInputSelectorError;
 use crate::{
@@ -5690,6 +5693,8 @@ pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, 
 /// A proposal spending another account's UTXO, which `propose_shielding` builds without any
 /// ownership check, is rejected unless that UTXO was among the outputs already checked, and a
 /// proposal spending only the account's own UTXOs passes whether or not they were.
+/// With `test-dependencies`, a saved candidate read also exercises this check through the
+/// public proposal function, without locking any rejected inputs.
 #[cfg(feature = "transparent-inputs")]
 pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedPoolTester, Dsf>(
     ds_factory: Dsf,
@@ -5791,6 +5796,54 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
         check!(foreign_proposal, &BTreeSet::from([&foreign])),
         Ok(())
     );
+
+    #[cfg(feature = "test-dependencies")]
+    {
+        let network = *st.network();
+        let own_snapshot = st
+            .wallet()
+            .get_spendable_transparent_outputs_for_addresses(
+                &[taddr],
+                target_height,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                LockFilter::Unfiltered,
+            )
+            .unwrap();
+        // Replay the candidate read from before the foreign output became visible. The
+        // selector and the post-selection lookup read the current wallet, including it.
+        let mut wallet = shielding::InputSnapshots::new(st.wallet_mut(), [own_snapshot]);
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x31; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        assert_matches!(
+            crate::data_api::wallet::propose_shielding_to_pool::<_, _, _, Infallible>(
+                &mut wallet,
+                &network,
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[taddr, foreign_taddr],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::MaxSpendable,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                Some(lock),
+            ),
+            Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
+                if address == foreign_taddr
+        );
+        wallet.assert_snapshots_consumed();
+        for account in [account_id, other_id] {
+            assert!(
+                crate::data_api::OutputLockStore::get_locked_outputs(&wallet, account)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
 }
 
 /// Checks the completeness check that `propose_shielding_to_pool` applies under
@@ -5801,6 +5854,8 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
 /// A proposal that leaves out an output read at the source addresses is reported with the
 /// output's value, and one that spends every output is not. A dust output that the proposal
 /// leaves out is not counted.
+/// With `test-dependencies`, saved unlocked reads also exercise the public proposal function
+/// against an output locked before final selection, without locking the remaining inputs.
 #[cfg(feature = "transparent-inputs")]
 pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
     T: ShieldedPoolTester,
@@ -5887,6 +5942,59 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
     );
     assert_eq!(candidates.len(), 3);
     assert_matches!(check!(complete), Ok(()));
+
+    #[cfg(feature = "test-dependencies")]
+    {
+        let network = *st.network();
+        let outpoint_b = candidates
+            .iter()
+            .find(|utxo| *utxo.recipient_address() == taddr_b && utxo.value() == value_b)
+            .unwrap()
+            .outpoint();
+        let locked = crate::wallet::OutputRef::new(
+            TxId::from_bytes(*outpoint_b.hash()),
+            PoolType::TRANSPARENT,
+            outpoint_b.n(),
+        );
+        crate::data_api::OutputLockStore::lock_outputs(
+            st.wallet_mut(),
+            std::slice::from_ref(&locked),
+            crate::data_api::locking::LockOwner::new([0x32; 32]),
+            BlockHeight::from(target_height) + SHIELD_TO_POOL_LOCK_BLOCKS,
+        )
+        .unwrap();
+        // Both the candidate read and Everything's precheck see the saved unlocked state.
+        // Final selection reads the real database, where B is now locked by another owner.
+        let mut wallet =
+            shielding::InputSnapshots::new(st.wallet_mut(), [candidates.clone(), candidates]);
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x33; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        assert_matches!(
+            crate::data_api::wallet::propose_shielding_to_pool::<_, _, _, Infallible>(
+                &mut wallet,
+                &network,
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[taddr_a, taddr_b],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                Some(lock),
+            ),
+            Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+                if value_left == value_b
+        );
+        wallet.assert_snapshots_consumed();
+        assert_eq!(
+            crate::data_api::OutputLockStore::get_locked_outputs(&wallet, account_id).unwrap(),
+            vec![locked],
+        );
+    }
 }
 
 /// Checks that [`MaxSpendMode::Everything`] reports a coinbase output at a source address that
