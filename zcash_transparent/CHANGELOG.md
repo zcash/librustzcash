@@ -10,6 +10,12 @@ workspace.
 
 ## [Unreleased]
 
+### Fixed
+- `zcash_transparent::pczt::Bundle::{finalize_spends, finalize_spends_with_sighash_policy}`
+  no longer clear the `required_time_lock_time` and `required_height_lock_time`
+  fields of the inputs that they finalize. The transaction extracted from a
+  finalized PCZT now has the lock time that its signatures commit to.
+
 ## [0.11.1] - 2026-11-12
 
 ### Changed
