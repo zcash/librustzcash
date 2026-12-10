@@ -64,8 +64,10 @@ pub enum DataTypecode {
     /// format 0, as specified in [ZIP 273]. This is a transparent receiver.
     ///
     /// In a Revision 2 incoming viewing key, a list of such receivers. This typecode is
-    /// not permitted in a full viewing key of any revision, nor in a Revision 0 address,
-    /// nor in a Revision 0 incoming viewing key.
+    /// not permitted in a full viewing key of any revision, nor in a Revision 0 incoming
+    /// viewing key. A producer must not put an item of this typecode in a Revision 0
+    /// address. A consumer accepts a Revision 0 address that holds the item beside an
+    /// Orchard item, if the address is otherwise valid.
     ///
     /// A container that holds an item of this typecode cannot also hold a P2PKH item, a
     /// P2SH item or a Sapling item.
@@ -635,6 +637,20 @@ pub(crate) mod private {
         writer.write_all(&data)
     }
 
+    /// The role of the caller that validates a unified container. Some rules of
+    /// [ZIP 273] apply to a producer and not to a consumer.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Role {
+        /// The caller constructs the container from items, as
+        /// [`Encoding::try_from_items`](super::Encoding::try_from_items) does.
+        Producer,
+        /// The caller decodes the container from an encoding, as
+        /// [`Encoding::decode`](super::Encoding::decode) does.
+        Consumer,
+    }
+
     /// A Unified Container containing addresses or viewing keys.
     pub trait SealedContainer: super::Container + core::marker::Sized {
         const MAINNET: &'static str;
@@ -903,10 +919,12 @@ pub(crate) mod private {
 
         /// A private function that constructs a unified container with the
         /// specified items, which must be in ascending typecode order, and each of which
-        /// must be an item that [`Self::parse_item`] can produce.
+        /// must be an item that [`Self::parse_item`] can produce. `role` selects the rules
+        /// for a producer or for a consumer of the container.
         fn try_from_items_internal(
             revision: Revision,
             items: Vec<Uitem<Self::Item>>,
+            role: Role,
         ) -> Result<Self, ParseError> {
             assert!(u32::from(Typecode::P2SH) == u32::from(Typecode::P2PKH) + 1);
 
@@ -923,7 +941,9 @@ pub(crate) mod private {
 
                 match item {
                     Uitem::Data(d) => {
-                        if revision == Revision::R0 && is_undefined_in_r0::<Self>(d.typecode()) {
+                        if revision == Revision::R0
+                            && is_undefined_in_r0::<Self>(role, d.typecode())
+                        {
                             return Err(ParseError::NotDefinedInRevision {
                                 typecode: t,
                                 revision,
@@ -990,6 +1010,20 @@ pub(crate) mod private {
                 return Err(ParseError::OnlyTransparent);
             }
 
+            // Under ZIP 316, only Sapling and Orchard items are shielded items. The check
+            // above also counts an unknown item as shielded. That wider reading is kept on
+            // purpose: a stricter check would reject a Revision 0 address that holds a P2PKH
+            // or P2SH receiver and an unknown receiver, which this crate accepts. Under
+            // ZIP 273, the only shielded item permitted beside a post-quantum P2SH item is
+            // an Orchard item. A Revision 0 container that holds a post-quantum P2SH item
+            // must therefore hold an Orchard item.
+            if revision == Revision::R0
+                && holds_data_item(&items, super::DataTypecode::PqP2sh)
+                && !holds_data_item(&items, super::DataTypecode::Orchard)
+            {
+                return Err(ParseError::OnlyTransparent);
+            }
+
             let container = Self::from_inner(revision, items);
 
             // F4Jumble accepts only inputs in `VALID_LENGTH`, and its input is the raw
@@ -1012,35 +1046,56 @@ pub(crate) mod private {
             revision: Revision,
         ) -> Result<Self, ParseError> {
             Self::parse_items(hrp, buf, revision)
-                .and_then(|items| Self::try_from_items_internal(revision, items))
+                .and_then(|items| Self::try_from_items_internal(revision, items, Role::Consumer))
                 .and_then(|container| container.with_decoded_hrp(hrp))
         }
     }
 
     /// Returns whether a data item of the given typecode is undefined in a Revision 0
-    /// container of type `C`.
+    /// container of type `C`, for a caller in the given role.
     ///
     /// Preconditions: None.
     ///
     /// Inputs:
     /// - `C`: the type of the container: an address or a viewing key.
+    /// - `role`: the role of the caller that validates the container.
     /// - `typecode`: the typecode of a data item in the container.
     ///
     /// Outputs: `true` for the P2SH typecode if `C` is a viewing key, because a P2SH item
     /// has no meaning in a Revision 0 viewing key. `true` for the post-quantum P2SH
-    /// typecode, which is not permitted in a Revision 0 container of any type. `false`
-    /// in every other case.
+    /// typecode if `C` is a viewing key, because under ZIP 273 only a Revision 2
+    /// incoming viewing key may hold that item. `true` for the post-quantum P2SH typecode
+    /// if `C` is an address and `role` is [`Role::Producer`], because under ZIP 273 a
+    /// producer must not put that receiver in a Revision 0 address. `false` in every
+    /// other case.
     ///
     /// Side effects: None.
-    fn is_undefined_in_r0<C: SealedContainer>(typecode: super::DataTypecode) -> bool {
+    fn is_undefined_in_r0<C: SealedContainer>(role: Role, typecode: super::DataTypecode) -> bool {
         match typecode {
             super::DataTypecode::P2sh => !C::IS_ADDRESS,
-            super::DataTypecode::PqP2sh => true,
+            super::DataTypecode::PqP2sh => !C::IS_ADDRESS || role == Role::Producer,
             super::DataTypecode::P2pkh
             | super::DataTypecode::Sapling
             | super::DataTypecode::Orchard
             | super::DataTypecode::Unknown(_) => false,
         }
+    }
+
+    /// Returns whether a container holds a data item of the given typecode.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `items`: the items of the container.
+    /// - `typecode`: the typecode of the data item to look for.
+    ///
+    /// Outputs: `true` if `items` holds a data item of `typecode`, and `false` otherwise.
+    ///
+    /// Side effects: None.
+    fn holds_data_item<T: SealedItem>(items: &[Uitem<T>], typecode: super::DataTypecode) -> bool {
+        items
+            .iter()
+            .any(|item| matches!(item, Uitem::Data(d) if d.typecode() == typecode))
     }
 
     /// Checks the data items that a container holds beside a post-quantum P2SH item.
@@ -1067,7 +1122,7 @@ pub(crate) mod private {
                 Uitem::Metadata(_) => None,
             })
         };
-        let has_pq_p2sh = data_typecodes().any(|tc| tc == super::DataTypecode::PqP2sh);
+        let has_pq_p2sh = holds_data_item(items, super::DataTypecode::PqP2sh);
         match data_typecodes().find(|tc| {
             has_pq_p2sh
                 && match tc {
@@ -1268,7 +1323,13 @@ pub trait Encoding: private::SealedContainer {
     /// decoder interprets the encoding of the item. A decoder therefore produces the
     /// returned container from the encoding of that container.
     ///
-    /// This function will return an error if ZIP 316 invariants are violated.
+    /// This function will return an error if ZIP 316 invariants are violated. It also
+    /// returns [`ParseError::NotDefinedInRevision`] for a Revision 0 address that holds a
+    /// post-quantum P2SH receiver. Under [ZIP 273], a producer must not make such an
+    /// address, but [`Encoding::decode`] accepts one that also holds an Orchard receiver
+    /// and is otherwise valid.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     fn try_from_items(
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
@@ -1278,12 +1339,16 @@ pub trait Encoding: private::SealedContainer {
             .into_iter()
             .map(|item| Self::canonical_item(revision, item))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::try_from_items_internal(revision, items)
+        Self::try_from_items_internal(revision, items, private::Role::Producer)
     }
 
     /// Decodes a unified container from its string representation, preserving
     /// the order of its components so that it correctly obeys round-trip
     /// serialization invariants.
+    ///
+    /// This function accepts some encodings that [`Encoding::try_from_items`] does not
+    /// produce. For example, this function accepts a Revision 0 address that holds a
+    /// post-quantum P2SH receiver and an Orchard receiver.
     fn decode(s: &str) -> Result<(NetworkType, Revision, Self), ParseError> {
         if let Ok(parsed) = CheckedHrpstring::new::<Bech32mZip316>(s) {
             let hrp = parsed.hrp();
