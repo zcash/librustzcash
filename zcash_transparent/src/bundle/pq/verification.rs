@@ -14,7 +14,7 @@ use zcash_script::{
     script, signature,
 };
 
-use super::{Output, SIGNATURE_DIGEST_BYTES, SIGNING_CONTEXT, Scheme, bonsai};
+use super::{Output, SIGNATURE_DIGEST_BYTES, Scheme, bonsai};
 use crate::address::Script;
 
 /// The sequence number that marks an input as final, which disables
@@ -82,7 +82,8 @@ fn no_legacy_sighash(
 
 impl pq::SignatureChecker for BonsaiSignatureChecker {
     /// Applies the checks of ZIP 273 to `signature` under `public_key`, with the input's
-    /// signature digest as the message and [`SIGNING_CONTEXT`] as the context.
+    /// signature digest as the message and [`SIGNING_CONTEXT`](super::SIGNING_CONTEXT) as
+    /// the context.
     ///
     /// Outputs:
     /// - `Err(PubKeyType)` if `public_key` is not a Bonsai public key's size, whether or
@@ -103,11 +104,10 @@ impl pq::SignatureChecker for BonsaiSignatureChecker {
         } else if signature.len() != BONSAI_SIZES.signature_bytes.get() {
             Err(interpreter::Error::PqSignatureSize)
         } else {
-            Ok(zpq_blake2_160::verify(
-                public_key,
+            Ok(bonsai::verify_digest(
+                public_key.try_into().expect("the length was just checked"),
                 &self.signature_digest,
-                SIGNING_CONTEXT,
-                signature,
+                signature.try_into().expect("the length was just checked"),
             ))
         }
     }
@@ -313,7 +313,7 @@ mod tests {
     fn bonsai_signing_key_spends_its_single_key_body() {
         let key = bonsai::SigningKey::from_seed(
             bonsai::KeyMode::Regular,
-            &[1; bonsai::SECRET_BYTES],
+            &bonsai::SigningSecret::from_bytes([1; bonsai::SECRET_BYTES]),
             &[2; bonsai::PUBLIC_SEED_BYTES],
         );
         let body = key.public_key().single_key_body();

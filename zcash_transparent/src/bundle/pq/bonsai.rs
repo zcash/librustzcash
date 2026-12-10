@@ -19,6 +19,9 @@ use super::MAX_DIRECT_PUSH;
 #[cfg(feature = "pq-verification")]
 use super::{SIGNATURE_DIGEST_BYTES, SIGNING_CONTEXT};
 
+#[cfg(feature = "pq-signing")]
+use zeroize::{Zeroize, Zeroizing};
+
 #[cfg(all(test, feature = "pq-signing"))]
 mod test_vectors;
 
@@ -76,23 +79,24 @@ impl core::error::Error for LengthError {}
 
 /// Returns `bytes` as an array of `N` bytes, or the [`LengthError`] for its length.
 fn to_array<const N: usize>(bytes: &[u8]) -> Result<&[u8; N], LengthError> {
-    bytes.try_into().map_err(|_| wrong_length::<N>(bytes))
-}
-
-/// Returns the [`LengthError`] for `bytes`, given in place of `N` bytes.
-fn wrong_length<const N: usize>(bytes: &[u8]) -> LengthError {
-    LengthError {
+    bytes.try_into().map_err(|_| LengthError {
         expected: N,
         actual: bytes.len(),
-    }
+    })
 }
 
 /// A Bonsai public key: the public seed followed by the hypertree root, as specified in
 /// [ZIP 274].
 ///
 /// [ZIP 274]: https://zips.z.cash/zip-0274
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PublicKey([u8; PUBLIC_KEY_BYTES]);
+
+impl fmt::Debug for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PublicKey({})", hex::encode(self.0))
+    }
+}
 
 impl PublicKey {
     /// Constructs a public key from its encoding.
@@ -140,20 +144,32 @@ impl PublicKey {
         signature_digest: &[u8; SIGNATURE_DIGEST_BYTES],
         signature: &Signature,
     ) -> bool {
-        zpq_blake2_160::verify(
-            &self.0,
-            signature_digest,
-            SIGNING_CONTEXT,
-            signature.as_bytes(),
-        )
+        verify_digest(&self.0, signature_digest, signature.as_bytes())
     }
+}
+
+/// Returns whether `signature` is the signature of `signature_digest` under `public_key`
+/// and [`SIGNING_CONTEXT`].
+#[cfg(feature = "pq-verification")]
+pub(super) fn verify_digest(
+    public_key: &[u8; PUBLIC_KEY_BYTES],
+    signature_digest: &[u8; SIGNATURE_DIGEST_BYTES],
+    signature: &[u8; SIGNATURE_BYTES],
+) -> bool {
+    zpq_blake2_160::verify(public_key, signature_digest, SIGNING_CONTEXT, signature)
 }
 
 /// A Bonsai signature, as specified in [ZIP 274].
 ///
 /// [ZIP 274]: https://zips.z.cash/zip-0274
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Signature(Box<[u8; SIGNATURE_BYTES]>);
+
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Signature({})", hex::encode(&self.0[..]))
+    }
+}
 
 impl Signature {
     /// Constructs a signature from its encoding.
@@ -162,11 +178,7 @@ impl Signature {
     ///
     /// Returns a [`LengthError`] if `bytes` is not [`SIGNATURE_BYTES`] long.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, LengthError> {
-        // Copying through a boxed slice puts the signature straight on the heap.
-        Box::<[u8]>::from(bytes)
-            .try_into()
-            .map(Self)
-            .map_err(|_| wrong_length::<SIGNATURE_BYTES>(bytes))
+        to_array(bytes).map(|bytes| Self(Box::new(*bytes)))
     }
 
     /// Returns the encoding.
@@ -183,45 +195,37 @@ impl Signature {
 ///
 /// [ZIP 274]: https://zips.z.cash/zip-0274
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
 pub enum KeyMode {
-    /// The regular mode.
+    /// The regular mode, encoded as 0.
     ///
     /// A regular key may make at most 2<sup>21</sup> signatures.
-    Regular,
-    /// The high-volume mode.
+    Regular = 0,
+    /// The high-volume mode, encoded as 1.
     ///
     /// A high-volume key may make at most 2<sup>28</sup> signatures. Its key generation
     /// builds a tree 128 times as large as a regular key's.
-    HighVolume,
+    HighVolume = 1,
 }
 
 impl KeyMode {
-    /// The encoding of [`KeyMode::Regular`].
-    const REGULAR_BYTE: u8 = 0;
-    /// The encoding of [`KeyMode::HighVolume`].
-    const HIGH_VOLUME_BYTE: u8 = 1;
-
     /// Returns the mode that `byte` encodes in [ZIP 274], or `None` if ZIP 274 defines no
     /// mode with that encoding.
     ///
     /// [ZIP 274]: https://zips.z.cash/zip-0274
     pub const fn from_byte(byte: u8) -> Option<Self> {
         match byte {
-            Self::REGULAR_BYTE => Some(Self::Regular),
-            Self::HIGH_VOLUME_BYTE => Some(Self::HighVolume),
+            0 => Some(Self::Regular),
+            1 => Some(Self::HighVolume),
             _ => None,
         }
     }
 
-    /// Returns the encoding of this mode in [ZIP 274]: 0 for [`KeyMode::Regular`] and 1 for
-    /// [`KeyMode::HighVolume`].
+    /// Returns the encoding of this mode in [ZIP 274].
     ///
     /// [ZIP 274]: https://zips.z.cash/zip-0274
     pub const fn to_byte(self) -> u8 {
-        match self {
-            Self::Regular => Self::REGULAR_BYTE,
-            Self::HighVolume => Self::HIGH_VOLUME_BYTE,
-        }
+        self as u8
     }
 }
 
@@ -232,18 +236,38 @@ const _: () = {
     assert!(zpq_blake2_160::KeyMode::Custody as u8 == KeyMode::HighVolume.to_byte());
 };
 
+/// The secret `K` from which a Bonsai signing key is generated, as specified in
+/// [ZIP 274].
+///
+/// The secret erases itself when it is dropped, and has no [`Debug`] output.
+///
+/// [ZIP 274]: https://zips.z.cash/zip-0274
+#[cfg(feature = "pq-signing")]
+pub struct SigningSecret(Zeroizing<[u8; SECRET_BYTES]>);
+
+#[cfg(feature = "pq-signing")]
+impl SigningSecret {
+    /// Constructs the secret from its bytes, which must be used for nothing but Bonsai key
+    /// generation.
+    ///
+    /// The function erases the copy of `bytes` that it receives. The caller is
+    /// responsible for erasing its own.
+    pub fn from_bytes(mut bytes: [u8; SECRET_BYTES]) -> Self {
+        let secret = Self(Zeroizing::new(bytes));
+        bytes.zeroize();
+        secret
+    }
+}
+
 /// A Bonsai signing key.
 ///
-/// The key erases its secrets when it is dropped. Its [`Debug`] output shows only its mode
-/// and public key.
+/// The key erases its secrets when it is dropped. Its [`Debug`] output shows only its
+/// public key.
 ///
 /// The signer is the reference signer of ZIP 274, which is not hardened against side
 /// channels or fault injection.
 #[cfg(feature = "pq-signing")]
-pub struct SigningKey {
-    inner: zpq_blake2_160::SigningKey,
-    mode: KeyMode,
-}
+pub struct SigningKey(zpq_blake2_160::SigningKey);
 
 #[cfg(feature = "pq-signing")]
 impl SigningKey {
@@ -251,38 +275,32 @@ impl SigningKey {
     ///
     /// Inputs:
     /// - `mode`: the key mode, which must be retained with the secrets.
-    /// - `secret`: the 40-byte secret `K`, used for nothing but Bonsai key generation.
+    /// - `secret`: the secret `K`.
     /// - `public_seed`: the 20-byte public seed `S`, which must be unique to this key and
     ///   chosen by no one else. It becomes the first half of the public key.
-    ///
-    /// The scheme erases the copy of `secret` that it receives. The caller is responsible
-    /// for erasing `secret`.
     ///
     /// [ZIP 274]: https://zips.z.cash/zip-0274
     #[must_use]
     pub fn from_seed(
         mode: KeyMode,
-        secret: &[u8; SECRET_BYTES],
+        secret: &SigningSecret,
         public_seed: &[u8; PUBLIC_SEED_BYTES],
     ) -> Self {
         let scheme_mode = match mode {
             KeyMode::Regular => zpq_blake2_160::KeyMode::Regular,
             KeyMode::HighVolume => zpq_blake2_160::KeyMode::Custody,
         };
-        Self {
-            inner: zpq_blake2_160::SigningKey::from_seed(scheme_mode, *secret, *public_seed),
-            mode,
-        }
-    }
-
-    /// Returns the mode of this key.
-    pub fn mode(&self) -> KeyMode {
-        self.mode
+        // The scheme erases the copy of the secret that it receives.
+        Self(zpq_blake2_160::SigningKey::from_seed(
+            scheme_mode,
+            *secret.0,
+            *public_seed,
+        ))
     }
 
     /// Returns the public key of this key.
     pub fn public_key(&self) -> PublicKey {
-        PublicKey(self.inner.public_key())
+        PublicKey(self.0.public_key())
     }
 
     /// Signs `signature_digest`, the signature digest of a PQ input, with
@@ -294,7 +312,7 @@ impl SigningKey {
     /// [ZIP 273]: https://zips.z.cash/zip-0273#signed-message
     pub fn sign(&self, signature_digest: &[u8; SIGNATURE_DIGEST_BYTES]) -> Signature {
         Signature(Box::new(
-            self.inner
+            self.0
                 .sign(signature_digest, SIGNING_CONTEXT)
                 .expect("the signing context is within the size limit"),
         ))
@@ -303,7 +321,7 @@ impl SigningKey {
     /// Signs `message` with `context`, for the test vectors of ZIP 274.
     #[cfg(test)]
     fn sign_raw(&self, message: &[u8], context: &[u8]) -> [u8; SIGNATURE_BYTES] {
-        self.inner.sign(message, context).unwrap()
+        self.0.sign(message, context).unwrap()
     }
 }
 
@@ -311,7 +329,6 @@ impl SigningKey {
 impl fmt::Debug for SigningKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SigningKey")
-            .field("mode", &self.mode)
             .field("public_key", &self.public_key())
             .finish_non_exhaustive()
     }
@@ -319,6 +336,8 @@ impl fmt::Debug for SigningKey {
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
+
     use super::{KeyMode, LengthError, PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES, Signature};
     use crate::bundle::pq::Commitment;
 
@@ -372,6 +391,20 @@ mod tests {
     }
 
     #[test]
+    fn debug_prints_keys_and_signatures_in_hex() {
+        let public_key = PublicKey::from_array([0xab; PUBLIC_KEY_BYTES]);
+        assert_eq!(
+            format!("{public_key:?}"),
+            format!("PublicKey({})", "ab".repeat(PUBLIC_KEY_BYTES))
+        );
+        let signature = Signature::from_bytes(&[0x0c; SIGNATURE_BYTES]).unwrap();
+        assert_eq!(
+            format!("{signature:?}"),
+            format!("Signature({})", "0c".repeat(SIGNATURE_BYTES))
+        );
+    }
+
+    #[test]
     fn signature_requires_its_length() {
         let bytes = [9; SIGNATURE_BYTES + 1];
         for len in [0, SIGNATURE_BYTES - 1, SIGNATURE_BYTES + 1] {
@@ -387,7 +420,7 @@ mod tests {
         use alloc::format;
 
         use super::super::{
-            KeyMode, PUBLIC_SEED_BYTES, PublicKey, SECRET_BYTES, SigningKey,
+            KeyMode, PUBLIC_SEED_BYTES, PublicKey, SECRET_BYTES, SigningKey, SigningSecret,
             test_vectors::TEST_VECTORS,
         };
 
@@ -398,7 +431,7 @@ mod tests {
         fn signing_key(seed: u8) -> SigningKey {
             SigningKey::from_seed(
                 KeyMode::Regular,
-                &[seed; SECRET_BYTES],
+                &SigningSecret::from_bytes([seed; SECRET_BYTES]),
                 &[seed.wrapping_add(1); PUBLIC_SEED_BYTES],
             )
         }
@@ -409,10 +442,9 @@ mod tests {
             for vector in TEST_VECTORS {
                 let key = SigningKey::from_seed(
                     vector.mode,
-                    &decode(vector.secret).try_into().unwrap(),
+                    &SigningSecret::from_bytes(decode(vector.secret).try_into().unwrap()),
                     &decode(vector.pk_seed).try_into().unwrap(),
                 );
-                assert_eq!(key.mode(), vector.mode);
                 assert_eq!(
                     key.public_key(),
                     PublicKey::from_bytes(&decode(vector.public_key)).unwrap(),
@@ -435,8 +467,18 @@ mod tests {
         #[test]
         fn the_mode_changes_the_key() {
             assert_ne!(
-                SigningKey::from_seed(KeyMode::Regular, &SECRET, &PUBLIC_SEED).public_key(),
-                SigningKey::from_seed(KeyMode::HighVolume, &SECRET, &PUBLIC_SEED).public_key(),
+                SigningKey::from_seed(
+                    KeyMode::Regular,
+                    &SigningSecret::from_bytes(SECRET),
+                    &PUBLIC_SEED
+                )
+                .public_key(),
+                SigningKey::from_seed(
+                    KeyMode::HighVolume,
+                    &SigningSecret::from_bytes(SECRET),
+                    &PUBLIC_SEED
+                )
+                .public_key(),
             );
         }
 
@@ -451,14 +493,15 @@ mod tests {
         }
 
         #[test]
-        fn debug_shows_only_the_mode_and_public_key() {
-            let key = SigningKey::from_seed(KeyMode::Regular, &SECRET, &PUBLIC_SEED);
+        fn debug_shows_only_the_public_key() {
+            let key = SigningKey::from_seed(
+                KeyMode::Regular,
+                &SigningSecret::from_bytes(SECRET),
+                &PUBLIC_SEED,
+            );
             assert_eq!(
                 format!("{key:?}"),
-                format!(
-                    "SigningKey {{ mode: Regular, public_key: {:?}, .. }}",
-                    key.public_key()
-                )
+                format!("SigningKey {{ public_key: {:?}, .. }}", key.public_key())
             );
         }
     }
