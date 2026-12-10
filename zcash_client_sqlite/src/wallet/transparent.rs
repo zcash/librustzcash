@@ -565,8 +565,14 @@ pub(crate) fn get_legacy_transparent_address<P: consensus::Parameters>(
 /// Returns the transparent address index at the start of the first gap of at least `gap_limit`
 /// indices in the given account, considering only addresses derived for the specified key scope.
 ///
+/// The gap start is the first gap of [BIP 44]: the least index `s` such that `s` is 0 or follows
+/// a used index, and no index in `[s, s + gap_limit)` is used. An index is used if its address
+/// has received an output in a mined transaction.
+///
 /// Returns `Ok(None)` if the gap would start at an index greater than the maximum valid
 /// non-hardened transparent child index.
+///
+/// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
 pub(crate) fn find_gap_start(
     conn: &rusqlite::Connection,
     account_id: AccountRef,
@@ -576,29 +582,39 @@ pub(crate) fn find_gap_start(
     match conn
         .query_row(
             r#"
-            WITH offsets AS (
-                SELECT
-                    a.transparent_child_index,
-                    LEAD(a.transparent_child_index)
-                        OVER (ORDER BY a.transparent_child_index)
-                        AS next_child_index
+            WITH used AS (
+                SELECT a.transparent_child_index
                 FROM v_address_first_use a
                 WHERE a.account_id = :account_id
                 AND a.key_scope = :key_scope
                 AND a.transparent_child_index IS NOT NULL
                 AND a.first_use_height IS NOT NULL
+            ),
+            offsets AS (
+                SELECT
+                    transparent_child_index,
+                    LEAD(transparent_child_index)
+                        OVER (ORDER BY transparent_child_index)
+                        AS next_child_index
+                FROM used
             )
-            SELECT
-                transparent_child_index + 1,
+            SELECT gap_start FROM (
+                -- the gap starting at 0 counts only when the indices below the lowest
+                -- used index number at least :gap_limit.
+                SELECT 0 AS gap_start
+                WHERE (SELECT MIN(transparent_child_index) FROM used) >= :gap_limit
+            UNION ALL
+                SELECT transparent_child_index + 1 AS gap_start
+                FROM offsets
                 -- both next_child_index and transparent_child_index are used indices,
-                -- so the gap between them is one less than their difference
-                next_child_index - transparent_child_index - 1 AS gap_len
-            FROM offsets
-            -- if gap_len is at least the gap limit, then we have found a gap.
-            -- if next_child_index is NULL, then we have reached the end of
-            -- the allocated indices (the remainder of the index space is a gap).
-            WHERE gap_len >= :gap_limit OR next_child_index IS NULL
-            ORDER BY transparent_child_index
+                -- so the gap between them is one less than their difference; if it is
+                -- at least the gap limit, then we have found a gap.
+                -- if next_child_index is NULL, then we have reached the end of
+                -- the allocated indices (the remainder of the index space is a gap).
+                WHERE next_child_index - transparent_child_index - 1 >= :gap_limit
+                OR next_child_index IS NULL
+            )
+            ORDER BY gap_start
             LIMIT 1
             "#,
             named_params![

@@ -962,13 +962,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn expose_internal_addresses_fills_the_gap_after_a_used_address() {
+    fn expose_internal_addresses_beyond_the_gap_does_not_move_the_gap_start() {
         let fvk = testnet_2_of_3_fvk();
         let (mut st, account) = funded_zip48_account(&fvk);
         let internal_limit = KeysGapLimits::default().internal().get();
         let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
         let used = child_index(internal_limit + 2);
-        let gap_end = child_index(used.index() + internal_limit);
 
         // The wallet stored a mined transaction that paid `used` before it tracked `used`, as a
         // cosigner's wallet does when the coordinator allocated that change address.
@@ -996,21 +995,18 @@ pub(crate) mod tests {
             [Some(used)]
         );
 
-        // `used` received an output, so the wallet tracks a full gap limit of addresses after
-        // it, and no address further away.
-        for index in [child_index(used.index() + 1), gap_end] {
+        // The wallet recognizes, tracks and exposes `used`. The indices below `used` are unused
+        // and number at least the internal gap limit, so, as BIP 44 specifies, the gap start
+        // stays at 0 and the wallet tracks no address after `used`.
+        for offset in [1, internal_limit, internal_limit + 1] {
             assert_matches!(
-                st.wallet().get_transparent_address_metadata(account, &internal(index)),
-                Ok(Some(meta)) if meta.exposure() == Exposure::Unknown
+                st.wallet().get_transparent_address_metadata(
+                    account,
+                    &internal(child_index(used.index() + offset))
+                ),
+                Ok(None)
             );
         }
-        assert_matches!(
-            st.wallet().get_transparent_address_metadata(
-                account,
-                &internal(child_index(gap_end.index() + 1))
-            ),
-            Ok(None)
-        );
     }
 
     #[test]
