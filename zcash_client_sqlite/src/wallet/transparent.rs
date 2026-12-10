@@ -300,20 +300,16 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
         .ok_or(SqliteClientError::AccountUnknown)?
         .id;
 
-    // A map from key scope to gap limit size for that scope and start index of the existing gap
-    let gap_limit_starts = scopes
-        .iter()
-        .filter_map(|key_scope| {
-            key_scope.as_transparent().and_then(|t_key_scope| {
-                gap_limits.limit_for(t_key_scope).and_then(|limit| {
-                    watch_window(conn, account_id, t_key_scope, limit)
-                        .map(|window| window.map(|w| w.start()))
-                        .transpose()
-                        .map(|res| res.map(|child_idx| (t_key_scope, (limit.get(), child_idx))))
-                })
-            })
-        })
-        .collect::<Result<HashMap<TransparentKeyScope, (u32, NonHardenedChildIndex)>, SqliteClientError>>()?;
+    // The watch window of each requested key scope that has a gap limit.
+    let mut watch_windows: HashMap<TransparentKeyScope, Window<NonHardenedChildIndex>> =
+        HashMap::new();
+    for t_key_scope in scopes.iter().filter_map(KeyScope::as_transparent) {
+        if let Some(limit) = gap_limits.limit_for(t_key_scope)
+            && let Some(window) = watch_window(conn, account_id, t_key_scope, limit)?
+        {
+            watch_windows.insert(t_key_scope, window);
+        }
+    }
 
     // Get all addresses with the provided scopes.
     let mut addr_query = conn.prepare(
@@ -380,26 +376,14 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
             row.get::<_, Option<u32>>("exposed_at_height")?
                 .map_or(Exposure::Unknown, |h| Exposure::Exposed {
                     at_height: BlockHeight::from(h),
-                    gap_metadata: key_scope
+                    gap_metadata: match key_scope
                         .as_transparent()
-                        .and_then(|t_key_scope| {
-                            gap_limit_starts.get(&t_key_scope).zip(address_index_opt)
-                        })
-                        .map_or(
-                            GapMetadata::DerivationUnknown,
-                            |((gap_limit, start), idx)| {
-                                if let Some(gap_position) = idx.index().checked_sub(start.index()) {
-                                    GapMetadata::InGap {
-                                        gap_position,
-                                        gap_limit: *gap_limit,
-                                    }
-                                } else {
-                                    GapMetadata::GapRecoverable {
-                                        gap_limit: *gap_limit,
-                                    }
-                                }
-                            },
-                        ),
+                        .and_then(|t_key_scope| watch_windows.get(&t_key_scope))
+                        .zip(address_index_opt)
+                    {
+                        None => GapMetadata::DerivationUnknown,
+                        Some((window, index)) => gap_metadata_in_window(window, index),
+                    },
                 });
 
         let next_check_time = row
@@ -635,6 +619,36 @@ pub(crate) fn watch_window(
 ) -> Result<Option<Window<NonHardenedChildIndex>>, SqliteClientError> {
     let used = used_child_indices(conn, account_id, key_scope, None)?;
     Ok(Window::compute(&used, size))
+}
+
+/// Returns the position of a derived address relative to the watch window of its key scope.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `window`: the watch window of the key scope, whose size is the gap limit.
+/// - `index`: the child index of the address.
+///
+/// Outputs: [`GapMetadata::GapRecoverable`] if `index` lies before the window,
+/// [`GapMetadata::InGap`] if the window contains `index`, and [`GapMetadata::BeyondGap`] if
+/// `index` lies after the last index of the window.
+///
+/// Side effects: None.
+pub(crate) fn gap_metadata_in_window(
+    window: &Window<NonHardenedChildIndex>,
+    index: NonHardenedChildIndex,
+) -> GapMetadata {
+    let gap_limit = window.size().get();
+    if index < window.start() {
+        GapMetadata::GapRecoverable { gap_limit }
+    } else if window.contains(index) {
+        GapMetadata::InGap {
+            gap_position: index.index() - window.start().index(),
+            gap_limit,
+        }
+    } else {
+        GapMetadata::BeyondGap { gap_limit }
+    }
 }
 
 pub(crate) fn decode_transparent_child_index(
@@ -3184,24 +3198,13 @@ fn address_metadata_from_row(
                         let gap_metadata = match gap_limits.limit_for(t_key_scope) {
                             None => GapMetadata::DerivationUnknown,
                             Some(window_size) => {
-                                let gap_limit = window_size.get();
-                                watch_window(conn, account_id, t_key_scope, window_size)?
-                                    .map(|w| w.start())
-                                    .map_or(
-                                        GapMetadata::GapRecoverable { gap_limit },
-                                        |gap_start| {
-                                            if let Some(gap_position) =
-                                                address_index.index().checked_sub(gap_start.index())
-                                            {
-                                                GapMetadata::InGap {
-                                                    gap_position,
-                                                    gap_limit,
-                                                }
-                                            } else {
-                                                GapMetadata::GapRecoverable { gap_limit }
-                                            }
-                                        },
-                                    )
+                                match watch_window(conn, account_id, t_key_scope, window_size)? {
+                                    // The index space of the scope is exhausted.
+                                    None => GapMetadata::GapRecoverable {
+                                        gap_limit: window_size.get(),
+                                    },
+                                    Some(window) => gap_metadata_in_window(&window, address_index),
+                                }
                             }
                         };
 
@@ -3752,6 +3755,8 @@ pub(crate) fn queue_transparent_spend_detection<P: consensus::Parameters>(
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::BTreeSet, num::NonZeroU32};
+
     use secrecy::Secret;
     use transparent::{
         address::TransparentAddress,
@@ -3762,7 +3767,7 @@ mod tests {
             Account as _, AddressSource, TransactionDataRequest, WalletRead, WalletWrite,
             testing::TestBuilder,
         },
-        wallet::{Exposure, TransparentAddressMetadata, WalletTransparentOutput},
+        wallet::{Exposure, GapMetadata, TransparentAddressMetadata, WalletTransparentOutput},
     };
     use zcash_primitives::block::BlockHash;
     use zip32::DiversifierIndex;
@@ -3774,7 +3779,9 @@ mod tests {
         wallet::{
             encoding::{KeyScope, ReceiverFlags, encode_diversifier_index_be},
             get_account_ref,
-            transparent::{ephemeral, reserve_next_n_addresses, watch_window},
+            transparent::{
+                ephemeral, gap_metadata_in_window, reserve_next_n_addresses, watch_window,
+            },
             upsert_address,
         },
     };
@@ -3784,7 +3791,7 @@ mod tests {
         encoding::AddressCodec,
         keys::{
             ReceiverRequirement, UnifiedAddressRequest,
-            transparent::{NonHardenedChildIndex, TransparentKeyScope},
+            transparent::{NonHardenedChildIndex, TransparentKeyScope, window::Window},
         },
     };
     use zcash_protocol::value::Zatoshis;
@@ -3799,6 +3806,38 @@ mod tests {
 
     #[cfg(not(feature = "spend-index"))]
     use crate::TxRef;
+
+    #[test]
+    fn gap_metadata_classifies_against_the_window() {
+        const GAP_LIMIT: NonZeroU32 = NonZeroU32::new(5).unwrap();
+        let index = NonHardenedChildIndex::const_from_index;
+
+        // Index 3 is used, so the window starts at 4 and its last index is 8.
+        let window = Window::compute(&BTreeSet::from([index(3)]), GAP_LIMIT).unwrap();
+        let gap_limit = GAP_LIMIT.get();
+        assert_eq!(
+            gap_metadata_in_window(&window, index(2)),
+            GapMetadata::GapRecoverable { gap_limit }
+        );
+        assert_eq!(
+            gap_metadata_in_window(&window, index(4)),
+            GapMetadata::InGap {
+                gap_position: 0,
+                gap_limit
+            }
+        );
+        assert_eq!(
+            gap_metadata_in_window(&window, index(8)),
+            GapMetadata::InGap {
+                gap_position: 4,
+                gap_limit
+            }
+        );
+        assert_eq!(
+            gap_metadata_in_window(&window, index(9)),
+            GapMetadata::BeyondGap { gap_limit }
+        );
+    }
 
     #[test]
     fn put_received_transparent_utxo() {

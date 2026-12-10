@@ -15,7 +15,10 @@ use crate::{
 // for tests and the `test-dependencies` feature.
 #[cfg(any(test, feature = "test-dependencies"))]
 use {
-    crate::{AccountRef, GapLimits, wallet::transparent::watch_window},
+    crate::{
+        AccountRef, GapLimits,
+        wallet::transparent::{gap_metadata_in_window, watch_window},
+    },
     ::transparent::address::TransparentAddress,
     std::{ops::Range, time::SystemTime},
     zcash_client_backend::wallet::{Exposure, GapMetadata, TransparentAddressMetadata},
@@ -66,13 +69,12 @@ pub(crate) fn get_known_ephemeral_addresses<P: consensus::Parameters>(
     account_id: AccountRef,
     index_range: Option<Range<NonHardenedChildIndex>>,
 ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, SqliteClientError> {
-    let gap_start = watch_window(
+    let window = watch_window(
         conn,
         account_id,
         TransparentKeyScope::EPHEMERAL,
         gap_limits.ephemeral(),
-    )?
-    .map(|w| w.start());
+    )?;
 
     let mut stmt = conn.prepare(
         "SELECT
@@ -108,19 +110,10 @@ pub(crate) fn get_known_ephemeral_addresses<P: consensus::Parameters>(
                     Exposure::Unknown,
                     |h| Exposure::Exposed {
                         at_height: BlockHeight::from(h),
-                        gap_metadata: gap_start.map_or(
-                            GapMetadata::DerivationUnknown,
-                            |gap_start| {
-                                if let Some(gap_position) = address_index.index().checked_sub(gap_start.index()) {
-                                    GapMetadata::InGap {
-                                        gap_position,
-                                        gap_limit: gap_limits.ephemeral().get(),
-                                    }
-                                } else {
-                                    GapMetadata::GapRecoverable { gap_limit: gap_limits.ephemeral().get() }
-                                }
-                            }
-                        )
+                        gap_metadata: match &window {
+                            None => GapMetadata::DerivationUnknown,
+                            Some(window) => gap_metadata_in_window(window, address_index),
+                        }
                     }
                 );
 

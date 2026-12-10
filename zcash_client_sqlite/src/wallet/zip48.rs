@@ -154,7 +154,8 @@ pub(crate) mod tests {
         },
         proposal::Proposal,
         wallet::{
-            Exposure, TransparentAddressMetadata, TransparentAddressSource, WalletTransparentOutput,
+            Exposure, GapMetadata, TransparentAddressMetadata, TransparentAddressSource,
+            WalletTransparentOutput,
         },
     };
     use zcash_keys::keys::transparent::{
@@ -993,6 +994,17 @@ pub(crate) mod tests {
                 .expose_internal_addresses(account, &[internal(used)])
                 .unwrap(),
             [Some(used)]
+        );
+        // `used` lies after the last index of the window, which starts at 0.
+        assert_matches!(
+            st.wallet().get_transparent_address_metadata(account, &internal(used)),
+            Ok(Some(meta)) if matches!(
+                meta.exposure(),
+                Exposure::Exposed {
+                    gap_metadata: GapMetadata::BeyondGap { gap_limit },
+                    ..
+                } if gap_limit == internal_limit
+            )
         );
 
         // The wallet recognizes, tracks and exposes `used`. The indices below `used` are unused
