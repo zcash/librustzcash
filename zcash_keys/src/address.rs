@@ -1470,6 +1470,41 @@ mod tests {
         assert!(!pq_only.has_orchard());
     }
 
+    /// The Revision 0 encoding, on Mainnet, of a Unified Address that holds the Orchard
+    /// receiver at index 0 of account 0 of the all-zero seed, and the receiver of
+    /// [`pq_p2sh_receiver`]. A producer must not make this address, so `zcash_address`
+    /// cannot encode it, and the test holds a fixed encoding.
+    #[cfg(feature = "orchard")]
+    const R0_ORCHARD_AND_PQ_P2SH_ADDRESS: &str = "u136t3z6j7492mxnffjkzs5wsrqwdzkjks4luu7nnzlfc70ztp9lzzuc3e9xvlzas62vrymdnnch3hnghquxwmfvsdu4f4jdkadve57c25kjrg38549nmq7ks30tapnp8ldm480ad0lqkkt3fw8sg95p66lqschwxk";
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn decoded_revision_0_address_with_pq_p2sh_receiver_is_encoded_at_revision_2() {
+        let orchard = {
+            let sk =
+                orchard::keys::SpendingKey::from_zip32_seed(&[0; 32], 0, AccountId::ZERO).unwrap();
+            let fvk = orchard::keys::FullViewingKey::from(&sk);
+            fvk.address_at(0u32, orchard::keys::Scope::External)
+        };
+        assert_matches!(
+            unified::Address::decode(R0_ORCHARD_AND_PQ_P2SH_ADDRESS),
+            Ok((NetworkType::Main, Revision::R0, _))
+        );
+
+        let ua = UnifiedAddress::decode(&MAIN_NETWORK, R0_ORCHARD_AND_PQ_P2SH_ADDRESS)
+            .expect("a consumer accepts the Revision 0 address");
+        assert_eq!(ua.orchard(), Some(&orchard));
+        assert_eq!(ua.pq_p2sh(), Some(&pq_p2sh_receiver()));
+
+        // A producer of an address with this receiver must use the Revision 2 `tu` form.
+        let encoded = ua.encode(&MAIN_NETWORK);
+        assert!(
+            encoded.starts_with("tu1"),
+            "expected a tu address: {encoded}"
+        );
+        assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &encoded), Ok(ua));
+    }
+
     #[test]
     fn prune_retaining_to_every_item_type_is_identity() {
         let ua = address_with_unknown_items(&UNKNOWN_RECEIVER_DATA);
