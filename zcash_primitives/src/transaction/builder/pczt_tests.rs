@@ -1,8 +1,14 @@
 use core::convert::Infallible;
 
-use orchard::{bundle::BundleVersion, keys::Scope, note::NoteVersion};
+use incrementalmerkletree::{frontier::CommitmentTree, witness::IncrementalWitness};
+use orchard::{
+    bundle::BundleVersion,
+    keys::{FullViewingKey, Scope, SpendingKey},
+    note::NoteVersion,
+};
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
+use sapling::{Node, Rseed, zip32::ExtendedSpendingKey};
 use transparent::address::TransparentAddress;
 use zcash_protocol::{
     consensus::{
@@ -20,10 +26,7 @@ use super::{
 use crate::transaction::{TxVersion, V7ConsensusError, fees::fixed};
 
 #[cfg(feature = "transparent-inputs")]
-use {
-    orchard::keys::{FullViewingKey, SpendingKey},
-    transparent::{builder::TransparentSigningSet, bundle::OutPoint, bundle::TxOut},
-};
+use transparent::{builder::TransparentSigningSet, bundle::OutPoint, bundle::TxOut};
 
 /// A shielded note's value, transferred in full under the zero-fee fixture.
 const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
@@ -256,13 +259,36 @@ fn v7_pczt_signature_index_boundaries() {
     }
 }
 
-#[cfg(feature = "transparent-inputs")]
 #[test]
-fn v7_pczt_allows_sapling_and_ironwood_deposits_without_proofs() {
-    let mut builder = with_input(ordinary(TxVersion::V7), OutPoint::fake(), NOTE_VALUE);
-    let (_, sapling_recipient) = sapling::zip32::ExtendedSpendingKey::master(&[0; 32])
-        .unwrap()
-        .default_address();
+fn v7_pczt_allows_sapling_transfers_and_ironwood_deposits_without_proofs() {
+    let extsk = ExtendedSpendingKey::master(&[0; 32]).unwrap();
+    let dfvk = extsk.to_diversifiable_full_viewing_key();
+    let sapling_recipient = dfvk.default_address().1;
+    let note = sapling_recipient.create_note(
+        sapling::value::NoteValue::from_raw(NOTE_VALUE.into_u64()),
+        Rseed::AfterZip212([1; 32]),
+    );
+    let mut tree = CommitmentTree::<Node, 32>::empty();
+    tree.append(Node::from_cmu(&note.cmu())).unwrap();
+    let witness = IncrementalWitness::from_tree(tree).unwrap();
+    let (params, height) = network();
+    let mut builder = Builder::new(
+        params,
+        height,
+        BuildConfig::Standard {
+            sapling_anchor: Some(witness.root().into()),
+            orchard_anchor: Some(orchard::Anchor::empty_tree()),
+            ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
+    );
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    builder
+        .add_sapling_spend::<Infallible>(dfvk.fvk().clone(), note, witness.path().unwrap())
+        .unwrap();
     let fvk = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
     let half = Zatoshis::from_u64(NOTE_VALUE.into_u64() / 2).unwrap();
     builder
@@ -281,13 +307,27 @@ fn v7_pczt_allows_sapling_and_ironwood_deposits_without_proofs() {
         .unwrap()
         .pczt_parts;
     let sapling = parts.sapling.unwrap();
+    assert_eq!(sapling.value_sum().to_raw(), i128::from(half.into_u64()));
+    assert_eq!(sapling.spends().len(), 1);
+    assert!(!sapling.outputs().is_empty());
+    assert!(
+        sapling
+            .spends()
+            .iter()
+            .all(|spend| spend.zkproof().is_none())
+    );
     assert!(
         sapling
             .outputs()
             .iter()
             .all(|output| output.zkproof().is_none())
     );
-    assert!(parts.ironwood.unwrap().zkproof().is_none());
+    let ironwood = parts.ironwood.unwrap();
+    assert_eq!(
+        i64::try_from(*ironwood.value_sum()).unwrap(),
+        i64::from(-half)
+    );
+    assert!(ironwood.zkproof().is_none());
 }
 
 #[test]
