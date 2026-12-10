@@ -125,7 +125,6 @@ fn nu7_v6_encoding_and_digests_are_feature_independent() {
         assert!(Transaction::read(&encoded[..end], BranchId::Nu7).is_err());
     }
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     {
         let explicit_zero = TransactionData::from_parts_v6_with_zip233(
             BranchId::Nu7,
@@ -251,7 +250,6 @@ fn nu7_v5_encoding_and_digests_are_feature_independent() {
         tx.txid()
     );
     assert!(reader.is_empty());
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     {
         let zero = TransactionData::from_parts_with_zip233(
             TxVersion::V5,
@@ -273,7 +271,6 @@ fn nu7_v5_encoding_and_digests_are_feature_independent() {
 }
 
 #[test]
-#[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
 fn freeze_rejects_nonzero_zip233_in_v5_and_v6() {
     /// The smallest unsupported nonzero amount exercises the rejection boundary.
     const NONZERO_AMOUNT: Zatoshis = Zatoshis::const_from_u64(1);
@@ -2171,7 +2168,6 @@ fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
         tx.ironwood_bundle().map(|v| *v.value_balance()),
         txo.ironwood_bundle().map(|v| *v.value_balance())
     );
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     if tx.version().has_zip233(tx.consensus_branch_id()) {
         prop_assert_eq!(tx.zip233_amount(), txo.zip233_amount());
     }
@@ -2501,19 +2497,6 @@ fn zip_0244() {
             b.map_authorization_with(core::convert::identity, |_| auth)
         });
 
-        #[cfg(not(all(feature = "zip-233", zcash_unstable = "zip233")))]
-        let tdata = TransactionData::from_parts(
-            txdata.version(),
-            txdata.consensus_branch_id(),
-            txdata.lock_time(),
-            txdata.expiry_height(),
-            test_bundle,
-            txdata.sprout_bundle().cloned(),
-            txdata.sapling_bundle().cloned(),
-            txdata.orchard_bundle().cloned(),
-        )
-        .unwrap();
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         let tdata = TransactionData::from_parts_with_zip233(
             txdata.version(),
             txdata.consensus_branch_id(),
@@ -2670,29 +2653,35 @@ fn zip_0244() {
 /// V7 value pool delta roundtrip for the fee and ZIP 233 bundle types.
 ///
 /// ZIP 233 is encoded by V7; a zero amount is elided.
-#[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
 #[test]
 fn zip_0233() {
-    use super::zip248;
-    use zcash_protocol::consensus::BlockHeight;
-
+    // A transparent input worth `fee + nsm` pays the fee and the ZIP 233 amount, so the
+    // value pool deltas sum to zero.
     let make_data = |fee: u64, nsm: u64| {
-        let mut vp = zip248::ValuePoolDeltasBuilder::new();
-        vp.set_fee(Zatoshis::from_u64(fee).unwrap()).unwrap();
-        vp.set_zip233(Zatoshis::from_u64(nsm).unwrap()).unwrap();
-        TransactionData::<super::Authorized>::from_parts_with_value_pool_deltas(
-            super::TxVersion::V7,
+        let fee = Zatoshis::from_u64(fee).unwrap();
+        let nsm = Zatoshis::from_u64(nsm).unwrap();
+        let input_value = (fee + nsm).unwrap();
+        let transparent = Some(transparent::Bundle::from_legacy_parts(
+            vec![TxIn::from_parts(
+                transparent::OutPoint::new([1; 32], 0),
+                Script::default(),
+                u32::MAX,
+            )],
+            vec![],
+            transparent::Authorized,
+        ));
+        TransactionData::<super::Authorized>::from_parts_v7(
             BranchId::Nu8,
             0,
             BlockHeight::from_u32(100),
-            vp.build(),
+            ZatBalance::from(input_value),
+            |_| Some(input_value),
+            nsm,
+            fee,
+            transparent,
             None,
             None,
             None,
-            None,
-            None,
-            None,
-            Default::default(),
         )
         .unwrap()
     };

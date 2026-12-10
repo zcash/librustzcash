@@ -7385,5 +7385,4 @@ pub mod zip_0244 {
     }
 }
 
-#[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
 pub mod zip_0233;

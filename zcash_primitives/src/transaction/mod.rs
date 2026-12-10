@@ -266,7 +266,6 @@ impl TxVersion {
         }
     }
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     /// Returns whether this format and encoded branch can represent ZIP 233.
     ///
     /// Network activation additionally requires parameters and the containing
@@ -915,7 +914,6 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// Returns [`TransactionBalanceError::V7AccountingRequired`] for V7; use
     /// [`Self::from_parts_v7`] instead.
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_with_zip233(
         version: TxVersion,
@@ -1010,7 +1008,6 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// V6 does not support ZIP 233. [`Self::freeze`] rejects nonzero amounts when
     /// this data is authorized; zero is equivalent to [`Self::from_parts_v6`].
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v6_with_zip233(
         consensus_branch_id: BranchId,
@@ -1452,7 +1449,6 @@ impl<A: Authorization> TransactionData<A> {
     }
 
     /// Returns the ZIP 233 NSM amount, defaulting to zero if absent.
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     pub fn zip233_amount(&self) -> Zatoshis {
         self.value_pool_deltas
             .zip233_amount()
@@ -1538,7 +1534,6 @@ impl<A: Authorization> TransactionData<A> {
                                 .unwrap_or(Zatoshis::ZERO);
                             b.value_pool_delta(gross_fee)
                         }),
-                    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
                     -ZatBalance::from(self.zip233_amount()),
                 ];
 
@@ -4795,7 +4790,6 @@ pub mod testing {
         },
     };
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     use zcash_protocol::value::MAX_MONEY;
 
     pub use zcash_protocol::testing::arb_txid;
@@ -4819,35 +4813,6 @@ pub mod testing {
         }
     }
 
-    #[cfg(not(all(feature = "zip-233", zcash_unstable = "zip233")))]
-    prop_compose! {
-        pub fn arb_txdata(consensus_branch_id: BranchId)(
-            version in arb_tx_version(consensus_branch_id)
-        )(
-            lock_time in any::<u32>(),
-            expiry_height in any::<u32>(),
-            transparent_bundle in transparent::arb_bundle(arb_zatoshis()),
-            sapling_bundle in sapling::arb_bundle_for_version(version),
-            orchard_bundle in orchard::arb_bundle_for_version(version),
-            ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
-            version in Just(version),
-        ) -> TransactionData<Authorized> {
-            TransactionData::from_parts_deriving_shielded_deltas(
-                version,
-                consensus_branch_id,
-                lock_time,
-                expiry_height.into(),
-                Zatoshis::ZERO,
-                transparent_bundle,
-                None,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
-            )
-        }
-    }
-
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     prop_compose! {
         pub fn arb_txdata(consensus_branch_id: BranchId)(
             version in arb_tx_version(consensus_branch_id)
