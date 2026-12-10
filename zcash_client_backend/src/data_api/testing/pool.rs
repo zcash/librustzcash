@@ -156,6 +156,9 @@ use dsl::{TestDsl, TestNoteConfig, TestScenario};
 pub mod locking;
 pub use locking::*;
 
+#[cfg(feature = "orchard")]
+pub mod pq_p2sh;
+
 /// Value of the single wallet note placed in shard 1 by the
 /// [`build_stable_shard_fixture`] and [`build_tip_shard_fixture`] fixtures.
 pub(crate) const SHARD_1_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(150_000);

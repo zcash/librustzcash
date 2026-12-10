@@ -133,6 +133,13 @@ impl UnifiedAddress {
                     transparent = Some(TransparentAddress::ScriptHash(*data));
                 }
 
+                // `UnifiedAddress` has no field for a post-quantum P2SH receiver, so this
+                // function stores the receiver as an unknown receiver. `to_container`
+                // encodes the unknown receiver unchanged.
+                Uitem::Data(unified::Receiver::PqP2sh(receiver)) => {
+                    unknown.push((Typecode::PQ_P2SH.into(), receiver.to_bytes().to_vec()));
+                }
+
                 Uitem::Data(unified::Receiver::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -1070,8 +1077,8 @@ mod tests {
         }
     }
 
-    /// The lowest data typecode that ZIP 316 does not assign to a receiver type.
-    const UNASSIGNED_DATA_TYPECODE: u32 = 0x04;
+    /// A data typecode with no assigned meaning.
+    const UNASSIGNED_DATA_TYPECODE: u32 = 0x05;
     /// The lowest metadata typecode in the ZIP 316 SHOULD-understand range.
     const SHOULD_UNDERSTAND_METADATA_TYPECODE: u32 = 0xC0;
     /// Payload bytes for the unknown items in the pruning tests.
@@ -1151,6 +1158,24 @@ mod tests {
             Err(PruneError::NotRepresentable(
                 ParseError::InvalidEncodedLength(_)
             ))
+        );
+    }
+
+    #[test]
+    fn address_with_only_pq_p2sh_receiver_round_trips_as_tu_address() {
+        let receiver = unified::PqP2shReceiver::from_parts(unified::PqScheme::BONSAI, [0x5A; 32]);
+        let container = unified::Address::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(unified::Receiver::PqP2sh(receiver))],
+        )
+        .expect("a post-quantum P2SH receiver alone is a valid Revision 2 address");
+        let ua = UnifiedAddress::try_from(container.clone()).expect("the receivers are valid");
+
+        // A Revision 0 address cannot hold a post-quantum P2SH receiver, so the encoder
+        // uses the Revision 2 transparent-including form.
+        assert_eq!(
+            unified::Address::decode(&ua.encode(&MAIN_NETWORK)),
+            Ok((NetworkType::Main, Revision::R2, container))
         );
     }
 

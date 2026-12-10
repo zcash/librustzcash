@@ -333,6 +333,8 @@ impl TryFromAddress for ReceiverFlags {
                 Receiver::Sapling(_) => result |= ReceiverFlags::SAPLING,
                 Receiver::P2pkh(_) => result |= ReceiverFlags::P2PKH,
                 Receiver::P2sh(_) => result |= ReceiverFlags::P2SH,
+                // `ReceiverFlags` has no flag for a post-quantum P2SH receiver.
+                Receiver::PqP2sh(_) => {}
                 Receiver::Unknown { .. } => {}
             }
         }
