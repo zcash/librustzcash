@@ -259,8 +259,30 @@ fn v7_pczt_signature_index_boundaries() {
     }
 }
 
+#[cfg(feature = "transparent-inputs")]
 #[test]
-fn v7_pczt_allows_sapling_transfers_and_ironwood_deposits_without_proofs() {
+fn v7_pczt_rejects_funded_sapling_deposit_without_proofs() {
+    let mut builder = with_input(ordinary(TxVersion::V7), OutPoint::fake(), NOTE_VALUE);
+    let recipient = ExtendedSpendingKey::master(&[0; 32])
+        .unwrap()
+        .default_address()
+        .1;
+    builder
+        .add_sapling_output::<Infallible>(None, recipient, NOTE_VALUE, MemoBytes::empty())
+        .unwrap();
+
+    let result = builder.build_for_pczt(UnwrapErr(SysRng), &fee_rule());
+    assert!(
+        matches!(
+            result,
+            Err(Error::SaplingPoolDeposit { value_balance }) if value_balance == -NOTE_VALUE
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn v7_pczt_allows_sapling_withdrawal_with_ironwood_change_without_proofs() {
     let extsk = ExtendedSpendingKey::master(&[0; 32]).unwrap();
     let dfvk = extsk.to_diversifiable_full_viewing_key();
     let sapling_recipient = dfvk.default_address().1;
