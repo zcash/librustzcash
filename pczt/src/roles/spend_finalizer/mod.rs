@@ -263,7 +263,8 @@ mod lock_time_tests {
 
     #[test]
     fn finalizing_spends_keeps_the_lock_time_of_an_input_with_a_required_lock_time() {
-        // NU6.2 selects the v5 transaction format, and NU7 selects the v6 format.
+        // NU6.2 selects the v5 transaction format, NU7 selects the v6 format, and
+        // `Creator::new_v7` selects the v7 format.
         let v5 = Creator::new(BranchId::Nu6_2.into(), 0, 133, Some([0; 32]), Some([0; 32]))
             .unwrap()
             .build()
@@ -272,7 +273,11 @@ mod lock_time_tests {
             .unwrap()
             .build()
             .unwrap();
-        for pczt in [v5, v6].map(with_lock_time_input) {
+        let v7 = Creator::new_v7(0, 133, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        for pczt in [v5, v6, v7].map(with_lock_time_input) {
             let signed = pczt.clone().into_effects().unwrap();
             assert_eq!(signed.lock_time(), REQUIRED_HEIGHT);
             let finalized = SpendFinalizer::new(pczt).finalize_spends().unwrap();
