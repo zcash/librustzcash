@@ -1351,15 +1351,16 @@ pub trait Encoding: private::SealedContainer {
     /// post-quantum P2SH receiver and an Orchard receiver.
     fn decode(s: &str) -> Result<(NetworkType, Revision, Self), ParseError> {
         if let Ok(parsed) = CheckedHrpstring::new::<Bech32mZip316>(s) {
-            let hrp = parsed.hrp();
-            let hrp = hrp.as_str();
+            // An all-uppercase string is treated as its lowercase form, including
+            // the 16-byte inner HRP padding validated by `parse_internal`.
+            let hrp = parsed.hrp().to_lowercase();
             // validate that the HRP corresponds to a known network.
-            let (net, revision) =
-                Self::hrp_network(hrp).ok_or_else(|| ParseError::UnknownPrefix(hrp.to_string()))?;
+            let (net, revision) = Self::hrp_network(&hrp)
+                .ok_or_else(|| ParseError::UnknownPrefix(parsed.hrp().as_str().to_string()))?;
 
             let data = parsed.byte_iter().collect::<Vec<_>>();
 
-            Self::parse_internal(hrp, data, revision).map(|value| (net, revision, value))
+            Self::parse_internal(&hrp, data, revision).map(|value| (net, revision, value))
         } else {
             Err(ParseError::NotUnified)
         }

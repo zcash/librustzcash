@@ -75,7 +75,7 @@ impl FromStr for ZcashAddress {
         // Try decoding as a Sapling address (Bech32)
         if let Ok(parsed) = CheckedHrpstring::new::<Bech32>(s) {
             // If we reached this point, the encoding is found to be valid Bech32.
-            let net = match parsed.hrp().as_str() {
+            let net = match parsed.hrp().to_lowercase().as_str() {
                 mainnet::HRP_SAPLING_PAYMENT_ADDRESS => NetworkType::Main,
                 testnet::HRP_SAPLING_PAYMENT_ADDRESS => NetworkType::Test,
                 regtest::HRP_SAPLING_PAYMENT_ADDRESS => NetworkType::Regtest,
@@ -97,7 +97,7 @@ impl FromStr for ZcashAddress {
         // Try decoding as a TEX address (Bech32m)
         if let Ok(parsed) = CheckedHrpstring::new::<Bech32m>(s) {
             // If we reached this point, the encoding is found to be valid Bech32m.
-            let net = match parsed.hrp().as_str() {
+            let net = match parsed.hrp().to_lowercase().as_str() {
                 mainnet::HRP_TEX_ADDRESS => NetworkType::Main,
                 testnet::HRP_TEX_ADDRESS => NetworkType::Test,
                 regtest::HRP_TEX_ADDRESS => NetworkType::Regtest,
@@ -410,6 +410,148 @@ mod tests {
         assert_eq!(
             "something t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs".parse::<ZcashAddress>(),
             Err(ParseError::NotZcash),
+        );
+    }
+}
+
+#[cfg(test)]
+mod uppercase_tests {
+    use alloc::{
+        string::{String, ToString},
+        vec::Vec,
+    };
+
+    use zcash_protocol::consensus::NetworkType;
+
+    use super::ParseError;
+    use crate::{
+        ZcashAddress,
+        kind::unified::{self, Encoding, Fvk, Ivk, Receiver, Revision, Ufvk, Uitem, Uivk},
+    };
+
+    const SAPLING: &str =
+        "zs1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpq6d8g";
+    const TEX: &str = "tex1s2rt77ggv6q989lr49rkgzmh5slsksa9khdgte";
+
+    fn mixed_case(s: &str) -> String {
+        let mut out = s.to_string();
+        out[..1].make_ascii_uppercase();
+        out
+    }
+
+    fn unified_strings() -> Vec<(&'static str, String)> {
+        let main = NetworkType::Main;
+        let address = |revision, receiver| {
+            unified::Address::try_from_items(revision, vec![Uitem::Data(receiver)])
+                .unwrap()
+                .encode(&main)
+        };
+        vec![
+            ("u", address(Revision::R0, Receiver::Orchard([1; 43]))),
+            ("zu", address(Revision::R2, Receiver::Orchard([1; 43]))),
+            ("tu", address(Revision::R2, Receiver::P2pkh([1; 20]))),
+            (
+                "uview",
+                Ufvk::try_from_items(Revision::R0, vec![Uitem::Data(Fvk::Orchard([2; 96]))])
+                    .unwrap()
+                    .encode(&main),
+            ),
+            (
+                "uvf",
+                Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(Fvk::Orchard([2; 96]))])
+                    .unwrap()
+                    .encode(&main),
+            ),
+            (
+                "uivk",
+                Uivk::try_from_items(Revision::R0, vec![Uitem::Data(Ivk::Orchard([3; 64]))])
+                    .unwrap()
+                    .encode(&main),
+            ),
+            (
+                "uvi",
+                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::Orchard([3; 64]))])
+                    .unwrap()
+                    .encode(&main),
+            ),
+        ]
+    }
+
+    fn decode_and_reencode_unified(hrp: &str, s: &str) -> Result<String, unified::ParseError> {
+        fn go<C: Encoding>(s: &str) -> Result<String, unified::ParseError> {
+            C::decode(s).map(|(net, _, container)| container.encode(&net))
+        }
+        match hrp {
+            "u" | "zu" | "tu" => go::<unified::Address>(s),
+            "uview" | "uvf" => go::<Ufvk>(s),
+            _ => go::<Uivk>(s),
+        }
+    }
+
+    #[test]
+    fn uppercase_bech32_and_bech32m_decode_as_lowercase() {
+        for s in [SAPLING, TEX] {
+            let upper = s.to_ascii_uppercase();
+            let decoded = upper.parse::<ZcashAddress>();
+            assert_eq!(decoded, s.parse::<ZcashAddress>());
+            assert_eq!(decoded.unwrap().to_string(), s);
+        }
+
+        for (hrp, s) in unified_strings() {
+            let upper = s.to_ascii_uppercase();
+            assert_eq!(
+                decode_and_reencode_unified(hrp, &upper),
+                Ok(s.clone()),
+                "{hrp}"
+            );
+            if matches!(hrp, "u" | "zu" | "tu") {
+                let decoded = upper.parse::<ZcashAddress>();
+                assert_eq!(decoded, s.parse::<ZcashAddress>(), "{hrp}");
+                assert_eq!(decoded.unwrap().to_string(), s, "{hrp}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_case_bech32_and_bech32m_are_rejected() {
+        for s in [SAPLING, TEX] {
+            assert_eq!(
+                mixed_case(s).parse::<ZcashAddress>(),
+                Err(ParseError::NotZcash)
+            );
+        }
+
+        for (hrp, s) in unified_strings() {
+            let mixed = mixed_case(&s);
+            assert_eq!(
+                decode_and_reencode_unified(hrp, &mixed),
+                Err(unified::ParseError::NotUnified),
+                "{hrp}"
+            );
+            if matches!(hrp, "u" | "zu" | "tu") {
+                assert_eq!(
+                    mixed.parse::<ZcashAddress>(),
+                    Err(ParseError::NotZcash),
+                    "{hrp}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn uppercase_wrong_hrp_is_rejected() {
+        let unknown_unified = "UINVALID1CK5NAVQWCNG43GVSXWRXSPLC22P7UZLCAG6QFA0ZH09E87EFQ6RQ8WSNV25UMQJJRAVW70RL994N5UEUHZA2FGHGE5GL7ZRL2QP6CWMP";
+        assert_eq!(
+            unified::Address::decode(unknown_unified),
+            Err(unified::ParseError::UnknownPrefix("UINVALID".to_string()))
+        );
+        assert_eq!(
+            unknown_unified.parse::<ZcashAddress>(),
+            Err(ParseError::NotZcash)
+        );
+        assert_eq!(
+            unified::Address::decode(&TEX.to_ascii_uppercase()),
+            Err(unified::ParseError::UnknownPrefix("TEX".to_string()))
         );
     }
 }

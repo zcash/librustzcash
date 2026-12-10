@@ -83,7 +83,7 @@ where
     F: Fn(Vec<u8>) -> Option<T>,
 {
     let parsed = CheckedHrpstring::new::<Bech32>(s)?;
-    if parsed.hrp().as_str() != hrp {
+    if !parsed.hrp().as_str().eq_ignore_ascii_case(hrp) {
         Err(Bech32DecodeError::HrpMismatch {
             expected: hrp.to_string(),
             actual: parsed.hrp().as_str().to_owned(),
@@ -326,18 +326,18 @@ pub fn decode_extfvk_with_network(
     s: &str,
 ) -> Result<(NetworkType, ExtendedFullViewingKey), Bech32DecodeError> {
     let parsed = CheckedHrpstring::new::<Bech32>(s)?;
-    let network = match parsed.hrp().as_str() {
+    let network = match parsed.hrp().to_lowercase().as_str() {
         mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY => Ok(NetworkType::Main),
         testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY => Ok(NetworkType::Test),
         regtest::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY => Ok(NetworkType::Regtest),
-        other => Err(Bech32DecodeError::HrpMismatch {
+        _ => Err(Bech32DecodeError::HrpMismatch {
             expected: format!(
                 "One of {}, {}, or {}",
                 mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
                 testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
                 regtest::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
             ),
-            actual: other.to_string(),
+            actual: parsed.hrp().as_str().to_owned(),
         }),
     }?;
     let fvk = ExtendedFullViewingKey::read(&parsed.byte_iter().collect::<Vec<_>>()[..])
@@ -553,14 +553,17 @@ pub fn decode_transparent_address(
 #[cfg(test)]
 #[cfg(feature = "sapling")]
 mod tests_sapling {
-    use super::{
-        Bech32DecodeError, decode_extended_full_viewing_key, decode_extended_spending_key,
-        decode_payment_address, encode_extended_full_viewing_key, encode_extended_spending_key,
-        encode_payment_address,
-    };
+    use alloc::string::ToString;
+
     use sapling::{PaymentAddress, zip32::ExtendedSpendingKey};
     use zcash_address::constants as address_constants;
+    use zcash_protocol::consensus::NetworkType;
 
+    use super::{
+        Bech32DecodeError, decode_extended_full_viewing_key, decode_extended_spending_key,
+        decode_extfvk_with_network, decode_payment_address, encode_extended_full_viewing_key,
+        encode_extended_spending_key, encode_payment_address,
+    };
     use crate::constants;
 
     #[test]
@@ -736,5 +739,111 @@ mod tests_sapling {
             ),
             Err(Bech32DecodeError::ReadError)
         );
+    }
+
+    #[test]
+    fn uppercase_bech32_decoding() {
+        let extsk = ExtendedSpendingKey::master(&[0; 32][..])
+            .expect("the derivation path yields a valid key");
+        #[allow(deprecated)]
+        let extfvk = extsk.to_extended_full_viewing_key();
+        let addr = extsk.default_address().1;
+
+        let sk = encode_extended_spending_key(
+            constants::mainnet::HRP_SAPLING_EXTENDED_SPENDING_KEY,
+            &extsk,
+        );
+        let fvk = encode_extended_full_viewing_key(
+            constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+            &extfvk,
+        );
+        let pa = encode_payment_address(
+            address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+            &addr,
+        );
+
+        let sk_upper = sk.to_ascii_uppercase();
+        let fvk_upper = fvk.to_ascii_uppercase();
+        let pa_upper = pa.to_ascii_uppercase();
+
+        let decoded_sk = decode_extended_spending_key(
+            constants::mainnet::HRP_SAPLING_EXTENDED_SPENDING_KEY,
+            &sk_upper,
+        )
+        .unwrap();
+        assert_eq!(decoded_sk, extsk);
+        assert_eq!(
+            encode_extended_spending_key(
+                constants::mainnet::HRP_SAPLING_EXTENDED_SPENDING_KEY,
+                &decoded_sk,
+            ),
+            sk
+        );
+
+        let decoded_fvk = decode_extended_full_viewing_key(
+            constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+            &fvk_upper,
+        )
+        .unwrap();
+        assert_eq!(decoded_fvk, extfvk);
+        assert_eq!(
+            encode_extended_full_viewing_key(
+                constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+                &decoded_fvk,
+            ),
+            fvk
+        );
+
+        assert_eq!(
+            decode_extfvk_with_network(&fvk_upper),
+            Ok((NetworkType::Main, extfvk))
+        );
+
+        let decoded_pa = decode_payment_address(
+            address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+            &pa_upper,
+        )
+        .unwrap();
+        assert_eq!(decoded_pa, addr);
+        assert_eq!(
+            encode_payment_address(
+                address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+                &decoded_pa,
+            ),
+            pa
+        );
+
+        // Mixed case is rejected.
+        let mut mixed_fvk = fvk.clone();
+        mixed_fvk[..1].make_ascii_uppercase();
+        assert!(matches!(
+            decode_extended_full_viewing_key(
+                constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+                &mixed_fvk,
+            ),
+            Err(Bech32DecodeError::Hrp(_))
+        ));
+        assert!(matches!(
+            decode_extfvk_with_network(&mixed_fvk),
+            Err(Bech32DecodeError::Hrp(_))
+        ));
+
+        // Wrong HRP is rejected with the original uppercase HRP.
+        assert_eq!(
+            decode_extended_full_viewing_key(
+                constants::testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
+                &fvk_upper,
+            ),
+            Err(Bech32DecodeError::HrpMismatch {
+                expected: constants::testnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY.to_string(),
+                actual: constants::mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY
+                    .to_ascii_uppercase(),
+            })
+        );
+        assert!(matches!(
+            decode_extfvk_with_network(&pa_upper),
+            Err(Bech32DecodeError::HrpMismatch { actual, .. })
+                if actual == address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS.to_ascii_uppercase()
+        ));
     }
 }
