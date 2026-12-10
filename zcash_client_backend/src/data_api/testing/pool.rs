@@ -9336,6 +9336,7 @@ fn build_transparent_coinbase_tx(
         .build(
             // unused internally
             &TransparentSigningSet::new(),
+            &transparent::builder::NoPqKeys,
             // unused internally
             &[],
             // unused internally

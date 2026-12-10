@@ -82,7 +82,7 @@ proptest.workspace = true
 assert_matches.workspace = true
 rand = { workspace = true, features = ["sys_rng"] }
 rand_xorshift.workspace = true
-transparent = { workspace = true, features = ["test-dependencies"] }
+transparent = { workspace = true, features = ["test-dependencies", "pq-verification"] }
 sapling = { workspace = true, features = ["test-dependencies"] }
 orchard = { workspace = true, features = ["test-dependencies"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
