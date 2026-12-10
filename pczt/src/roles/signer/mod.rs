@@ -756,7 +756,7 @@ mod tests {
     use ff::{Field, PrimeField};
     use pasta_curves::pallas;
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
     use super::Signer;
     use crate::{
@@ -838,10 +838,10 @@ mod tests {
     #[test]
     fn v7_shared_sighash_is_fallible_without_panicking() {
         /// No expiry or keys are needed to check the version contract.
-        const EXPIRY_DISABLED: u32 = 0;
+        const EXPIRY_DISABLED: BlockHeight = BlockHeight::from_u32(0);
         /// Mainnet's registered coin type.
         const COIN_TYPE: u32 = 133;
-        let pczt = Creator::new_v7(BranchId::Nu8.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
+        let pczt = Creator::new_v7(BranchId::Nu8, EXPIRY_DISABLED, COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();
@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn v7_external_signatures_reject_wrong_digests_without_mutation() {
-        let mut pczt = Creator::new_v7(BranchId::Nu8.into(), 100, 133, None, None)
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133, None, None)
             .unwrap()
             .build()
             .unwrap();
@@ -1022,7 +1022,14 @@ mod tests {
             Creator::new(BranchId::Nu6_3.into(), EXPIRY_HEIGHT, COIN_TYPE, None, None).unwrap(),
         );
         let creators = creators.chain(core::iter::once(
-            Creator::new_v7(BranchId::Nu8.into(), EXPIRY_HEIGHT, COIN_TYPE, None, None).unwrap(),
+            Creator::new_v7(
+                BranchId::Nu8,
+                BlockHeight::from_u32(EXPIRY_HEIGHT),
+                COIN_TYPE,
+                None,
+                None,
+            )
+            .unwrap(),
         ));
         #[cfg(zcash_unstable = "nutachyon")]
         let creators = creators.chain(core::iter::once(
@@ -1165,7 +1172,7 @@ mod v7_policy_tests {
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
     use zcash_primitives::transaction::sighash::SighashError;
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
     use super::{Error, Signer};
     use crate::{
@@ -1188,7 +1195,7 @@ mod v7_policy_tests {
         script_pubkey.extend_from_slice(&hash160);
         script_pubkey.extend_from_slice(&[0x88, 0xac]);
 
-        let mut pczt = Creator::new_v7(BranchId::Nu8.into(), 100, 133, None, None)
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133, None, None)
             .unwrap()
             .build()
             .unwrap();

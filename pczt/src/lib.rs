@@ -1261,7 +1261,7 @@ mod extraction_tests {
         sighash::{PrecomputedSighashData, SignableInput},
         txid::{TxIdDigester, to_txid},
     };
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
     use crate::{ExtractError, roles::creator::Creator};
 
@@ -1384,8 +1384,8 @@ mod extraction_tests {
     #[test]
     fn nu8_pczt_extracts_as_v7() {
         let pczt = Creator::new_v7(
-            BranchId::Nu8.into(),
-            10_000_000,
+            BranchId::Nu8,
+            BlockHeight::from_u32(10_000_000),
             133,
             Some([0; 32]),
             Some([0; 32]),
@@ -1419,7 +1419,7 @@ mod extraction_tests {
         };
 
         /// A non-expiring transaction with no keys or addresses.
-        const EXPIRY_DISABLED: u32 = 0;
+        const EXPIRY_DISABLED: BlockHeight = BlockHeight::from_u32(0);
         /// Mainnet's registered coin type.
         const COIN_TYPE: u32 = 133;
         /// A deterministic seed; rejection happens before randomness is consumed.
@@ -1427,7 +1427,7 @@ mod extraction_tests {
         const RNG_SEED: [u8; 32] = [0; 32];
 
         fn empty() -> Pczt {
-            Creator::new_v7(BranchId::Nu8.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
+            Creator::new_v7(BranchId::Nu8, EXPIRY_DISABLED, COIN_TYPE, None, None)
                 .unwrap()
                 .build()
                 .unwrap()
@@ -1573,23 +1573,20 @@ mod extraction_tests {
 
         #[test]
         fn v7_expiry_height_is_checked_at_creation_and_import() {
-            for expiry in [EXPIRY_DISABLED, u32::from(MAX_TX_EXPIRY_HEIGHT)] {
-                let pczt = Creator::new_v7(BranchId::Nu8.into(), expiry, COIN_TYPE, None, None)
+            for expiry in [EXPIRY_DISABLED, MAX_TX_EXPIRY_HEIGHT] {
+                let pczt = Creator::new_v7(BranchId::Nu8, expiry, COIN_TYPE, None, None)
                     .unwrap()
                     .build()
                     .unwrap();
-                assert_eq!(
-                    pczt.into_effects().unwrap().expiry_height(),
-                    BlockHeight::from_u32(expiry)
-                );
+                assert_eq!(pczt.into_effects().unwrap().expiry_height(), expiry);
             }
-            let invalid = u32::from(MAX_TX_EXPIRY_HEIGHT) + 1;
+            let invalid = MAX_TX_EXPIRY_HEIGHT + 1;
             assert!(matches!(
-                Creator::new_v7(BranchId::Nu8.into(), invalid, COIN_TYPE, None, None),
+                Creator::new_v7(BranchId::Nu8, invalid, COIN_TYPE, None, None),
                 Err(CreatorError::InvalidExpiryHeight)
             ));
             let mut pczt = empty();
-            pczt.global.expiry_height = invalid;
+            pczt.global.expiry_height = invalid.into();
             let imported = Pczt::parse(&pczt.serialize().unwrap()).unwrap();
             assert!(matches!(
                 imported.clone().into_effects(),
