@@ -78,7 +78,21 @@ impl<FE: fmt::Display> fmt::Display for FeeError<FE> {
 }
 
 /// Errors that can occur during transaction construction.
+///
+/// Match with a fallback arm to handle additional errors:
+///
+/// ```
+/// use zcash_primitives::transaction::builder::Error;
+///
+/// fn describe<FE>(error: &Error<FE>) -> &'static str {
+///     match error {
+///         Error::InsufficientFunds(_) => "Additional inputs are required",
+///         _ => "Transaction construction failed",
+///     }
+/// }
+/// ```
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error<FE> {
     /// Insufficient funds were provided to the transaction builder; the given
     /// additional amount is required in order to construct the transaction.
@@ -1038,7 +1052,7 @@ impl<P: Parameters> PcztParts<P> {
     ///
     /// # Errors
     ///
-    /// Non-V7 parts return [`V7ConsensusError::NotV7`] via [`Error::V7Consensus`].
+    /// Non-V7 parts return [`super::V7ConsensusError::NotV7`] via [`Error::V7Consensus`].
     /// Other errors identify invalid bundle effects, amounts, signature counts,
     /// or violations reported by the contextual rules.
     pub fn check_v7_builder_rules(

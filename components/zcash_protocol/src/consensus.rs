@@ -939,6 +939,27 @@ impl BranchId {
         !matches!(self, BranchId::Sprout | BranchId::Overwinter)
     }
 
+    /// Returns whether V7 transactions are valid under this branch's consensus rules.
+    pub fn supports_v7_transactions(&self) -> bool {
+        match self {
+            BranchId::Sprout
+            | BranchId::Overwinter
+            | BranchId::Sapling
+            | BranchId::Blossom
+            | BranchId::Heartwood
+            | BranchId::Canopy
+            | BranchId::Nu5
+            | BranchId::Nu6
+            | BranchId::Nu6_1
+            | BranchId::Nu6_2
+            | BranchId::Nu6_3
+            | BranchId::Nu7 => false,
+            BranchId::Nu8 => true,
+            #[cfg(zcash_unstable = "nutachyon")]
+            BranchId::NuTachyon => true,
+        }
+    }
+
     // Returns `true` for consensus branches that support the Sprout protocol, `false` otherwise..
     pub fn has_sprout(&self) -> bool {
         use BranchId::*;
@@ -1096,6 +1117,32 @@ mod tests {
         BlockHeight, BranchId, MAIN_NETWORK, NetworkUpgrade, Parameters, UPGRADES_IN_ORDER,
         default_tx_expiry_delta,
     };
+
+    #[test]
+    fn v7_transaction_support_covers_every_branch() {
+        for branch in core::iter::once(BranchId::Sprout)
+            .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
+        {
+            let expected = match branch {
+                BranchId::Sprout
+                | BranchId::Overwinter
+                | BranchId::Sapling
+                | BranchId::Blossom
+                | BranchId::Heartwood
+                | BranchId::Canopy
+                | BranchId::Nu5
+                | BranchId::Nu6
+                | BranchId::Nu6_1
+                | BranchId::Nu6_2
+                | BranchId::Nu6_3
+                | BranchId::Nu7 => false,
+                BranchId::Nu8 => true,
+                #[cfg(zcash_unstable = "nutachyon")]
+                BranchId::NuTachyon => true,
+            };
+            assert_eq!(branch.supports_v7_transactions(), expected, "{branch:?}");
+        }
+    }
 
     /// Each consensus branch gets the default expiry delta that [ZIP 203] or [ZIP 218] specifies
     /// for it.

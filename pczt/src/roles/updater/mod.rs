@@ -240,9 +240,7 @@ fn ensure_anchor_update_supported(global: &Global) -> Result<(), AnchorUpdateErr
 
     match BranchId::try_from(global.consensus_branch_id) {
         Ok(BranchId::Nu6_3 | BranchId::Nu7) if global.tx_version == V6_TX_VERSION => Ok(()),
-        Ok(BranchId::Nu8) => Ok(()),
-        #[cfg(zcash_unstable = "nutachyon")]
-        Ok(BranchId::NuTachyon) => Ok(()),
+        Ok(branch) if branch.supports_v7_transactions() => Ok(()),
         Ok(_) => Err(AnchorUpdateError::UnsupportedConsensusBranchId),
         Err(_) => Err(AnchorUpdateError::UnknownConsensusBranchId),
     }
@@ -404,11 +402,11 @@ impl core::fmt::Display for SpendWitnessUpdateError {
 #[cfg(all(test, any(feature = "sapling", feature = "orchard")))]
 mod tests {
     use zcash_protocol::{
-        consensus::BranchId,
+        consensus::{BranchId, UPGRADES_IN_ORDER},
         constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
     };
 
-    use super::{AnchorUpdateError, Updater};
+    use super::{AnchorUpdateError, Updater, ensure_anchor_update_supported};
     use crate::roles::creator::Creator;
 
     fn assert_anchor_update(result: Result<Updater, AnchorUpdateError>, supported: bool) {
@@ -428,14 +426,9 @@ mod tests {
             (V6_TX_VERSION, V6_VERSION_GROUP_ID),
             (V7_TX_VERSION, V7_VERSION_GROUP_ID),
         ] {
-            for branch in [
-                BranchId::Nu6_2,
-                BranchId::Nu6_3,
-                BranchId::Nu7,
-                BranchId::Nu8,
-                #[cfg(zcash_unstable = "nutachyon")]
-                BranchId::NuTachyon,
-            ] {
+            for branch in core::iter::once(BranchId::Sprout)
+                .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
+            {
                 let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
                     .unwrap()
                     .build()
@@ -469,5 +462,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn anchor_updates_distinguish_invalid_formats_and_branches() {
+        let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        pczt.global.consensus_branch_id = 1; // Not a recognized consensus branch ID.
+        for (version, group) in [
+            (V6_TX_VERSION, V7_VERSION_GROUP_ID),
+            (V7_TX_VERSION, V6_VERSION_GROUP_ID),
+        ] {
+            pczt.global.tx_version = version;
+            pczt.global.version_group_id = group;
+            assert!(matches!(
+                ensure_anchor_update_supported(&pczt.global),
+                Err(AnchorUpdateError::UnsupportedTransactionFormat),
+            ));
+        }
+        pczt.global.version_group_id = V7_VERSION_GROUP_ID;
+        assert!(matches!(
+            ensure_anchor_update_supported(&pczt.global),
+            Err(AnchorUpdateError::UnknownConsensusBranchId),
+        ));
+        pczt.global.consensus_branch_id = BranchId::Nu7.into();
+        assert!(matches!(
+            ensure_anchor_update_supported(&pczt.global),
+            Err(AnchorUpdateError::UnsupportedConsensusBranchId),
+        ));
     }
 }

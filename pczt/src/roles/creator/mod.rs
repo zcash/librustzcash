@@ -37,7 +37,21 @@ const INITIAL_TX_MODIFIABLE: u8 = FLAG_TRANSPARENT_INPUTS_MODIFIABLE
     | FLAG_SHIELDED_MODIFIABLE;
 
 /// Errors that can occur when creating a PCZT.
+///
+/// Match with a fallback arm to handle additional errors:
+///
+/// ```
+/// use pczt::roles::creator::Error;
+///
+/// fn describe(error: &Error) -> &'static str {
+///     match error {
+///         Error::V7NotActivated => "V7 is unavailable",
+///         _ => "PCZT creation failed",
+///     }
+/// }
+/// ```
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// A v5 transaction's shielded bundle anchors must be set by the Creator,
     /// because they are transaction effecting data and cannot subsequently
@@ -177,11 +191,8 @@ impl Creator {
             sapling_anchor,
             orchard_anchor,
         )?;
-        match creator.consensus_branch_id {
-            BranchId::Nu8 => {}
-            #[cfg(zcash_unstable = "nutachyon")]
-            BranchId::NuTachyon => {}
-            _ => return Err(Error::V7NotActivated),
+        if !creator.consensus_branch_id.supports_v7_transactions() {
+            return Err(Error::V7NotActivated);
         }
         validate_v7_expiry_height(expiry_height)?;
         Ok(Self {

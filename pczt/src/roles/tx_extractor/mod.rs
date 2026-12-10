@@ -137,8 +137,11 @@ impl<'a> TransactionExtractor<'a> {
     /// validation of the extracted transaction.
     ///
     /// Returns [`Error::Transaction`] if the transaction cannot be serialized.
-    /// Returns [`Error::V7Consensus`] if a V7 transaction violates transaction-local
-    /// consensus rules. Block- and UTXO-context checks remain the caller's responsibility.
+    /// Returns [`Error::V7Consensus`] for errors from
+    /// [`TransactionData::check_v7_consensus_rules`](zcash_primitives::transaction::TransactionData::check_v7_consensus_rules).
+    /// Earlier PCZT validation,
+    /// including expiry-height validation, returns [`Error::Extract`].
+    /// Block- and UTXO-context checks remain the caller's responsibility.
     pub fn extract<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Transaction, Error> {
         let Self {
             pczt,
@@ -356,7 +359,21 @@ impl Authorization for Unbound {
 }
 
 /// Errors that can occur while extracting a transaction from a PCZT.
+///
+/// Match with a fallback arm to handle additional errors:
+///
+/// ```
+/// use pczt::roles::tx_extractor::Error;
+///
+/// fn describe(error: &Error) -> &'static str {
+///     match error {
+///         Error::SaplingRequired => "Sapling verifying keys are required",
+///         _ => "Transaction extraction failed",
+///     }
+/// }
+/// ```
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     Extract(crate::ExtractError),
     Ironwood(IronwoodError),
@@ -367,7 +384,10 @@ pub enum Error {
     /// The extracted transaction cannot be serialized.
     Transaction(corez::io::Error),
     Transparent(TransparentError),
-    /// A V7 transaction violates transaction-local consensus rules.
+    /// An error from
+    /// [`TransactionData::check_v7_consensus_rules`](zcash_primitives::transaction::TransactionData::check_v7_consensus_rules).
+    ///
+    /// Earlier PCZT validation errors, including invalid expiry heights, use [`Error::Extract`].
     V7Consensus(V7ConsensusError),
 }
 
