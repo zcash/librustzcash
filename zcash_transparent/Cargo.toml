@@ -86,5 +86,10 @@ pq-verification = ["dep:zpq-blake2-160"]
 ## draft, and the scheme has not been independently reviewed.
 pq-signing = ["pq-verification", "zpq-blake2-160/sign"]
 
+## Generates high-volume Bonsai keys on every available thread. Without it,
+## key generation is single-threaded. When `pq-verification` is enabled, this
+## also compiles the scheme crate's signer, whose `std` feature implies it.
+multicore = ["std", "zpq-blake2-160?/std"]
+
 [lints]
 workspace = true
