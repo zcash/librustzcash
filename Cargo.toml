@@ -44,7 +44,7 @@ zcash_client_backend = { version = "0.25", path = "zcash_client_backend", defaul
 zcash_encoding = { version = "=0.6.0-pre.0", path = "components/zcash_encoding", default-features = false }
 zcash_keys = { version = "0.17", path = "zcash_keys", default-features = false  }
 zcash_pool_migration = { version = "0.2", path = "zcash_pool_migration" }
-zcash_protocol = { version = "0.11", path = "components/zcash_protocol", default-features = false }
+zcash_protocol = { version = "=0.12.0-pre.0", path = "components/zcash_protocol", default-features = false }
 zip321 = { version = "0.10", path = "components/zip321" }
 
 zcash_note_encryption = "0.5.1"
