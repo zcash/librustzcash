@@ -24,7 +24,7 @@ use {
     core::{cell::Cell, ops::Deref},
     ff::PrimeField,
     zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
+        consensus::{BlockHeight, BranchId, UPGRADES_IN_ORDER},
         value::{ZatBalance, Zatoshis},
     },
     zcash_script::script,
@@ -414,6 +414,19 @@ fn suggested_version_for_nu8_is_v6() {
         TxVersion::V6
     );
     assert!(TxVersion::V7.valid_in_branch(BranchId::Nu8));
+}
+
+#[test]
+fn v7_validity_matches_branch_support() {
+    for branch in core::iter::once(BranchId::Sprout)
+        .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
+    {
+        assert_eq!(
+            TxVersion::V7.valid_in_branch(branch),
+            branch.supports_v7_transactions(),
+            "{branch:?}",
+        );
+    }
 }
 
 #[cfg(zcash_unstable = "nutachyon")]

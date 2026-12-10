@@ -335,13 +335,7 @@ impl TxVersion {
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
             },
-            TxVersion::V7 => match consensus_branch_id {
-                Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6
-                | Nu6_1 | Nu6_2 | Nu6_3 | Nu7 => false,
-                Nu8 => true,
-                #[cfg(zcash_unstable = "nutachyon")]
-                NuTachyon => true,
-            },
+            TxVersion::V7 => consensus_branch_id.supports_v7_transactions(),
         }
     }
 }

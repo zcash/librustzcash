@@ -177,11 +177,8 @@ impl Creator {
             sapling_anchor,
             orchard_anchor,
         )?;
-        match creator.consensus_branch_id {
-            BranchId::Nu8 => {}
-            #[cfg(zcash_unstable = "nutachyon")]
-            BranchId::NuTachyon => {}
-            _ => return Err(Error::V7NotActivated),
+        if !creator.consensus_branch_id.supports_v7_transactions() {
+            return Err(Error::V7NotActivated);
         }
         validate_v7_expiry_height(expiry_height)?;
         Ok(Self {
