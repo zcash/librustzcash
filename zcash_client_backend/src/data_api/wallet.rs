@@ -1283,7 +1283,7 @@ where
 }
 
 /// Constructs a proposal to shield all of the funds held at the provided transparent
-/// addresses into a single note of `to_account` in the `to_pool` shielded pool.
+/// addresses into a single note of `account` in the `to_pool` shielded pool.
 ///
 /// The value of that note is the total of the selected UTXOs less the fee, and must be at
 /// least `fee_rule`'s marginal fee, the dust limit. When the selected UTXOs are worth less
@@ -1298,7 +1298,7 @@ where
 /// target height: the Ironwood pool before NU6.3 activation, and the Orchard pool after it,
 /// when it is withdrawal-only.
 ///
-/// Only funds of `to_account` are shielded: if `from_addrs` contains an address at which the
+/// Only funds of `account` are shielded: if `from_addrs` contains an address at which the
 /// wallet holds funds of another account, this returns
 /// [`ProposalError::ShieldingSourceNotOwned`].
 ///
@@ -1331,7 +1331,7 @@ pub fn propose_shielding_to_pool<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
     fee_rule: &FeeRuleT,
     shielding_threshold: Zatoshis,
     from_addrs: &[TransparentAddress],
-    to_account: <DbT as InputSource>::AccountId,
+    account: <DbT as InputSource>::AccountId,
     to_pool: ShieldedPool,
     mode: MaxSpendMode,
     confirmations_policy: ConfirmationsPolicy,
@@ -1376,7 +1376,7 @@ where
     // `to_pool`, and fails when it has no shielded receiver at all, so the receiver is checked
     // here, before selection.
     let can_receive = wallet_db
-        .get_change_receivers(to_account)
+        .get_change_receivers(account)
         .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
         .can_receive(PoolType::Shielded(to_pool));
     if !can_receive {
@@ -1404,7 +1404,7 @@ where
     );
     if let Some(foreign) = candidate_utxos.iter().find(|utxo| {
         utxo.recipient_account()
-            .is_some_and(|account| *account != to_account)
+            .is_some_and(|recipient| *recipient != account)
     }) {
         return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
             *foreign.recipient_address(),
@@ -1450,7 +1450,7 @@ where
             &change_strategy,
             shielding_threshold,
             from_addrs,
-            to_account,
+            account,
             target_height,
             anchor_height,
             &wallet_db.pool_migration_params(params),
@@ -1465,7 +1465,7 @@ where
         .iter()
         .map(|utxo| utxo.outpoint())
         .collect::<BTreeSet<_>>();
-    check_shielding_inputs_owned(wallet_db, &proposal, &checked, &to_account, target_height)?;
+    check_shielding_inputs_owned(wallet_db, &proposal, &checked, &account, target_height)?;
 
     // The change strategy only prefers `to_pool`: it falls back to another pool when the
     // account cannot receive in `to_pool`, so the outcome is checked here, as the single
@@ -1553,7 +1553,7 @@ pub(crate) fn check_shielding_complete<
 
 /// Returns [`ProposalError::ShieldingSourceNotOwned`] if `proposal` spends a transparent
 /// output that is not in `checked` and that the wallet does not record as received by
-/// `to_account` and spendable at `target_height`. The outputs in `checked` are not looked up.
+/// `account` and spendable at `target_height`. The outputs in `checked` are not looked up.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::type_complexity)]
 pub(crate) fn check_shielding_inputs_owned<
@@ -1567,7 +1567,7 @@ pub(crate) fn check_shielding_inputs_owned<
     wallet_db: &DbT,
     proposal: &Proposal<FeeRuleT, Infallible>,
     checked: &BTreeSet<&OutPoint>,
-    to_account: &<DbT as InputSource>::AccountId,
+    account: &<DbT as InputSource>::AccountId,
     target_height: TargetHeight,
 ) -> Result<
     (),
@@ -1590,11 +1590,11 @@ where
         .filter(|input| !checked.contains(input.outpoint()))
     {
         // An output's account never changes once recorded, so reading it after selection
-        // is sound. An output no longer spendable cannot be confirmed as `to_account`'s.
+        // is sound. An output no longer spendable cannot be confirmed as `account`'s.
         let owned = wallet_db
             .get_unspent_transparent_output(input.outpoint(), target_height)
             .map_err(Error::DataSource)?
-            .is_some_and(|output| output.recipient_account() == Some(to_account));
+            .is_some_and(|output| output.recipient_account() == Some(account));
         if !owned {
             return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
                 *input.recipient_address(),

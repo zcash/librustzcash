@@ -5534,7 +5534,7 @@ pub fn shield_transparent_to_pool_input_cap<T: ShieldedPoolTester, Dsf>(
 }
 
 /// Checks that `propose_shielding_to_pool` refuses a source address at which another account
-/// of the wallet received funds, rather than shielding them into `to_account`.
+/// of the wallet received funds, rather than shielding them into `account`.
 #[cfg(feature = "transparent-inputs")]
 pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, Dsf>(
     ds_factory: Dsf,
