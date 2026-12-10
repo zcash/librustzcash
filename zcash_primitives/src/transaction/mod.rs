@@ -266,7 +266,6 @@ impl TxVersion {
         }
     }
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     /// Returns whether this format and encoded branch can represent ZIP 233.
     ///
     /// Network activation additionally requires parameters and the containing
@@ -909,7 +908,6 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// Returns [`TransactionBalanceError::V7AccountingRequired`] for V7; use
     /// [`Self::from_parts_v7`] instead.
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_with_zip233(
         version: TxVersion,
@@ -1004,7 +1002,6 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// V6 does not support ZIP 233. [`Self::freeze`] rejects nonzero amounts when
     /// this data is authorized; zero is equivalent to [`Self::from_parts_v6`].
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v6_with_zip233(
         consensus_branch_id: BranchId,
@@ -1446,7 +1443,6 @@ impl<A: Authorization> TransactionData<A> {
     }
 
     /// Returns the ZIP 233 NSM amount, defaulting to zero if absent.
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     pub fn zip233_amount(&self) -> Zatoshis {
         self.value_pool_deltas
             .zip233_amount()
@@ -1532,7 +1528,6 @@ impl<A: Authorization> TransactionData<A> {
                                 .unwrap_or(Zatoshis::ZERO);
                             b.value_pool_delta(gross_fee)
                         }),
-                    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
                     -ZatBalance::from(self.zip233_amount()),
                 ];
 
@@ -3978,9 +3973,18 @@ pub enum V7ConsensusError {
     OrchardEnableCrossAddressSet,
     /// The Orchard pool balance is negative. (Shielded balance range rule:
     /// from NU6.3 onward, `vOrchardPoolBalance` must be nonnegative. V7 is
-    /// only active from NU8, so the rule always applies. The Sapling and
-    /// Ironwood pool balances are unrestricted.)
+    /// only active from NU8, so the rule always applies. The Ironwood pool
+    /// balance is unrestricted.)
     OrchardPoolBalanceNegative { value: ZatBalance },
+    /// The Sapling pool balance is negative. ([ZIP 219] rule: from NU8 onward,
+    /// `vSaplingPoolBalance` must be nonnegative. V7 is only active from NU8, so
+    /// the rule always applies.)
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    SaplingPoolBalanceNegative {
+        /// The Sapling value pool delta.
+        value: ZatBalance,
+    },
     /// A coinbase transaction spends a transparent output. (Bundle-local
     /// rule: the transparent bundle of a coinbase transaction must have
     /// `tx_in_count = 0`.)
@@ -3988,6 +3992,15 @@ pub enum V7ConsensusError {
     /// A coinbase transaction has Sapling spends. (Bundle-local rule:
     /// `nSpendsSapling` must be 0 for coinbase transactions.)
     CoinbaseSaplingSpends { spend_count: usize },
+    /// A coinbase transaction has Sapling outputs. ([ZIP 219] rule: from NU8
+    /// onward, `nOutputsSapling` must be 0 for coinbase transactions, even for
+    /// zero-valued outputs.)
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    CoinbaseSaplingOutputs {
+        /// The number of Sapling outputs.
+        output_count: usize,
+    },
     /// A coinbase transaction contains Orchard-pool actions, forbidden from NU6.3
     /// onward by the [transaction consensus rules](https://zips.z.cash/protocol/protocol.pdf#txnconsensus).
     CoinbaseOrchardActions,
@@ -4160,6 +4173,11 @@ impl core::fmt::Display for V7ConsensusError {
                 "Orchard pool balance is negative ({})",
                 i64::from(*value)
             ),
+            V7ConsensusError::SaplingPoolBalanceNegative { value } => write!(
+                f,
+                "Sapling pool balance is negative ({})",
+                i64::from(*value)
+            ),
             V7ConsensusError::CoinbaseTransparentInputs { tx_in_count } => write!(
                 f,
                 "coinbase transaction spends {} transparent output(s)",
@@ -4169,6 +4187,10 @@ impl core::fmt::Display for V7ConsensusError {
                 f,
                 "coinbase transaction has {} Sapling spend(s)",
                 spend_count
+            ),
+            V7ConsensusError::CoinbaseSaplingOutputs { output_count } => write!(
+                f,
+                "coinbase transaction has {output_count} Sapling output(s)"
             ),
             V7ConsensusError::CoinbaseOrchardActions => {
                 f.write_str("coinbase transaction contains Orchard actions")
@@ -4300,7 +4322,9 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// Checks registration and branch compatibility, balances, coinbase restrictions, expiry heights,
     /// Orchard-family flags, null and repeated transparent prevouts, PQ output protocol assignment,
-    /// the combined transparent output range, and input/output presence.
+    /// the combined transparent output range, and input/output presence. It also applies the
+    /// [ZIP 219] rules: the Sapling pool balance must be nonnegative, and a coinbase transaction
+    /// must contain no Sapling outputs.
     /// Returns the first violation found.
     ///
     /// Whether the transaction is a coinbase transaction is determined by the
@@ -4317,6 +4341,8 @@ impl<A: Authorization> TransactionData<A> {
     /// This does not verify proofs or signatures, detect repeated nullifiers,
     /// or enforce shielded spend, output, or action count limits. With transparent
     /// inputs, the consumer must check their actual values.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
     pub fn check_v7_consensus_rules(&self) -> Result<(), V7ConsensusError> {
         if self.version != TxVersion::V7 {
             return Err(V7ConsensusError::NotV7);
@@ -4411,8 +4437,8 @@ impl<A: Authorization> TransactionData<A> {
 
         // [ZIP 248 §Shielded balance ranges]: from NU6.3 onward, the Orchard
         // pool balance must be nonnegative. V7 is only active from NU8, so the
-        // rule always applies. The Sapling and Ironwood pool balances are
-        // unrestricted.
+        // rule always applies. The Ironwood pool balance is unrestricted; the
+        // Sapling pool balance is checked after the coinbase restrictions.
         if let Some(orchard_value) = self.value_pool_deltas.value_delta(BundleType::ORCHARD)
             && i64::from(orchard_value) < 0
         {
@@ -4444,6 +4470,18 @@ impl<A: Authorization> TransactionData<A> {
                 });
             }
 
+            // [ZIP 219 §Consensus rules]: from NU8 onward, a coinbase
+            // transaction must not contain any Sapling outputs, including
+            // zero-valued ones. V7 is only active from NU8, so the rule always
+            // applies.
+            if let Some(sapling_bundle) = self.sapling_bundle.as_ref()
+                && !sapling_bundle.shielded_outputs().is_empty()
+            {
+                return Err(V7ConsensusError::CoinbaseSaplingOutputs {
+                    output_count: sapling_bundle.shielded_outputs().len(),
+                });
+            }
+
             // [ZIP 248 §Bundle-local rules]: `enableSpends` must be 0 in every
             // Orchard protocol bundle of a coinbase transaction. (Coinbase
             // outputs are unspendable until maturity, and enabling spends
@@ -4457,6 +4495,19 @@ impl<A: Authorization> TransactionData<A> {
                     return Err(V7ConsensusError::CoinbaseEnableSpendsOrchardSet);
                 }
             }
+        }
+
+        // [ZIP 219 §Consensus rules]: from NU8 onward, the Sapling pool balance
+        // must be nonnegative, so no value enters the Sapling pool. V7 is only
+        // active from NU8, so the rule always applies. Checked after the
+        // coinbase restrictions so that a coinbase with Sapling outputs reports
+        // the more specific error, as byte-level validation does.
+        if let Some(sapling_value) = self.value_pool_deltas.value_delta(BundleType::SAPLING)
+            && i64::from(sapling_value) < 0
+        {
+            return Err(V7ConsensusError::SaplingPoolBalanceNegative {
+                value: sapling_value,
+            });
         }
 
         // [ZIP 248 §Bundle-local rules]: `enableCrossAddress` must be 0 in an
@@ -4733,7 +4784,6 @@ pub mod testing {
         },
     };
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     use zcash_protocol::value::MAX_MONEY;
 
     pub use zcash_protocol::testing::arb_txid;
@@ -4757,35 +4807,6 @@ pub mod testing {
         }
     }
 
-    #[cfg(not(all(feature = "zip-233", zcash_unstable = "zip233")))]
-    prop_compose! {
-        pub fn arb_txdata(consensus_branch_id: BranchId)(
-            version in arb_tx_version(consensus_branch_id)
-        )(
-            lock_time in any::<u32>(),
-            expiry_height in any::<u32>(),
-            transparent_bundle in transparent::arb_bundle(arb_zatoshis()),
-            sapling_bundle in sapling::arb_bundle_for_version(version),
-            orchard_bundle in orchard::arb_bundle_for_version(version),
-            ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
-            version in Just(version),
-        ) -> TransactionData<Authorized> {
-            TransactionData::from_parts_deriving_shielded_deltas(
-                version,
-                consensus_branch_id,
-                lock_time,
-                expiry_height.into(),
-                Zatoshis::ZERO,
-                transparent_bundle,
-                None,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
-            )
-        }
-    }
-
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     prop_compose! {
         pub fn arb_txdata(consensus_branch_id: BranchId)(
             version in arb_tx_version(consensus_branch_id)

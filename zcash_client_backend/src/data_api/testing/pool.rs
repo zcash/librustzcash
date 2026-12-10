@@ -15,7 +15,7 @@ use subtle::ConditionallySelectable;
 
 use transparent::address::TransparentAddress;
 use zcash_keys::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     keys::{UnifiedAddressRequest, UnifiedSpendingKey},
 };
 use zcash_primitives::{
@@ -155,6 +155,9 @@ use dsl::{TestDsl, TestNoteConfig, TestScenario};
 
 pub mod locking;
 pub use locking::*;
+
+#[cfg(feature = "orchard")]
+pub mod pq_p2sh;
 
 /// Value of the single wallet note placed in shard 1 by the
 /// [`build_stable_shard_fixture`] and [`build_tip_shard_fixture`] fixtures.
@@ -2897,7 +2900,10 @@ pub fn insufficient_funds_counts_transparent_inputs<T: ShieldedPoolTester>(
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     let utxo_value = Zatoshis::const_from_u64(30_000);
     let utxo = WalletTransparentOutput::from_parts(
@@ -4699,7 +4705,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Ensure that the wallet has at least one block
     let (h, _, _) = st.generate_next_block(
@@ -12079,7 +12088,10 @@ pub fn create_to_address_respects_recipient_expiry<T: ShieldedPoolTester>(
             #[cfg(feature = "orchard")]
             default_addr.orchard().copied(),
             default_addr.sapling().copied(),
-            default_addr.transparent().copied(),
+            default_addr
+                .transparent()
+                .and_then(TransparentReceiver::legacy)
+                .copied(),
             expiry_height,
             expiry_time,
         )

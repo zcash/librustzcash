@@ -1,0 +1,287 @@
+//! Post-quantum pay-to-script-hash receivers, as specified in [ZIP 273].
+//!
+//! A post-quantum output of format 0 holds a value, a scheme and a commitment. The
+//! commitment is a 32-byte hash of a script. In ZIP 273, that script is the body. To
+//! spend the output, the owner reveals the body, and a validator runs it. A receiver of
+//! this kind holds the scheme and the commitment, and a sender copies both into the
+//! output that pays the receiver.
+//!
+//! [ZIP 273]: https://zips.z.cash/zip-0273
+
+use alloc::vec::Vec;
+use core::fmt;
+
+/// The length in bytes of a format 0 commitment.
+const COMMITMENT_LEN: usize = 32;
+
+/// The length in bytes of an encoded [`PqP2shReceiver`]: one scheme byte, then the
+/// commitment.
+pub(crate) const PQ_P2SH_RECEIVER_LEN: usize = 1 + COMMITMENT_LEN;
+
+/// The identifier of a signature scheme within post-quantum output format 0.
+///
+/// Every byte value is a well-formed identifier, and a consumer of an address accepts a
+/// scheme that it does not know. If the scheme of a receiver is not defined at the height
+/// of a transaction that pays the receiver, that transaction is invalid. The sender then
+/// keeps the funds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PqScheme(u8);
+
+impl PqScheme {
+    /// The Bonsai hash-based signature scheme, as specified in [ZIP 274].
+    ///
+    /// [ZIP 274]: https://zips.z.cash/zip-0274
+    pub const BONSAI: PqScheme = PqScheme(1);
+
+    /// Constructs a scheme identifier from its encoding.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `value`: the scheme byte of a receiver or of a post-quantum output.
+    ///
+    /// Outputs: the scheme identifier that `value` encodes.
+    ///
+    /// Side effects: None.
+    pub const fn from_u8(value: u8) -> Self {
+        PqScheme(value)
+    }
+
+    /// Returns the encoding of this scheme identifier.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the scheme byte that encodes this identifier.
+    ///
+    /// Side effects: None.
+    pub const fn to_u8(self) -> u8 {
+        self.0
+    }
+}
+
+/// A post-quantum pay-to-script-hash receiver for post-quantum output format 0.
+///
+/// A sender pays this receiver with a format 0 post-quantum output that carries the
+/// scheme and the commitment of the receiver unchanged. The sender does not need to
+/// know the scheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PqP2shReceiver(pub(crate) [u8; PQ_P2SH_RECEIVER_LEN]);
+
+impl PqP2shReceiver {
+    /// Constructs a receiver from its scheme and its commitment.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `scheme`: the signature scheme of the signature checks in the body.
+    /// - `commitment`: the format 0 commitment to the body.
+    ///
+    /// Outputs: the receiver.
+    ///
+    /// Side effects: None.
+    pub fn from_parts(scheme: PqScheme, commitment: [u8; COMMITMENT_LEN]) -> Self {
+        let mut bytes = [0u8; PQ_P2SH_RECEIVER_LEN];
+        bytes[0] = scheme.to_u8();
+        bytes[1..].copy_from_slice(&commitment);
+        PqP2shReceiver(bytes)
+    }
+
+    /// Constructs a receiver from its encoding as the data of a Unified Address item.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `bytes`: the scheme byte, then the 32-byte commitment.
+    ///
+    /// Outputs: the receiver. Every value of `bytes` encodes a receiver.
+    ///
+    /// Side effects: None.
+    pub fn from_bytes(bytes: [u8; PQ_P2SH_RECEIVER_LEN]) -> Self {
+        PqP2shReceiver(bytes)
+    }
+
+    /// Returns the signature scheme of this receiver.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the scheme that a sender copies into the output.
+    ///
+    /// Side effects: None.
+    pub fn scheme(&self) -> PqScheme {
+        PqScheme(self.0[0])
+    }
+
+    /// Returns the commitment of this receiver.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the commitment that a sender copies into the output.
+    ///
+    /// Side effects: None.
+    pub fn commitment(&self) -> &[u8; COMMITMENT_LEN] {
+        self.0
+            .last_chunk()
+            .expect("a receiver is longer than its commitment")
+    }
+
+    /// Returns the encoding of this receiver as the data of a Unified Address item.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the scheme byte, then the 32-byte commitment.
+    ///
+    /// Side effects: None.
+    pub fn to_bytes(&self) -> [u8; PQ_P2SH_RECEIVER_LEN] {
+        self.0
+    }
+}
+
+/// A non-empty list of post-quantum pay-to-script-hash receivers, which a Revision 2
+/// Unified Incoming Viewing Key carries.
+///
+/// A watch-only wallet cannot derive a post-quantum receiver from a key. The holder of
+/// the spending keys therefore exports the receivers themselves. A Unified Address
+/// derived at index `j` contains the receiver at position `j` of the list. No such
+/// address exists at an index at or beyond the length of the list.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PqP2shReceivers(Vec<u8>);
+
+impl PqP2shReceivers {
+    /// Constructs a list of receivers.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `receivers`: the receivers, in the order of the indices that they serve.
+    ///
+    /// Outputs: the list, or `None` if `receivers` is empty.
+    ///
+    /// Side effects: None.
+    pub fn from_receivers(receivers: &[PqP2shReceiver]) -> Option<Self> {
+        (!receivers.is_empty())
+            .then(|| PqP2shReceivers(receivers.iter().flat_map(|r| r.0).collect()))
+    }
+
+    /// Constructs a list of receivers from its encoding as the data of a Unified
+    /// Incoming Viewing Key item.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `data`: the concatenated encodings of the receivers.
+    ///
+    /// Outputs: the list, or `None` if `data` is empty or if its length is not a
+    /// multiple of 33 bytes, the length of an encoded receiver.
+    ///
+    /// Side effects: None.
+    pub fn from_bytes(data: &[u8]) -> Option<Self> {
+        (!data.is_empty() && data.len().is_multiple_of(PQ_P2SH_RECEIVER_LEN))
+            .then(|| PqP2shReceivers(data.to_vec()))
+    }
+
+    /// Returns the encoding of this list as the data of a Unified Incoming Viewing Key
+    /// item.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the concatenated encodings of the receivers, in index order.
+    ///
+    /// Side effects: None.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Returns the receiver for a Unified Address at the given index.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `index`: the position of the receiver in the list.
+    ///
+    /// Outputs: the receiver at `index`, or `None` if `index` is at or beyond the end of
+    /// the list.
+    ///
+    /// Side effects: None.
+    pub fn get(&self, index: usize) -> Option<PqP2shReceiver> {
+        self.encoded_receivers()
+            .get(index)
+            .copied()
+            .map(PqP2shReceiver)
+    }
+
+    /// Returns the receivers of this list.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the receivers, in index order. The iterator yields at least one
+    /// receiver.
+    ///
+    /// Side effects: None.
+    pub fn receivers(&self) -> impl Iterator<Item = PqP2shReceiver> + '_ {
+        self.encoded_receivers().iter().copied().map(PqP2shReceiver)
+    }
+
+    /// Returns the encodings of the receivers of this list, in index order.
+    fn encoded_receivers(&self) -> &[[u8; PQ_P2SH_RECEIVER_LEN]] {
+        // Every constructor rejects data of a length that is not a multiple of 33 bytes,
+        // so no bytes remain.
+        let (receivers, _) = self.0.as_chunks();
+        receivers
+    }
+}
+
+/// The output omits the receivers. Together, the receivers identify the payment
+/// addresses of one wallet.
+impl fmt::Debug for PqP2shReceivers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PqP2shReceivers").field(&"...").finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PqP2shReceiver, PqP2shReceivers, PqScheme};
+
+    #[test]
+    fn receiver_parts_survive_construction() {
+        let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [7; 32]);
+        assert_eq!(receiver.scheme(), PqScheme::BONSAI);
+        assert_eq!(receiver.commitment(), &[7; 32]);
+        assert_eq!(PqP2shReceiver::from_bytes(receiver.to_bytes()), receiver);
+    }
+
+    #[test]
+    fn receiver_list_debug_output_omits_the_receivers() {
+        let receivers = PqP2shReceivers::from_receivers(&[
+            PqP2shReceiver::from_parts(PqScheme::BONSAI, [7; 32]),
+            PqP2shReceiver::from_parts(PqScheme::BONSAI, [8; 32]),
+        ])
+        .unwrap();
+        assert_eq!(format!("{receivers:?}"), "PqP2shReceivers(\"...\")");
+    }
+
+    #[test]
+    fn empty_receiver_list_is_rejected() {
+        assert_eq!(PqP2shReceivers::from_receivers(&[]), None);
+        assert_eq!(PqP2shReceivers::from_bytes(&[]), None);
+    }
+
+    #[test]
+    fn receiver_list_data_with_partial_receiver_is_rejected() {
+        assert_eq!(PqP2shReceivers::from_bytes(&[0; 32]), None);
+        assert_eq!(PqP2shReceivers::from_bytes(&[0; 34]), None);
+        assert_eq!(PqP2shReceivers::from_bytes(&[0; 65]), None);
+    }
+}

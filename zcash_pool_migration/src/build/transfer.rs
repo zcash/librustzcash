@@ -213,15 +213,7 @@ mod tests {
     };
     use crate::denomination::{MAX_RESIDUAL_VALUE, zat};
     use crate::engine::canonical_transfer_fee;
-    use crate::pools::shape::BundleShape;
-
-    /// The shape of the bundles a PCZT carries.
-    fn shape_of(pczt: &pczt::Pczt) -> BundleShape {
-        let count = |n: usize| u32::try_from(n).expect("a built bundle's action count fits a u32");
-        BundleShape::orchard(count(pczt.orchard().actions().len())).plus(BundleShape::ironwood(
-            count(pczt.ironwood().actions().len()),
-        ))
-    }
+    use crate::testing::assert_transfer_laws;
 
     /// The regtest height from which ZIP 317 Revision 2 applies (the NU7 activation height).
     const FEE_REDUCTION_HEIGHT: BlockHeight = BlockHeight::from_u32(1_000);
@@ -296,7 +288,9 @@ mod tests {
                     TransferChange::ReturnToSource,
                 ).expect("a self-funding note should build a balanced transfer");
                 prop_assert_eq!(change, None);
-                prop_assert_eq!(shape_of(&pczt), OrchardToIronwood::TRANSFER_SHAPE);
+                assert_transfer_laws::<OrchardToIronwood, _>(
+                    &params, target_height, &pczt, zat(crossing_value),
+                );
                 let orchard_bundle = pczt.orchard();
                 let actions = orchard_bundle.actions();
                 prop_assert!(!actions.is_empty());
@@ -320,7 +314,9 @@ mod tests {
                 TransferChange::ReturnToSource,
             ).expect("the surplus is returned as change");
             prop_assert_eq!(change, fee_before - fee_after);
-            prop_assert_eq!(shape_of(&pczt), OrchardToIronwood::TRANSFER_SHAPE);
+            assert_transfer_laws::<OrchardToIronwood, _>(
+                &params, FEE_REDUCTION_HEIGHT, &pczt, zat(crossing_value),
+            );
             prop_assert_eq!(pczt.orchard().actions().len(), CROSSING_SOURCE_ACTIONS);
             prop_assert_eq!(pczt.ironwood().actions().len(), CROSSING_DESTINATION_ACTIONS);
             prop_assert_eq!(assert_every_spend_is_identifiable(&pczt), 2);

@@ -87,7 +87,6 @@ pub enum Error<FE> {
     /// additional amount is required in order to construct the transaction.
     InsufficientFunds(ZatBalance),
     /// PCZT does not preserve a nonzero ZIP 233 amount.
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     Zip233UnsupportedByPczt,
     /// The transaction has inputs in excess of outputs and fees; the user must
     /// add a change output.
@@ -146,8 +145,17 @@ pub enum Error<FE> {
     /// An error occurred in adding an Ironwood Output to a transaction.
     IronwoodRecipient(orchard::builder::OutputError),
     /// The builder was constructed without support for the Sapling pool, but a Sapling
-    /// spend or output was added.
+    /// spend or output was added. Coinbase configurations have no Sapling support from
+    /// NU8 activation onward.
     SaplingBuilderNotAvailable,
+    /// The Sapling outputs are worth more than the Sapling spends, which would add value
+    /// to the Sapling pool. [ZIP 219] forbids this from NU8 activation onward.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    SaplingPoolDeposit {
+        /// The Sapling value balance (spends minus outputs), which is negative.
+        value_balance: ZatBalance,
+    },
     /// The builder was constructed with a target height before NU5 activation, but an Orchard
     /// spend or output was added.
     OrchardBuilderNotAvailable,
@@ -195,7 +203,6 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "Insufficient funds for transaction construction; need an additional {amount:?} zatoshis"
             ),
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             Error::Zip233UnsupportedByPczt => {
                 write!(f, "PCZT does not support a nonzero ZIP 233 amount")
             }
@@ -237,7 +244,12 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             }
             Error::SaplingBuilderNotAvailable => write!(
                 f,
-                "Cannot create Sapling transactions without a Sapling anchor"
+                "Cannot add Sapling spends or outputs without a Sapling anchor, or to a coinbase transaction from NU8 activation"
+            ),
+            Error::SaplingPoolDeposit { value_balance } => write!(
+                f,
+                "Sapling value balance {} would add value to the Sapling pool, which is forbidden from NU8 activation",
+                i64::from(*value_balance)
             ),
             Error::OrchardBuilderNotAvailable => write!(
                 f,
@@ -454,32 +466,48 @@ pub enum BuildConfig {
         ironwood_padding: BundlePadding,
     },
     /// Builds a pre-v7 coinbase transaction with a transparent coinbase input.
+    ///
+    /// Sapling outputs are available only before NU8 activation, and Orchard outputs
+    /// only before NU6.3 activation.
     Coinbase { miner_data: Option<PushValue> },
     /// Builds a v7 coinbase transaction without a transparent coinbase input.
     ///
     /// Selects `TxVersion::V7`. The bundle height must equal the builder's target
-    /// height, and all available value must be paid through transparent, Sapling,
-    /// or Ironwood outputs.
+    /// height, and all available value must be paid through transparent or Ironwood
+    /// outputs.
     V7Coinbase(V7CoinbaseConfig),
 }
 
 impl BuildConfig {
-    /// Returns the Sapling bundle type and anchor for this configuration.
-    pub fn sapling_builder_config(
+    /// Returns the Sapling bundle type and anchor for this configuration, for a
+    /// transaction targeting the block at `target_height` on the network `params`.
+    ///
+    /// Returns `None` when this configuration cannot build a Sapling bundle: a
+    /// [`BuildConfig::Standard`] configuration without a Sapling anchor, a
+    /// [`BuildConfig::V7Coinbase`] configuration, or a [`BuildConfig::Coinbase`]
+    /// configuration at or after NU8 activation, from which [ZIP 219] forbids Sapling
+    /// outputs in coinbase transactions.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    pub fn sapling_builder_config<P: consensus::Parameters>(
         &self,
+        params: &P,
+        target_height: BlockHeight,
     ) -> Option<(sapling::builder::BundleType, sapling::Anchor)> {
         match self {
             BuildConfig::Standard { sapling_anchor, .. } => sapling_anchor
                 .as_ref()
                 .map(|a| (sapling::builder::BundleType::DEFAULT, *a)),
+            BuildConfig::Coinbase { .. }
+                if params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height) =>
+            {
+                None
+            }
             BuildConfig::Coinbase { .. } => Some((
                 sapling::builder::BundleType::Coinbase,
                 sapling::Anchor::empty_tree(),
             )),
-            BuildConfig::V7Coinbase(_) => Some((
-                sapling::builder::BundleType::Coinbase,
-                sapling::Anchor::empty_tree(),
-            )),
+            BuildConfig::V7Coinbase(_) => None,
         }
     }
 
@@ -1060,7 +1088,6 @@ pub struct Builder<P, U> {
     build_config: BuildConfig,
     target_height: BlockHeight,
     expiry_height: BlockHeight,
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     zip233_amount: Zatoshis,
     transparent_builder: TransparentBuilder<Zatoshis>,
     sapling_builder: Option<sapling::builder::Builder>,
@@ -1171,7 +1198,6 @@ impl<P, U> Builder<P, U> {
             ));
         }
 
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         if self.zip233_amount != Zatoshis::ZERO && !version.has_zip233(self.consensus_branch_id) {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
@@ -1289,7 +1315,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
         };
 
         let sapling_builder = build_config
-            .sapling_builder_config()
+            .sapling_builder_config(&params, target_height)
             .map(|(bundle_type, anchor)| {
                 sapling::builder::Builder::new(
                     zip212_enforcement(&params, target_height),
@@ -1320,7 +1346,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             build_config,
             target_height,
             expiry_height,
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder,
@@ -1349,7 +1374,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             build_config: self.build_config,
             target_height: self.target_height,
             expiry_height: self.expiry_height,
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: self.zip233_amount,
             transparent_builder: self.transparent_builder,
             sapling_builder: self.sapling_builder,
@@ -1387,6 +1411,34 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 target_height: self.target_height,
                 expiry_height: self.expiry_height,
             })
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Refuses Sapling outputs worth more than the Sapling spends when NU8 is active at
+    /// the target height.
+    ///
+    /// [ZIP 219] requires `vSaplingPoolBalance`, the Sapling spends minus outputs, to be
+    /// nonnegative from NU8 activation onward, in every transaction version.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    fn check_sapling_pool_deposit<FE>(&self) -> Result<(), Error<FE>>
+    where
+        P: consensus::Parameters,
+    {
+        let value_balance = self
+            .sapling_builder
+            .as_ref()
+            .map_or_else(ZatBalance::zero, |builder| {
+                builder.value_balance::<ZatBalance>()
+            });
+        if value_balance < ZatBalance::zero()
+            && self
+                .params
+                .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
+        {
+            Err(Error::SaplingPoolDeposit { value_balance })
         } else {
             Ok(())
         }
@@ -1633,7 +1685,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         .map_err(|_| BalanceError::Overflow)
                 },
             )?,
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             -ZatBalance::from(self.zip233_amount),
         ];
 
@@ -1683,7 +1734,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 sapling_spends,
                 self.sapling_builder
                     .as_ref()
-                    .zip(self.build_config.sapling_builder_config())
+                    .zip(
+                        self.build_config
+                            .sapling_builder_config(&self.params, self.target_height),
+                    )
                     .map_or(Ok(0), |(builder, (bundle_type, _))| {
                         bundle_type
                             .num_outputs(sapling_spends, builder.outputs().len())
@@ -1705,9 +1759,21 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_err(FeeError::FeeRule)
     }
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-    /// Sets the experimental ZIP 233 amount. No implemented transaction format supports
-    /// a nonzero amount; transaction construction rejects it.
+    /// Sets the amount that the transaction removes from circulation under [ZIP 233].
+    ///
+    /// Inputs: `zip233_amount` is the amount to remove. The default is zero.
+    ///
+    /// Outputs: none. A nonzero amount is checked when the transaction is built:
+    /// - With the `circuits` feature, `Self::build` returns
+    ///   [`Error::TargetIncompatible`] if the target transaction version cannot carry the amount
+    ///   in the target consensus branch. Only the V7 format can, so select it with
+    ///   [`Self::propose_version`].
+    /// - [`Self::build_for_pczt`] returns [`Error::Zip233UnsupportedByPczt`].
+    ///
+    /// Side effects: the amount counts as a transaction output when the builder balances
+    /// the transaction.
+    ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
     pub fn set_zip233_amount(&mut self, zip233_amount: Zatoshis) {
         self.zip233_amount = zip233_amount;
     }
@@ -1755,6 +1821,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// Coinbase builds ignore `fee_rule`; v7 collected fees come from their configuration.
     /// Returns `Error::CoinbaseBlockHeightMismatch` for a v7 bundle at the wrong height,
     /// or `Error::V7Consensus` for a transaction-local v7 rule violation.
+    /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
+    /// before proving if the Sapling outputs are worth more than the Sapling spends.
     /// Returns [`Error::Digest`] if digest precomputation fails, including when a V7
     /// effecting payload exceeds its per-entry size limit. Returns [`Error::Transaction`]
     /// if serialization fails, including for oversized authorizing payloads.
@@ -1865,6 +1933,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     {
         self.check_version_compatibility::<FE>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FE>()?;
+        self.check_sapling_pool_deposit::<FE>()?;
 
         //
         // Consistency checks
@@ -2011,7 +2080,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 fee.filter(|_| is_v7)
                     .map(|value| (zip248::BundleType::FEE, -value))
             },
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             Some((zip248::BundleType::ZIP233_NSM, -self.zip233_amount)),
         ];
         let vp_deltas = zip248::ValuePoolDeltas::from_entries(entries.into_iter().flatten().map(
@@ -2308,6 +2376,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// [`Error::TooManySignatureIndices`], [`Error::PcztBalance`], or the
     /// pool-specific `Error::*Pczt` effects-extraction error.
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
+    /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
+    /// if the Sapling outputs are worth more than the Sapling spends.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
@@ -2316,13 +2386,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         if self.build_config.is_coinbase() {
             return Err(Error::CoinbaseUnsupportedByPczt);
         }
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         if self.zip233_amount != Zatoshis::ZERO {
             return Err(Error::Zip233UnsupportedByPczt);
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
+        self.check_sapling_pool_deposit::<FR::Error>()?;
 
         //
         // Consistency checks
@@ -3276,7 +3346,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "circuits", feature = "zip-233", zcash_unstable = "zip233"))]
+    #[cfg(feature = "circuits")]
     fn build_for_pczt_rejects_nonzero_zip233_amount() {
         let mut builder = Builder::new(
             nu6_3_test_network(),
@@ -3699,6 +3769,75 @@ mod tests {
                     .propose_version::<Infallible>(TxVersion::V7)
                     .unwrap();
             }
+        }
+    }
+
+    /// From NU8, the builder refuses Sapling outputs worth more than the Sapling
+    /// spends in every transaction version, before proving. Just before NU8 it
+    /// reaches the balance check instead.
+    #[test]
+    #[cfg(feature = "circuits")]
+    fn sapling_pool_deposit_is_refused_from_nu8() {
+        let params = nu8_test_network();
+        let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let recipient = ExtendedSpendingKey::master(&[1; 32])
+            .unwrap()
+            .default_address()
+            .1;
+        let deposit = Zatoshis::const_from_u64(10_000);
+        let builder = |height: BlockHeight, version: TxVersion| {
+            let mut builder = Builder::new(
+                params,
+                height,
+                BuildConfig::Standard {
+                    sapling_anchor: Some(sapling::Anchor::empty_tree()),
+                    orchard_anchor: None,
+                    ironwood_anchor: None,
+                    orchard_padding: BundlePadding::DEFAULT,
+                    ironwood_padding: BundlePadding::DEFAULT,
+                },
+            );
+            builder.propose_version::<Infallible>(version).unwrap();
+            builder
+                .add_sapling_output::<Infallible>(None, recipient, deposit, MemoBytes::empty())
+                .unwrap();
+            builder
+        };
+        let build = |height, version| {
+            builder(height, version).mock_build(
+                &TransparentSigningSet::new(),
+                &[],
+                &[],
+                UnwrapErr(SysRng),
+            )
+        };
+        let build_for_pczt = |height, version| {
+            builder(height, version).build_for_pczt(
+                UnwrapErr(SysRng),
+                &crate::transaction::fees::zip317::FeeRule::standard(),
+            )
+        };
+        let expected = -ZatBalance::from(deposit);
+
+        for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
+            assert_matches!(
+                build(activation, version),
+                Err(Error::SaplingPoolDeposit { value_balance }) if value_balance == expected
+            );
+            assert_matches!(
+                build_for_pczt(activation, version),
+                Err(Error::SaplingPoolDeposit { value_balance }) if value_balance == expected
+            );
+        }
+        for version in [TxVersion::V5, TxVersion::V6] {
+            assert_matches!(
+                build(activation - 1, version),
+                Err(Error::InsufficientFunds(_))
+            );
+            assert_matches!(
+                build_for_pczt(activation - 1, version),
+                Err(Error::InsufficientFunds(_))
+            );
         }
     }
 
@@ -4419,7 +4558,6 @@ mod tests {
             },
             target_height: sapling_activation_height,
             expiry_height: sapling_activation_height + default_tx_expiry_delta(consensus_branch_id),
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder: None,
@@ -4480,7 +4618,6 @@ mod tests {
             },
             target_height: tx_height,
             expiry_height: tx_height + default_tx_expiry_delta(consensus_branch_id),
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder: None,
@@ -4734,7 +4871,6 @@ mod tests {
 
         // Fail if there is only a burn
         // 0.0005 burned, 0.0001 t-ZEC fee
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         {
             let build_config = BuildConfig::Standard {
                 sapling_anchor: Some(sapling::Anchor::empty_tree()),
@@ -4807,7 +4943,6 @@ mod tests {
 
         // Fail if there is insufficient input
         // 0.0003 z-ZEC out, 0.00005 t-ZEC out, 0.0001 burned, 0.00015 t-ZEC fee, 0.00059999 z-ZEC in
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         {
             let build_config = BuildConfig::Standard {
                 sapling_anchor: Some(witness1.root().into()),
@@ -4916,7 +5051,6 @@ mod tests {
         }
 
         // NU7 rejects voluntary removal even when the inputs cover the requested amount.
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         {
             let build_config = BuildConfig::Standard {
                 sapling_anchor: Some(witness1.root().into()),

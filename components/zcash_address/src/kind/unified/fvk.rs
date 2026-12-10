@@ -77,10 +77,14 @@ impl SealedItem for Fvk {
                 .map_err(ParseError::InvalidP2shItem)?;
             return Ok(Fvk::P2sh(data.to_vec()));
         }
+        if typecode == DataTypecode::PqP2sh {
+            return Err(ParseError::NotPermittedInContainer(typecode));
+        }
         let data = data.to_vec();
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Fvk::P2pkh),
             DataTypecode::P2sh => unreachable!("handled above"),
+            DataTypecode::PqP2sh => unreachable!("handled above"),
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Fvk::Orchard),
             DataTypecode::Unknown(tc) => Ok(Fvk::Unknown { typecode: tc, data }),
@@ -744,6 +748,32 @@ mod tests {
                     .iter()
                     .any(|fvk| matches!(fvk, Fvk::P2sh(_)))
             );
+        }
+    }
+
+    #[test]
+    fn ufvk_with_pq_p2sh_item_is_rejected() {
+        let items = vec![
+            Uitem::Data(Fvk::Orchard([0; 96])),
+            Uitem::Data(Fvk::Unknown {
+                typecode: u32::from(DataTypecode::PqP2sh),
+                data: vec![0; 33],
+            }),
+        ];
+        let expected = Err(ParseError::NotPermittedInContainer(DataTypecode::PqP2sh));
+
+        for (revision, hrp) in [
+            (Revision::R0, Ufvk::MAINNET),
+            (Revision::R2, Ufvk::MAINNET_R2),
+        ] {
+            assert_eq!(Ufvk::try_from_items(revision, items.clone()), expected);
+
+            let encoded = Ufvk {
+                revision,
+                items: items.clone(),
+            }
+            .to_jumbled_bytes(hrp);
+            assert_eq!(Ufvk::parse_internal(hrp, &encoded[..], revision), expected);
         }
     }
 }

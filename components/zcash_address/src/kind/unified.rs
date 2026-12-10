@@ -17,11 +17,13 @@ use zcash_protocol::consensus::NetworkType;
 pub(crate) mod address;
 pub(crate) mod fvk;
 pub(crate) mod ivk;
+mod pq;
 mod revision;
 
 pub use address::{Address, Receiver};
 pub use fvk::{Fvk, Ufvk};
 pub use ivk::{Ivk, Uivk};
+pub use pq::{PqP2shReceiver, PqP2shReceivers, PqScheme};
 pub use revision::Revision;
 
 #[cfg(feature = "test-dependencies")]
@@ -58,21 +60,65 @@ pub enum DataTypecode {
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     Orchard,
+    /// In an address, a post-quantum pay-to-script-hash receiver for post-quantum output
+    /// format 0, as specified in [ZIP 273]. This is a transparent receiver.
+    ///
+    /// In a Revision 2 incoming viewing key, a list of such receivers. This typecode is
+    /// not permitted in a full viewing key of any revision, nor in a Revision 0 address,
+    /// nor in a Revision 0 incoming viewing key.
+    ///
+    /// A container that holds an item of this typecode cannot also hold a P2PKH item, a
+    /// P2SH item or a Sapling item.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    PqP2sh,
     /// An unknown data typecode.
     Unknown(u32),
 }
 
 impl DataTypecode {
+    /// Returns whether an item of this typecode is a transparent item. A Revision 2
+    /// Unified Address that holds a transparent item has the `tu` prefix of [ZIP 316].
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: `true` for the P2PKH, P2SH and post-quantum P2SH typecodes, and `false`
+    /// for every other typecode.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn is_transparent(&self) -> bool {
-        matches!(self, DataTypecode::P2pkh | DataTypecode::P2sh)
+        match self {
+            DataTypecode::P2pkh | DataTypecode::P2sh => true,
+            DataTypecode::PqP2sh => true,
+            DataTypecode::Sapling | DataTypecode::Orchard | DataTypecode::Unknown(_) => false,
+        }
     }
 
+    /// Compares two typecodes by the order in which a sender prefers their receivers.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `a`, `b`: the typecodes to compare.
+    ///
+    /// Outputs: [`cmp::Ordering::Less`] if a sender prefers a receiver of typecode `a`
+    /// to a receiver of typecode `b`, [`cmp::Ordering::Greater`] if the sender prefers
+    /// `b` to `a`, and [`cmp::Ordering::Equal`] if `a` equals `b`. The order is Orchard,
+    /// Sapling, post-quantum P2SH, P2SH, P2PKH, and then the unknown typecodes in
+    /// descending typecode order.
+    ///
+    /// Side effects: None.
     pub fn preference_order(a: &Self, b: &Self) -> cmp::Ordering {
         use DataTypecode::*;
         match (a, b) {
             (Orchard, Orchard) | (Sapling, Sapling) | (P2sh, P2sh) | (P2pkh, P2pkh) => {
                 cmp::Ordering::Equal
             }
+            (PqP2sh, PqP2sh) => cmp::Ordering::Equal,
 
             (Unknown(a), Unknown(b)) => b.cmp(a),
 
@@ -81,6 +127,9 @@ impl DataTypecode {
 
             (Sapling, _) => cmp::Ordering::Less,
             (_, Sapling) => cmp::Ordering::Greater,
+
+            (PqP2sh, _) => cmp::Ordering::Less,
+            (_, PqP2sh) => cmp::Ordering::Greater,
 
             (P2sh, _) => cmp::Ordering::Less,
             (_, P2sh) => cmp::Ordering::Greater,
@@ -98,6 +147,7 @@ impl From<DataTypecode> for u32 {
             DataTypecode::P2sh => 0x01,
             DataTypecode::Sapling => 0x02,
             DataTypecode::Orchard => 0x03,
+            DataTypecode::PqP2sh => 0x04,
             DataTypecode::Unknown(tc) => tc,
         }
     }
@@ -161,6 +211,8 @@ impl Typecode {
     pub const SAPLING: Typecode = Typecode::Data(DataTypecode::Sapling);
     /// Orchard data typecode.
     pub const ORCHARD: Typecode = Typecode::Data(DataTypecode::Orchard);
+    /// Post-quantum P2SH data typecode.
+    pub const PQ_P2SH: Typecode = Typecode::Data(DataTypecode::PqP2sh);
 }
 
 impl From<DataTypecode> for Typecode {
@@ -192,7 +244,6 @@ impl Typecode {
     }
 
     pub fn preference_order(a: &Self, b: &Self) -> cmp::Ordering {
-        use DataTypecode::*;
         match (a, b) {
             // Data items always have preference over metadata.
             (Typecode::Data(_), Typecode::Metadata(_)) => cmp::Ordering::Less,
@@ -201,26 +252,7 @@ impl Typecode {
             // Metadata items: order by typecode.
             (Typecode::Metadata(a), Typecode::Metadata(b)) => u32::from(*a).cmp(&u32::from(*b)),
 
-            // Data items: known items in priority order.
-            (Typecode::Data(a), Typecode::Data(b)) => match (a, b) {
-                (Orchard, Orchard) | (Sapling, Sapling) | (P2sh, P2sh) | (P2pkh, P2pkh) => {
-                    cmp::Ordering::Equal
-                }
-
-                (Unknown(a), Unknown(b)) => b.cmp(a),
-
-                (Orchard, _) => cmp::Ordering::Less,
-                (_, Orchard) => cmp::Ordering::Greater,
-
-                (Sapling, _) => cmp::Ordering::Less,
-                (_, Sapling) => cmp::Ordering::Greater,
-
-                (P2sh, _) => cmp::Ordering::Less,
-                (_, P2sh) => cmp::Ordering::Greater,
-
-                (P2pkh, _) => cmp::Ordering::Less,
-                (_, P2pkh) => cmp::Ordering::Greater,
-            },
+            (Typecode::Data(a), Typecode::Data(b)) => DataTypecode::preference_order(a, b),
         }
     }
 
@@ -245,7 +277,8 @@ impl TryFrom<u32> for Typecode {
             0x01 => Ok(Typecode::Data(DataTypecode::P2sh)),
             0x02 => Ok(Typecode::Data(DataTypecode::Sapling)),
             0x03 => Ok(Typecode::Data(DataTypecode::Orchard)),
-            0x04..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
+            0x04 => Ok(Typecode::Data(DataTypecode::PqP2sh)),
+            0x05..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
             tc @ METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX => {
                 match tc {
                     0xE0 => Ok(Typecode::Metadata(MetadataTypecode::ExpiryHeight)),
@@ -453,6 +486,13 @@ pub enum ParseError {
     /// The raw encoding of the container plus its 16 bytes of padding has this length in
     /// bytes, which is outside the range [`f4jumble::VALID_LENGTH`] that F4Jumble accepts.
     InvalidEncodedLength(usize),
+    /// The unified container holds a post-quantum P2SH item and a data item of this
+    /// typecode. A container that holds a post-quantum P2SH item cannot also hold a
+    /// P2PKH item, a P2SH item or a Sapling item.
+    NotPermittedBesidePqP2sh(DataTypecode),
+    /// The unified container holds a data item of this typecode, which is not permitted
+    /// in a container of this type in any revision.
+    NotPermittedInContainer(DataTypecode),
 }
 
 impl fmt::Display for ParseError {
@@ -509,6 +549,20 @@ impl fmt::Display for ParseError {
                     f,
                     "Typecode 0x{:02X} is not defined in unified container revision {revision:?}",
                     typecode.typecode_value()
+                )
+            }
+            ParseError::NotPermittedBesidePqP2sh(typecode) => {
+                write!(
+                    f,
+                    "Typecode 0x{:02X} is not permitted beside a post-quantum P2SH item",
+                    u32::from(*typecode)
+                )
+            }
+            ParseError::NotPermittedInContainer(typecode) => {
+                write!(
+                    f,
+                    "Typecode 0x{:02X} is not permitted in this type of unified container",
+                    u32::from(*typecode)
                 )
             }
         }
@@ -869,11 +923,7 @@ pub(crate) mod private {
 
                 match item {
                     Uitem::Data(d) => {
-                        // Revision 0 assigns no meaning to a P2SH viewing key item.
-                        if revision == Revision::R0
-                            && !Self::IS_ADDRESS
-                            && d.typecode() == super::DataTypecode::P2sh
-                        {
+                        if revision == Revision::R0 && is_undefined_in_r0::<Self>(d.typecode()) {
                             return Err(ParseError::NotDefinedInRevision {
                                 typecode: t,
                                 revision,
@@ -922,6 +972,10 @@ pub(crate) mod private {
                 prev_code = t_code;
             }
 
+            // Duplicate typecodes are rejected above, so `items` holds at most one
+            // post-quantum P2SH item.
+            check_pq_p2sh_companions(&items)?;
+
             // A container of any revision must contain at least one data item; one that
             // holds only metadata items is rejected.
             if !has_data_item {
@@ -960,6 +1014,73 @@ pub(crate) mod private {
             Self::parse_items(hrp, buf, revision)
                 .and_then(|items| Self::try_from_items_internal(revision, items))
                 .and_then(|container| container.with_decoded_hrp(hrp))
+        }
+    }
+
+    /// Returns whether a data item of the given typecode is undefined in a Revision 0
+    /// container of type `C`.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `C`: the type of the container: an address or a viewing key.
+    /// - `typecode`: the typecode of a data item in the container.
+    ///
+    /// Outputs: `true` for the P2SH typecode if `C` is a viewing key, because a P2SH item
+    /// has no meaning in a Revision 0 viewing key. `true` for the post-quantum P2SH
+    /// typecode, which is not permitted in a Revision 0 container of any type. `false`
+    /// in every other case.
+    ///
+    /// Side effects: None.
+    fn is_undefined_in_r0<C: SealedContainer>(typecode: super::DataTypecode) -> bool {
+        match typecode {
+            super::DataTypecode::P2sh => !C::IS_ADDRESS,
+            super::DataTypecode::PqP2sh => true,
+            super::DataTypecode::P2pkh
+            | super::DataTypecode::Sapling
+            | super::DataTypecode::Orchard
+            | super::DataTypecode::Unknown(_) => false,
+        }
+    }
+
+    /// Checks the data items that a container holds beside a post-quantum P2SH item.
+    ///
+    /// A container that holds a post-quantum P2SH item cannot also hold a P2PKH item, a
+    /// P2SH item or a Sapling item. The container may hold an Orchard item, and data items
+    /// with typecodes that this crate does not recognize.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `items`: the items of the container.
+    ///
+    /// Outputs: `Ok(())` if `items` holds no post-quantum P2SH item, or if `items` holds
+    /// no P2PKH item, no P2SH item and no Sapling item. Otherwise
+    /// `Err(ParseError::NotPermittedBesidePqP2sh(t))`, where `t` is the typecode of the
+    /// first P2PKH, P2SH or Sapling item in `items`.
+    ///
+    /// Side effects: None.
+    fn check_pq_p2sh_companions<T: SealedItem>(items: &[Uitem<T>]) -> Result<(), ParseError> {
+        let data_typecodes = || {
+            items.iter().filter_map(|item| match item {
+                Uitem::Data(d) => Some(d.typecode()),
+                Uitem::Metadata(_) => None,
+            })
+        };
+        let has_pq_p2sh = data_typecodes().any(|tc| tc == super::DataTypecode::PqP2sh);
+        match data_typecodes().find(|tc| {
+            has_pq_p2sh
+                && match tc {
+                    super::DataTypecode::P2pkh
+                    | super::DataTypecode::P2sh
+                    | super::DataTypecode::Sapling => true,
+                    super::DataTypecode::Orchard
+                    | super::DataTypecode::PqP2sh
+                    | super::DataTypecode::Unknown(_) => false,
+                }
+        }) {
+            Some(tc) => Err(ParseError::NotPermittedBesidePqP2sh(tc)),
+            None => Ok(()),
         }
     }
 

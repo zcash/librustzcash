@@ -3,7 +3,7 @@ use core::convert::TryInto;
 
 use zcash_protocol::{PoolType, consensus::NetworkType};
 
-use super::{DataTypecode, ParseError, Uitem, private::SealedItem};
+use super::{DataTypecode, ParseError, PqP2shReceiver, Uitem, private::SealedItem};
 use crate::{constants, unified::Revision};
 
 /// The set of known Receivers for Unified Addresses.
@@ -15,7 +15,15 @@ pub enum Receiver {
     Sapling([u8; 43]),
     P2pkh([u8; 20]),
     P2sh([u8; 20]),
-    Unknown { typecode: u32, data: Vec<u8> },
+    /// A post-quantum pay-to-script-hash receiver, as specified in [ZIP 273]. Only a
+    /// Revision 2 address can hold this receiver.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    PqP2sh(PqP2shReceiver),
+    Unknown {
+        typecode: u32,
+        data: Vec<u8>,
+    },
 }
 
 impl SealedItem for Receiver {
@@ -25,6 +33,9 @@ impl SealedItem for Receiver {
             DataTypecode::P2sh => addr.try_into().map(Receiver::P2sh),
             DataTypecode::Sapling => addr.try_into().map(Receiver::Sapling),
             DataTypecode::Orchard => addr.try_into().map(Receiver::Orchard),
+            DataTypecode::PqP2sh => addr
+                .try_into()
+                .map(|bytes| Receiver::PqP2sh(PqP2shReceiver::from_bytes(bytes))),
             // Preserve unknown typecodes for forward compatibility.
             DataTypecode::Unknown(tc) => Ok(Receiver::Unknown {
                 typecode: tc,
@@ -45,6 +56,7 @@ impl SealedItem for Receiver {
             Receiver::P2sh(_) => DataTypecode::P2sh,
             Receiver::Sapling(_) => DataTypecode::Sapling,
             Receiver::Orchard(_) => DataTypecode::Orchard,
+            Receiver::PqP2sh(_) => DataTypecode::PqP2sh,
             Receiver::Unknown { typecode, .. } => DataTypecode::Unknown(*typecode),
         }
     }
@@ -55,6 +67,7 @@ impl SealedItem for Receiver {
             Receiver::P2sh(data) => data,
             Receiver::Sapling(data) => data,
             Receiver::Orchard(data) => data,
+            Receiver::PqP2sh(receiver) => &receiver.0,
             Receiver::Unknown { data, .. } => data,
         }
     }
@@ -208,6 +221,9 @@ fn r2_hrp_for_items(items: &[Uitem<Receiver>]) -> AddressHrp {
 
 impl Address {
     /// Returns whether this address has the ability to receive transfers of the given pool type.
+    ///
+    /// This method counts a post-quantum P2SH receiver as a receiver of the transparent
+    /// pool.
     pub fn has_receiver_of_type(&self, pool_type: PoolType) -> bool {
         self.items.iter().any(|item| match item {
             Uitem::Data(Receiver::Orchard(_)) => pool_type == PoolType::ORCHARD,
@@ -215,6 +231,7 @@ impl Address {
             Uitem::Data(Receiver::P2pkh(_) | Receiver::P2sh(_)) => {
                 pool_type == PoolType::TRANSPARENT
             }
+            Uitem::Data(Receiver::PqP2sh(_)) => pool_type == PoolType::TRANSPARENT,
             Uitem::Data(Receiver::Unknown { .. }) => false,
             Uitem::Metadata(_) => false,
         })
@@ -327,7 +344,13 @@ pub mod testing {
     };
 
     use super::{Address, AddressHrp, Receiver};
-    use crate::unified::{DataTypecode, MetadataItem, Uitem};
+    use crate::unified::{
+        DataTypecode, MetadataItem, PqP2shReceiver, PqP2shReceivers, PqScheme, Uitem,
+    };
+
+    /// The largest number of receivers in a list that [`arb_pq_p2sh_receivers`]
+    /// generates.
+    const MAX_PQ_P2SH_RECEIVERS: usize = 8;
 
     prop_compose! {
         fn uniform43()(a in uniform11(0u8..), b in uniform32(0u8..)) -> [u8; 43] {
@@ -338,7 +361,10 @@ pub mod testing {
         }
     }
 
-    /// A strategy to generate an arbitrary transparent data typecode.
+    /// A strategy to generate an arbitrary P2PKH or P2SH data typecode.
+    ///
+    /// The strategy never generates the post-quantum P2SH typecode. A container that holds
+    /// an item of that typecode cannot also hold a P2PKH item, a P2SH item or a Sapling item.
     pub fn arb_transparent_typecode() -> impl Strategy<Value = DataTypecode> {
         select(vec![DataTypecode::P2pkh, DataTypecode::P2sh])
     }
@@ -346,11 +372,41 @@ pub mod testing {
     /// A strategy to generate an arbitrary shielded (Sapling, Orchard, or unknown) data
     /// typecode.
     pub fn arb_shielded_typecode() -> impl Strategy<Value = DataTypecode> {
+        // The data typecode with the highest value that this crate recognizes.
+        let highest_known = DataTypecode::PqP2sh;
+
         prop_oneof![
             Just(DataTypecode::Sapling),
             Just(DataTypecode::Orchard),
-            ((<u32>::from(DataTypecode::Orchard) + 1)..0xC0u32).prop_map(DataTypecode::Unknown)
+            ((<u32>::from(highest_known) + 1)..0xC0u32).prop_map(DataTypecode::Unknown)
         ]
+    }
+
+    /// A strategy to generate an arbitrary post-quantum signature scheme identifier,
+    /// including identifiers with no defined signature scheme.
+    pub fn arb_pq_scheme() -> impl Strategy<Value = PqScheme> {
+        any::<u8>().prop_map(PqScheme::from_u8)
+    }
+
+    prop_compose! {
+        /// A strategy to generate an arbitrary post-quantum P2SH receiver.
+        pub fn arb_pq_p2sh_receiver()(
+            scheme in arb_pq_scheme(),
+            commitment in uniform32(any::<u8>()),
+        ) -> PqP2shReceiver {
+            PqP2shReceiver::from_parts(scheme, commitment)
+        }
+    }
+
+    prop_compose! {
+        /// A strategy to generate an arbitrary non-empty list of post-quantum P2SH
+        /// receivers.
+        pub fn arb_pq_p2sh_receivers()(
+            receivers in vec(arb_pq_p2sh_receiver(), 1..=MAX_PQ_P2SH_RECEIVERS),
+        ) -> PqP2shReceivers {
+            PqP2shReceivers::from_receivers(&receivers)
+                .expect("the strategy generates at least one receiver")
+        }
     }
 
     /// A strategy to generate an arbitrary valid set of data typecodes containing at
@@ -377,6 +433,7 @@ pub mod testing {
                 DataTypecode::P2sh => uniform20(0u8..).prop_map(Receiver::P2sh).boxed(),
                 DataTypecode::Sapling => uniform43().prop_map(Receiver::Sapling).boxed(),
                 DataTypecode::Orchard => uniform43().prop_map(Receiver::Orchard).boxed(),
+                DataTypecode::PqP2sh => arb_pq_p2sh_receiver().prop_map(Receiver::PqP2sh).boxed(),
                 DataTypecode::Unknown(typecode) => vec(any::<u8>(), 32..256)
                     .prop_map(move |data| Receiver::Unknown { typecode, data })
                     .boxed(),
@@ -453,6 +510,26 @@ pub mod testing {
                         items,
                     }
                 })
+            })
+    }
+
+    /// Generates an arbitrary Revision 2 (`tu`) Unified address that holds a post-quantum
+    /// P2SH receiver, an optional Orchard receiver, and optional metadata.
+    pub fn arb_r2_pq_p2sh_address() -> impl Strategy<Value = Address> {
+        (
+            prop::option::of(uniform43()),
+            arb_pq_p2sh_receiver(),
+            arb_metadata_items(),
+        )
+            .prop_map(|(orchard, pq_p2sh, metadata)| Address {
+                hrp: AddressHrp::R2TransparentIncluding,
+                items: orchard
+                    .map(Receiver::Orchard)
+                    .into_iter()
+                    .chain(Some(Receiver::PqP2sh(pq_p2sh)))
+                    .map(Uitem::Data)
+                    .chain(metadata)
+                    .collect(),
             })
     }
 }
@@ -964,10 +1041,9 @@ mod tests {
     #[test]
     fn testnet_tu_address_with_typecode_4_roundtrips() {
         // A Testnet `tu` address that holds an Orchard receiver and a receiver of
-        // typecode 0x04, and no P2PKH or P2SH receiver. Under the draft ZIP
-        // "Post-Quantum Transparent Protocol", 0x04 is a transparent receiver type, so
-        // a decoder that recognizes it rejects the `zu` form of this address. The
-        // vector comes from a review of that draft.
+        // typecode 0x04, and no P2PKH or P2SH receiver. Under ZIP 273, 0x04 is a
+        // transparent receiver type, so a decoder that recognizes it rejects the `zu`
+        // form of this address. The vector comes from a review of a draft of ZIP 273.
         const VECTOR: &str = "tutest1zrphze6tmkl60jytvaj5cp088kzlz6t698ey8m5ym9an9d03spemy6pjssejp8485mspu0d8wws84namazud8edmhe55z25hcauuhc4uy5hqew5t5kjq24a2xc5x7w9k93p85ddp0m5d3qxvuagm4td39yn4vgzh";
 
         let (net, rev, ua) = Address::decode(VECTOR).unwrap();
@@ -1233,5 +1309,224 @@ mod tests {
             Address::decode(&encoded),
             Ok((NetworkType::Main, Revision::R2, ua))
         );
+    }
+
+    mod pq_p2sh {
+        use assert_matches::assert_matches;
+        use proptest::{prelude::*, sample::select};
+        use zcash_protocol::{PoolType, consensus::NetworkType};
+
+        use super::super::{Address, AddressHrp, ParseError, Receiver};
+        use crate::{
+            constants,
+            kind::unified::{
+                Container, Encoding, Item, PqP2shReceiver, PqScheme, Uitem,
+                private::{SealedContainer, SealedItem},
+            },
+            unified::{DataTypecode, Revision, Typecode, address::testing::arb_r2_pq_p2sh_address},
+        };
+
+        /// The commitment of the single-key body in the worked example of ZIP 273.
+        const SPEC_EXAMPLE_COMMITMENT: [u8; 32] = [
+            0x40, 0xea, 0x1d, 0xc2, 0x55, 0x07, 0xb3, 0x47, 0x9d, 0x9b, 0x26, 0x8a, 0x47, 0xf3,
+            0xfd, 0x5b, 0x69, 0xab, 0xab, 0x59, 0x9f, 0x62, 0x91, 0x78, 0x0f, 0xb7, 0x99, 0xd9,
+            0xea, 0x5f, 0x13, 0x03,
+        ];
+
+        fn spec_example_receiver() -> Receiver {
+            Receiver::PqP2sh(PqP2shReceiver::from_parts(
+                PqScheme::BONSAI,
+                SPEC_EXAMPLE_COMMITMENT,
+            ))
+        }
+
+        #[test]
+        fn pq_p2sh_receiver_item_has_the_layout_of_zip_273() {
+            // `04 | 21 | scheme | commitment[32]`
+            let mut expected = vec![0x04, 0x21, 0x01];
+            expected.extend_from_slice(&SPEC_EXAMPLE_COMMITMENT);
+            assert_eq!(spec_example_receiver().typed_encoding(), expected);
+        }
+
+        #[test]
+        fn pq_p2sh_receiver_with_wrong_length_is_rejected() {
+            for data in [&[0; 32][..], &[0; 34][..]] {
+                assert_matches!(
+                    Receiver::parse(DataTypecode::PqP2sh, data),
+                    Err(ParseError::InvalidEncoding(_))
+                );
+            }
+        }
+
+        #[test]
+        fn pq_p2sh_receiver_with_undefined_scheme_is_accepted() {
+            // A scheme byte with no defined signature scheme.
+            const UNDEFINED_SCHEME: u8 = 0xFF;
+
+            let mut data = [0; 33];
+            data[0] = UNDEFINED_SCHEME;
+            assert_matches!(
+                Receiver::parse(DataTypecode::PqP2sh, &data),
+                Ok(Receiver::PqP2sh(r)) if r.scheme() == PqScheme::from_u8(UNDEFINED_SCHEME)
+            );
+        }
+
+        proptest! {
+            #[test]
+            fn r2_pq_p2sh_ua_roundtrip(
+                network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+                ua in arb_r2_pq_p2sh_address(),
+            ) {
+                let encoded = ua.encode(&network);
+                let tu_prefix = format!("{}1", constants::hrp_unified_address_r2_ti(network));
+                prop_assert!(encoded.starts_with(&tu_prefix));
+                prop_assert_eq!(Address::decode(&encoded), Ok((network, Revision::R2, ua)));
+            }
+        }
+
+        #[test]
+        fn r0_address_with_pq_p2sh_receiver_is_rejected() {
+            let not_defined_in_r0 = Err(ParseError::NotDefinedInRevision {
+                typecode: Typecode::PQ_P2SH,
+                revision: Revision::R0,
+            });
+
+            // The receiver alone, and then beside an Orchard receiver.
+            for mut items in [vec![], vec![Uitem::Data(Receiver::Orchard([1; 43]))]] {
+                items.push(Uitem::Data(spec_example_receiver()));
+                assert_eq!(
+                    Address::try_from_items(Revision::R0, items.clone()),
+                    not_defined_in_r0
+                );
+
+                // A Revision 0 encoding assembled without `try_from_items`.
+                let encoded = Address {
+                    hrp: AddressHrp::R0,
+                    items,
+                }
+                .to_jumbled_bytes(Address::MAINNET);
+                assert_eq!(
+                    Address::parse_internal(Address::MAINNET, &encoded[..], Revision::R0),
+                    not_defined_in_r0
+                );
+            }
+        }
+
+        #[test]
+        fn pq_p2sh_receiver_beside_p2pkh_p2sh_or_sapling_receiver_is_rejected() {
+            for other in [
+                Receiver::P2pkh([0; 20]),
+                Receiver::P2sh([0; 20]),
+                Receiver::Sapling([0; 43]),
+            ] {
+                let other_typecode = other.typecode();
+                let mut items = vec![Uitem::Data(spec_example_receiver()), Uitem::Data(other)];
+                assert_eq!(
+                    Address::try_from_items(Revision::R2, items.clone()),
+                    Err(ParseError::NotPermittedBesidePqP2sh(other_typecode))
+                );
+
+                items.sort_unstable_by(Uitem::encoding_order);
+                let encoded = Address {
+                    hrp: AddressHrp::R2TransparentIncluding,
+                    items,
+                }
+                .to_jumbled_bytes(Address::MAINNET_R2_TI);
+                assert_eq!(
+                    Address::parse_internal(Address::MAINNET_R2_TI, &encoded[..], Revision::R2),
+                    Err(ParseError::NotPermittedBesidePqP2sh(other_typecode))
+                );
+            }
+        }
+
+        #[test]
+        fn pq_p2sh_receiver_beside_unrecognized_receiver_is_accepted() {
+            // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316,
+            // which has no meaning in any revision.
+            const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+            let unrecognized = Receiver::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: vec![0; 32],
+            };
+
+            // The two receivers alone, and then beside an Orchard receiver.
+            for mut items in [vec![], vec![Uitem::Data(Receiver::Orchard([1; 43]))]] {
+                items.push(Uitem::Data(spec_example_receiver()));
+                items.push(Uitem::Data(unrecognized.clone()));
+                let ua = Address::try_from_items(Revision::R2, items).unwrap();
+                assert!(ua.items().contains(&spec_example_receiver()));
+                assert!(ua.items().contains(&unrecognized));
+
+                let encoded = ua.encode(&NetworkType::Main);
+                assert_eq!(
+                    Address::decode(&encoded),
+                    Ok((NetworkType::Main, Revision::R2, ua))
+                );
+            }
+        }
+
+        #[test]
+        fn zu_address_with_pq_p2sh_receiver_is_rejected() {
+            let encoded = Address {
+                hrp: AddressHrp::R2ShieldedOnly,
+                items: vec![
+                    Uitem::Data(Receiver::Orchard([1; 43])),
+                    Uitem::Data(spec_example_receiver()),
+                ],
+            }
+            .to_jumbled_bytes(Address::MAINNET_R2);
+            assert_eq!(
+                Address::parse_internal(Address::MAINNET_R2, &encoded[..], Revision::R2),
+                Err(ParseError::TransparentReceiverInR2Address)
+            );
+        }
+
+        #[test]
+        fn orchard_receiver_is_preferred_to_pq_p2sh_receiver() {
+            let ua = Address {
+                hrp: AddressHrp::R2TransparentIncluding,
+                items: vec![
+                    Uitem::Data(Receiver::Orchard([1; 43])),
+                    Uitem::Data(spec_example_receiver()),
+                ],
+            };
+            assert_eq!(
+                ua.items(),
+                vec![Receiver::Orchard([1; 43]), spec_example_receiver()]
+            );
+        }
+
+        #[test]
+        fn address_with_only_pq_p2sh_receiver_receives_into_transparent_pool_without_memo() {
+            let ua =
+                Address::try_from_items(Revision::R2, vec![Uitem::Data(spec_example_receiver())])
+                    .unwrap();
+            assert!(ua.has_receiver_of_type(PoolType::TRANSPARENT));
+            assert!(!ua.has_receiver_of_type(PoolType::ORCHARD));
+            assert!(!ua.has_receiver_of_type(PoolType::SAPLING));
+            assert!(!ua.can_receive_memo());
+        }
+
+        #[test]
+        fn unknown_receiver_with_pq_p2sh_typecode_is_constructed_as_pq_p2sh_receiver() {
+            let receiver = spec_example_receiver();
+            let items = vec![Uitem::Data(Receiver::Unknown {
+                typecode: u32::from(DataTypecode::PqP2sh),
+                data: receiver.data().to_vec(),
+            })];
+            let ua = Address::try_from_items(Revision::R2, items).unwrap();
+            assert_eq!(ua.items_as_parsed(), &[Uitem::Data(receiver)]);
+
+            let encoded = ua.encode(&NetworkType::Main);
+            assert!(
+                encoded.starts_with("tu1"),
+                "expected a tu address: {encoded}"
+            );
+            assert_eq!(
+                Address::decode(&encoded),
+                Ok((NetworkType::Main, Revision::R2, ua))
+            );
+        }
     }
 }
