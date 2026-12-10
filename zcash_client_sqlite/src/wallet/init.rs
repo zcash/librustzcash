@@ -816,6 +816,7 @@ mod tests {
         crate::wallet::{self, PoolType, pool_code},
         zcash_address::test_vectors,
         zcash_client_backend::data_api::{AccountBirthday, AccountSource, WalletRead, WalletWrite},
+        zcash_keys::address::TransparentReceiver,
         zcash_primitives::block::BlockHash,
         zip32::DiversifierIndex,
     };
@@ -1548,6 +1549,7 @@ mod tests {
                         .expect("A valid default address exists for the UFVK")
                         .0
                         .transparent()
+                        .and_then(TransparentReceiver::legacy)
                         .unwrap(),
                 )
                 .encode(&wdb.params);

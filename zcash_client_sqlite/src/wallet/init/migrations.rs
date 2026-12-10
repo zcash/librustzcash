@@ -841,7 +841,10 @@ pub(crate) mod tests {
     use zcash_protocol::consensus::{BlockHeight, Network, NetworkUpgrade, Parameters};
 
     #[cfg(feature = "transparent-inputs")]
-    use zcash_keys::{encoding::AddressCodec as _, keys::transparent::NonHardenedChildIndex};
+    use zcash_keys::{
+        address::TransparentReceiver, encoding::AddressCodec as _,
+        keys::transparent::NonHardenedChildIndex,
+    };
 
     use crate::{
         WalletDb,
@@ -1169,7 +1172,7 @@ pub(crate) mod tests {
         #[cfg(feature = "transparent-inputs")]
         let (transparent_child_index, cached_transparent_receiver_address) = match (
             NonHardenedChildIndex::try_from(d_idx).ok(),
-            address.transparent(),
+            address.transparent().and_then(TransparentReceiver::legacy),
         ) {
             (Some(idx), Some(receiver)) => (
                 Some(idx.index()),

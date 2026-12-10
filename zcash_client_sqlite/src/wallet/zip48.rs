@@ -162,7 +162,7 @@ pub(crate) mod tests {
         zip48::{self, AccountPrivKey},
     };
     use zcash_keys::{
-        address::Address,
+        address::{Address, TransparentReceiver},
         encoding::AddressCodec,
         keys::{
             AddressGenerationError, ReceiverRequirement, UnifiedAddressRequest,
@@ -768,7 +768,8 @@ pub(crate) mod tests {
                 UnifiedAddressRequest::AllAvailableKeys
             ),
             Ok(Some(ua))
-                if ua.transparent() == Some(&testnet_address(TESTNET_EXTERNAL_ADDRESS_0))
+                if ua.transparent().and_then(TransparentReceiver::legacy)
+                    == Some(&testnet_address(TESTNET_EXTERNAL_ADDRESS_0))
         );
 
         let first_unexposed = st
@@ -789,7 +790,10 @@ pub(crate) mod tests {
         let expected = fvk
             .derive_address(zip32::Scope::External, first_unexposed)
             .0;
-        assert_eq!(ua.transparent(), Some(&expected));
+        assert_eq!(
+            ua.transparent().and_then(TransparentReceiver::legacy),
+            Some(&expected)
+        );
 
         // It is now the last generated address.
         assert_matches!(

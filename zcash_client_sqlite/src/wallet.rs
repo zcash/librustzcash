@@ -116,7 +116,7 @@ use zcash_client_backend::{
     wallet::{Note, NoteId, Recipient, WalletTx},
 };
 use zcash_keys::{
-    address::{Address, Receiver, UnifiedAddress},
+    address::{Address, Receiver, TransparentReceiver, UnifiedAddress},
     encoding::AddressCodec,
     keys::{
         AddressGenerationError, ReceiverRequirement, UnifiedAddressRequest, UnifiedFullViewingKey,
@@ -1502,7 +1502,10 @@ pub(crate) fn find_account_for_address<P: consensus::Parameters>(
     // `cached_transparent_receiver_address` column only ever holds transparent addresses,
     // so a Sapling query against it simply never matches).
     let taddr_str = match address {
-        Address::Unified(ua) => ua.transparent().map(|t| t.encode(params)),
+        Address::Unified(ua) => ua
+            .transparent()
+            .and_then(TransparentReceiver::legacy)
+            .map(|t| t.encode(params)),
         Address::Tex(pubkey_hash) => Some(
             ::transparent::address::TransparentAddress::PublicKeyHash(*pubkey_hash).encode(params),
         ),
@@ -1774,7 +1777,10 @@ pub(crate) fn upsert_address<P: consensus::Parameters>(
             .map(|i| i.index());
 
         // This upholds the `transparent_index_consistency` check on the `addresses` table.
-        match (idx, address.transparent()) {
+        match (
+            idx,
+            address.transparent().and_then(TransparentReceiver::legacy),
+        ) {
             (Some(idx), Some(r)) => Ok((Some(idx), Some(r.encode(params)))),
             (_, None) => Ok((None, None)),
             (None, Some(addr)) => Err(SqliteClientError::AddressNotRecognized(*addr)),
@@ -1816,7 +1822,7 @@ pub(crate) fn upsert_address_and_reconcile<P: consensus::Parameters>(
     #[cfg(feature = "transparent-inputs")] gap_limits: &GapLimits,
 ) -> Result<AddressRef, SqliteClientError> {
     #[cfg(feature = "transparent-inputs")]
-    let new_receiver = match address.transparent() {
+    let new_receiver = match address.transparent().and_then(TransparentReceiver::legacy) {
         Some(receiver) => {
             let encoded = receiver.encode(params);
             find_account_by_exact_address(conn, &encoded, Some(&encoded))?

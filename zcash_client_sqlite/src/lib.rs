@@ -4382,7 +4382,7 @@ mod tests {
         wallet::OvkPolicy,
     };
     use zcash_keys::{
-        address::{Address, UnifiedAddress},
+        address::{Address, TransparentReceiver, UnifiedAddress},
         keys::{
             ReceiverRequirement::*, UnifiedAddressRequest, UnifiedFullViewingKey,
             UnifiedIncomingViewingKey, UnifiedSpendingKey,
@@ -5404,7 +5404,7 @@ mod tests {
             .expect("the default address was stored");
         // The default address is derived at the smallest valid diversifier index.
         assert_eq!(
-            ua.transparent(),
+            ua.transparent().and_then(TransparentReceiver::legacy),
             ufvk.default_transparent_address()
                 .map(|(addr, _)| addr)
                 .as_ref(),
@@ -5437,7 +5437,13 @@ mod tests {
             receivers.len(),
             usize::try_from(gap_limits.external()).unwrap()
         );
-        assert!(receivers.contains_key(ua.transparent().unwrap()));
+        assert!(
+            receivers.contains_key(
+                ua.transparent()
+                    .and_then(TransparentReceiver::legacy)
+                    .unwrap()
+            )
+        );
 
         // Every external-scope address row is stored in the transparent-including Revision 2
         // encoding, not as a bare transparent address.
@@ -5744,6 +5750,7 @@ mod tests {
             .unwrap();
         let taddr = *default_address
             .transparent()
+            .and_then(TransparentReceiver::legacy)
             .expect("the default address has a P2SH receiver");
 
         st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
@@ -5870,6 +5877,7 @@ mod tests {
                     .expect("A valid default address exists for the UFVK")
                     .0
                     .transparent()
+                    .and_then(TransparentReceiver::legacy)
                     .unwrap()
             )
         );
@@ -6076,7 +6084,7 @@ mod tests {
         let (ua, _) = generate_unified_address_with_all_available_keys(&mut state, account.id());
         // Asserts that looking up a receiver address extracted from the stored UA
         // returns the owning account via the non-UA query path.
-        if let Some(taddr) = ua.transparent() {
+        if let Some(taddr) = ua.transparent().and_then(TransparentReceiver::legacy) {
             let result = state
                 .wallet()
                 .find_account_for_address(state.network(), &Address::Transparent(*taddr));
@@ -6156,8 +6164,10 @@ mod tests {
         let (ua, _) = generate_unified_address_with_all_available_keys(&mut state, account.id());
 
         // A TEX address holds the public key hash of a transparent P2PKH address.
-        let ::transparent::address::TransparentAddress::PublicKeyHash(pubkey_hash) =
-            ua.transparent().expect("UA must have transparent receiver")
+        let ::transparent::address::TransparentAddress::PublicKeyHash(pubkey_hash) = ua
+            .transparent()
+            .and_then(TransparentReceiver::legacy)
+            .expect("UA must have transparent receiver")
         else {
             panic!("the transparent receiver of the UA must be a P2PKH address");
         };
@@ -6191,6 +6201,7 @@ mod tests {
                 .unwrap()
                 .0
                 .transparent()
+                .and_then(TransparentReceiver::legacy)
                 .cloned()
                 .expect("UA must have transparent receiver");
 
