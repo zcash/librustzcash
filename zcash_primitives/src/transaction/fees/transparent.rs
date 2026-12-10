@@ -58,9 +58,12 @@ const SIGHASH_INFO_SIZE: usize = V7_SIGHASH_V0_INFO_WIRE.len();
 /// The outpoint, sequence, and variant-0 sighash info of a PQ input.
 const FIXED_PQ_INPUT_BYTES: usize = PREVOUT_SIZE + SEQUENCE_SIZE + SIGHASH_INFO_SIZE;
 
-/// A Bonsai signature with its minimal `OP_PUSHDATA2` opcode and u16 length.
+/// The size of the push of a Bonsai signature in an input script: the `OP_PUSHDATA2`
+/// opcode, the u16 length, and the signature. A Bonsai signature has the length
+/// [`zcash_script::pq::MAX_ARGUMENT_BYTES`].
 #[cfg(feature = "transparent-inputs")]
-const PQ_SIGNATURE_PUSH_BYTES: usize = 1 + size_of::<u16>() + zcash_script::pq::MAX_ARGUMENT_BYTES;
+const BONSAI_SIGNATURE_PUSH_BYTES: usize =
+    1 + size_of::<u16>() + zcash_script::pq::MAX_ARGUMENT_BYTES;
 
 /// The direct-push opcode for a single-key body's final push in the input script.
 #[cfg(feature = "transparent-inputs")]
@@ -150,14 +153,16 @@ impl InputView for PqInputInfo<Zatoshis> {
     }
 
     fn serialized_size(&self) -> InputSize {
-        if self.is_single_key() {
-            let script_len =
-                PQ_SIGNATURE_PUSH_BYTES + SINGLE_KEY_BODY_PUSH_OVERHEAD + self.body().0.len();
-            InputSize::Known(
-                FIXED_PQ_INPUT_BYTES + CompactSize::serialized_size(script_len) + script_len,
-            )
-        } else {
-            InputSize::Unknown(self.outpoint().clone())
+        match self.single_key_body().map(|body| body.scheme()) {
+            Some(pq::Scheme::BONSAI) => {
+                let script_len = BONSAI_SIGNATURE_PUSH_BYTES
+                    + SINGLE_KEY_BODY_PUSH_OVERHEAD
+                    + self.body().0.len();
+                InputSize::Known(
+                    FIXED_PQ_INPUT_BYTES + CompactSize::serialized_size(script_len) + script_len,
+                )
+            }
+            _ => InputSize::Unknown(self.outpoint().clone()),
         }
     }
 }
@@ -205,7 +210,7 @@ impl OutputView for pq::Output<Zatoshis> {
 }
 
 #[cfg(all(test, feature = "transparent-inputs"))]
-mod pq_tests {
+pub(crate) mod pq_tests {
     use alloc::{vec, vec::Vec};
     use core::iter;
 
@@ -232,6 +237,8 @@ mod pq_tests {
 
     /// ZIP 273's single-key input byte count.
     const SINGLE_KEY_INPUT_BYTES: usize = 7_903;
+    /// ZIP 273's count of ZIP 317 logical actions for one single-key input.
+    pub(crate) const SINGLE_KEY_INPUT_ACTIONS: usize = 53;
     /// The height used by fee fixtures, before the ZIP 2009 fee reduction.
     const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
     /// The value of fixture coins and outputs.
@@ -282,7 +289,8 @@ mod pq_tests {
         );
         assert_eq!(
             fee([input.serialized_size()], []),
-            (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * 53usize).unwrap()
+            (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * SINGLE_KEY_INPUT_ACTIONS)
+                .unwrap()
         );
     }
 
@@ -337,7 +345,7 @@ mod pq_tests {
                     0,
                     0,
                 ),
-                Err(zip317::FeeError::UnknownP2shInputs(vec![
+                Err(zip317::FeeError::UnknownInputSizes(vec![
                     input.outpoint().clone()
                 ]))
             );

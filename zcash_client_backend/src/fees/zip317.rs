@@ -374,7 +374,7 @@ mod tests {
     #![allow(deprecated)]
 
     use crate::fees::tests::all_change_receivers;
-
+    // `sapling_fees` is named by both the orchard and the transparent-inputs tests.
     #[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
     use crate::fees::sapling as sapling_fees;
 
@@ -435,10 +435,13 @@ mod tests {
     #[test]
     #[cfg(feature = "transparent-inputs")]
     fn change_with_pq_inputs_and_outputs() {
+        /// The count of ZIP 317 logical actions for one single-key PQ input, from ZIP 273.
+        const SINGLE_KEY_PQ_INPUT_ACTIONS: usize = 53;
+
         let params = Network::TestNetwork;
         let height = params.activation_height(NetworkUpgrade::Nu5).unwrap();
         let fee_rule = Zip317FeeRule::standard();
-        let expected_fee = (marginal_fee(&params, height) * 53usize).unwrap();
+        let expected_fee = (marginal_fee(&params, height) * SINGLE_KEY_PQ_INPUT_ACTIONS).unwrap();
         let value = Zatoshis::const_from_u64(1_000_000);
         let body = zcash_script::script::Code(
             hex::decode(
@@ -448,7 +451,7 @@ mod tests {
         );
         let commitment = pq::Commitment::from_body(&body.0);
         let input = PqInputInfo::from_parts(
-            ::transparent::bundle::OutPoint::fake(),
+            OutPoint::fake(),
             pq::Output::new(value, pq::Scheme::BONSAI, commitment),
             body,
         )

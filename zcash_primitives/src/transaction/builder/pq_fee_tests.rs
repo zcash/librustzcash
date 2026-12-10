@@ -9,6 +9,7 @@ use crate::transaction::fees::zip317;
 
 #[cfg(feature = "transparent-inputs")]
 use {
+    crate::transaction::fees::transparent::pq_tests::SINGLE_KEY_INPUT_ACTIONS,
     transparent::{builder::PqInputInfo, bundle::OutPoint},
     zcash_script::{opcode::push_value::LargeValue, pq::OP_CHECKPQSIG, script},
 };
@@ -65,6 +66,6 @@ fn get_fee_counts_unsigned_pq_inputs() {
         .add_pq_input(PqInputInfo::from_parts(OutPoint::fake(), coin, script::Code(body)).unwrap());
     assert_eq!(
         builder.get_fee(&zip317::FeeRule::standard()).unwrap(),
-        (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * 53usize).unwrap()
+        (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * SINGLE_KEY_INPUT_ACTIONS).unwrap()
     );
 }

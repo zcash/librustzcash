@@ -227,9 +227,12 @@ impl FeeRule {
 pub enum FeeError {
     /// An overflow or underflow of amount computation occurred.
     Balance(BalanceError),
-    /// Transparent inputs provided to the fee calculation included inputs of unknown size,
-    /// such as unknown P2SH redeem scripts or unsupported PQ bodies.
-    UnknownP2shInputs(Vec<OutPoint>),
+    /// The fee calculation received transparent inputs of unknown serialized size. Examples
+    /// are an input that spends a P2SH output with an unknown redeem script, and a PQ input
+    /// with a body other than a single-key body.
+    ///
+    /// The variant holds the outpoint of each such input.
+    UnknownInputSizes(Vec<OutPoint>),
 }
 
 impl From<BalanceError> for FeeError {
@@ -245,7 +248,7 @@ impl core::fmt::Display for FeeError {
                 f,
                 "A balance calculation violated amount validity bounds: {e}."
             ),
-            FeeError::UnknownP2shInputs(_) => {
+            FeeError::UnknownInputSizes(_) => {
                 write!(
                     f,
                     "Only transparent inputs of known serialized size are supported."
@@ -270,20 +273,20 @@ impl super::FeeRule for FeeRule {
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
         let mut t_in_total_size: usize = 0;
-        let mut unknown_p2sh_outpoints = vec![];
+        let mut unknown_size_outpoints = vec![];
         for sz in transparent_input_sizes.into_iter() {
             match sz {
                 transparent::InputSize::Known(s) => {
                     t_in_total_size += s;
                 }
                 transparent::InputSize::Unknown(outpoint) => {
-                    unknown_p2sh_outpoints.push(outpoint.clone());
+                    unknown_size_outpoints.push(outpoint.clone());
                 }
             }
         }
 
-        if !unknown_p2sh_outpoints.is_empty() {
-            return Err(FeeError::UnknownP2shInputs(unknown_p2sh_outpoints));
+        if !unknown_size_outpoints.is_empty() {
+            return Err(FeeError::UnknownInputSizes(unknown_size_outpoints));
         }
 
         let t_out_total_size = transparent_output_sizes.into_iter().sum();
