@@ -653,8 +653,8 @@ impl<AccountId: Debug> transparent_fees::InputView for WalletTransparentOutput<A
     fn outpoint(&self) -> &OutPoint {
         &self.outpoint
     }
-    fn coin(&self) -> &TxOut<Zatoshis> {
-        &self.txout
+    fn value(&self) -> Zatoshis {
+        self.txout.value()
     }
     fn serialized_size(&self) -> transparent_fees::InputSize {
         match self.known_input_size {

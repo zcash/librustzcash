@@ -122,8 +122,8 @@ pub const MINIMUM_FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
 
 /// A [`FeeRule`] implementation that implements the [ZIP 317] fee rule.
 ///
-/// This fee rule supports Ironwood, Orchard, Sapling, and (P2PKH only) transparent
-/// inputs. Returns an error if a coin containing a non-P2PKH script is provided as an input.
+/// This fee rule supports Ironwood, Orchard, Sapling, and transparent inputs of known
+/// serialized size. Returns an error if a transparent input's size is unknown.
 ///
 /// This fee rule may slightly overestimate fees in case where the user is attempting
 /// to spend a large number of transparent inputs. This is intentional and is relied
@@ -227,9 +227,12 @@ impl FeeRule {
 pub enum FeeError {
     /// An overflow or underflow of amount computation occurred.
     Balance(BalanceError),
-    /// Transparent inputs provided to the fee calculation included coins that pay to
-    /// unknown P2SH redeem scripts.
-    UnknownP2shInputs(Vec<OutPoint>),
+    /// The fee calculation received transparent inputs of unknown serialized size. Examples
+    /// are an input that spends a P2SH output with an unknown redeem script, and a PQ input
+    /// with a body other than a single-key body.
+    ///
+    /// The variant holds the outpoint of each such input.
+    UnknownInputSizes(Vec<OutPoint>),
 }
 
 impl From<BalanceError> for FeeError {
@@ -245,8 +248,11 @@ impl core::fmt::Display for FeeError {
                 f,
                 "A balance calculation violated amount validity bounds: {e}."
             ),
-            FeeError::UnknownP2shInputs(_) => {
-                write!(f, "Only P2PKH or known-P2SH inputs are supported.")
+            FeeError::UnknownInputSizes(_) => {
+                write!(
+                    f,
+                    "Only transparent inputs of known serialized size are supported."
+                )
             }
         }
     }
@@ -267,20 +273,20 @@ impl super::FeeRule for FeeRule {
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
         let mut t_in_total_size: usize = 0;
-        let mut unknown_p2sh_outpoints = vec![];
+        let mut unknown_size_outpoints = vec![];
         for sz in transparent_input_sizes.into_iter() {
             match sz {
                 transparent::InputSize::Known(s) => {
                     t_in_total_size += s;
                 }
                 transparent::InputSize::Unknown(outpoint) => {
-                    unknown_p2sh_outpoints.push(outpoint.clone());
+                    unknown_size_outpoints.push(outpoint.clone());
                 }
             }
         }
 
-        if !unknown_p2sh_outpoints.is_empty() {
-            return Err(FeeError::UnknownP2shInputs(unknown_p2sh_outpoints));
+        if !unknown_size_outpoints.is_empty() {
+            return Err(FeeError::UnknownInputSizes(unknown_size_outpoints));
         }
 
         let t_out_total_size = transparent_output_sizes.into_iter().sum();

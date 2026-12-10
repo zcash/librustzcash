@@ -803,7 +803,10 @@ pub trait ChangeStrategy {
 pub(crate) mod tests {
     use core::iter;
 
-    use ::transparent::bundle::{OutPoint, TxOut};
+    use ::transparent::{
+        address::TransparentAddress,
+        bundle::{OutPoint, TxOut},
+    };
     use zcash_keys::keys::UnifiedSpendingKey;
     use zcash_primitives::transaction::fees::{
         FeeRule as _,
@@ -934,8 +937,14 @@ pub(crate) mod tests {
         fn outpoint(&self) -> &OutPoint {
             &self.outpoint
         }
-        fn coin(&self) -> &TxOut<Zatoshis> {
-            &self.coin
+        fn value(&self) -> Zatoshis {
+            self.coin.value()
+        }
+        fn serialized_size(&self) -> InputSize {
+            match self.coin.recipient_address() {
+                Some(TransparentAddress::PublicKeyHash(_)) => InputSize::STANDARD_P2PKH,
+                _ => InputSize::Unknown(self.outpoint.clone()),
+            }
         }
     }
 

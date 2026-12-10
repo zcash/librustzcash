@@ -3,12 +3,8 @@
 
 use core::convert::Infallible;
 
-use transparent::{
-    address::Script,
-    bundle::{Authorized, OutPoint, TxOut, pq},
-};
+use transparent::bundle::{Authorized, OutPoint, TxOut, pq};
 use zcash_protocol::value::Zatoshis;
-use zcash_script::{script, solver};
 
 use crate::transaction::{
     components::transparent::script_serialized_size, fees::zip317::P2PKH_STANDARD_INPUT_SIZE,
@@ -18,9 +14,9 @@ use crate::transaction::{
 #[cfg(feature = "transparent-inputs")]
 use {
     core::iter,
-    transparent::builder::{SpendInfo, TransparentInputInfo},
+    transparent::builder::{PqInputInfo, SpendInfo, TransparentInputInfo},
     zcash_encoding::CompactSize,
-    zcash_script::{pattern::push_script, pv, script::Evaluable as _},
+    zcash_script::{pattern::push_script, pv, script, script::Evaluable as _, solver},
 };
 
 /// The size of a transparent input, or the outpoint corresponding to the input
@@ -42,7 +38,6 @@ impl InputSize {
 impl From<&pq::Input<Authorized>> for InputSize {
     /// Counts the outpoint, sequence, variant-0 sighash info, and length-prefixed script.
     fn from(input: &pq::Input<Authorized>) -> Self {
-        const FIXED_PQ_INPUT_BYTES: usize = PREVOUT_SIZE + SEQUENCE_SIZE + SIGHASH_INFO_SIZE;
         Self::Known(FIXED_PQ_INPUT_BYTES + script_serialized_size(input.script_sig()))
     }
 }
@@ -59,6 +54,20 @@ const SEQUENCE_SIZE: usize = 4;
 
 /// Size of the serialized V7 variant-0 sighash information.
 const SIGHASH_INFO_SIZE: usize = V7_SIGHASH_V0_INFO_WIRE.len();
+
+/// The outpoint, sequence, and variant-0 sighash info of a PQ input.
+const FIXED_PQ_INPUT_BYTES: usize = PREVOUT_SIZE + SEQUENCE_SIZE + SIGHASH_INFO_SIZE;
+
+/// The size of the push of a Bonsai signature in an input script: the `OP_PUSHDATA2`
+/// opcode, the u16 length, and the signature. A Bonsai signature has the length
+/// [`zcash_script::pq::MAX_ARGUMENT_BYTES`].
+#[cfg(feature = "transparent-inputs")]
+const BONSAI_SIGNATURE_PUSH_BYTES: usize =
+    1 + size_of::<u16>() + zcash_script::pq::MAX_ARGUMENT_BYTES;
+
+/// The direct-push opcode for a single-key body's final push in the input script.
+#[cfg(feature = "transparent-inputs")]
+const SINGLE_KEY_BODY_PUSH_OVERHEAD: usize = 1;
 
 /// Returns an upper bound, in bytes, on the serialized size of a P2SH input that spends
 /// via `redeem_script`, assuming signatures of the maximum length.
@@ -98,22 +107,13 @@ pub trait InputView: core::fmt::Debug {
     /// The outpoint to which the input refers.
     fn outpoint(&self) -> &OutPoint;
 
-    /// The previous output being spent.
-    fn coin(&self) -> &TxOut<Zatoshis>;
+    /// The value of the previous output being spent.
+    fn value(&self) -> Zatoshis;
 
     /// The size of this transparent input in a transaction, as used in [ZIP 317].
     ///
     /// [ZIP 317]: https://zips.z.cash/zip-0317#rationale-for-the-chosen-parameters
-    fn serialized_size(&self) -> InputSize {
-        match script::PubKey::parse(&self.coin().script_pubkey().0)
-            .ok()
-            .as_ref()
-            .and_then(solver::standard)
-        {
-            Some(solver::ScriptKind::PubKeyHash { .. }) => InputSize::STANDARD_P2PKH,
-            _ => InputSize::Unknown(self.outpoint().clone()),
-        }
-    }
+    fn serialized_size(&self) -> InputSize;
 }
 
 #[cfg(feature = "transparent-inputs")]
@@ -122,8 +122,8 @@ impl InputView for TransparentInputInfo<Zatoshis> {
         self.outpoint()
     }
 
-    fn coin(&self) -> &TxOut<Zatoshis> {
-        self.coin()
+    fn value(&self) -> Zatoshis {
+        self.coin().value()
     }
 
     fn serialized_size(&self) -> InputSize {
@@ -142,11 +142,39 @@ impl InputView for TransparentInputInfo<Zatoshis> {
     }
 }
 
+#[cfg(feature = "transparent-inputs")]
+impl InputView for PqInputInfo<Zatoshis> {
+    fn outpoint(&self) -> &OutPoint {
+        self.outpoint()
+    }
+
+    fn value(&self) -> Zatoshis {
+        self.coin().value()
+    }
+
+    fn serialized_size(&self) -> InputSize {
+        match self.single_key_body().map(|body| body.scheme()) {
+            Some(pq::Scheme::BONSAI) => {
+                let script_len = BONSAI_SIGNATURE_PUSH_BYTES
+                    + SINGLE_KEY_BODY_PUSH_OVERHEAD
+                    + self.body().0.len();
+                InputSize::Known(
+                    FIXED_PQ_INPUT_BYTES + CompactSize::serialized_size(script_len) + script_len,
+                )
+            }
+            _ => InputSize::Unknown(self.outpoint().clone()),
+        }
+    }
+}
+
 impl InputView for Infallible {
     fn outpoint(&self) -> &OutPoint {
         unreachable!()
     }
-    fn coin(&self) -> &TxOut<Zatoshis> {
+    fn value(&self) -> Zatoshis {
+        unreachable!()
+    }
+    fn serialized_size(&self) -> InputSize {
         unreachable!()
     }
 }
@@ -157,15 +185,8 @@ pub trait OutputView: core::fmt::Debug {
     /// Returns the value of the output being created.
     fn value(&self) -> Zatoshis;
 
-    /// Returns the script corresponding to the newly created output.
-    fn script_pubkey(&self) -> &Script;
-
     /// Returns the serialized size of the txout.
-    fn serialized_size(&self) -> usize {
-        // The serialized size of a transparent `TxOut` is the serialized size of an amount
-        // plus the serialized size of the script pubkey.
-        8 + script_serialized_size(self.script_pubkey())
-    }
+    fn serialized_size(&self) -> usize;
 }
 
 impl OutputView for TxOut<Zatoshis> {
@@ -173,8 +194,223 @@ impl OutputView for TxOut<Zatoshis> {
         self.value()
     }
 
-    fn script_pubkey(&self) -> &Script {
-        self.script_pubkey()
+    fn serialized_size(&self) -> usize {
+        size_of::<u64>() + script_serialized_size(self.script_pubkey())
+    }
+}
+
+impl OutputView for pq::Output<Zatoshis> {
+    fn value(&self) -> Zatoshis {
+        self.value()
+    }
+
+    fn serialized_size(&self) -> usize {
+        pq::OUTPUT_BYTES
+    }
+}
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+pub(crate) mod pq_tests {
+    use alloc::{vec, vec::Vec};
+    use core::iter;
+
+    use secp256k1::{PublicKey, SecretKey};
+    use transparent::{
+        address::{Script, TransparentAddress},
+        builder::{PqInputInfo, SpendInfo, TransparentInputInfo},
+        bundle::{Authorized, OutPoint, TxOut, pq},
+        util::hash160,
+    };
+    use zcash_protocol::{
+        consensus::{BlockHeight, MAIN_NETWORK},
+        value::Zatoshis,
+    };
+    use zcash_script::{
+        opcode::push_value::{LargeValue, SmallValue},
+        pq::OP_CHECKPQSIG,
+        script,
+    };
+    use zpq_blake2_160::{KeyMode, SIGNATURE_BYTES, SigningKey, params::N};
+
+    use super::{InputSize, InputView, OutputView};
+    use crate::transaction::fees::{FeeRule as _, zip317};
+
+    /// ZIP 273's single-key input byte count.
+    const SINGLE_KEY_INPUT_BYTES: usize = 7_903;
+    /// ZIP 273's count of ZIP 317 logical actions for one single-key input.
+    pub(crate) const SINGLE_KEY_INPUT_ACTIONS: usize = 53;
+    /// The height used by fee fixtures, before the ZIP 2009 fee reduction.
+    const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
+    /// The value of fixture coins and outputs.
+    const VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+
+    fn single_key_body() -> script::Code {
+        let public_key = hex::decode(
+            "c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07",
+        )
+        .unwrap();
+        let mut body = Vec::from(&LargeValue::PushdataBytelength(
+            public_key.try_into().unwrap(),
+        ));
+        body.push(OP_CHECKPQSIG);
+        script::Code(body)
+    }
+
+    fn input(body: script::Code) -> PqInputInfo<Zatoshis> {
+        PqInputInfo::from_parts(
+            OutPoint::fake(),
+            pq::Output::new(
+                VALUE,
+                pq::Scheme::BONSAI,
+                pq::Commitment::from_body(&body.0),
+            ),
+            body,
+        )
+        .unwrap()
+    }
+
+    fn fee(
+        inputs: impl IntoIterator<Item = InputSize>,
+        outputs: impl IntoIterator<Item = usize>,
+    ) -> Zatoshis {
+        zip317::FeeRule::standard()
+            .fee_required(&MAIN_NETWORK, TARGET_HEIGHT, inputs, outputs, 0, 0, 0, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn pq_single_key_zip273_worked_example() {
+        let input = input(single_key_body());
+        assert_eq!(input.value(), VALUE);
+        assert_eq!(InputView::outpoint(&input), input.outpoint());
+        assert_eq!(
+            input.serialized_size(),
+            InputSize::Known(SINGLE_KEY_INPUT_BYTES)
+        );
+        assert_eq!(
+            fee([input.serialized_size()], []),
+            (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * SINGLE_KEY_INPUT_ACTIONS)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn pq_single_key_unsigned_size_matches_signed_input() {
+        let key = SigningKey::from_seed(KeyMode::Regular, [1; 2 * N], [2; N]);
+        let mut body = Vec::from(&LargeValue::PushdataBytelength(
+            key.public_key().to_vec().try_into().unwrap(),
+        ));
+        body.push(OP_CHECKPQSIG);
+        let input = input(script::Code(body));
+        let signature = key.sign(&[3; 32], pq::SIGNING_CONTEXT).unwrap();
+        assert_eq!(signature.len(), SIGNATURE_BYTES);
+
+        // PQ arguments exceed the legacy script builder's 520-byte push limit.
+        let mut script_sig = vec![0x4d]; // OP_PUSHDATA2
+        script_sig.extend_from_slice(&u16::try_from(signature.len()).unwrap().to_le_bytes());
+        script_sig.extend_from_slice(&signature);
+        script_sig.extend(Vec::from(&LargeValue::PushdataBytelength(
+            input.body().0.clone().try_into().unwrap(),
+        )));
+        assert_eq!(script_sig.len(), 7_858);
+        let signed = pq::Input::<Authorized>::new(
+            input.outpoint().clone(),
+            Script(script::Code(script_sig)),
+            u32::MAX,
+        )
+        .unwrap();
+        assert_eq!(input.serialized_size(), InputSize::from(&signed));
+    }
+
+    #[test]
+    fn pq_other_bodies_have_unknown_input_size() {
+        let mut trailing_opcode = single_key_body();
+        trailing_opcode.0.push(SmallValue::OP_1 as u8);
+        for body in [
+            script::Code(vec![]),
+            script::Code(vec![SmallValue::OP_1 as u8]),
+            trailing_opcode,
+        ] {
+            let input = input(body);
+            let size = input.serialized_size();
+            assert_eq!(size, InputSize::Unknown(input.outpoint().clone()));
+            assert_eq!(
+                zip317::FeeRule::standard().fee_required(
+                    &MAIN_NETWORK,
+                    TARGET_HEIGHT,
+                    [size],
+                    [],
+                    0,
+                    0,
+                    0,
+                    0,
+                ),
+                Err(zip317::FeeError::UnknownInputSizes(vec![
+                    input.outpoint().clone()
+                ]))
+            );
+        }
+    }
+
+    #[test]
+    fn pq_output_value_and_size() {
+        let input = input(single_key_body());
+        let output = input.coin();
+        assert_eq!(OutputView::value(output), VALUE);
+        assert_eq!(output.serialized_size(), pq::OUTPUT_BYTES);
+        assert_eq!(output.serialized_size(), 42);
+        // Three PQ outputs occupy 126 bytes: ceil(126 / 34) = 4 actions.
+        assert_eq!(
+            fee([], iter::repeat_n(output.serialized_size(), 3)),
+            (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * 4usize).unwrap()
+        );
+    }
+
+    #[test]
+    fn pq_mixed_legacy_and_pq_fee() {
+        let sk = SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let pubkey = PublicKey::from_secret_key(&sk);
+        let address = TransparentAddress::PublicKeyHash(hash160::hash(&pubkey.serialize()));
+        let legacy_output = TxOut::new(VALUE, address.script().into());
+        let legacy_input = TransparentInputInfo::from_parts(
+            OutPoint::fake(),
+            legacy_output.clone(),
+            SpendInfo::P2pkh { pubkey },
+        )
+        .unwrap();
+        let pq_input = input(single_key_body());
+        let pq_output = pq_input.coin();
+
+        assert_eq!(legacy_input.serialized_size(), InputSize::STANDARD_P2PKH);
+        assert_eq!(
+            legacy_output.serialized_size(),
+            zip317::P2PKH_STANDARD_OUTPUT_SIZE
+        );
+        // Inputs: 2 * 150 + 7903 = 8203 bytes, or 55 actions.
+        let inputs = || {
+            [
+                legacy_input.serialized_size(),
+                legacy_input.serialized_size(),
+                pq_input.serialized_size(),
+            ]
+        };
+        // Outputs: 34 + 42 = 76 bytes, or 3 actions. Inputs dominate.
+        assert_eq!(
+            fee(
+                inputs(),
+                [legacy_output.serialized_size(), pq_output.serialized_size()]
+            ),
+            (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * 55usize).unwrap()
+        );
+        // Outputs: 34 + 45 * 42 = 1924 bytes, or 57 actions. Outputs dominate.
+        assert_eq!(
+            fee(
+                inputs(),
+                iter::once(legacy_output.serialized_size())
+                    .chain(iter::repeat_n(pq_output.serialized_size(), 45))
+            ),
+            (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * 57usize).unwrap()
+        );
     }
 }
 
