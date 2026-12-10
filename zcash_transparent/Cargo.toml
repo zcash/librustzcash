@@ -58,6 +58,9 @@ ripemd.workspace = true
 # - Post-quantum spend verification
 zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, optional = true }
 
+# - Post-quantum signing
+zeroize = { workspace = true, optional = true }
+
 [dev-dependencies]
 proptest.workspace = true
 zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
@@ -80,6 +83,16 @@ test-dependencies = ["dep:proptest"]
 ## Bonsai signature scheme of ZIP 274. ZIP 274 is a draft, and the scheme has
 ## not been independently reviewed.
 pq-verification = ["dep:zpq-blake2-160"]
+
+## Enables Bonsai signing keys and the signing of post-quantum transparent
+## inputs, as specified in ZIP 274, and enables `pq-verification`. ZIP 274 is a
+## draft, and the scheme has not been independently reviewed.
+pq-signing = ["pq-verification", "dep:zeroize", "zpq-blake2-160/sign"]
+
+## Generates high-volume Bonsai keys on every available thread. Without it,
+## key generation is single-threaded. When `pq-verification` is enabled, this
+## also compiles the scheme crate's signer, whose `std` feature implies it.
+multicore = ["std", "zpq-blake2-160?/std"]
 
 [lints]
 workspace = true

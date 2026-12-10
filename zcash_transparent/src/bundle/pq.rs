@@ -4,6 +4,7 @@ use core::fmt;
 
 use super::{Authorization, OutPoint, TxIn};
 
+pub mod bonsai;
 #[cfg(feature = "pq-verification")]
 pub mod verification;
 
@@ -11,11 +12,9 @@ pub mod verification;
 pub const COMMITMENT_BYTES: usize = zcash_script::pq::COMMITMENT_BYTES;
 /// The size of an encoded PQ output.
 pub const OUTPUT_BYTES: usize = 42;
-/// The size of a Bonsai public key, as specified in ZIP 274.
-pub const BONSAI_PUBLIC_KEY_BYTES: usize = 40;
-
-#[cfg(feature = "pq-verification")]
-const _: () = assert!(BONSAI_PUBLIC_KEY_BYTES == zpq_blake2_160::PUBLIC_KEY_BYTES);
+/// The size of a Bonsai public key, as specified in ZIP 274; the same as
+/// [`bonsai::PUBLIC_KEY_BYTES`].
+pub const BONSAI_PUBLIC_KEY_BYTES: usize = bonsai::PUBLIC_KEY_BYTES;
 
 /// The Bonsai signing context of every PQ input signature, as specified in [ZIP 273].
 ///
@@ -24,6 +23,9 @@ const _: () = assert!(BONSAI_PUBLIC_KEY_BYTES == zpq_blake2_160::PUBLIC_KEY_BYTE
 ///
 /// [ZIP 273]: https://zips.z.cash/zip-0273#signed-message
 pub const SIGNING_CONTEXT: &[u8; 6] = b"ZcashT";
+/// The size of the signature digest that a PQ input's signatures sign.
+#[cfg(feature = "pq-verification")]
+const SIGNATURE_DIGEST_BYTES: usize = 32;
 
 /// The commitment of a PQ output to the body that may spend it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

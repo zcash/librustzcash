@@ -104,8 +104,9 @@ std = [
 ## Enables creating shielded proofs.
 circuits = ["orchard/circuit", "sapling/circuit"]
 
-## Enables multithreading support for creating proofs.
-multicore = ["orchard/multicore", "sapling/multicore"]
+## Enables multithreading support for creating proofs and for generating
+## high-volume Bonsai keys.
+multicore = ["orchard/multicore", "sapling/multicore", "transparent/multicore"]
 
 ## Enables spending transparent notes.
 transparent-inputs = [
