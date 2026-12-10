@@ -94,8 +94,14 @@ fn wrong_length<const N: usize>(bytes: &[u8]) -> LengthError {
 /// [ZIP 274].
 ///
 /// [ZIP 274]: https://zips.z.cash/zip-0274
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PublicKey([u8; PUBLIC_KEY_BYTES]);
+
+impl fmt::Debug for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PublicKey({})", hex::encode(self.0))
+    }
+}
 
 impl PublicKey {
     /// Constructs a public key from its encoding.
@@ -155,8 +161,14 @@ impl PublicKey {
 /// A Bonsai signature, as specified in [ZIP 274].
 ///
 /// [ZIP 274]: https://zips.z.cash/zip-0274
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Signature(Box<[u8; SIGNATURE_BYTES]>);
+
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Signature({})", hex::encode(&self.0[..]))
+    }
+}
 
 impl Signature {
     /// Constructs a signature from its encoding.
@@ -327,6 +339,8 @@ impl fmt::Debug for SigningKey {
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
+
     use super::{KeyMode, LengthError, PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES, Signature};
     use crate::bundle::pq::Commitment;
 
@@ -377,6 +391,20 @@ mod tests {
                 (byte <= 1).then_some(byte)
             );
         }
+    }
+
+    #[test]
+    fn debug_prints_keys_and_signatures_in_hex() {
+        let public_key = PublicKey::from_array([0xab; PUBLIC_KEY_BYTES]);
+        assert_eq!(
+            format!("{public_key:?}"),
+            format!("PublicKey({})", "ab".repeat(PUBLIC_KEY_BYTES))
+        );
+        let signature = Signature::from_bytes(&[0x0c; SIGNATURE_BYTES]).unwrap();
+        assert_eq!(
+            format!("{signature:?}"),
+            format!("Signature({})", "0c".repeat(SIGNATURE_BYTES))
+        );
     }
 
     #[test]
