@@ -3603,11 +3603,13 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
                 merkle_path.clone(),
             )
             .unwrap();
+        // The Sapling output is funded by the Sapling spend, so no value enters the
+        // Sapling pool, as ZIP 219 requires from NU8.
         builder
             .add_sapling_output::<zip317::FeeRule>(
                 Some(sapling_dfvk.to_ovk(zip32::Scope::External)),
                 sapling_recipient,
-                Zatoshis::const_from_u64(500_000),
+                Zatoshis::const_from_u64(50_000),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -3616,7 +3618,7 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
         builder
             .add_transparent_output(
                 &p2pkh_addr,
-                (Zatoshis::const_from_u64(600_000) - fee).unwrap(),
+                (Zatoshis::const_from_u64(1_050_000) - fee).unwrap(),
             )
             .unwrap();
         let PcztResult {

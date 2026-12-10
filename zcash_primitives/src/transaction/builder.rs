@@ -139,8 +139,17 @@ pub enum Error<FE> {
     /// An error occurred in adding an Ironwood Output to a transaction.
     IronwoodRecipient(orchard::builder::OutputError),
     /// The builder was constructed without support for the Sapling pool, but a Sapling
-    /// spend or output was added.
+    /// spend or output was added. Coinbase configurations have no Sapling support from
+    /// NU8 activation onward.
     SaplingBuilderNotAvailable,
+    /// The Sapling outputs are worth more than the Sapling spends, which would add value
+    /// to the Sapling pool. [ZIP 219] forbids this from NU8 activation onward.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    SaplingPoolDeposit {
+        /// The Sapling value balance (spends minus outputs), which is negative.
+        value_balance: ZatBalance,
+    },
     /// The builder was constructed with a target height before NU5 activation, but an Orchard
     /// spend or output was added.
     OrchardBuilderNotAvailable,
@@ -225,7 +234,12 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             }
             Error::SaplingBuilderNotAvailable => write!(
                 f,
-                "Cannot create Sapling transactions without a Sapling anchor"
+                "Cannot add Sapling spends or outputs without a Sapling anchor, or to a coinbase transaction from NU8 activation"
+            ),
+            Error::SaplingPoolDeposit { value_balance } => write!(
+                f,
+                "Sapling value balance {} would add value to the Sapling pool, which is forbidden from NU8 activation",
+                i64::from(*value_balance)
             ),
             Error::OrchardBuilderNotAvailable => write!(
                 f,
@@ -442,32 +456,48 @@ pub enum BuildConfig {
         ironwood_padding: BundlePadding,
     },
     /// Builds a pre-v7 coinbase transaction with a transparent coinbase input.
+    ///
+    /// Sapling outputs are available only before NU8 activation, and Orchard outputs
+    /// only before NU6.3 activation.
     Coinbase { miner_data: Option<PushValue> },
     /// Builds a v7 coinbase transaction without a transparent coinbase input.
     ///
     /// Selects `TxVersion::V7`. The bundle height must equal the builder's target
-    /// height, and all available value must be paid through transparent, Sapling,
-    /// or Ironwood outputs.
+    /// height, and all available value must be paid through transparent or Ironwood
+    /// outputs.
     V7Coinbase(V7CoinbaseConfig),
 }
 
 impl BuildConfig {
-    /// Returns the Sapling bundle type and anchor for this configuration.
-    pub fn sapling_builder_config(
+    /// Returns the Sapling bundle type and anchor for this configuration, for a
+    /// transaction targeting the block at `target_height` on the network `params`.
+    ///
+    /// Returns `None` when this configuration cannot build a Sapling bundle: a
+    /// [`BuildConfig::Standard`] configuration without a Sapling anchor, a
+    /// [`BuildConfig::V7Coinbase`] configuration, or a [`BuildConfig::Coinbase`]
+    /// configuration at or after NU8 activation, from which [ZIP 219] forbids Sapling
+    /// outputs in coinbase transactions.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    pub fn sapling_builder_config<P: consensus::Parameters>(
         &self,
+        params: &P,
+        target_height: BlockHeight,
     ) -> Option<(sapling::builder::BundleType, sapling::Anchor)> {
         match self {
             BuildConfig::Standard { sapling_anchor, .. } => sapling_anchor
                 .as_ref()
                 .map(|a| (sapling::builder::BundleType::DEFAULT, *a)),
+            BuildConfig::Coinbase { .. }
+                if params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height) =>
+            {
+                None
+            }
             BuildConfig::Coinbase { .. } => Some((
                 sapling::builder::BundleType::Coinbase,
                 sapling::Anchor::empty_tree(),
             )),
-            BuildConfig::V7Coinbase(_) => Some((
-                sapling::builder::BundleType::Coinbase,
-                sapling::Anchor::empty_tree(),
-            )),
+            BuildConfig::V7Coinbase(_) => None,
         }
     }
 
@@ -1191,7 +1221,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
         };
 
         let sapling_builder = build_config
-            .sapling_builder_config()
+            .sapling_builder_config(&params, target_height)
             .map(|(bundle_type, anchor)| {
                 sapling::builder::Builder::new(
                     zip212_enforcement(&params, target_height),
@@ -1289,6 +1319,34 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 target_height: self.target_height,
                 expiry_height: self.expiry_height,
             })
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Refuses Sapling outputs worth more than the Sapling spends when NU8 is active at
+    /// the target height.
+    ///
+    /// [ZIP 219] requires `vSaplingPoolBalance`, the Sapling spends minus outputs, to be
+    /// nonnegative from NU8 activation onward, in every transaction version.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    fn check_sapling_pool_deposit<FE>(&self) -> Result<(), Error<FE>>
+    where
+        P: consensus::Parameters,
+    {
+        let value_balance = self
+            .sapling_builder
+            .as_ref()
+            .map_or_else(ZatBalance::zero, |builder| {
+                builder.value_balance::<ZatBalance>()
+            });
+        if value_balance < ZatBalance::zero()
+            && self
+                .params
+                .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
+        {
+            Err(Error::SaplingPoolDeposit { value_balance })
         } else {
             Ok(())
         }
@@ -1585,7 +1643,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 sapling_spends,
                 self.sapling_builder
                     .as_ref()
-                    .zip(self.build_config.sapling_builder_config())
+                    .zip(
+                        self.build_config
+                            .sapling_builder_config(&self.params, self.target_height),
+                    )
                     .map_or(Ok(0), |(builder, (bundle_type, _))| {
                         bundle_type
                             .num_outputs(sapling_spends, builder.outputs().len())
@@ -1657,6 +1718,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// Coinbase builds ignore `fee_rule`; v7 collected fees come from their configuration.
     /// Returns `Error::CoinbaseBlockHeightMismatch` for a v7 bundle at the wrong height,
     /// or `Error::V7Consensus` for a transaction-local v7 rule violation.
+    /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
+    /// before proving if the Sapling outputs are worth more than the Sapling spends.
     /// Returns [`Error::Digest`] if digest precomputation fails, including when a V7
     /// effecting payload exceeds its per-entry size limit. Returns [`Error::Transaction`]
     /// if serialization fails, including for oversized authorizing payloads.
@@ -1767,6 +1830,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     {
         self.check_version_compatibility::<FE>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FE>()?;
+        self.check_sapling_pool_deposit::<FE>()?;
 
         //
         // Consistency checks
@@ -2195,6 +2259,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// preserve them through extraction.
     /// V7 additionally rejects expiry heights above 499,999,999.
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
+    /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
+    /// if the Sapling outputs are worth more than the Sapling spends.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
@@ -2210,6 +2276,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
+        self.check_sapling_pool_deposit::<FR::Error>()?;
 
         //
         // Consistency checks
@@ -3563,6 +3630,75 @@ mod tests {
                     .propose_version::<Infallible>(TxVersion::V7)
                     .unwrap();
             }
+        }
+    }
+
+    /// From NU8, the builder refuses Sapling outputs worth more than the Sapling
+    /// spends in every transaction version, before proving. Just before NU8 it
+    /// reaches the balance check instead.
+    #[test]
+    #[cfg(feature = "circuits")]
+    fn sapling_pool_deposit_is_refused_from_nu8() {
+        let params = nu8_test_network();
+        let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let recipient = ExtendedSpendingKey::master(&[1; 32])
+            .unwrap()
+            .default_address()
+            .1;
+        let deposit = Zatoshis::const_from_u64(10_000);
+        let builder = |height: BlockHeight, version: TxVersion| {
+            let mut builder = Builder::new(
+                params,
+                height,
+                BuildConfig::Standard {
+                    sapling_anchor: Some(sapling::Anchor::empty_tree()),
+                    orchard_anchor: None,
+                    ironwood_anchor: None,
+                    orchard_padding: BundlePadding::DEFAULT,
+                    ironwood_padding: BundlePadding::DEFAULT,
+                },
+            );
+            builder.propose_version::<Infallible>(version).unwrap();
+            builder
+                .add_sapling_output::<Infallible>(None, recipient, deposit, MemoBytes::empty())
+                .unwrap();
+            builder
+        };
+        let build = |height, version| {
+            builder(height, version).mock_build(
+                &TransparentSigningSet::new(),
+                &[],
+                &[],
+                UnwrapErr(SysRng),
+            )
+        };
+        let build_for_pczt = |height, version| {
+            builder(height, version).build_for_pczt(
+                UnwrapErr(SysRng),
+                &crate::transaction::fees::zip317::FeeRule::standard(),
+            )
+        };
+        let expected = -ZatBalance::from(deposit);
+
+        for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
+            assert_matches!(
+                build(activation, version),
+                Err(Error::SaplingPoolDeposit { value_balance }) if value_balance == expected
+            );
+            assert_matches!(
+                build_for_pczt(activation, version),
+                Err(Error::SaplingPoolDeposit { value_balance }) if value_balance == expected
+            );
+        }
+        for version in [TxVersion::V5, TxVersion::V6] {
+            assert_matches!(
+                build(activation - 1, version),
+                Err(Error::InsufficientFunds(_))
+            );
+            assert_matches!(
+                build_for_pczt(activation - 1, version),
+                Err(Error::InsufficientFunds(_))
+            );
         }
     }
 
