@@ -163,6 +163,12 @@ jobs:
         with:
           shared-key: msrv
           save-if: "false"
+      # The script must fail when it cannot list the crates or their features, rather than
+      # check nothing and pass.
+      - name: Test the feature check script
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        run: scripts/test-check-features-per-crate.sh
       # Checks each crate on its own: a workspace build gives every crate the union of the
       # features any crate enables on it, which hides a missing `cfg` gate. The script carries
       # the full rationale and can be run locally.

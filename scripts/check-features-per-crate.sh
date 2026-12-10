@@ -42,12 +42,18 @@ else
     error() { echo "error: $1" >&2; }
 fi
 
-crates_json=$(cd "$repo_root" && cargo metadata --no-deps --format-version 1)
+# A setup step that fails must fail the script: with no crate list, or no feature list, the
+# loop below would check nothing, or the wrong features, and still report success.
+if ! crates_json=$(cd "$repo_root" && cargo metadata --no-deps --format-version 1); then
+    error "cargo metadata failed"
+    exit 1
+fi
 
 if [ "$#" -gt 0 ]; then
     crates="$*"
-else
-    crates=$(echo "$crates_json" | jq -r '.packages[].name' | sort)
+elif ! crates=$(echo "$crates_json" | jq -r '.packages[].name' | sort) || [ -z "$crates" ]; then
+    error "could not list the workspace crates"
+    exit 1
 fi
 
 failed=0
@@ -64,11 +70,15 @@ for crate in $crates; do
     fi
 
     # The requested features that this crate declares, in request order.
-    features=$(echo "$crates_json" \
+    if ! features=$(echo "$crates_json" \
         | jq -r --arg c "$crate" --arg req "$requested" '
             (.packages[] | select(.name == $c) | .features | keys) as $own
             | [$req | splits(" +") | select(. != "") | select(. as $f | $own | index($f))]
-            | join(" ")')
+            | join(" ")'); then
+        error "could not read the features of $crate"
+        failed=1
+        continue
+    fi
 
     if [ -n "$features" ]; then
         set -- -p "$crate" --all-targets --features "$features"
