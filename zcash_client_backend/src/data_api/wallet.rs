@@ -1373,6 +1373,19 @@ where
         )));
     }
 
+    // The change strategy falls back to another pool when the account has no receiver in
+    // `to_pool`, and fails when it has no shielded receiver at all, so the receiver is checked
+    // here, before selection.
+    let can_receive = wallet_db
+        .get_change_receivers(to_account)
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
+        .can_receive(PoolType::Shielded(to_pool));
+    if !can_receive {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
+
     // Every output at `from_addrs` that `output_filter` admits, whatever its confirmation
     // depth or lock state: the outputs that ownership and `MaxSpendMode::Everything` are
     // judged against.

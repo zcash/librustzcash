@@ -5728,7 +5728,8 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
 /// Checks that `propose_shielding_to_pool` rejects a pool in which the account has no
 /// receiver, rather than shielding into another pool: an account imported from a viewing
 /// key with transparent and Sapling components cannot shield into the Orchard pool, but can
-/// shield into the Sapling pool.
+/// shield into the Sapling pool, and an account imported from a viewing key with only a
+/// transparent component cannot shield into any pool.
 #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
 pub fn shield_transparent_to_pool_without_receiver_fails<Dsf, C>(ds_factory: Dsf, cache: C)
 where
@@ -5821,6 +5822,72 @@ where
             .iter()
             .all(|c| c.output_pool() == PoolType::Shielded(ShieldedPool::Sapling))
     );
+
+    // Born at the chain tip, so that importing it does not require a rescan.
+    let birthday = AccountBirthday::from_parts(
+        st.latest_cached_block().unwrap().chain_state().clone(),
+        None,
+    );
+    let transparent_usk =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x2e; 32], zip32::AccountId::ZERO).unwrap();
+    let transparent_ufvk = zcash_keys::keys::UnifiedFullViewingKey::new(
+        transparent_usk
+            .to_unified_full_viewing_key()
+            .p2pkh()
+            .cloned(),
+        None,
+        None,
+    )
+    .unwrap();
+    let transparent_id = st
+        .wallet_mut()
+        .import_account_ufvk(
+            "transparent only",
+            &transparent_ufvk,
+            &birthday,
+            crate::data_api::AccountPurpose::Spending { derivation: None },
+            None,
+        )
+        .unwrap()
+        .id();
+    let transparent_taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(
+            transparent_id,
+            UnifiedAddressRequest::AllAvailableKeys,
+        )
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+    receive_utxo(
+        st.wallet_mut(),
+        transparent_id,
+        transparent_taddr,
+        SHIELD_TO_POOL_UTXO_VALUE,
+        h,
+        1,
+    );
+    for to_pool in [ShieldedPool::Sapling, ShieldedPool::Orchard] {
+        assert_matches!(
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[transparent_taddr],
+                transparent_id,
+                to_pool,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            ),
+            Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(pool)))
+                if pool == to_pool,
+            "{to_pool:?}"
+        );
+    }
 }
 
 /// Shields transparent UTXOs into `to_pool` through the PCZT flow, as a hardware wallet
