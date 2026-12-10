@@ -73,3 +73,86 @@ pub enum Error {
     TransparentFinalize(transparent::pczt::SpendFinalizerError),
     TransparentParse(transparent::pczt::ParseError),
 }
+
+/// Finalizing spends sets only authorizing data, so it must not change the lock time of
+/// the transaction that the signers committed to.
+#[cfg(all(test, any(feature = "io-finalizer", feature = "signer")))]
+mod lock_time_tests {
+    use alloc::{collections::BTreeMap, vec};
+
+    use ::transparent::sighash::SighashType;
+    use ripemd::Ripemd160;
+    use sha2::{Digest, Sha256};
+    use zcash_protocol::consensus::BranchId;
+
+    use super::SpendFinalizer;
+    use crate::{Pczt, roles::creator::Creator, transparent};
+
+    /// A block height that the input requires as the transaction's lock time.
+    const REQUIRED_HEIGHT: u32 = 1_000;
+
+    /// Adds to `pczt` one P2PKH input that carries a partial signature and requires the
+    /// lock time `REQUIRED_HEIGHT`, and one output.
+    fn with_lock_time_input(mut pczt: Pczt) -> Pczt {
+        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let pubkey = sk.public_key().serialize();
+        let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
+
+        let mut script_pubkey = vec![0x76, 0xa9, 0x14];
+        script_pubkey.extend_from_slice(&hash160);
+        script_pubkey.extend_from_slice(&[0x88, 0xac]);
+
+        // The Spend Finalizer does not verify signatures, so placeholder bytes suffice.
+        let mut signature = vec![0xab; 64];
+        signature.push(SighashType::ALL.encode());
+
+        pczt.transparent.inputs.push(transparent::Input {
+            prevout_txid: [1; 32],
+            prevout_index: 0,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: Some(REQUIRED_HEIGHT),
+            script_sig: None,
+            value: 1_000,
+            script_pubkey,
+            redeem_script: None,
+            partial_signatures: BTreeMap::from([(pubkey, signature)]),
+            sighash_type: SighashType::ALL.encode(),
+            bip32_derivation: BTreeMap::new(),
+            ripemd160_preimages: BTreeMap::new(),
+            sha256_preimages: BTreeMap::new(),
+            hash160_preimages: BTreeMap::new(),
+            hash256_preimages: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        });
+        pczt.transparent.outputs.push(transparent::Output {
+            value: 500,
+            script_pubkey: vec![0x51],
+            redeem_script: None,
+            bip32_derivation: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        pczt
+    }
+
+    #[test]
+    fn finalizing_spends_keeps_the_lock_time_of_an_input_with_a_required_lock_time() {
+        // NU6.2 selects the v5 transaction format, and NU7 selects the v6 format.
+        let v5 = Creator::new(BranchId::Nu6_2.into(), 0, 133, Some([0; 32]), Some([0; 32]))
+            .unwrap()
+            .build()
+            .unwrap();
+        let v6 = Creator::new(BranchId::Nu7.into(), 0, 133, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        for pczt in [v5, v6].map(with_lock_time_input) {
+            let signed = pczt.clone().into_effects().unwrap();
+            assert_eq!(signed.lock_time(), REQUIRED_HEIGHT);
+            let finalized = SpendFinalizer::new(pczt).finalize_spends().unwrap();
+            let extracted = finalized.into_effects().unwrap();
+            assert_eq!(extracted.lock_time(), signed.lock_time());
+        }
+    }
+}
