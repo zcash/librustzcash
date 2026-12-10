@@ -7488,7 +7488,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_address"
-version = "0.14.1"
+version = "0.15.0-pre.0"
 dependencies = [
  "assert_matches",
  "bech32",
@@ -7640,7 +7640,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_encoding"
-version = "0.5.1"
+version = "0.6.0-pre.0"
 dependencies = [
  "corez",
  "criterion",
@@ -7663,7 +7663,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_keys"
-version = "0.17.0"
+version = "0.18.0-pre.0"
 dependencies = [
  "assert_matches",
  "bech32",
@@ -7755,7 +7755,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_primitives"
-version = "0.31.1"
+version = "0.32.0-pre.0"
 dependencies = [
  "assert_matches",
  "blake2b_simd",
@@ -7790,7 +7790,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_proofs"
-version = "0.31.0"
+version = "0.32.0-pre.0"
 dependencies = [
  "bellman",
  "blake2b_simd",
@@ -7813,7 +7813,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_protocol"
-version = "0.11.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "corez",
  "document-features",
@@ -7854,7 +7854,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_transparent"
-version = "0.12.0"
+version = "0.13.0-pre.0"
 dependencies = [
  "bip32",
  "corez",

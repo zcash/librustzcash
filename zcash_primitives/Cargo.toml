@@ -1,7 +1,7 @@
 [package]
 name = "zcash_primitives"
 description = "Rust implementations of the Zcash primitives"
-version = "0.31.1"
+version = "0.32.0-pre.0"
 authors = [
     "Jack Grigg <jack@z.cash>",
     "Kris Nuttycombe <kris@electriccoin.co>"
@@ -100,10 +100,6 @@ std = [
     "orchard/std",
     "transparent/std",
 ]
-
-## Enables the experimental ZIP 233 transaction amount when combined with
-## `--cfg zcash_unstable="zip233"`.
-zip-233 = []
 
 ## Enables creating shielded proofs.
 circuits = ["orchard/circuit", "sapling/circuit"]

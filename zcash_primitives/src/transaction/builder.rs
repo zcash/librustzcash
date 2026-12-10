@@ -90,7 +90,6 @@ pub enum Error<FE> {
     /// additional amount is required in order to construct the transaction.
     InsufficientFunds(ZatBalance),
     /// PCZT does not preserve a nonzero ZIP 233 amount.
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     Zip233UnsupportedByPczt,
     /// The transaction has inputs in excess of outputs and fees; the user must
     /// add a change output.
@@ -197,7 +196,6 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "Insufficient funds for transaction construction; need an additional {amount:?} zatoshis"
             ),
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             Error::Zip233UnsupportedByPczt => {
                 write!(f, "PCZT does not support a nonzero ZIP 233 amount")
             }
@@ -992,7 +990,6 @@ pub struct Builder<P, U> {
     build_config: BuildConfig,
     target_height: BlockHeight,
     expiry_height: BlockHeight,
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
     zip233_amount: Zatoshis,
     transparent_builder: TransparentBuilder<Zatoshis>,
     sapling_builder: Option<sapling::builder::Builder>,
@@ -1103,7 +1100,6 @@ impl<P, U> Builder<P, U> {
             ));
         }
 
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         if self.zip233_amount != Zatoshis::ZERO && !version.has_zip233(self.consensus_branch_id) {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
@@ -1252,7 +1248,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             build_config,
             target_height,
             expiry_height,
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder,
@@ -1281,7 +1276,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             build_config: self.build_config,
             target_height: self.target_height,
             expiry_height: self.expiry_height,
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: self.zip233_amount,
             transparent_builder: self.transparent_builder,
             sapling_builder: self.sapling_builder,
@@ -1593,7 +1587,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         .map_err(|_| BalanceError::Overflow)
                 },
             )?,
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             -ZatBalance::from(self.zip233_amount),
         ];
 
@@ -1668,9 +1661,21 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_err(FeeError::FeeRule)
     }
 
-    #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-    /// Sets the experimental ZIP 233 amount. No implemented transaction format supports
-    /// a nonzero amount; transaction construction rejects it.
+    /// Sets the amount that the transaction removes from circulation under [ZIP 233].
+    ///
+    /// Inputs: `zip233_amount` is the amount to remove. The default is zero.
+    ///
+    /// Outputs: none. A nonzero amount is checked when the transaction is built:
+    /// - With the `circuits` feature, `Self::build` returns
+    ///   [`Error::TargetIncompatible`] if the target transaction version cannot carry the amount
+    ///   in the target consensus branch. Only the V7 format can, so select it with
+    ///   [`Self::propose_version`].
+    /// - [`Self::build_for_pczt`] returns [`Error::Zip233UnsupportedByPczt`].
+    ///
+    /// Side effects: the amount counts as a transaction output when the builder balances
+    /// the transaction.
+    ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
     pub fn set_zip233_amount(&mut self, zip233_amount: Zatoshis) {
         self.zip233_amount = zip233_amount;
     }
@@ -1977,7 +1982,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 fee.filter(|_| is_v7)
                     .map(|value| (zip248::BundleType::FEE, -value))
             },
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             Some((zip248::BundleType::ZIP233_NSM, -self.zip233_amount)),
         ];
         let vp_deltas = zip248::ValuePoolDeltas::from_entries(entries.into_iter().flatten().map(
@@ -2269,7 +2273,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         if self.build_config.is_coinbase() {
             return Err(Error::CoinbaseUnsupportedByPczt);
         }
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         if self.zip233_amount != Zatoshis::ZERO {
             return Err(Error::Zip233UnsupportedByPczt);
         }
@@ -3210,7 +3213,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "circuits", feature = "zip-233", zcash_unstable = "zip233"))]
+    #[cfg(feature = "circuits")]
     fn build_for_pczt_rejects_nonzero_zip233_amount() {
         let mut builder = Builder::new(
             nu6_3_test_network(),
@@ -4419,7 +4422,6 @@ mod tests {
             },
             target_height: sapling_activation_height,
             expiry_height: sapling_activation_height + default_tx_expiry_delta(consensus_branch_id),
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder: None,
@@ -4480,7 +4482,6 @@ mod tests {
             },
             target_height: tx_height,
             expiry_height: tx_height + default_tx_expiry_delta(consensus_branch_id),
-            #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder: None,
@@ -4734,7 +4735,6 @@ mod tests {
 
         // Fail if there is only a burn
         // 0.0005 burned, 0.0001 t-ZEC fee
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         {
             let build_config = BuildConfig::Standard {
                 sapling_anchor: Some(sapling::Anchor::empty_tree()),
@@ -4807,7 +4807,6 @@ mod tests {
 
         // Fail if there is insufficient input
         // 0.0003 z-ZEC out, 0.00005 t-ZEC out, 0.0001 burned, 0.00015 t-ZEC fee, 0.00059999 z-ZEC in
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         {
             let build_config = BuildConfig::Standard {
                 sapling_anchor: Some(witness1.root().into()),
@@ -4916,7 +4915,6 @@ mod tests {
         }
 
         // NU7 rejects voluntary removal even when the inputs cover the requested amount.
-        #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
         {
             let build_config = BuildConfig::Standard {
                 sapling_anchor: Some(witness1.root().into()),

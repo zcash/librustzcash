@@ -10,6 +10,12 @@ workspace.
 
 ## [Unreleased]
 
+## [0.32.0-pre.0] - 2026-12-09
+
+### Changed
+- Migrated to `sapling-crypto 0.10.0-pre.0`.
+- MSRV is now 1.91.
+- `zcash_proofs` no longer depends on `zcash_primitives`.
 ## [0.31.0] - 2026-10-21
 
 ### Changed
