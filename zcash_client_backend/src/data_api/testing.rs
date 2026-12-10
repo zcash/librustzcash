@@ -1505,13 +1505,13 @@ where
     #[cfg(feature = "transparent-inputs")]
     #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
-    pub fn propose_shielding_to_pool<InputsT, FeeRuleT>(
+    pub fn propose_shielding_to_pool<FeeRuleT>(
         &mut self,
-        input_selector: &InputsT,
+        input_selector: &GreedyInputSelector<DbT>,
         fee_rule: &FeeRuleT,
         shielding_threshold: Zatoshis,
         from_addrs: &[TransparentAddress],
-        to_account: <InputsT::InputSource as InputSource>::AccountId,
+        to_account: <DbT as InputSource>::AccountId,
         to_pool: ShieldedPool,
         mode: MaxSpendMode,
         confirmations_policy: ConfirmationsPolicy,
@@ -1522,17 +1522,16 @@ where
         super::wallet::ProposeShieldingErrT<
             DbT,
             Infallible,
-            InputsT,
+            GreedyInputSelector<DbT>,
             zip317::SingleOutputChangeStrategy<FeeRuleT, DbT>,
         >,
     >
     where
-        InputsT: ShieldingSelector<InputSource = DbT>,
         FeeRuleT: zip317::Zip317FeeRule + Clone,
         <FeeRuleT as FeeRule>::Error: From<BalanceError>,
     {
         let network = self.network().clone();
-        propose_shielding_to_pool::<_, _, _, _, Infallible>(
+        propose_shielding_to_pool::<_, _, _, Infallible>(
             self.wallet_mut(),
             &network,
             input_selector,

@@ -1323,10 +1323,10 @@ where
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
-pub fn propose_shielding_to_pool<DbT, ParamsT, InputsT, FeeRuleT, CommitmentTreeErrT>(
+pub fn propose_shielding_to_pool<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
     wallet_db: &mut DbT,
     params: &ParamsT,
-    input_selector: &InputsT,
+    input_selector: &GreedyInputSelector<DbT>,
     fee_rule: &FeeRuleT,
     shielding_threshold: Zatoshis,
     from_addrs: &[TransparentAddress],
@@ -1341,14 +1341,13 @@ pub fn propose_shielding_to_pool<DbT, ParamsT, InputsT, FeeRuleT, CommitmentTree
     ProposeShieldingErrT<
         DbT,
         CommitmentTreeErrT,
-        InputsT,
+        GreedyInputSelector<DbT>,
         zip317::SingleOutputChangeStrategy<FeeRuleT, DbT>,
     >,
 >
 where
     ParamsT: consensus::Parameters,
     DbT: WalletWrite + InputSource<Error = <DbT as WalletRead>::Error>,
-    InputsT: ShieldingSelector<InputSource = DbT>,
     FeeRuleT: Zip317FeeRule + Clone,
     <FeeRuleT as FeeRule>::Error: From<BalanceError>,
 {
@@ -1404,57 +1403,57 @@ where
             .ok_or(Error::BalanceError(BalanceError::Overflow))
     };
 
+    // Under `MaxSpendMode::Everything`, any economic value at `from_addrs` that the selector
+    // cannot draw upon (locked, unconfirmed, or beyond the input cap) is left behind. The
+    // selector reports the outputs it draws upon, so this is decided before selection, whether
+    // or not selection would then succeed.
+    if let MaxSpendMode::Everything = mode {
+        let selectable = input_selector
+            .shielding_inputs(
+                wallet_db,
+                from_addrs,
+                target_height,
+                confirmations_policy,
+                output_filter,
+            )
+            .map_err(Error::from)?
+            .into_iter()
+            .map(|utxo| utxo.outpoint().clone())
+            .collect::<BTreeSet<_>>();
+        let value_left = economic_value(
+            &mut candidate_utxos
+                .iter()
+                .filter(|utxo| !selectable.contains(utxo.outpoint()))
+                .map(|utxo| utxo.value()),
+        )?;
+        if value_left > Zatoshis::ZERO {
+            return Err(Error::Proposal(ProposalError::ShieldingIncomplete {
+                value_left,
+            }));
+        }
+    }
+
     let change_strategy = zip317::SingleOutputChangeStrategy::<FeeRuleT, DbT>::new(
         fee_rule.clone(),
         None,
         to_pool,
         DustOutputPolicy::default(),
     );
-    let proposal = match input_selector.propose_shielding(
-        params,
-        wallet_db,
-        &change_strategy,
-        shielding_threshold,
-        from_addrs,
-        to_account,
-        target_height,
-        anchor_height,
-        &wallet_db.pool_migration_params(params),
-        confirmations_policy,
-        output_filter,
-    ) {
-        Ok(proposal) => proposal,
-        Err(e) => {
-            let e = Error::from(e);
-            // When the outputs it may select fall short, the selector reports the value it did
-            // select as `available`. Under `MaxSpendMode::Everything`, any economic value at
-            // `from_addrs` beyond that is value it could not select (locked, unconfirmed, or
-            // beyond the input cap), which is left behind rather than missing. A selected input
-            // that is itself fee-rule dust can only hide such a shortfall, never invent one.
-            if let MaxSpendMode::Everything = mode {
-                let available = match &e {
-                    Error::InsufficientFunds { available, .. }
-                    | Error::Change(crate::fees::ChangeError::InsufficientFunds {
-                        available,
-                        ..
-                    }) => Some(*available),
-                    _ => None,
-                };
-                if let Some(available) = available {
-                    let value_left =
-                        (economic_value(&mut candidate_utxos.iter().map(|utxo| utxo.value()))?
-                            - available)
-                            .filter(|value_left| *value_left > Zatoshis::ZERO);
-                    if let Some(value_left) = value_left {
-                        return Err(Error::Proposal(ProposalError::ShieldingIncomplete {
-                            value_left,
-                        }));
-                    }
-                }
-            }
-            return Err(e);
-        }
-    };
+    let proposal = input_selector
+        .propose_shielding(
+            params,
+            wallet_db,
+            &change_strategy,
+            shielding_threshold,
+            from_addrs,
+            to_account,
+            target_height,
+            anchor_height,
+            &wallet_db.pool_migration_params(params),
+            confirmations_policy,
+            output_filter,
+        )
+        .map_err(Error::from)?;
 
     // The change strategy only prefers `to_pool`: it falls back to another pool when the
     // account cannot receive in `to_pool`, so the outcome is checked here, as the single
@@ -1484,26 +1483,6 @@ where
             required: (balance.fee_required() + marginal_fee)
                 .ok_or(Error::BalanceError(BalanceError::Overflow))?,
         }));
-    }
-
-    if let MaxSpendMode::Everything = mode {
-        let spent = proposal
-            .steps()
-            .iter()
-            .flat_map(|step| step.transparent_inputs())
-            .map(|utxo| utxo.outpoint())
-            .collect::<BTreeSet<_>>();
-        let value_left = economic_value(
-            &mut candidate_utxos
-                .iter()
-                .filter(|utxo| !spent.contains(utxo.outpoint()))
-                .map(|utxo| utxo.value()),
-        )?;
-        if value_left > Zatoshis::ZERO {
-            return Err(Error::Proposal(ProposalError::ShieldingIncomplete {
-                value_left,
-            }));
-        }
     }
 
     proposal.check_transaction_size()?;

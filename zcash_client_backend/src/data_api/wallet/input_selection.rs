@@ -2205,6 +2205,36 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
 }
 
 #[cfg(feature = "transparent-inputs")]
+impl<DbT: InputSource> GreedyInputSelector<DbT> {
+    /// Returns the transparent outputs at `source_addrs` that
+    /// [`ShieldingSelector::propose_shielding`] draws upon: those that `confirmations_policy`,
+    /// `output_filter` and this selector's locked-input policy admit, at most as many as fit in
+    /// its share of a block, the most valuable first.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn shielding_inputs<ChangeErrT>(
+        &self,
+        wallet_db: &DbT,
+        source_addrs: &[TransparentAddress],
+        target_height: TargetHeight,
+        confirmations_policy: ConfirmationsPolicy,
+        output_filter: CoinbaseFilter,
+    ) -> Result<
+        Vec<WalletTransparentOutput<()>>,
+        InputSelectorError<DbT::Error, GreedyInputSelectorError, ChangeErrT, Infallible>,
+    > {
+        gather_shielding_inputs::<DbT, ChangeErrT>(
+            wallet_db,
+            source_addrs,
+            target_height,
+            confirmations_policy,
+            output_filter,
+            shielding_max_inputs(self.shielding_block_space_percent),
+            &self.locked_input_policy,
+        )
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
 impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
     type Error = GreedyInputSelectorError;
     type InputSource = DbT;
@@ -2231,14 +2261,12 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         ParamsT: consensus::Parameters,
         ChangeT: ChangeStrategy<MetaSource = Self::InputSource>,
     {
-        let mut transparent_inputs = gather_shielding_inputs::<DbT, ChangeT::Error>(
+        let mut transparent_inputs = self.shielding_inputs::<ChangeT::Error>(
             wallet_db,
             source_addrs,
             target_height,
             confirmations_policy,
             output_filter,
-            shielding_max_inputs(self.shielding_block_space_percent),
-            &self.locked_input_policy,
         )?;
 
         let wallet_meta = change_strategy
