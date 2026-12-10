@@ -144,13 +144,19 @@ impl PublicKey {
         signature_digest: &[u8; SIGNATURE_DIGEST_BYTES],
         signature: &Signature,
     ) -> bool {
-        zpq_blake2_160::verify(
-            &self.0,
-            signature_digest,
-            SIGNING_CONTEXT,
-            signature.as_bytes(),
-        )
+        verify_digest(&self.0, signature_digest, signature.as_bytes())
     }
+}
+
+/// Returns whether `signature` is the signature of `signature_digest` under `public_key`
+/// and [`SIGNING_CONTEXT`].
+#[cfg(feature = "pq-verification")]
+pub(super) fn verify_digest(
+    public_key: &[u8; PUBLIC_KEY_BYTES],
+    signature_digest: &[u8; SIGNATURE_DIGEST_BYTES],
+    signature: &[u8; SIGNATURE_BYTES],
+) -> bool {
+    zpq_blake2_160::verify(public_key, signature_digest, SIGNING_CONTEXT, signature)
 }
 
 /// A Bonsai signature, as specified in [ZIP 274].
