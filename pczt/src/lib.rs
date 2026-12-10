@@ -1396,8 +1396,6 @@ mod extraction_tests {
     mod v7 {
         use alloc::collections::BTreeMap;
 
-        #[cfg(feature = "tx-extractor")]
-        use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
         use zcash_primitives::transaction::{TxVersion, zip248::BundleType};
         use zcash_protocol::{
             PoolType,
@@ -1410,6 +1408,15 @@ mod extraction_tests {
             roles::creator::{Creator, Error as CreatorError},
             transparent::{Input, Output},
             validate_v7_signature_counts,
+        };
+
+        #[cfg(feature = "tx-extractor")]
+        use {
+            proptest::{
+                strategy::{Strategy, ValueTree},
+                test_runner::TestRunner,
+            },
+            rand_chacha::{ChaCha20Rng, rand_core::SeedableRng},
         };
 
         /// A non-expiring transaction with no keys or addresses.
@@ -1486,6 +1493,57 @@ mod extraction_tests {
                     ))
                 ));
             }
+        }
+
+        #[cfg(feature = "tx-extractor")]
+        #[test]
+        fn v7_extraction_rejects_imported_negative_sapling_balance() {
+            const VALUE: Zatoshis = Zatoshis::const_from_u64(7);
+            let mut pczt = empty();
+            let mut funding = input(VALUE);
+            funding.script_sig = Some(vec![]);
+            pczt.transparent.inputs.push(funding);
+            let output = ::sapling::bundle::testing::arb_output_description(1)
+                .new_tree(&mut TestRunner::deterministic())
+                .unwrap()
+                .current();
+            // The generated proof bytes and binding key are structurally present
+            // but never verified: the negative balance must be rejected first.
+            pczt.sapling.outputs.push(crate::sapling::Output {
+                cv: output.cv().to_bytes(),
+                cmu: output.cmu().to_bytes(),
+                ephemeral_key: output.ephemeral_key().0,
+                enc_ciphertext: output.enc_ciphertext().to_vec(),
+                out_ciphertext: output.out_ciphertext().to_vec(),
+                zkproof: Some(*output.zkproof()),
+                recipient: None,
+                value: None,
+                rseed: None,
+                rcv: None,
+                ock: None,
+                zip32_derivation: None,
+                user_address: None,
+                proprietary: BTreeMap::new(),
+            });
+            pczt.sapling.anchor = Some(::sapling::Anchor::empty_tree().to_bytes());
+            pczt.sapling.value_sum = -i128::from(VALUE.into_u64());
+            pczt.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let imported = Pczt::parse(&pczt.serialize().unwrap()).unwrap();
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::V7Consensus(
+                        zcash_primitives::transaction::V7ConsensusError::SaplingPoolBalanceNegative {
+                            value
+                        }
+                    ) if value == -VALUE
+                ),
+                "{error:?}"
+            );
+            assert!(error.is_v7_consensus_violation());
         }
 
         #[cfg(feature = "tx-extractor")]
