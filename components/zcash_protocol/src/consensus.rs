@@ -409,7 +409,7 @@ impl Parameters for TestNetwork {
             NetworkUpgrade::Nu6_2 => Some(BlockHeight(4_052_000)),
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(4_134_000)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(4_465_026)),
-            NetworkUpgrade::Nu8 => None,
+            NetworkUpgrade::Nu8 => Some(BlockHeight(4_726_000)),
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => None,
         }
@@ -1093,8 +1093,8 @@ mod spacing_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        BlockHeight, BranchId, MAIN_NETWORK, NetworkUpgrade, Parameters, UPGRADES_IN_ORDER,
-        default_tx_expiry_delta,
+        BlockHeight, BranchId, MAIN_NETWORK, NetworkUpgrade, Parameters, TEST_NETWORK,
+        UPGRADES_IN_ORDER, default_tx_expiry_delta,
     };
 
     /// Each consensus branch gets the default expiry delta that [ZIP 203] or [ZIP 218] specifies
@@ -1166,14 +1166,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn nu_ordering() {
+    /// Checks that the activation heights of `params` increase strictly along
+    /// `UPGRADES_IN_ORDER`, and that no upgrade with a height follows one without.
+    fn assert_nu_ordering<P: Parameters>(params: &P) {
         for i in 1..UPGRADES_IN_ORDER.len() {
             let nu_a = UPGRADES_IN_ORDER[i - 1];
             let nu_b = UPGRADES_IN_ORDER[i];
             match (
-                MAIN_NETWORK.activation_height(nu_a),
-                MAIN_NETWORK.activation_height(nu_b),
+                params.activation_height(nu_a),
+                params.activation_height(nu_b),
             ) {
                 (Some(a), Some(b)) if a < b => (),
                 (Some(_), None) => (),
@@ -1184,6 +1185,29 @@ mod tests {
                 ),
             }
         }
+    }
+
+    #[test]
+    fn nu_ordering() {
+        assert_nu_ordering(&MAIN_NETWORK);
+        assert_nu_ordering(&TEST_NETWORK);
+    }
+
+    #[test]
+    fn nu8_activates_on_testnet_only() {
+        let activation = TEST_NETWORK
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("NU8 has a Testnet activation height");
+        assert_eq!(activation, BlockHeight(4_726_000));
+        assert_eq!(
+            BranchId::for_height(&TEST_NETWORK, activation - 1),
+            BranchId::Nu7,
+        );
+        assert_eq!(
+            BranchId::for_height(&TEST_NETWORK, activation),
+            BranchId::Nu8,
+        );
+        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
     }
 
     #[test]
