@@ -3,9 +3,10 @@
 use alloc::vec::Vec;
 
 use orchard::{
-    keys::{FullViewingKey, Scope},
+    keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
     value::Sign,
 };
+use rand_core::{CryptoRng, Rng};
 use zcash_primitives::transaction::{
     builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
     fees::zip317::FeeError as Zip317FeeError,
@@ -20,6 +21,7 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 
 use super::{
     Pool, Receivable, Spendable,
+    binding::BindingTime,
     sealed::{Internal, PoolOps, ReceivableOps, Sealed, SpendableOps},
     shape::BundleShape,
 };
@@ -105,9 +107,31 @@ impl PoolOps for Orchard {
 
 impl Spendable for Orchard {
     type Note = orchard::Note;
+
+    type SpendingKey = SpendingKey;
+
+    /// An Orchard nullifier is derived from the note alone (its `rho` is the nullifier of the
+    /// spend in the same action), not from its position in the commitment tree.
+    const NULLIFIER_BINDING: BindingTime = BindingTime::Plan;
 }
 
 impl SpendableOps for Orchard {
+    fn derive_viewing_key(_: Internal, sk: &SpendingKey) -> FullViewingKey {
+        FullViewingKey::from(sk)
+    }
+
+    fn sign<R>(
+        _: Internal,
+        rng: R,
+        pczt: pczt::Pczt,
+        sk: &SpendingKey,
+    ) -> Result<pczt::Pczt, BuildError>
+    where
+        R: Rng + CryptoRng,
+    {
+        crate::build::sign_pczt(rng, pczt, &SpendAuthorizingKey::from(sk))
+    }
+
     fn note_value(_: Internal, note: &orchard::Note) -> Result<Zatoshis, BalanceError> {
         Zatoshis::from_u64(note.value().inner())
     }

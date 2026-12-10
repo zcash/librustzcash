@@ -473,7 +473,8 @@ impl Run {
             .iter()
             .find(|t| t.id() == id)
             .expect("the broadcast candidate is present")
-            .txid();
+            .txid()
+            .expect("the broadcast candidate is built");
         let tx = self
             .store()
             .take_transaction_for_broadcast(UnwrapErr(SysRng), state, id)
@@ -1199,7 +1200,8 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
         .iter()
         .find(|t| t.id() == transfer_id)
         .expect("the transfer is present")
-        .txid();
+        .txid()
+        .expect("the transfer is built");
 
     // PROVE persists the migration store's half ONLY: the transfer is durably `Proved`, and the
     // wallet's transaction tables know nothing — the user's balance is untouched by a
@@ -1461,7 +1463,8 @@ fn broadcast_persists_a_preparations_zip318_classification() {
         .iter()
         .find(|t| t.id() == prep_id)
         .expect("the preparation is present")
-        .txid();
+        .txid()
+        .expect("the preparation is built");
     let stored_classification = |run: &mut Run| -> (i64, Option<i64>) {
         run.st
             .wallet_mut()
@@ -1673,7 +1676,8 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
             .find(|t| t.id() == prep_id)
             .expect("the preparation is present");
         let tx = TransactionExtractor::new(
-            pczt::Pczt::parse(proven.pczt()).expect("parses the proven preparation PCZT"),
+            pczt::Pczt::parse(proven.pczt().expect("the transaction is built"))
+                .expect("parses the proven preparation PCZT"),
         )
         .extract(UnwrapErr(SysRng))
         .expect("extracts the preparation transaction");
@@ -2508,7 +2512,11 @@ fn a_rejected_broadcast_is_withheld_until_the_wallet_can_adjudicate_it() {
     // this wallet's proved-but-unbroadcast crossing, so its selection is free to take the funding
     // note this wallet's own selection would refuse; lifting the pending spend marks is what
     // lets this wallet's machinery enact the sibling's sweep.
-    run.forget_pending_spend_marks(transfer(&committed.state).txid());
+    run.forget_pending_spend_marks(
+        transfer(&committed.state)
+            .txid()
+            .expect("the transaction is built"),
+    );
     let sweep_tip = run.sweep_to_external_unscanned();
     assert!(run.fully_scanned_height() < sweep_tip);
     committed
@@ -2569,9 +2577,12 @@ fn extract_proven(state: &MigrationState, id: MigrationTransferId) -> Transactio
         .iter()
         .find(|t| t.id() == id)
         .expect("the transaction is present");
-    TransactionExtractor::new(pczt::Pczt::parse(proven.pczt()).expect("parses the proven PCZT"))
-        .extract(UnwrapErr(SysRng))
-        .expect("extracts and verifies the transaction's proofs")
+    TransactionExtractor::new(
+        pczt::Pczt::parse(proven.pczt().expect("the transaction is built"))
+            .expect("parses the proven PCZT"),
+    )
+    .extract(UnwrapErr(SysRng))
+    .expect("extracts and verifies the transaction's proofs")
 }
 
 /// A settled reorg that reaches BELOW a broadcast crossing's anchor boundary: the chain state its
@@ -2681,7 +2692,8 @@ fn a_settled_reorg_below_a_broadcast_crossings_anchor_marks_it() {
             .iter()
             .find(|t| t.id() == transfer_id)
             .expect("the transfer is stored")
-            .txid(),
+            .txid()
+            .expect("the transaction is built"),
         "the stored id must be the extracted transaction's own",
     );
     committed.state.mark_broadcast(transfer_id);

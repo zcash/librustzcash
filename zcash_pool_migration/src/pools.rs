@@ -5,10 +5,16 @@
 //! and crossings a migration supports are the ones this crate implements, and the operations its
 //! transaction builders need from them are internal to this crate.
 
+pub mod binding;
 pub mod crossing;
+#[cfg(all(test, feature = "orchard"))]
+pub(crate) mod late_bound;
 #[cfg(feature = "orchard")]
 pub mod orchard_family;
 pub mod shape;
+
+#[cfg(feature = "orchard")]
+use binding::BindingTime;
 
 /// Seals the pool and crossing traits, and holds the operations the migration builders need
 /// from them.
@@ -26,6 +32,7 @@ pub(crate) mod sealed {
         super::{Pool, Spendable, shape::BundleShape},
         crate::{build::BuildError, pczt_spends::RealSpendError},
         alloc::vec::Vec,
+        rand_core::{CryptoRng, Rng},
         zcash_keys::keys::UnifiedFullViewingKey,
         zcash_primitives::transaction::{
             builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
@@ -81,6 +88,29 @@ pub(crate) mod sealed {
     /// The operations of a [`Spendable`] pool.
     #[cfg(feature = "orchard")]
     pub trait SpendableOps {
+        /// The viewing key of the account `sk` spends for.
+        fn derive_viewing_key(
+            _: Internal,
+            sk: &<Self as Spendable>::SpendingKey,
+        ) -> <Self as Pool>::ViewingKey
+        where
+            Self: Spendable;
+
+        /// Signs every spend of this pool in `pczt` that `sk` authorizes.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`BuildError::Build`] if a spend cannot be signed.
+        fn sign<R>(
+            _: Internal,
+            rng: R,
+            pczt: pczt::Pczt,
+            sk: &<Self as Spendable>::SpendingKey,
+        ) -> Result<pczt::Pczt, BuildError>
+        where
+            Self: Spendable,
+            R: Rng + CryptoRng;
+
         /// The value of `note`.
         ///
         /// # Errors
@@ -221,7 +251,7 @@ pub(crate) mod sealed {
 pub trait Pool: sealed::Sealed + sealed::PoolOps {
     /// The account's key in this pool, from which its internal address and internal outgoing
     /// viewing key derive.
-    type ViewingKey;
+    type ViewingKey: Clone + PartialEq;
 }
 
 /// A pool a migration spends from.
@@ -239,7 +269,15 @@ pub trait Pool: sealed::Sealed + sealed::PoolOps {
 #[cfg(feature = "orchard")]
 pub trait Spendable: Pool + sealed::SpendableOps {
     /// A note of this pool.
-    type Note;
+    type Note: Clone;
+
+    /// The key that authorizes spends of this pool's notes.
+    type SpendingKey;
+
+    /// When the nullifier of a spend of a note a migration transaction mints is fixed, and with
+    /// it the signature over every transaction spending that note. A note already in the wallet
+    /// is mined, so a spend of it is fixed at [`BindingTime::Plan`] whatever this is.
+    const NULLIFIER_BINDING: BindingTime;
 }
 
 /// A pool a migration moves value into.

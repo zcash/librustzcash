@@ -51,6 +51,10 @@ pub type SourceNote<C> = <<C as Crossing>::Source as Spendable>::Note;
 #[cfg(feature = "orchard")]
 pub type SourceKey<C> = <<C as Crossing>::Source as Pool>::ViewingKey;
 
+/// The key that authorizes spends in the source pool of the crossing `C`.
+#[cfg(feature = "orchard")]
+pub type SourceSpendingKey<C> = <<C as Crossing>::Source as Spendable>::SpendingKey;
+
 /// The account's key in the destination pool of the crossing `C`.
 #[cfg(feature = "orchard")]
 pub type DestinationKey<C> = <<C as Crossing>::Destination as Pool>::ViewingKey;

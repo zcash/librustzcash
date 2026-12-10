@@ -136,12 +136,19 @@ pub fn assert_update_transaction<S: PoolMigrationWrite>(
 ) where
     S::Error: Debug,
 {
-    let row_txid = state
+    let row = state
         .transactions()
         .iter()
         .find(|t| t.id() == id)
-        .expect("the transaction to update is present")
-        .txid();
+        .expect("the transaction to update is present");
+    // A lifecycle update never changes whether a row is built: building a planned transaction
+    // replaces the migration, so a store is not asked to perform that change here.
+    let Some(row_txid) = row.txid() else {
+        return;
+    };
+    if !new.is_built() {
+        return;
+    }
     let new = match new {
         MigrationTxState::Broadcast { .. } => MigrationTxState::Broadcast { txid: row_txid },
         MigrationTxState::Mined { height, .. } => MigrationTxState::Mined {

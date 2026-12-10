@@ -810,13 +810,18 @@ impl MigrationState {
     /// ([`MigrationTransaction::txid`]) and cannot have changed since — signing and proving add
     /// only authorizing data — so a consumer broadcasting a stored transaction has nothing to tell
     /// the engine that the engine does not already know better.
+    ///
+    /// Has no effect on the transaction when it is [`Planned`](MigrationTxState::Planned): an
+    /// unbuilt transaction has no id and cannot have been broadcast.
     pub fn mark_broadcast(&mut self, id: MigrationTransferId) {
-        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id) {
+        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id)
+            && let Some(txid) = tx.txid()
+        {
             // The id is the one derived when the transaction was built, not one the caller
             // supplies: a consumer broadcasting a stored transaction cannot produce a different
             // one, and being able to pass a mismatched id was a way to lose track of a
             // transaction that is on chain.
-            tx.state = MigrationTxState::Broadcast { txid: tx.txid };
+            tx.state = MigrationTxState::Broadcast { txid };
         }
         self.recompute_status();
     }
@@ -836,7 +841,8 @@ impl MigrationState {
     /// exponential delays exist to shape — survive the wallet's absence unchanged, instead of the
     /// missed steps piling up and broadcasting as a cluster.
     ///
-    /// Only PENDING transactions shift ([`AwaitingSignature`](MigrationTxState::AwaitingSignature),
+    /// Only PENDING transactions shift ([`Planned`](MigrationTxState::Planned),
+    /// [`AwaitingSignature`](MigrationTxState::AwaitingSignature),
     /// [`Signed`](MigrationTxState::Signed), [`Proved`](MigrationTxState::Proved)): an in-flight
     /// or mined transaction's schedule has already been served, and moving it would only distort
     /// the record of when it was due. Expiry heights are untouched — a pre-signed transaction's
@@ -845,8 +851,9 @@ impl MigrationState {
     /// expiry path (its rebuild redraws both schedule and expiry). Heights saturate rather than
     /// overflow.
     ///
-    /// A shifted TRANSFER whose proof is still to come ([`AwaitingSignature`](MigrationTxState::AwaitingSignature)
-    /// or [`Signed`](MigrationTxState::Signed)) also gets its anchor boundary REDRAWN against the
+    /// A shifted TRANSFER whose proof is still to come ([`Planned`](MigrationTxState::Planned),
+    /// [`AwaitingSignature`](MigrationTxState::AwaitingSignature) or
+    /// [`Signed`](MigrationTxState::Signed)) also gets its anchor boundary REDRAWN against the
     /// shifted schedule ([`redraw_anchor_boundary`](crate::scheduling::redraw_anchor_boundary)):
     /// the stored boundary was drawn to be in-distribution relative to the ORIGINAL broadcast
     /// height, so keeping it would broadcast an anchor older by the shift than any honest draw —
@@ -869,7 +876,9 @@ impl MigrationState {
         for tx in &mut self.transactions {
             match tx.state {
                 MigrationTxState::Broadcast { .. } | MigrationTxState::Mined { .. } => continue,
-                MigrationTxState::AwaitingSignature | MigrationTxState::Signed => {
+                MigrationTxState::Planned
+                | MigrationTxState::AwaitingSignature
+                | MigrationTxState::Signed => {
                     tx.scheduled_height = spacing.shift(tx.scheduled_height, from, to);
                     if matches!(tx.kind, MigrationTxKind::Transfer { .. })
                         && let Some(prior) = tx.anchor_boundary
@@ -918,15 +927,17 @@ impl MigrationState {
     /// clearing them here costs no information, and a reorg that demotes the row leaves the
     /// oracle to re-derive against the new chain, exactly as
     /// [`Self::truncate_to_height`] leaves a cleared mark to be re-derived.
+    ///
+    /// Has no effect on the transaction when it is [`Planned`](MigrationTxState::Planned): an
+    /// unbuilt transaction has no id and cannot be on chain.
     pub fn mark_mined(&mut self, id: MigrationTransferId, height: BlockHeight) {
-        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id) {
+        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id)
+            && let Some(txid) = tx.txid()
+        {
             // Like `mark_broadcast`, the id comes from the row rather than the caller: the
             // transaction that mined is the one this row describes, and the two could only
             // disagree by mistake.
-            tx.state = MigrationTxState::Mined {
-                txid: tx.txid,
-                height,
-            };
+            tx.state = MigrationTxState::Mined { txid, height };
             tx.unsatisfiable = None;
             tx.broadcast_failure_at = None;
         }
@@ -1203,7 +1214,10 @@ impl MigrationState {
         else {
             return false;
         };
-        tx.pczt = signed_pczt;
+        let Some(built) = tx.built.as_mut() else {
+            return false;
+        };
+        built.pczt = signed_pczt;
         tx.state = MigrationTxState::Signed;
         true
     }
@@ -1472,7 +1486,10 @@ impl MigrationState {
                 },
             )),
             MigrationTxState::Proved => Some((StepKind::Broadcast, t.scheduled_height)),
-            MigrationTxState::Broadcast { .. } | MigrationTxState::Mined { .. } => None,
+            // No kernel step builds a planned transaction.
+            MigrationTxState::Planned
+            | MigrationTxState::Broadcast { .. }
+            | MigrationTxState::Mined { .. } => None,
         }
     }
 
@@ -1641,6 +1658,14 @@ impl MigrationState {
                     // `Signed`/`Proved` transactions are actionable only once their dependencies (the
                     // preparation layers that mint their inputs) are mined and they are due.
                     match t.state {
+                        // Not yet built: it waits on the transactions that produce its inputs.
+                        MigrationTxState::Planned => {
+                            if deps_ok {
+                                (false, None, None)
+                            } else {
+                                (false, None, Some(Blocker::Dependencies))
+                            }
+                        }
                         // Built for an external signer and waiting for its signed PCZT; the wallet's
                         // automatic driver takes no action (the external-signing caller drives it via
                         // `apply_signature`), so it is neither ready nor blocked on the chain.
@@ -1713,7 +1738,7 @@ impl MigrationState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::MigrationTransaction;
+    use crate::engine::{BuiltTransaction, MigrationTransaction};
     use crate::satisfiability::UnsatisfiableCause;
     use zcash_protocol::value::Zatoshis;
 
@@ -1749,12 +1774,14 @@ mod tests {
         MigrationTransaction {
             id: MigrationTransferId(id),
             kind,
-            pczt: Vec::new(),
+            built: state.is_built().then(|| BuiltTransaction {
+                pczt: Vec::new(),
+                txid,
+            }),
             depends_on: Vec::new(),
             scheduled_height: BlockHeight::from_u32(0),
             expiry_height: BlockHeight::from_u32(0),
             anchor_boundary: None,
-            txid,
             state,
             lock_owner: None,
             unsatisfiable: None,
@@ -1967,7 +1994,30 @@ mod tests {
         let mut state = state_with(vec![tx(0, prep(0, 0), MigrationTxState::AwaitingSignature)]);
         assert!(state.apply_signature(MigrationTransferId(0), vec![1u8, 2, 3]));
         assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
-        assert_eq!(state.transactions[0].pczt, vec![1u8, 2, 3]);
+        assert_eq!(
+            state.transactions[0]
+                .pczt()
+                .expect("the transaction is built"),
+            vec![1u8, 2, 3]
+        );
+    }
+
+    /// A planned transaction has no PCZT and no id, so none of the transitions that act on a
+    /// built artifact apply to it: it cannot be marked broadcast or mined, signed, or proved,
+    /// and each attempt leaves it planned and unbuilt.
+    #[test]
+    fn a_planned_transaction_admits_no_built_transition() {
+        let mut state = state_with(vec![tx(0, transfer(0), MigrationTxState::Planned)]);
+        let id = MigrationTransferId(0);
+        let planned = state.transactions[0].clone();
+        assert_eq!(planned.built(), None);
+
+        state.mark_broadcast(id);
+        state.mark_mined(id, BlockHeight::from_u32(10));
+        assert!(!state.apply_signature(id, vec![1u8]));
+        state.set_transaction_proved(id, vec![2u8], None);
+
+        assert_eq!(state.transactions[0], planned);
     }
 
     #[test]
@@ -1988,7 +2038,12 @@ mod tests {
         // misrouted signature cannot overwrite the stored one).
         assert!(state.apply_signature(MigrationTransferId(0), vec![1u8]));
         assert!(!state.apply_signature(MigrationTransferId(0), vec![2u8]));
-        assert_eq!(state.transactions[0].pczt, vec![1u8]);
+        assert_eq!(
+            state.transactions[0]
+                .pczt()
+                .expect("the transaction is built"),
+            vec![1u8]
+        );
     }
 
     #[test]
