@@ -260,6 +260,29 @@ impl<'a, V> SignableInput<'a, V> {
     }
 }
 
+/// A PQ input that is signable because the coin it spends is known.
+#[derive(Debug, Getters)]
+#[getset(get = "pub")]
+pub struct SignablePqInput<'a, V> {
+    /// The index of this input in the PQ input list.
+    pub(crate) index: usize,
+    /// The outpoint spent by this input.
+    pub(crate) prevout: OutPoint,
+    /// The sequence number of this input.
+    pub(crate) sequence: u32,
+    /// The PQ coin that this input spends.
+    pub(crate) coin: &'a pq::Output<V>,
+}
+
+/// An input of a transparent bundle, legacy or PQ, whose signature digest a signer needs.
+#[derive(Debug)]
+pub enum SignableTransparentInput<'a, V> {
+    /// An input in the legacy input list.
+    Legacy(SignableInput<'a, V>),
+    /// An input in the PQ input list.
+    Pq(SignablePqInput<'a, V>),
+}
+
 #[cfg(test)]
 mod tests {
 
