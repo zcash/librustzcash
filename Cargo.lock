@@ -7813,7 +7813,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_protocol"
-version = "0.12.0-pre.0"
+version = "0.12.0-pre.1"
 dependencies = [
  "corez",
  "document-features",
