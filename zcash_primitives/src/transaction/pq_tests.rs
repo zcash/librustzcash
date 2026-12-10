@@ -308,6 +308,12 @@ fn context(coins: [pq::Output<Zatoshis>; 2]) -> TransparentSigningContext<Zatosh
     )
 }
 fn data(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> TransactionData<Authorized> {
+    data_with_authorization::<Authorized>(bundle)
+}
+
+fn data_with_authorization<A: super::Authorization>(
+    bundle: Bundle<A::TransparentAuth, Zatoshis>,
+) -> TransactionData<A> {
     let mut vp = ValuePoolDeltasBuilder::new();
     vp.set(
         BundleId::new(BundleType::TRANSPARENT, BundleVariant::DEFAULT),
@@ -330,6 +336,252 @@ fn data(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> TransactionData<Auth
         Default::default(),
     )
     .unwrap()
+}
+
+#[cfg(feature = "transparent-inputs")]
+mod builder_signing {
+    use alloc::{vec, vec::Vec};
+
+    use secp256k1::{Message, PublicKey, SecretKey, ecdsa::Signature};
+    use transparent::{
+        address::TransparentAddress,
+        builder::{
+            Error, PqInputInfo, TransparentBuilder, TransparentSigningSet,
+            Unauthorized as TransparentUnauthorized,
+        },
+        bundle::{OutPoint, TxOut, pq},
+        sighash::{SIGHASH_ALL, SignableInput, TransparentSigningContext},
+    };
+    use zcash_protocol::value::Zatoshis;
+    use zcash_script::script;
+
+    use super::{amount, coin, data, data_with_authorization, replace_pq_lists};
+    use crate::transaction::{
+        Authorization, Authorized,
+        sighash::{V7SighashData, V7SignatureContext},
+    };
+
+    #[derive(Clone, Debug)]
+    struct BuilderAuthorization;
+
+    impl Authorization for BuilderAuthorization {
+        type TransparentAuth = TransparentUnauthorized<Zatoshis>;
+        type SaplingAuth = <Authorized as Authorization>::SaplingAuth;
+        type OrchardAuth = <Authorized as Authorization>::OrchardAuth;
+    }
+
+    struct LegacyFixture {
+        builder: TransparentBuilder<Zatoshis>,
+        keys: TransparentSigningSet,
+        coins: Vec<(OutPoint, TxOut<Zatoshis>)>,
+        public_keys: Vec<PublicKey>,
+    }
+
+    fn legacy_fixture() -> LegacyFixture {
+        let mut builder = TransparentBuilder::empty();
+        let mut keys = TransparentSigningSet::new();
+        let mut coins = Vec::new();
+        let mut public_keys = Vec::new();
+        for (byte, value) in [(0x11, 3000), (0x22, 5000)] {
+            let key = SecretKey::from_secret_bytes([byte; 32]).unwrap();
+            let public_key = keys.add_key(key);
+            let address = TransparentAddress::from_pubkey(&public_key);
+            let coin = TxOut::new(amount(value), address.script().into());
+            let outpoint = OutPoint::new([byte; 32], 0);
+            builder
+                .add_p2pkh_input(public_key, outpoint.clone(), coin.clone())
+                .unwrap();
+            coins.push((outpoint, coin));
+            public_keys.push(public_key);
+        }
+        LegacyFixture {
+            builder,
+            keys,
+            coins,
+            public_keys,
+        }
+    }
+
+    #[test]
+    fn builder_v7_legacy_signatures_commit_to_pq_outputs() {
+        let LegacyFixture {
+            mut builder,
+            keys,
+            coins,
+            public_keys,
+        } = legacy_fixture();
+        let outputs = vec![coin(2500, 0x33), coin(4500, 0x44)];
+        for output in &outputs {
+            builder.add_pq_output(output.clone());
+        }
+        assert_eq!(builder.pq_outputs(), outputs);
+        let unsigned = builder.build().unwrap();
+        let tx = data_with_authorization::<BuilderAuthorization>(unsigned.clone());
+        let prepared = V7SighashData::from_authorizing_context(&tx, &()).unwrap();
+        let calculate_sighash = |input: SignableInput<'_, Zatoshis>| {
+            let index = *input.index();
+            assert_eq!(input.prevout(), &coins[index].0);
+            assert_eq!(*input.value(), coins[index].1.value());
+            assert_eq!(*input.script_pubkey(), coins[index].1.script_pubkey());
+            *prepared
+                .signature_hash(&V7SignatureContext::Transparent { index })
+                .unwrap()
+                .as_ref()
+        };
+        let independent_context = TransparentSigningContext::new(coins.clone(), vec![]);
+        for signed in [
+            unsigned
+                .clone()
+                .apply_signatures(calculate_sighash, &keys)
+                .unwrap(),
+            unsigned
+                .try_apply_signatures(|input| Ok::<_, Error>(calculate_sighash(input)), &keys)
+                .unwrap(),
+        ] {
+            assert_eq!(signed.pq_outputs(), outputs);
+            assert!(signed.pq_inputs().is_empty());
+            let signed_tx = data(signed.clone());
+            let independent =
+                V7SighashData::from_transaction(&signed_tx, &(), &independent_context).unwrap();
+            assert_eq!(prepared.txid(), independent.txid());
+
+            let mut changed_outputs = outputs.clone();
+            changed_outputs[0] = pq::Output::new(
+                outputs[0].value(),
+                outputs[0].scheme(),
+                *outputs[1].commitment(),
+            );
+            let changed_tx = data(replace_pq_lists(&signed, vec![], changed_outputs));
+            let changed =
+                V7SighashData::from_transaction(&changed_tx, &(), &independent_context).unwrap();
+            assert_ne!(independent.txid(), changed.txid());
+
+            for (index, input) in signed.vin().iter().enumerate() {
+                // P2PKH pushes a DER signature with its hash type, then the public key.
+                let script_sig = &input.script_sig().0.0;
+                let signature_len = usize::from(script_sig[0]);
+                let signature_bytes = &script_sig[1..1 + signature_len];
+                assert_eq!(signature_bytes.last(), Some(&SIGHASH_ALL));
+                let signature =
+                    Signature::from_der(&signature_bytes[..signature_bytes.len() - 1]).unwrap();
+                let public_key_bytes = public_keys[index].serialize();
+                assert_eq!(
+                    usize::from(script_sig[1 + signature_len]),
+                    public_key_bytes.len()
+                );
+                assert_eq!(&script_sig[2 + signature_len..], public_key_bytes);
+
+                let own_context = V7SignatureContext::Transparent { index };
+                let own = *independent.signature_hash(&own_context).unwrap().as_ref();
+                let sibling = *independent
+                    .signature_hash(&V7SignatureContext::Transparent { index: 1 - index })
+                    .unwrap()
+                    .as_ref();
+                let changed_output = *changed.signature_hash(&own_context).unwrap().as_ref();
+                assert_ne!(own, sibling);
+                assert_ne!(own, changed_output);
+                public_keys[index]
+                    .verify(Message::from_digest(own), &signature)
+                    .expect("the signature must verify over its own independently computed digest");
+                for wrong in [sibling, changed_output] {
+                    assert!(
+                        public_keys[index]
+                            .verify(Message::from_digest(wrong), &signature)
+                            .is_err()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn builder_v7_context_commits_legacy_digests_to_spent_pq_coins() {
+        let bodies = [script::Code(vec![0x51]), script::Code(vec![0x52])];
+        let pq_coins = [
+            pq::Output::new(
+                amount(9000),
+                pq::Scheme::BONSAI,
+                pq::Commitment::from_body(&bodies[0].0),
+            ),
+            pq::Output::new(
+                amount(11000),
+                pq::Scheme::BONSAI,
+                pq::Commitment::from_body(&bodies[1].0),
+            ),
+        ];
+        let outpoints = [OutPoint::new([0x55; 32], 1), OutPoint::new([0x66; 32], 2)];
+        let build = |spent: &[pq::Output<Zatoshis>; 2]| {
+            let mut builder = legacy_fixture().builder;
+            for ((outpoint, coin), body) in outpoints.iter().zip(spent).zip(&bodies) {
+                builder.add_pq_input(
+                    PqInputInfo::from_parts(outpoint.clone(), coin.clone(), body.clone()).unwrap(),
+                );
+            }
+            assert_eq!(builder.pq_inputs().len(), spent.len());
+            builder.add_pq_output(coin(27000, 0x77));
+            builder.build().unwrap()
+        };
+        let explicit_context = |spent: &[pq::Output<Zatoshis>; 2]| {
+            TransparentSigningContext::new(
+                legacy_fixture().coins,
+                outpoints
+                    .iter()
+                    .cloned()
+                    .zip(spent.iter().cloned())
+                    .collect(),
+            )
+        };
+        let tx = data_with_authorization::<BuilderAuthorization>(build(&pq_coins));
+        let prepared = V7SighashData::from_authorizing_context(&tx, &()).unwrap();
+        let independent =
+            V7SighashData::from_transaction(&tx, &(), &explicit_context(&pq_coins)).unwrap();
+        assert_eq!(prepared.txid(), independent.txid());
+        for signer in [
+            V7SignatureContext::Transparent { index: 0 },
+            V7SignatureContext::Transparent { index: 1 },
+            V7SignatureContext::Pq { index: 0 },
+            V7SignatureContext::Pq { index: 1 },
+        ] {
+            assert_eq!(
+                prepared.signature_hash(&signer).unwrap().as_ref(),
+                independent.signature_hash(&signer).unwrap().as_ref()
+            );
+        }
+
+        for changed_index in 0..pq_coins.len() {
+            let mut changed_coins = pq_coins.clone();
+            changed_coins[changed_index] = pq::Output::new(
+                (pq_coins[changed_index].value() + amount(1)).unwrap(),
+                pq_coins[changed_index].scheme(),
+                *pq_coins[changed_index].commitment(),
+            );
+            // Only spent-coin context changes: the delta map and all effects stay fixed.
+            // Digest preparation does not perform consensus balance validation.
+            let changed_tx = data_with_authorization::<BuilderAuthorization>(build(&changed_coins));
+            let changed = V7SighashData::from_authorizing_context(&changed_tx, &()).unwrap();
+            let changed_independent = V7SighashData::from_transaction(
+                &changed_tx,
+                &(),
+                &explicit_context(&changed_coins),
+            )
+            .unwrap();
+            assert_eq!(prepared.txid(), changed.txid());
+            for index in 0..tx.transparent_bundle().unwrap().vin().len() {
+                let signer = V7SignatureContext::Transparent { index };
+                assert_eq!(
+                    changed.signature_hash(&signer).unwrap().as_ref(),
+                    changed_independent
+                        .signature_hash(&signer)
+                        .unwrap()
+                        .as_ref()
+                );
+                assert_ne!(
+                    prepared.signature_hash(&signer).unwrap().as_ref(),
+                    changed.signature_hash(&signer).unwrap().as_ref()
+                );
+            }
+        }
+    }
 }
 
 fn check_local_rules(
