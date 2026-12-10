@@ -32,6 +32,8 @@ use {
 #[cfg(any(feature = "transparent-inputs", feature = "transparent-key-encoding"))]
 use secp256k1::PublicKey;
 
+pub mod window;
+
 #[cfg(feature = "transparent-inputs")]
 pub mod gap_limits;
 
@@ -1192,6 +1194,32 @@ impl ShieldingOvks {
     /// outputs it sends to other recipients.
     pub fn external(&self) -> &ExternalOvk {
         &self.external
+    }
+}
+
+/// Proptest strategies for the types of this module.
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing {
+    use proptest::prelude::*;
+
+    use super::NonHardenedChildIndex;
+
+    /// Returns a strategy that generates a [`NonHardenedChildIndex`] below `bound`.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `bound`: the exclusive upper bound of the generated index, clipped to the
+    ///   non-hardened index space. A `bound` of 0 acts as 1.
+    ///
+    /// Outputs: the strategy.
+    ///
+    /// Side effects: None.
+    pub fn arb_non_hardened_child_index(
+        bound: u32,
+    ) -> impl Strategy<Value = NonHardenedChildIndex> {
+        let bound = bound.clamp(1, NonHardenedChildIndex::MAX.index().saturating_add(1));
+        (0..bound).prop_map(NonHardenedChildIndex::const_from_index)
     }
 }
 
