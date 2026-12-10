@@ -739,8 +739,8 @@ pub(crate) mod tests {
             get_account_ref,
             scanning::{insert_queue_entries, priority_code, suggest_scan_ranges},
             transparent::{
-                find_gap_start, generate_address_range, generate_gap_addresses,
-                reconcile_and_extend_gaps,
+                generate_address_range, generate_gap_addresses, reconcile_and_extend_gaps,
+                watch_window,
             },
         },
     };
@@ -1214,13 +1214,14 @@ pub(crate) mod tests {
         let tx = conn.unchecked_transaction().unwrap();
         let account_ref = get_account_ref(&tx, account.id()).unwrap();
         assert_eq!(
-            find_gap_start(
+            watch_window(
                 &tx,
                 account_ref,
                 TransparentKeyScope::EXTERNAL,
-                GapLimits::default().external().get(),
+                GapLimits::default().external(),
             )
-            .unwrap(),
+            .unwrap()
+            .map(|w| w.start()),
             NonHardenedChildIndex::from_index(2),
         );
         drop(tx);
@@ -1467,13 +1468,14 @@ pub(crate) mod tests {
             .unwrap();
 
             assert_eq!(
-                find_gap_start(
+                watch_window(
                     &conn,
                     account_ref,
                     TransparentKeyScope::EXTERNAL,
-                    GapLimits::default().external().get(),
+                    GapLimits::default().external(),
                 )
-                .unwrap(),
+                .unwrap()
+                .map(|w| w.start()),
                 NonHardenedChildIndex::from_index(22),
                 "the gap advanced past the highest recognized index",
             );
@@ -1539,13 +1541,9 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        find_gap_start(
-            &conn,
-            account_ref,
-            TransparentKeyScope::EXTERNAL,
-            gap_limit.get(),
-        )
-        .unwrap()
+        watch_window(&conn, account_ref, TransparentKeyScope::EXTERNAL, gap_limit)
+            .unwrap()
+            .map(|w| w.start())
     }
 
     /// The gap start is the first gap of BIP 44: the least `s` that is 0 or follows a used index,

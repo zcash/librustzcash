@@ -29,7 +29,7 @@ use {
         GapLimits,
         wallet::{
             encoding::{decode_diversifier_index_be, encode_diversifier_index_be, epoch_seconds},
-            transparent::{find_gap_start, generate_address_range_internal, next_check_time},
+            transparent::{generate_address_range_internal, next_check_time, watch_window},
         },
     },
     ReceiverRequirement::*,
@@ -763,7 +763,9 @@ impl<P: consensus::Parameters, C: Clock, R: Rng> RusqliteMigration for Migration
                     }
                 };
 
-                if let Some(gap_start) = find_gap_start(conn, account_id, key_scope, gap_limit.get())? {
+                if let Some(gap_start) =
+                    watch_window(conn, account_id, key_scope, gap_limit)?.map(|w| w.start())
+                {
                     generate_address_range_internal(
                         conn,
                         &self.params,

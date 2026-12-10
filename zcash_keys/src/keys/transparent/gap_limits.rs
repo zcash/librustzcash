@@ -13,7 +13,7 @@ use crate::{
         UnifiedIncomingViewingKey,
         transparent::{
             AccountPubKey, IncomingViewingKey, NonHardenedChildIndex, NonHardenedChildRange,
-            TransparentKeyScope, zip48::P2shFullViewingKey,
+            TransparentKeyScope, window::Window, zip48::P2shFullViewingKey,
         },
     },
 };
@@ -145,17 +145,34 @@ pub trait AddressStore {
     /// A wallet-internal account identifier.
     type AccountRef: Copy + Eq + Hash;
 
-    /// Returns the transparent address index at the start of the first gap of at least `gap_limit`
-    /// indices in the given account, considering only addresses derived for the specified key scope.
+    /// Returns the watch window of the given account and key scope.
     ///
-    /// Returns `Ok(None)` if the gap would start at an index greater than the maximum valid
-    /// non-hardened transparent child index.
-    fn find_gap_start(
+    /// The watch window is [`Window::compute`] applied to the set of used child indices in
+    /// that scope. A child index is used if a mined transaction pays an output, transparent or
+    /// shielded, to an address derived at that index. A mined transaction has one or more
+    /// confirmations; an unmined transaction does not count. The used set contains the
+    /// settled indices from which [ZIP 333] computes its window, so the watch window starts at
+    /// or after the start of the ZIP 333 window.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `account_ref`: the account to read.
+    /// - `key_scope`: the key scope to read.
+    /// - `size`: the window size.
+    ///
+    /// Outputs: the watch window, or `Ok(None)` exactly when [`Window::compute`] returns
+    /// `None`. Returns an error if the storage backend fails.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    fn watch_window(
         &self,
         account_ref: Self::AccountRef,
         key_scope: TransparentKeyScope,
-        gap_limit: u32,
-    ) -> Result<Option<NonHardenedChildIndex>, Self::Error>;
+        size: NonZeroU32,
+    ) -> Result<Option<Window<NonHardenedChildIndex>>, Self::Error>;
 
     /// Persists a range of derived transparent addresses to the wallet storage.
     ///
@@ -389,14 +406,14 @@ where
         ))?;
 
     let mut highest_used: Option<NonHardenedChildIndex> = None;
-    while let Some(gap_start) = wallet_db
-        .find_gap_start(account_id, key_scope, gap_limit.get())
+    while let Some(window) = wallet_db
+        .watch_window(account_id, key_scope, gap_limit)
         .map_err(GapAddressesError::Storage)?
     {
-        // Reconciliation reported an address used at or beyond this gap start, so the store
+        // Reconciliation reported an address used at or beyond this window start, so the store
         // disagrees with it. Deriving a window that overlaps the previous one could repeat
         // forever, so stop here; that window has already been stored and checked.
-        if highest_used.is_some_and(|used| gap_start <= used) {
+        if highest_used.is_some_and(|used| window.start() <= used) {
             break;
         }
 
@@ -405,7 +422,7 @@ where
             account_ufvk,
             key_scope,
             request,
-            gap_start..gap_start.saturating_add(gap_limit.get()),
+            window.start()..window.start().saturating_add(gap_limit.get()),
             require_key,
         )
         .map_err(GapAddressesError::AddressGeneration)?;

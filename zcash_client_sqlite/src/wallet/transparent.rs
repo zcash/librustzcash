@@ -1,7 +1,7 @@
 //! Functions for transparent input support in the wallet.
 use core::ops::Range;
 use std::{
-    collections::{HashMap, HashSet, hash_map::Entry},
+    collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
     num::{NonZeroU32, TryFromIntError},
     ops::DerefMut,
     rc::Rc,
@@ -38,6 +38,7 @@ use zcash_keys::{
         transparent::{
             IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::{GapLimits, ReconcileOutcome, generate_address_list},
+            window::Window,
             zip48::P2shFullViewingKey,
         },
     },
@@ -304,10 +305,11 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
         .iter()
         .filter_map(|key_scope| {
             key_scope.as_transparent().and_then(|t_key_scope| {
-                gap_limits.limit_for(t_key_scope).map(NonZeroU32::get).and_then(|limit| {
-                    find_gap_start(conn, account_id, t_key_scope, limit)
+                gap_limits.limit_for(t_key_scope).and_then(|limit| {
+                    watch_window(conn, account_id, t_key_scope, limit)
+                        .map(|window| window.map(|w| w.start()))
                         .transpose()
-                        .map(|res| res.map(|child_idx| (t_key_scope, (limit, child_idx))))
+                        .map(|res| res.map(|child_idx| (t_key_scope, (limit.get(), child_idx))))
                 })
             })
         })
@@ -562,73 +564,77 @@ pub(crate) fn get_legacy_transparent_address<P: consensus::Parameters>(
     Ok(None)
 }
 
-/// Returns the transparent address index at the start of the first gap of at least `gap_limit`
-/// indices in the given account, considering only addresses derived for the specified key scope.
+/// Returns the child indices in one account and transparent key scope whose addresses have
+/// received an output in a mined transaction, optionally only those mined at or below a height.
 ///
-/// The gap start is the first gap of [BIP 44]: the least index `s` such that `s` is 0 or follows
-/// a used index, and no index in `[s, s + gap_limit)` is used. An index is used if its address
-/// has received an output in a mined transaction.
+/// Preconditions: None.
 ///
-/// Returns `Ok(None)` if the gap would start at an index greater than the maximum valid
-/// non-hardened transparent child index.
+/// Inputs:
+/// - `account_id`, `key_scope`: the account and scope to read.
+/// - `mined_at_or_below`: if `Some(h)`, only indices whose first mined use is at height `h` or
+///   below count; if `None`, every mined use counts.
 ///
-/// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
-pub(crate) fn find_gap_start(
+/// Outputs: the set of indices. Returns an error in these cases:
+/// - [`SqliteClientError::AddressGeneration`] with
+///   [`AddressGenerationError::UnsupportedTransparentKeyScope`], if `key_scope` has no database
+///   encoding.
+/// - [`SqliteClientError::DbError`], if the query fails.
+/// - [`SqliteClientError::CorruptedData`], if the database holds an invalid child index.
+///
+/// Side effects: None.
+pub(crate) fn used_child_indices(
     conn: &rusqlite::Connection,
     account_id: AccountRef,
     key_scope: TransparentKeyScope,
-    gap_limit: u32,
-) -> Result<Option<NonHardenedChildIndex>, SqliteClientError> {
-    match conn
-        .query_row(
-            r#"
-            WITH used AS (
-                SELECT a.transparent_child_index
-                FROM v_address_first_use a
-                WHERE a.account_id = :account_id
-                AND a.key_scope = :key_scope
-                AND a.transparent_child_index IS NOT NULL
-                AND a.first_use_height IS NOT NULL
-            ),
-            offsets AS (
-                SELECT
-                    transparent_child_index,
-                    LEAD(transparent_child_index)
-                        OVER (ORDER BY transparent_child_index)
-                        AS next_child_index
-                FROM used
-            )
-            SELECT gap_start FROM (
-                -- the gap starting at 0 counts only when the indices below the lowest
-                -- used index number at least :gap_limit.
-                SELECT 0 AS gap_start
-                WHERE (SELECT MIN(transparent_child_index) FROM used) >= :gap_limit
-            UNION ALL
-                SELECT transparent_child_index + 1 AS gap_start
-                FROM offsets
-                -- both next_child_index and transparent_child_index are used indices,
-                -- so the gap between them is one less than their difference; if it is
-                -- at least the gap limit, then we have found a gap.
-                -- if next_child_index is NULL, then we have reached the end of
-                -- the allocated indices (the remainder of the index space is a gap).
-                WHERE next_child_index - transparent_child_index - 1 >= :gap_limit
-                OR next_child_index IS NULL
-            )
-            ORDER BY gap_start
-            LIMIT 1
-            "#,
-            named_params![
-                ":account_id": account_id.0,
-                ":key_scope": KeyScope::try_from(key_scope)?.encode(),
-                ":gap_limit": gap_limit
-            ],
-            |row| row.get::<_, u32>(0),
-        )
-        .optional()?
-    {
-        Some(i) => Ok(NonHardenedChildIndex::from_index(i)),
-        None => Ok(Some(NonHardenedChildIndex::ZERO)),
-    }
+    mined_at_or_below: Option<BlockHeight>,
+) -> Result<BTreeSet<NonHardenedChildIndex>, SqliteClientError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT transparent_child_index
+         FROM v_address_first_use
+         WHERE account_id = :account_id
+         AND key_scope = :key_scope
+         AND transparent_child_index IS NOT NULL
+         AND first_use_height IS NOT NULL
+         AND (:max_height IS NULL OR first_use_height <= :max_height)",
+    )?;
+    stmt.query_and_then(
+        named_params![
+            ":account_id": account_id.0,
+            ":key_scope": KeyScope::try_from(key_scope)?.encode(),
+            ":max_height": mined_at_or_below.map(u32::from),
+        ],
+        |row| decode_transparent_child_index(row.get(0)?),
+    )?
+    .collect()
+}
+
+/// Returns the watch window of an account and transparent key scope: [`Window::compute`]
+/// applied to the set of used child indices in that scope.
+///
+/// A child index is used if a mined transaction pays an output, transparent or shielded, to an
+/// address derived at that index; this function reads every received-output table. A mined
+/// transaction has one or more confirmations; an unmined transaction does not count. The
+/// wallet derives, stores and looks for the addresses from index 0 through the last index of
+/// this window.
+///
+/// Preconditions: None.
+///
+/// Inputs: the account, the key scope and the window size.
+///
+/// Outputs: the window, or `None` if the index space is exhausted. Returns the errors of
+/// [`used_child_indices`].
+///
+/// Side effects: None.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+pub(crate) fn watch_window(
+    conn: &rusqlite::Connection,
+    account_id: AccountRef,
+    key_scope: TransparentKeyScope,
+    size: NonZeroU32,
+) -> Result<Option<Window<NonHardenedChildIndex>>, SqliteClientError> {
+    let used = used_child_indices(conn, account_id, key_scope, None)?;
+    Ok(Window::compute(&used, size))
 }
 
 pub(crate) fn decode_transparent_child_index(
@@ -661,7 +667,7 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
     params: &P,
     account_id: AccountRef,
     key_scope: TransparentKeyScope,
-    gap_limit: u32,
+    gap_limit: NonZeroU32,
     n: usize,
 ) -> Result<
     (
@@ -673,9 +679,11 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
     let derivation = AddressDerivation::of_account(conn, account_id)?;
     derivation.check_scope(key_scope)?;
 
-    let gap_start = find_gap_start(conn, account_id, key_scope, gap_limit)?.ok_or(
-        SqliteClientError::AddressGeneration(AddressGenerationError::DiversifierSpaceExhausted),
-    )?;
+    let gap_start = watch_window(conn, account_id, key_scope, gap_limit)?
+        .map(|w| w.start())
+        .ok_or(SqliteClientError::AddressGeneration(
+            AddressGenerationError::DiversifierSpaceExhausted,
+        ))?;
 
     let mut stmt_addrs_to_reserve = conn.prepare(
         "SELECT id, transparent_child_index, cached_transparent_receiver_address
@@ -697,7 +705,7 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
                 ":gap_start": gap_start.index(),
                 // NOTE: this approach means that the address at index 2^31 - 1 will never be
                 // allocated. I think that's fine.
-                ":gap_end": gap_start.saturating_add(gap_limit).index(),
+                ":gap_end": gap_start.saturating_add(gap_limit.get()).index(),
                 ":n": n
             },
             |row| {
@@ -958,7 +966,7 @@ pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
     params: &P,
     account_id: AccountRef,
     key_scope: TransparentKeyScope,
-    gap_limit: u32,
+    gap_limit: NonZeroU32,
     n: usize,
 ) -> Result<Vec<(AddressRef, TransparentAddress, TransparentAddressMetadata)>, SqliteClientError> {
     if n == 0 {
@@ -968,7 +976,7 @@ pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
     let (gap_start, addresses_to_reserve) =
         select_addrs_to_reserve(conn, params, account_id, key_scope, gap_limit, n)?;
 
-    let gap_end = gap_start.index() + gap_limit;
+    let gap_end = gap_start.index().saturating_add(gap_limit.get());
     if addresses_to_reserve.len() < n {
         return Err(SqliteClientError::ReachedGapLimit(
             <Option<TransparentKeyScope>>::from(key_scope)
@@ -1007,7 +1015,7 @@ pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
                     current_chain_tip,
                     GapMetadata::InGap {
                         gap_position: address_index.index().saturating_sub(gap_start.index()),
-                        gap_limit,
+                        gap_limit: gap_limit.get(),
                     },
                 ),
             )
@@ -1263,11 +1271,11 @@ pub(crate) fn generate_gap_addresses<P: consensus::Parameters>(
     }
 
     let mut highest_used: Option<NonHardenedChildIndex> = None;
-    while let Some(gap_start) = find_gap_start(conn, account_id, key_scope, gap_limit.get())? {
-        // Reconciliation reported an address used at or beyond this gap start, so the stored
+    while let Some(window) = watch_window(conn, account_id, key_scope, gap_limit)? {
+        // Reconciliation reported an address used at or beyond this window start, so the stored
         // addresses disagree with it. Deriving a window that overlaps the previous one could
         // repeat forever, so stop here; that window has already been stored and checked.
-        if highest_used.is_some_and(|used| gap_start <= used) {
+        if highest_used.is_some_and(|used| window.start() <= used) {
             break;
         }
 
@@ -1276,7 +1284,7 @@ pub(crate) fn generate_gap_addresses<P: consensus::Parameters>(
             account.ufvk(),
             key_scope,
             request,
-            gap_start..gap_start.saturating_add(gap_limit.get()),
+            window.start()..window.start().saturating_add(gap_limit.get()),
             require_key,
         )?;
         store_address_range(conn, params, account_id, key_scope, address_list.clone())?;
@@ -1470,13 +1478,15 @@ pub(crate) fn utxo_query_height(
          AND au.transparent_child_index >= :transparent_child_index",
     )?;
 
-    let mut get_height = |key_scope: TransparentKeyScope, gap_limit: u32| {
-        if let Some(gap_start) = find_gap_start(conn, account_ref, key_scope, gap_limit)? {
+    let mut get_height = |key_scope: TransparentKeyScope, gap_limit: NonZeroU32| {
+        if let Some(gap_start) =
+            watch_window(conn, account_ref, key_scope, gap_limit)?.map(|w| w.start())
+        {
             stmt.query_row(
                 named_params! {
                     ":account_id": account_ref.0,
                     ":key_scope": KeyScope::try_from(key_scope)?.encode(),
-                    ":transparent_child_index": gap_start.index().saturating_sub(gap_limit + 1)
+                    ":transparent_child_index": gap_start.index().saturating_sub(gap_limit.get().saturating_add(1))
                 },
                 |row| {
                     row.get::<_, Option<u32>>(0)
@@ -1491,8 +1501,8 @@ pub(crate) fn utxo_query_height(
         }
     };
 
-    let h_external = get_height(TransparentKeyScope::EXTERNAL, gap_limits.external().get())?;
-    let h_internal = get_height(TransparentKeyScope::INTERNAL, gap_limits.internal().get())?;
+    let h_external = get_height(TransparentKeyScope::EXTERNAL, gap_limits.external())?;
+    let h_internal = get_height(TransparentKeyScope::INTERNAL, gap_limits.internal())?;
 
     match (h_external, h_internal) {
         (Some(ext), Some(int)) => Ok(std::cmp::min(ext, int)),
@@ -3171,27 +3181,27 @@ fn address_metadata_from_row(
                 let exposure = exposed_at_height.map_or(
                     Ok::<_, SqliteClientError>(Exposure::Unknown),
                     |at_height| {
-                        let gap_metadata = match gap_limits
-                            .limit_for(t_key_scope)
-                            .map(NonZeroU32::get)
-                        {
+                        let gap_metadata = match gap_limits.limit_for(t_key_scope) {
                             None => GapMetadata::DerivationUnknown,
-                            Some(gap_limit) => {
-                                find_gap_start(conn, account_id, t_key_scope, gap_limit)?.map_or(
-                                    GapMetadata::GapRecoverable { gap_limit },
-                                    |gap_start| {
-                                        if let Some(gap_position) =
-                                            address_index.index().checked_sub(gap_start.index())
-                                        {
-                                            GapMetadata::InGap {
-                                                gap_position,
-                                                gap_limit,
+                            Some(window_size) => {
+                                let gap_limit = window_size.get();
+                                watch_window(conn, account_id, t_key_scope, window_size)?
+                                    .map(|w| w.start())
+                                    .map_or(
+                                        GapMetadata::GapRecoverable { gap_limit },
+                                        |gap_start| {
+                                            if let Some(gap_position) =
+                                                address_index.index().checked_sub(gap_start.index())
+                                            {
+                                                GapMetadata::InGap {
+                                                    gap_position,
+                                                    gap_limit,
+                                                }
+                                            } else {
+                                                GapMetadata::GapRecoverable { gap_limit }
                                             }
-                                        } else {
-                                            GapMetadata::GapRecoverable { gap_limit }
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
                             }
                         };
 
@@ -3764,7 +3774,7 @@ mod tests {
         wallet::{
             encoding::{KeyScope, ReceiverFlags, encode_diversifier_index_be},
             get_account_ref,
-            transparent::{ephemeral, find_gap_start, reserve_next_n_addresses},
+            transparent::{ephemeral, reserve_next_n_addresses, watch_window},
             upsert_address,
         },
     };
@@ -5539,12 +5549,13 @@ mod tests {
 
         let check = |db: &WalletDb<_, _, _, _>, account_id| {
             eprintln!("checking {account_id:?}");
-            let gap_start = find_gap_start(
+            let gap_start = watch_window(
                 &db.conn,
                 account_id,
                 TransparentKeyScope::EPHEMERAL,
-                db.gap_limits.ephemeral().get(),
-            );
+                db.gap_limits.ephemeral(),
+            )
+            .map(|window| window.map(|w| w.start()));
             assert_matches!(
                 gap_start, Ok(addr_index)
                     if addr_index == Some(NonHardenedChildIndex::ZERO)
@@ -5581,7 +5592,7 @@ mod tests {
                 &db.params,
                 account_id,
                 TransparentKeyScope::EPHEMERAL,
-                db.gap_limits.ephemeral().get(),
+                db.gap_limits.ephemeral(),
                 (db.gap_limits.ephemeral().get() / 2) as usize,
             )
             .unwrap();
@@ -5599,7 +5610,7 @@ mod tests {
                     &db.params,
                     account_id,
                     TransparentKeyScope::EPHEMERAL,
-                    db.gap_limits.ephemeral().get(),
+                    db.gap_limits.ephemeral(),
                     db.gap_limits.ephemeral().get() as usize
                 ),
                 Err(SqliteClientError::ReachedGapLimit(..))

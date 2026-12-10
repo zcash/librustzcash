@@ -15,7 +15,7 @@ use crate::{
 // for tests and the `test-dependencies` feature.
 #[cfg(any(test, feature = "test-dependencies"))]
 use {
-    crate::{AccountRef, GapLimits, wallet::transparent::find_gap_start},
+    crate::{AccountRef, GapLimits, wallet::transparent::watch_window},
     ::transparent::address::TransparentAddress,
     std::{ops::Range, time::SystemTime},
     zcash_client_backend::wallet::{Exposure, GapMetadata, TransparentAddressMetadata},
@@ -66,12 +66,13 @@ pub(crate) fn get_known_ephemeral_addresses<P: consensus::Parameters>(
     account_id: AccountRef,
     index_range: Option<Range<NonHardenedChildIndex>>,
 ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, SqliteClientError> {
-    let gap_start = find_gap_start(
+    let gap_start = watch_window(
         conn,
         account_id,
         TransparentKeyScope::EPHEMERAL,
-        gap_limits.ephemeral().get(),
-    )?;
+        gap_limits.ephemeral(),
+    )?
+    .map(|w| w.start());
 
     let mut stmt = conn.prepare(
         "SELECT

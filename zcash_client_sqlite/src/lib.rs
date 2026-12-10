@@ -131,6 +131,7 @@ use {
     zcash_keys::keys::transparent::{
         NonHardenedChildIndex, TransparentKeyScope,
         gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
+        window::Window,
     },
 };
 
@@ -2812,7 +2813,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             &self.params,
             account_id,
             TransparentKeyScope::EPHEMERAL,
-            self.gap_limits.ephemeral().get(),
+            self.gap_limits.ephemeral(),
             n,
         )?;
 
@@ -2832,7 +2833,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             &self.params,
             account_id,
             TransparentKeyScope::INTERNAL,
-            self.gap_limits.internal().get(),
+            self.gap_limits.internal(),
             n,
         )?;
 
@@ -3914,13 +3915,13 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     type Error = SqliteClientError;
     type AccountRef = AccountRef;
 
-    fn find_gap_start(
+    fn watch_window(
         &self,
         account_ref: Self::AccountRef,
         key_scope: TransparentKeyScope,
-        gap_limit: u32,
-    ) -> Result<Option<NonHardenedChildIndex>, Self::Error> {
-        wallet::transparent::find_gap_start(self.conn.borrow(), account_ref, key_scope, gap_limit)
+        size: NonZeroU32,
+    ) -> Result<Option<Window<NonHardenedChildIndex>>, Self::Error> {
+        wallet::transparent::watch_window(self.conn.borrow(), account_ref, key_scope, size)
     }
 
     fn store_address_range(
@@ -6246,7 +6247,7 @@ mod tests {
                     wdb.params(),
                     AccountRef(account_rowid),
                     TransparentKeyScope::EXTERNAL,
-                    20,
+                    GapLimits::default().external(),
                     1,
                 )?;
                 Ok::<_, SqliteClientError>(())
