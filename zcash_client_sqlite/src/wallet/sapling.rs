@@ -817,6 +817,12 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_follows_nu8_activation() {
+        testing::pool::shield_transparent_to_pool_follows_nu8_activation()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_drains_input_cap_across_addresses() {
         testing::pool::shield_transparent_to_pool_drains_input_cap_across_addresses::<
             SaplingPoolTester,

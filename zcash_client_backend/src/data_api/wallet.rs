@@ -89,8 +89,11 @@ use zip321::Payment;
 #[cfg(feature = "orchard")]
 use {
     crate::data_api::anchor_retention::PoolMigrationParams,
-    zcash_protocol::{consensus::NetworkUpgrade, zip318::PoolMigrationConstants},
+    zcash_protocol::zip318::PoolMigrationConstants,
 };
+
+#[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
+use zcash_protocol::consensus::NetworkUpgrade;
 
 #[cfg(feature = "transparent-inputs")]
 use {
@@ -1295,8 +1298,8 @@ where
 /// requirement: if the value cannot be placed in it, this returns
 /// [`ProposalError::ShieldingPoolUnavailable`] and locks no inputs. That happens when the
 /// account has no receiver in `to_pool`, and when `to_pool` is not accepting deposits at the
-/// target height: the Ironwood pool before NU6.3 activation, and the Orchard pool before NU5
-/// activation or once NU6.3 makes it withdrawal-only.
+/// target height: Sapling is withdrawal-only from NU8, Orchard is unavailable before NU5
+/// and withdrawal-only from NU6.3, and Ironwood is unavailable before NU6.3.
 ///
 /// Only funds of `account` are shielded: if `from_addrs` contains an address at which the
 /// wallet holds funds of another account, this returns
@@ -1358,7 +1361,7 @@ where
         .ok_or_else(|| Error::from(InputSelectorError::SyncRequired))?;
 
     let pool_open = match to_pool {
-        ShieldedPool::Sapling => true,
+        ShieldedPool::Sapling => !params.is_nu_active(NetworkUpgrade::Nu8, target_height.into()),
         #[cfg(feature = "orchard")]
         ShieldedPool::Orchard => {
             params.is_nu_active(NetworkUpgrade::Nu5, target_height.into())

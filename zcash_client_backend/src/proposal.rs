@@ -114,8 +114,9 @@ pub enum ProposalError {
     ShieldingRequiresShieldedRecipient,
     /// A shielding proposal was required to place the shielded value in the wrapped pool,
     /// but the value cannot go there: the account has no receiver in that pool, or the pool
-    /// cannot accept value at the target height (the Ironwood pool before NU6.3 activation,
-    /// or the Orchard pool after it).
+    /// cannot accept deposits at the target height: Sapling is withdrawal-only from NU8,
+    /// Orchard is unavailable before NU5 and withdrawal-only from NU6.3, and Ironwood is
+    /// unavailable before NU6.3.
     #[cfg(feature = "transparent-inputs")]
     ShieldingPoolUnavailable(ShieldedPool),
     /// A shielding proposal was asked to shield the funds of an account, but the wrapped

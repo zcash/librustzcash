@@ -5157,6 +5157,89 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
     );
 }
 
+/// Checks that Sapling shielding succeeds immediately before NU8, and is rejected without
+/// locking inputs at NU8 activation and afterward.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_follows_nu8_activation<Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap();
+    let network = LocalNetwork {
+        blossom: Some(sapling + 1),
+        heartwood: Some(sapling + 2),
+        canopy: Some(sapling + 3),
+        nu5: Some(sapling + 4),
+        nu6: Some(sapling + 5),
+        nu6_1: Some(sapling + 6),
+        nu6_2: Some(sapling + 7),
+        nu6_3: Some(sapling + 8),
+        nu7: Some(sapling + 9),
+        nu8: Some(sapling + 11),
+        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+    };
+    let nu8 = network.activation_height(NetworkUpgrade::Nu8).unwrap();
+    for target in [nu8 - 1, nu8, nu8 + 1] {
+        let (mut st, taddr, h) = wallet_with_shieldable_utxo::<
+            super::sapling::SaplingPoolTester,
+            _,
+            _,
+        >(ds_factory(), cache(), network);
+        st.generate_and_scan_empty_blocks(usize::try_from(target - (h + 1)).unwrap());
+        let account = st.test_account().cloned().unwrap();
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x13; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        let result = st.propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[taddr],
+            account.id(),
+            ShieldedPool::Sapling,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            Some(lock),
+        );
+        if target < nu8 {
+            let proposal = result.unwrap();
+            assert_eq!(BlockHeight::from(proposal.min_target_height()), target);
+            assert_eq!(
+                proposal_outpoints(&proposal),
+                BTreeSet::from([OutPoint::fake()])
+            );
+            let [change] = proposal.steps().first().balance().proposed_change() else {
+                panic!("expected a single change output");
+            };
+            assert_eq!(change.output_pool(), PoolType::SAPLING);
+            assert!(change.value() > Zatoshis::ZERO);
+            st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+                account.usk(),
+                OvkPolicy::Sender,
+                &proposal,
+            )
+            .unwrap();
+        } else {
+            assert_matches!(
+                result,
+                Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+                    ShieldedPool::Sapling
+                )))
+            );
+            assert!(
+                crate::data_api::OutputLockStore::get_locked_outputs(st.wallet(), account.id())
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+}
+
 /// Checks that `propose_shielding_to_pool` rejects a pool that cannot accept value at the
 /// target height before NU5, and permits an Orchard transaction at NU5 activation.
 #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
