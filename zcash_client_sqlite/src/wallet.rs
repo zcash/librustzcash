@@ -116,7 +116,7 @@ use zcash_client_backend::{
     wallet::{Note, NoteId, Recipient, WalletTx},
 };
 use zcash_keys::{
-    address::{Address, Receiver, UnifiedAddress},
+    address::{Address, Receiver, TransparentReceiver, UnifiedAddress},
     encoding::AddressCodec,
     keys::{
         AddressGenerationError, ReceiverRequirement, UnifiedAddressRequest, UnifiedFullViewingKey,
@@ -1163,16 +1163,11 @@ pub(crate) fn import_standalone_transparent_script<P: consensus::Parameters>(
     // inferred from a zero-row INSERT below.
     let account_id = get_account_ref(conn, account_uuid)?;
 
-    // This mirrors `zcash_script::opcode::push_value::LargeValue::MAX_SIZE`, which is
-    // currently `pub(crate)`. Replace with a direct reference if it becomes public.
-    const MAX_P2SH_REDEEM_SCRIPT_SIZE: usize = 520;
+    // `sh` refuses a redeem script too large for a P2SH spend to push.
+    let script_pubkey = sh(&redeem_script).map_err(|e| {
+        SqliteClientError::BadAccountData(format!("Redeem script is not usable for P2SH: {e}"))
+    })?;
     let rs_bytes = redeem_script.to_bytes();
-    if rs_bytes.len() > MAX_P2SH_REDEEM_SCRIPT_SIZE {
-        return Err(SqliteClientError::BadAccountData(format!(
-            "Redeem script exceeds maximum P2SH size of {MAX_P2SH_REDEEM_SCRIPT_SIZE} bytes (got {} bytes)",
-            rs_bytes.len()
-        )));
-    }
 
     // Do not import script types which do not have a supported spend flow.
     match zcash_script::solver::standard(&redeem_script) {
@@ -1184,7 +1179,6 @@ pub(crate) fn import_standalone_transparent_script<P: consensus::Parameters>(
         }
     }
 
-    let script_pubkey = sh(&redeem_script);
     // `sh()` always produces a valid P2SH scriptPubKey, so `from_script_pubkey`
     // should always succeed here. This is a defensive check.
     let addr = TransparentAddress::from_script_pubkey(&script_pubkey).ok_or_else(|| {
@@ -1508,7 +1502,10 @@ pub(crate) fn find_account_for_address<P: consensus::Parameters>(
     // `cached_transparent_receiver_address` column only ever holds transparent addresses,
     // so a Sapling query against it simply never matches).
     let taddr_str = match address {
-        Address::Unified(ua) => ua.transparent().map(|t| t.encode(params)),
+        Address::Unified(ua) => ua
+            .transparent()
+            .and_then(TransparentReceiver::legacy)
+            .map(|t| t.encode(params)),
         Address::Tex(pubkey_hash) => Some(
             ::transparent::address::TransparentAddress::PublicKeyHash(*pubkey_hash).encode(params),
         ),
@@ -1780,7 +1777,10 @@ pub(crate) fn upsert_address<P: consensus::Parameters>(
             .map(|i| i.index());
 
         // This upholds the `transparent_index_consistency` check on the `addresses` table.
-        match (idx, address.transparent()) {
+        match (
+            idx,
+            address.transparent().and_then(TransparentReceiver::legacy),
+        ) {
             (Some(idx), Some(r)) => Ok((Some(idx), Some(r.encode(params)))),
             (_, None) => Ok((None, None)),
             (None, Some(addr)) => Err(SqliteClientError::AddressNotRecognized(*addr)),
@@ -1822,7 +1822,7 @@ pub(crate) fn upsert_address_and_reconcile<P: consensus::Parameters>(
     #[cfg(feature = "transparent-inputs")] gap_limits: &GapLimits,
 ) -> Result<AddressRef, SqliteClientError> {
     #[cfg(feature = "transparent-inputs")]
-    let new_receiver = match address.transparent() {
+    let new_receiver = match address.transparent().and_then(TransparentReceiver::legacy) {
         Some(receiver) => {
             let encoded = receiver.encode(params);
             find_account_by_exact_address(conn, &encoded, Some(&encoded))?

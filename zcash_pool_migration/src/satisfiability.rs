@@ -790,7 +790,9 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
             // A row that was never proved was never broadcast — it carries no proofs, so no node
             // would have accepted it — and cannot be on chain. Nothing to ask.
             MigrationTxState::Proved => {
-                if let Some(height) = store.mined_height(tx.txid())? {
+                if let Some(txid) = tx.txid()
+                    && let Some(height) = store.mined_height(txid)?
+                {
                     unrecorded.push((tx.id(), height));
                 }
                 // A `Proved` row has no other question: the anchor judgment applies to a
@@ -1222,7 +1224,7 @@ mod advance_tests {
     use zcash_protocol::{TxId, value::Zatoshis};
 
     use crate::denomination::DenominationPlan;
-    use crate::engine::{MigrationStatus, MigrationTransaction, MigrationTxKind};
+    use crate::engine::{BuiltTransaction, MigrationStatus, MigrationTransaction, MigrationTxKind};
     use crate::preparation::PreparationPlan;
     use crate::state::ProveTarget;
 
@@ -1346,12 +1348,14 @@ mod advance_tests {
         MigrationTransaction {
             id: MigrationTransferId(id),
             kind,
-            pczt: Vec::new(),
+            built: state.is_built().then(|| BuiltTransaction {
+                pczt: Vec::new(),
+                txid,
+            }),
             depends_on: Vec::new(),
             scheduled_height: BlockHeight::from_u32(0),
             expiry_height: BlockHeight::from_u32(0),
             anchor_boundary: None,
-            txid,
             state,
             lock_owner: None,
             unsatisfiable: None,

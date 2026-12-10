@@ -250,60 +250,75 @@ fn v7_coinbase_builder_rejects_transparent_inputs() {
 }
 
 #[test]
-fn v7_coinbase_builder_accounts_for_sapling_outputs_before_proving() {
+fn v7_coinbase_builder_rejects_sapling_outputs() {
     let mut builder = builder(config(HEIGHT, 100, 20, 10), 84);
+    assert!(builder.sapling_builder.is_none());
     let extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32]).unwrap();
-    builder
-        .add_sapling_output::<Infallible>(
+    // Even a zero-valued Sapling output is forbidden in a coinbase transaction.
+    for value in [Zatoshis::ZERO, Zatoshis::const_from_u64(1)] {
+        assert!(matches!(
+            builder.add_sapling_output::<Infallible>(
+                None,
+                extsk.default_address().1,
+                value,
+                zcash_protocol::memo::MemoBytes::empty(),
+            ),
+            Err(Error::SaplingBuilderNotAvailable)
+        ));
+    }
+}
+
+#[test]
+fn legacy_coinbase_builder_offers_sapling_outputs_only_before_nu8() {
+    let params = nu8_test_network();
+    let extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32]).unwrap();
+    let coinbase = BuildConfig::Coinbase { miner_data: None };
+    for (height, sapling_available) in [(HEIGHT - 1, true), (HEIGHT, false)] {
+        let height = BlockHeight::from_u32(height);
+        assert_eq!(
+            coinbase.sapling_builder_config(&params, height).is_some(),
+            sapling_available
+        );
+        let mut builder = Builder::new(params, height, coinbase.clone());
+        let result = builder.add_sapling_output::<Infallible>(
             None,
             extsk.default_address().1,
             Zatoshis::const_from_u64(1),
             zcash_protocol::memo::MemoBytes::empty(),
-        )
-        .unwrap();
-    assert!(matches!(build(builder), Err(Error::InsufficientFunds(_))));
+        );
+        if sapling_available {
+            result.unwrap();
+        } else {
+            assert!(matches!(result, Err(Error::SaplingBuilderNotAvailable)));
+        }
+    }
 }
 
 #[test]
-fn v7_coinbase_builder_splits_payout_between_transparent_and_sapling() {
+fn v7_coinbase_builder_splits_payout_between_transparent_and_ironwood() {
     let mut builder = builder(config(HEIGHT, 100, 20, 10), 42);
-    let extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32]).unwrap();
+    let key = orchard::keys::SpendingKey::from_bytes([1; 32]).unwrap();
+    let recipient =
+        orchard::keys::FullViewingKey::from(&key).address_at(0u32, orchard::keys::Scope::External);
     builder
-        .add_sapling_output::<Infallible>(
+        .add_ironwood_output::<Infallible>(
             None,
-            extsk.default_address().1,
+            recipient,
             Zatoshis::const_from_u64(42),
             zcash_protocol::memo::MemoBytes::empty(),
         )
         .unwrap();
     let tx = build(builder).unwrap();
-    let bundle = tx.sapling_bundle().unwrap();
-    assert!(bundle.shielded_spends().is_empty());
-    assert_eq!(*bundle.value_balance(), ZatBalance::from_i64(-42).unwrap());
+    assert!(tx.sapling_bundle().is_none());
+    assert_eq!(
+        tx.transparent_bundle().unwrap().vout()[0].value(),
+        Zatoshis::const_from_u64(42)
+    );
+    assert_eq!(
+        *tx.ironwood_bundle().unwrap().value_balance(),
+        ZatBalance::from_i64(-42).unwrap()
+    );
     tx.check_v7_consensus_rules().unwrap();
-    let prepared = V7SighashData::from_transaction(
-        &tx,
-        &(),
-        &::transparent::sighash::TransparentSigningContext::<Zatoshis>::new(vec![], vec![]),
-    )
-    .unwrap();
-    let digest = prepared
-        .signature_hash(&V7SignatureContext::SaplingBinding)
-        .unwrap();
-    let cv_sum = bundle
-        .shielded_spends()
-        .iter()
-        .map(|spend| spend.cv())
-        .sum::<sapling::value::CommitmentSum>()
-        - bundle
-            .shielded_outputs()
-            .iter()
-            .map(|output| output.cv())
-            .sum::<sapling::value::CommitmentSum>();
-    cv_sum
-        .into_bvk(i64::from(*bundle.value_balance()))
-        .verify(digest.as_ref(), &bundle.authorization().binding_sig)
-        .unwrap();
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
     assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);

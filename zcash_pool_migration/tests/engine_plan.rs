@@ -18,9 +18,9 @@ use zcash_pool_migration::denomination::{
     DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, plan_denominations,
 };
 use zcash_pool_migration::engine::{
-    MigrationBackend, MigrationError, MigrationState, MigrationStatus, MigrationTransaction,
-    MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
-    plan_migration,
+    BuiltTransaction, MigrationBackend, MigrationError, MigrationState, MigrationStatus,
+    MigrationTransaction, MigrationTransferId, MigrationTxKind, MigrationTxState,
+    PoolMigrationRead, PoolMigrationWrite, plan_migration,
 };
 use zcash_pool_migration::preparation::{
     FUNDING_OUTPUTS_PER_TX, PreparationPlan, plan_preparation,
@@ -30,6 +30,9 @@ use zcash_pool_migration::scheduling::AnchorBucketInterval;
 #[cfg(feature = "test-dependencies")]
 use zcash_pool_migration::testing::{MIGRATION_SCENARIOS, NOTE_SHAPE_SPLITS};
 use zcash_pool_migration_memory::{MockBackend, regtest_network};
+
+/// A stand-in for a serialized pre-signed PCZT, where only the bytes' round trip is under test.
+const STAND_IN_PCZT: &[u8] = &[1, 2, 3];
 
 /// Wrap a raw zatoshi amount as [`Zatoshis`] for the tests.
 fn zat(n: u64) -> Zatoshis {
@@ -298,19 +301,22 @@ fn stores_loads_and_updates_a_migration() {
     let tx = MigrationTransaction::from_parts(
         MigrationTransferId::new(0),
         MigrationTxKind::Transfer { crossing: 0 },
-        vec![1, 2, 3], // a stand-in for the serialized pre-signed PCZT
+        Some(BuiltTransaction::from_parts(
+            STAND_IN_PCZT.to_vec(),
+            TxId::from_bytes([0; 32]),
+        )),
         Vec::new(),
         BlockHeight::from_u32(2_000_100),
         BlockHeight::from_u32(2_069_220),
         None,
-        TxId::from_bytes([0; 32]),
         MigrationTxState::Signed,
         None,
         None,
         Vec::new(),
         None,
         None,
-    );
+    )
+    .expect("a signed transaction carries its built artifact");
     let state = MigrationState::from_parts(
         MigrationStatus::Committed,
         denominations,

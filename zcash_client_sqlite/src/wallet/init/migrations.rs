@@ -142,6 +142,7 @@ migration_modules!(
     orchard_ironwood_broadcast_binding,
     orchard_ironwood_migration_anchor_interval,
     orchard_ironwood_migration_history,
+    orchard_ironwood_migration_planned_state,
     orchard_ironwood_migration_txid_blob,
     orchard_ironwood_migration_tables,
     orchard_ironwood_migration_transfer_change,
@@ -322,6 +323,8 @@ pub(super) fn all_migrations<
     //                                                                   fix_v_transactions_multi_account_totals                                |
     //                                                                                                    \                                     |
     //                                                                                                     `--- orchard_ironwood_migration_transfer_change
+    //                                                                                                                               |
+    //                                                                                                           orchard_ironwood_migration_planned_state
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above, and so it
     // follows all of them. `repair_funding_attribution` depends on it in turn, and
@@ -456,6 +459,7 @@ pub(super) fn all_migrations<
             _params: params.clone(),
         }),
         Box::new(orchard_ironwood_migration_transfer_change::Migration),
+        Box::new(orchard_ironwood_migration_planned_state::Migration),
         Box::new(transparent_tx_address_observations::Migration {
             _params: params.clone(),
         }),
@@ -841,7 +845,10 @@ pub(crate) mod tests {
     use zcash_protocol::consensus::{BlockHeight, Network, NetworkUpgrade, Parameters};
 
     #[cfg(feature = "transparent-inputs")]
-    use zcash_keys::{encoding::AddressCodec as _, keys::transparent::NonHardenedChildIndex};
+    use zcash_keys::{
+        address::TransparentReceiver, encoding::AddressCodec as _,
+        keys::transparent::NonHardenedChildIndex,
+    };
 
     use crate::{
         WalletDb,
@@ -1169,7 +1176,7 @@ pub(crate) mod tests {
         #[cfg(feature = "transparent-inputs")]
         let (transparent_child_index, cached_transparent_receiver_address) = match (
             NonHardenedChildIndex::try_from(d_idx).ok(),
-            address.transparent(),
+            address.transparent().and_then(TransparentReceiver::legacy),
         ) {
             (Some(idx), Some(receiver)) => (
                 Some(idx.index()),

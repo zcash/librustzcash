@@ -7,8 +7,14 @@
 //! [`SigningRoundStrategy`] must satisfy: valid packing, the optimal round count, and
 //! no-worse-than comparisons against a reference implementation.
 //!
+//! The crossing suite pins what every transaction built for a [`Crossing`] must satisfy: its
+//! bundles have the crossing's canonical shape, and the value they release is exactly the ZIP 317
+//! fee of that shape. A builder for a new crossing calls the same checks on what it builds.
+//!
 //! This is the crate's specification written once and reused, rather than each implementation
 //! asserting its own idea of correctness.
+//!
+//! [`Crossing`]: crate::pools::crossing::Crossing
 
 use core::fmt::Debug;
 use core::num::NonZeroU32;
@@ -23,6 +29,18 @@ use crate::signing_rounds::{
 };
 
 use alloc::vec::Vec;
+
+#[cfg(feature = "orchard")]
+use {
+    crate::pools::{
+        crossing::Crossing,
+        sealed::{INTERNAL, PoolOps},
+    },
+    zcash_protocol::{
+        consensus::{BlockHeight, Parameters},
+        value::{ZatBalance, Zatoshis},
+    },
+};
 
 // The suites assert ABOUT the fixed data next door: the golden vectors they replay, and the
 // workload builder they use to construct a run of a given shape.
@@ -118,12 +136,19 @@ pub fn assert_update_transaction<S: PoolMigrationWrite>(
 ) where
     S::Error: Debug,
 {
-    let row_txid = state
+    let row = state
         .transactions()
         .iter()
         .find(|t| t.id() == id)
-        .expect("the transaction to update is present")
-        .txid();
+        .expect("the transaction to update is present");
+    // A lifecycle update never changes whether a row is built: building a planned transaction
+    // replaces the migration, so a store is not asked to perform that change here.
+    let Some(row_txid) = row.txid() else {
+        return;
+    };
+    if !new.is_built() {
+        return;
+    }
     let new = match new {
         MigrationTxState::Broadcast { .. } => MigrationTxState::Broadcast { txid: row_txid },
         MigrationTxState::Mined { height, .. } => MigrationTxState::Mined {
@@ -462,3 +487,98 @@ pub fn assert_golden_vectors_optimal<S: SigningRoundStrategy>(strategy: &S) {
 // funding note the preparation creates is migrated. The number of RUNS then follows from the quanta
 // count and the per-run note cap ([`MIGRATION_MAX_PREPARED_NOTES_PER_RUN`]): every scenario here fits
 // one run (its quanta are within the cap).
+
+/// The shape of `pczt`'s bundles in the source and destination pools of the crossing `C`.
+#[cfg(feature = "orchard")]
+fn crossing_shape<C>(pczt: &pczt::Pczt) -> crate::pools::shape::BundleShape
+where
+    C: Crossing,
+{
+    C::Source::bundle_shape(INTERNAL, pczt) + C::Destination::bundle_shape(INTERNAL, pczt)
+}
+
+/// The net value `pczt`'s bundles in the source and destination pools of the crossing `C`
+/// release, and the part of it the destination pool's bundle releases.
+#[cfg(feature = "orchard")]
+fn crossing_balances<C>(pczt: &pczt::Pczt) -> (ZatBalance, ZatBalance)
+where
+    C: Crossing,
+{
+    let source =
+        C::Source::value_balance(INTERNAL, pczt).expect("the source bundle's balance is valid");
+    let destination = C::Destination::value_balance(INTERNAL, pczt)
+        .expect("the destination bundle's balance is valid");
+    let total = (source + destination).expect("the total balance is valid");
+    (total, destination)
+}
+
+/// Asserts the laws a transfer of the crossing `C`, built for `target_height` to cross
+/// `crossing_value`, must satisfy:
+///
+/// - its bundles have exactly the shape [`Crossing::TRANSFER_SHAPE`], whether or not it returns
+///   change;
+/// - the value its bundles release is exactly the ZIP 317 fee of that shape at `target_height`;
+/// - the destination pool receives exactly `crossing_value`.
+#[cfg(feature = "orchard")]
+pub fn assert_transfer_laws<C, P>(
+    params: &P,
+    target_height: BlockHeight,
+    pczt: &pczt::Pczt,
+    crossing_value: Zatoshis,
+) where
+    C: Crossing,
+    P: Parameters,
+{
+    assert_eq!(
+        crossing_shape::<C>(pczt),
+        C::TRANSFER_SHAPE,
+        "a transfer has the crossing's transfer shape"
+    );
+    let fee = C::TRANSFER_SHAPE
+        .zip317_fee(params, target_height)
+        .expect("the canonical transfer fee is valid");
+    let (released, destination) = crossing_balances::<C>(pczt);
+    assert_eq!(
+        released,
+        ZatBalance::from(fee),
+        "a transfer releases exactly the fee of its shape"
+    );
+    assert_eq!(
+        destination,
+        -ZatBalance::from(crossing_value),
+        "a transfer moves exactly the crossing value into the destination pool"
+    );
+}
+
+/// Asserts the laws a preparation transaction of the crossing `C`, built for `target_height`,
+/// must satisfy:
+///
+/// - its bundles have exactly the shape [`Crossing::PREPARATION_SHAPE`];
+/// - the value its bundles release is exactly the ZIP 317 fee of that shape at `target_height`;
+/// - nothing enters the destination pool.
+#[cfg(feature = "orchard")]
+pub fn assert_preparation_laws<C, P>(params: &P, target_height: BlockHeight, pczt: &pczt::Pczt)
+where
+    C: Crossing,
+    P: Parameters,
+{
+    assert_eq!(
+        crossing_shape::<C>(pczt),
+        C::PREPARATION_SHAPE,
+        "a preparation transaction has the crossing's preparation shape"
+    );
+    let fee = C::PREPARATION_SHAPE
+        .zip317_fee(params, target_height)
+        .expect("the canonical preparation fee is valid");
+    let (released, destination) = crossing_balances::<C>(pczt);
+    assert_eq!(
+        released,
+        ZatBalance::from(fee),
+        "a preparation transaction releases exactly the fee of its shape"
+    );
+    assert_eq!(
+        destination,
+        ZatBalance::zero(),
+        "a preparation transaction moves nothing into the destination pool"
+    );
+}

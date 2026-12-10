@@ -753,9 +753,10 @@ CREATE TABLE orchard_ironwood_migration_prep_direct_funding (
 /// adjudicates that rejection against the wallet's own view, and independent of the
 /// unsatisfiability columns in both directions. `orchard_change` is the zatoshi value the
 /// transaction returns to the Orchard pool as change, `NULL` when it produces none (which
-/// every row stored before the column existed reads as). Dependencies are edges in
-/// `orchard_ironwood_migration_transaction_deps`, and the real-spend nullifiers cached from the
-/// stored PCZT are rows of `orchard_ironwood_migration_spend_nullifiers`.
+/// every row stored before the column existed reads as). `pczt` is `NULL` exactly while `state`
+/// is `planned` (the transaction is not yet built), and a planned row has no `txid`. Dependencies
+/// are edges in `orchard_ironwood_migration_transaction_deps`, and the real-spend nullifiers
+/// cached from the stored PCZT are rows of `orchard_ironwood_migration_spend_nullifiers`.
 pub(super) const TABLE_ORCHARD_IRONWOOD_MIGRATION_TRANSACTIONS: &str = "
 CREATE TABLE orchard_ironwood_migration_transactions (
     migration_id INTEGER NOT NULL REFERENCES orchard_ironwood_migrations(id) ON DELETE CASCADE,
@@ -764,7 +765,7 @@ CREATE TABLE orchard_ironwood_migration_transactions (
     kind_layer INTEGER,
     kind_index INTEGER,
     kind_crossing INTEGER,
-    pczt BLOB NOT NULL,
+    pczt BLOB,
     scheduled_height INTEGER NOT NULL,
     expiry_height INTEGER NOT NULL,
     anchor_boundary INTEGER,
@@ -776,7 +777,9 @@ CREATE TABLE orchard_ironwood_migration_transactions (
     unsatisfiable_kind TEXT,
     broadcast_failure_at INTEGER,
     orchard_change INTEGER,
-    PRIMARY KEY (migration_id, transfer_id)
+    PRIMARY KEY (migration_id, transfer_id),
+    CHECK ((state = 'planned') = (pczt IS NULL)),
+    CHECK (state <> 'planned' OR txid IS NULL)
 )";
 /// The dependency edges between migration transactions: `transfer_id` depends on
 /// `depends_on_transfer_id`, in `ordinal` order. Both columns are ordinals within the migration

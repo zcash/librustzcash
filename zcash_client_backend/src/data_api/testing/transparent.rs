@@ -13,7 +13,7 @@ use transparent::{
     bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
 };
 use zcash_keys::{
-    address::Address,
+    address::{Address, TransparentReceiver},
     keys::{
         UnifiedAddressRequest,
         transparent::{NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits},
@@ -151,7 +151,10 @@ where
         .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     let height_1 = birthday + 12345;
     st.wallet_mut().update_chain_tip(height_1).unwrap();
@@ -293,7 +296,10 @@ where
         .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     st.wallet_mut()
         .update_chain_tip(nu7_activation - 1)
@@ -346,7 +352,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Initialize the wallet with chain data that has no shielded notes for us.
     let not_our_key = ExtendedSpendingKey::master(&[])
@@ -507,7 +516,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Initialize the wallet with chain data that has no shielded notes for us.
     let not_our_key = ExtendedSpendingKey::master(&[])
@@ -596,7 +608,7 @@ where
             .get_next_available_address(account_id, UnifiedAddressRequest::AllAvailableKeys)
             .unwrap()
             .expect("an address should be available within the gap limit");
-        if let Some(taddr) = ua.transparent() {
+        if let Some(taddr) = ua.transparent().and_then(TransparentReceiver::legacy) {
             taddrs.push(*taddr);
         }
     }
@@ -718,7 +730,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Initialize the wallet with chain data that has no shielded notes for us.
     let not_our_key = ExtendedSpendingKey::master(&[])
@@ -806,7 +821,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Initialize the wallet with chain data that has no shielded notes for us.
     let not_our_key = ExtendedSpendingKey::master(&[])
@@ -973,7 +991,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Mine a coinbase output paying the wallet's transparent address at tx index 0.
     let coinbase_value = Zatoshis::const_from_u64(625_000_000);
@@ -1099,7 +1120,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Mine a dust coinbase output paying the wallet's transparent address at tx index 0.
     let coinbase_tx = fake_transparent_coinbase_tx(0, dust_value, taddr);
@@ -1198,7 +1222,10 @@ pub fn transparent_dust_threshold_follows_marginal_fee_at_target_height<DSF>(
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Receive the output in the first block, well below the reduction height.
     let received_height = st.generate_and_scan_empty_blocks(1);
@@ -1457,8 +1484,10 @@ where
 
     // A P2SH address, imported without its redeem script.
     let (redeem_script, _) = build_test_redeem_script();
-    let p2sh_addr =
-        TransparentAddress::from_script_pubkey(&sh(&redeem_script)).expect("valid P2SH address");
+    let p2sh_addr = TransparentAddress::from_script_pubkey(
+        &sh(&redeem_script).expect("1-of-1 redeem script fits P2SH"),
+    )
+    .expect("valid P2SH address");
     assert_matches!(
         st.wallet_mut()
             .import_standalone_transparent_address(account_id, p2sh_addr),
@@ -1653,8 +1682,10 @@ where
     let p2pkh_addr = TransparentAddress::from_pubkey(&pubkey);
 
     let (redeem_script, _) = build_test_redeem_script();
-    let p2sh_addr =
-        TransparentAddress::from_script_pubkey(&sh(&redeem_script)).expect("valid P2SH address");
+    let p2sh_addr = TransparentAddress::from_script_pubkey(
+        &sh(&redeem_script).expect("1-of-1 redeem script fits P2SH"),
+    )
+    .expect("valid P2SH address");
 
     // Import both addresses without key material.
     st.wallet_mut()
@@ -2049,7 +2080,7 @@ where
         .unwrap();
 
     // The P2SH address derived from the redeem script should be present
-    let script_pubkey = sh(&redeem_script);
+    let script_pubkey = sh(&redeem_script).expect("1-of-1 redeem script fits P2SH");
     let expected_addr =
         TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
 
@@ -2104,7 +2135,7 @@ where
 
     assert_eq!(receivers_before.len(), receivers_after.len());
 
-    let script_pubkey = sh(&redeem_script);
+    let script_pubkey = sh(&redeem_script).expect("1-of-1 redeem script fits P2SH");
     let expected_addr =
         TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
     let metadata = receivers_after
@@ -2185,7 +2216,7 @@ where
         .unwrap();
 
     // Derive the expected transparent address from the redeem script.
-    let script_pubkey = sh(&redeem_script);
+    let script_pubkey = sh(&redeem_script).expect("1-of-1 redeem script fits P2SH");
     let taddr = TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
 
     let height = birthday + 1000;
@@ -2278,7 +2309,7 @@ where
         .unwrap();
 
     // Derive the P2SH address.
-    let script_pubkey = sh(&redeem_script);
+    let script_pubkey = sh(&redeem_script).expect("1-of-1 redeem script fits P2SH");
     let taddr = TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
 
     // Initialize chain data with blocks (needed for shielding transaction creation).
@@ -2395,6 +2426,7 @@ where
         .unwrap()
         .unwrap()
         .transparent()
+        .and_then(TransparentReceiver::legacy)
         .unwrap();
 
     let exposure_of = |st: &TestState<_, <DSF as DataStoreFactory>::DataStore, LocalNetwork>,
@@ -2768,6 +2800,7 @@ where
         .unwrap()
         .unwrap()
         .transparent()
+        .and_then(TransparentReceiver::legacy)
         .unwrap()
 }
 
@@ -3199,7 +3232,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Seed the chain with notes that do not belong to us so that heights resolve while
     // the account remains without any shielded notes.
@@ -3362,7 +3398,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = *uaddr.transparent().unwrap();
+    let taddr = *uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Seed the chain with notes that do not belong to us so that heights resolve.
     let not_our_key = ExtendedSpendingKey::master(&[])
@@ -3508,7 +3547,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = *uaddr.transparent().unwrap();
+    let taddr = *uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Seed the chain with notes that do not belong to us so that heights resolve.
     let not_our_key = ExtendedSpendingKey::master(&[])
@@ -3705,7 +3747,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = *uaddr.transparent().unwrap();
+    let taddr = *uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Seed the chain with notes that do not belong to us so that heights resolve.
     let not_our_key = ExtendedSpendingKey::master(&[])

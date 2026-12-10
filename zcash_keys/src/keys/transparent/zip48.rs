@@ -576,7 +576,9 @@ impl FullViewingKey {
         // fix it here.
         let redeem_script = sortedmulti(self.threshold.get(), &keys)
             .expect("child numbers are non-hardened, chance of failure is around 2^-127");
-        let script_pubkey = sh(&redeem_script);
+        // The constructor admits at most `MAX_KEYS` compressed keys, which give a redeem
+        // script of at most 513 bytes, within the limit of a P2SH redeem script.
+        let script_pubkey = sh(&redeem_script).expect("redeem script is within the P2SH limit");
 
         // Extract the address from the script.
         let addr = TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid");
@@ -1047,7 +1049,9 @@ fn derive_p2sh_address(
     // so it can be fixed here.
     let redeem_script = sortedmulti(threshold.get(), &keys)
         .expect("child numbers are non-hardened, chance of failure is around 2^-127");
-    let script_pubkey = sh(&redeem_script);
+    // The viewing key items admit at most `MAX_KEYS` compressed keys, which give a redeem
+    // script of at most 513 bytes, within the limit of a P2SH redeem script.
+    let script_pubkey = sh(&redeem_script).expect("redeem script is within the P2SH limit");
 
     (
         TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid"),
@@ -1385,7 +1389,8 @@ mod tests {
             }),
         )
         .unwrap();
-        let crafted_address = TransparentAddress::from_script_pubkey(&sh(&crafted)).unwrap();
+        let crafted_address =
+            TransparentAddress::from_script_pubkey(&sh(&crafted).unwrap()).unwrap();
         assert_eq!(
             derive(zip32::Scope::External, &crafted_address, &crafted.weaken()),
             Err(CosignerDerivationError::NotDerivedAddress)

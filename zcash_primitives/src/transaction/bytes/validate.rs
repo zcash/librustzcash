@@ -38,7 +38,9 @@ impl TransactionBytes {
     /// - authorizing data for a transparent bundle with inputs and for every
     ///   Sapling, Orchard, or Ironwood effecting bundle, and supported
     ///   signature-hash information in every authorizing entry;
-    /// - assigned coinbase lockbox identifiers, coinbase spend restrictions, the Orchard `enableCrossAddress`
+    /// - assigned coinbase lockbox identifiers, coinbase spend restrictions, the
+    ///   [ZIP 219] ban on Sapling outputs in coinbase transactions, nonnegative
+    ///   Orchard and Sapling pool balances, the Orchard `enableCrossAddress`
     ///   restriction, fee delta signs, the coinbase value pool delta relation,
     ///   equality of coinbase expiry and encoded block heights, value conservation,
     ///   and the input- and output-side conditions.
@@ -86,6 +88,7 @@ impl TransactionBytes {
     /// for unsupported signature-hash information, and the other
     /// [`V7ValidationError`] variants for the rules listed above.
     ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn validate_v7(&self) -> Result<Transaction, V7ValidationError> {
         if self.version() != TxVersion::V7 {
@@ -323,6 +326,12 @@ fn check_coinbase_restrictions(body: &V7TransactionBodyBytes) -> Result<(), V7Va
         if spend_count > 0 {
             return Err(V7ValidationError::Consensus(
                 crate::transaction::V7ConsensusError::CoinbaseSaplingSpends { spend_count },
+            ));
+        }
+        let output_count = sapling.outputs().len();
+        if output_count > 0 {
+            return Err(V7ValidationError::Consensus(
+                crate::transaction::V7ConsensusError::CoinbaseSaplingOutputs { output_count },
             ));
         }
     }

@@ -192,6 +192,10 @@ criteria = "safe-to-deploy"
 version = "1.0.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake2]]
+version = "0.10.6"
+criteria = "safe-to-deploy"
+
 [[exemptions.blake2b_simd]]
 version = "1.0.1"
 criteria = "safe-to-deploy"
@@ -1028,10 +1032,6 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.rand_xorshift]]
-version = "0.5.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.rdrand]]
 version = "0.8.3"
 criteria = "safe-to-deploy"
@@ -1720,6 +1720,10 @@ criteria = "safe-to-deploy"
 version = "0.8.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.zcash_script]]
+version = "0.7.0-pre.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.zerofrom-derive]]
 version = "0.1.8"
 criteria = "safe-to-deploy"
@@ -1738,6 +1742,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zerovec-derive]]
 version = "0.11.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.zpq-blake2-160]]
+version = "0.4.0-rc.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.zstd]]

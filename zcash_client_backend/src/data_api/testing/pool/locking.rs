@@ -38,7 +38,10 @@ use {
         wallet::WalletTransparentOutput,
     },
     transparent::bundle::{OutPoint, TxOut},
-    zcash_keys::keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
+    },
     zcash_primitives::block::BlockHash,
 };
 
@@ -1105,7 +1108,10 @@ where
         .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     let height = birthday + 12345;
     st.wallet_mut().update_chain_tip(height).unwrap();

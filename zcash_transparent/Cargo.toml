@@ -1,7 +1,7 @@
 [package]
 name = "zcash_transparent"
 description = "Rust implementations of the Zcash transparent protocol"
-version = "0.12.0"
+version = "0.13.0-pre.0"
 authors = [
     "Jack Grigg <jack@electriccoin.co>",
     "Kris Nuttycombe <kris@electriccoin.co>",
@@ -55,8 +55,12 @@ hex.workspace = true
 # - Transparent protocol
 ripemd.workspace = true
 
+# - Post-quantum spend verification
+zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, optional = true }
+
 [dev-dependencies]
 proptest.workspace = true
+zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
 
 [features]
 default = ["std"]
@@ -71,6 +75,11 @@ transparent-inputs = ["dep:secp256k1"]
 
 ## Exposes APIs that are useful for testing, such as `proptest` strategies.
 test-dependencies = ["dep:proptest"]
+
+## Enables verification of spends of post-quantum transparent outputs with the
+## Bonsai signature scheme of ZIP 274. ZIP 274 is a draft, and the scheme has
+## not been independently reviewed.
+pq-verification = ["dep:zpq-blake2-160"]
 
 [lints]
 workspace = true
