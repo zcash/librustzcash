@@ -163,6 +163,15 @@ jobs:
         with:
           shared-key: msrv
           save-if: "false"
+      # The script must fail when it cannot list the crates or their features, rather than
+      # check nothing and pass.
+      - name: Test the feature check script
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        run: scripts/test-check-features-per-crate.sh
+      # Checks each crate on its own: a workspace build gives every crate the union of the
+      # features any crate enables on it, which hides a missing `cfg` gate. The script carries
+      # the full rationale and can be run locally.
       - name: Check all test targets
         if: ${{ github.event_name == 'pull_request' }}
         shell: bash
@@ -170,13 +179,11 @@ jobs:
           ALL_FEATURES: ${{ steps.prepare.outputs.all-features }}
           FEATURES: ${{ steps.prepare.outputs.feature-list }}
         run: |
-          feature_flags=()
           if [[ "$ALL_FEATURES" == true ]]; then
-            feature_flags+=(--all-features)
-          elif [[ -n "$FEATURES" ]]; then
-            feature_flags+=(--features "$FEATURES")
+            scripts/check-features-per-crate.sh --all-features
+          else
+            scripts/check-features-per-crate.sh "$FEATURES"
           fi
-          cargo check --workspace --all-targets "${feature_flags[@]}"
       - name: Feature configuration runtime coverage
         if: ${{ github.event_name != 'pull_request' }}
         run: echo "The full feature matrix runs tests for this event."

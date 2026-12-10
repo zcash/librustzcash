@@ -32,15 +32,16 @@ use {
         CoinbaseFilter, TransactionsInvolvingAddress, TransparentBalances,
         wallet::{
             input_selection::ShieldingSelector, propose_shielding, propose_shielding_coinbase,
-            shield_transparent_funds,
+            propose_shielding_to_pool, shield_transparent_funds,
         },
     },
-    crate::wallet::TransparentAddressMetadata,
+    crate::{data_api::locking::LockRequest, fees::zip317, wallet::TransparentAddressMetadata},
     ::transparent::{
         address::{Script, TransparentAddress},
         bundle::OutPoint,
     },
     zcash_keys::keys::transparent::{TransparentKeyScope, gap_limits::GapLimits},
+    zcash_protocol::value::BalanceError,
 };
 
 use ::sapling::{
@@ -1495,6 +1496,54 @@ where
             confirmations_policy,
             output_filter,
             None,
+        )
+    }
+
+    /// Invokes [`propose_shielding_to_pool`] with the given arguments.
+    ///
+    /// [`propose_shielding_to_pool`]: crate::data_api::wallet::propose_shielding_to_pool
+    #[cfg(feature = "transparent-inputs")]
+    #[allow(clippy::type_complexity)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_shielding_to_pool<FeeRuleT>(
+        &mut self,
+        input_selector: &GreedyInputSelector<DbT>,
+        fee_rule: &FeeRuleT,
+        shielding_threshold: Zatoshis,
+        from_addrs: &[TransparentAddress],
+        account: <DbT as InputSource>::AccountId,
+        to_pool: ShieldedPool,
+        mode: MaxSpendMode,
+        confirmations_policy: ConfirmationsPolicy,
+        output_filter: CoinbaseFilter,
+        lock_inputs: Option<LockRequest>,
+    ) -> Result<
+        Proposal<FeeRuleT, Infallible>,
+        super::wallet::ProposeShieldingErrT<
+            DbT,
+            Infallible,
+            GreedyInputSelector<DbT>,
+            zip317::SingleOutputChangeStrategy<FeeRuleT, DbT>,
+        >,
+    >
+    where
+        FeeRuleT: zip317::Zip317FeeRule + Clone,
+        <FeeRuleT as FeeRule>::Error: From<BalanceError>,
+    {
+        let network = self.network().clone();
+        propose_shielding_to_pool::<_, _, _, Infallible>(
+            self.wallet_mut(),
+            &network,
+            input_selector,
+            fee_rule,
+            shielding_threshold,
+            from_addrs,
+            account,
+            to_pool,
+            mode,
+            confirmations_policy,
+            output_filter,
+            lock_inputs,
         )
     }
 

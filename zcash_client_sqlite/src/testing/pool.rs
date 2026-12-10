@@ -399,6 +399,210 @@ pub(crate) fn shield_transparent<T: ShieldedPoolTester>() {
     )
 }
 
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool<T: ShieldedPoolTester>(
+    to_pool: zcash_protocol::ShieldedPool,
+) {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+        to_pool,
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_consolidates_source_addresses<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_threshold_and_dust<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_threshold_and_dust::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_counts_locked_and_unconfirmed<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_counts_locked_and_unconfirmed::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_input_cap<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_input_cap::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_rejects_foreign_source::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub(crate) fn shield_transparent_to_pool_without_receiver_fails() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_without_receiver_fails(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub(crate) fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<T, _, _>(
+        TestDbFactory::default,
+        BlockCache::new,
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_follows_nu8_activation() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_nu8_activation(
+        TestDbFactory::default,
+        BlockCache::new,
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_checks_inputs_selected_after_read<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_checks_inputs_selected_after_read::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_checks_everything_against_spent_inputs::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_counts_immature_coinbase<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_counts_immature_coinbase::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_drains_input_cap_across_addresses<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_drains_input_cap_across_addresses::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_sums_funds_left_across_addresses<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_sums_funds_left_across_addresses::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_one_address_per_transaction<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_one_address_per_transaction::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_from_internal_and_ephemeral_addresses::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_reads_source_list_as_set::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_matches_model::<T, _, _>(
+        TestDbFactory::default,
+        BlockCache::new,
+    )
+}
+
+#[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
+pub(crate) fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester>(
+    to_pool: zcash_protocol::ShieldedPool,
+) {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_via_pczt::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+        to_pool,
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_with_custom_fee_rule<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_with_custom_fee_rule::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_ignores_fee_rule_dust<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_ignores_fee_rule_dust::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_refuses_uneconomic_note::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_everything_reports_unselectable_funds<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_everything_reports_unselectable_funds::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
 // FIXME: This requires fixes to the test framework.
 #[allow(dead_code)]
 pub(crate) fn birthday_in_anchor_shard<T: ShieldedPoolTester>() {

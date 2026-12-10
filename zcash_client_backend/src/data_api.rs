@@ -2086,6 +2086,26 @@ pub trait InputSource {
         Ok(outputs)
     }
 
+    /// Returns the coinbase outputs received by this wallet at any of the given `addresses` that
+    /// are unspent and admitted by `output_filter`, but have not reached coinbase maturity as of
+    /// `target_height`, so that a transaction mined at that height cannot spend them, whatever
+    /// their lock state. Outputs worth no more than the ZIP 317 marginal fee at `target_height`
+    /// are not returned.
+    ///
+    /// Each returned output identifies its receiving address via
+    /// [`WalletTransparentOutput::recipient_address`].
+    #[cfg(feature = "transparent-inputs")]
+    fn get_immature_coinbase_outputs_for_addresses(
+        &self,
+        _addresses: &[TransparentAddress],
+        _target_height: TargetHeight,
+        _output_filter: CoinbaseFilter,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        unimplemented!(
+            "InputSource::get_immature_coinbase_outputs_for_addresses must be overridden for wallets to use the `transparent-inputs` feature"
+        )
+    }
+
     /// Returns the spendable transparent outputs received by `account` whose total post-fee
     /// value (sum of values minus the cumulative marginal fee cost of the gathered inputs
     /// themselves, per `fee_rule`) is at least `target_value`, or `max_inputs` outputs

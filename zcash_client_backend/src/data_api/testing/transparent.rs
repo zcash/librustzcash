@@ -923,7 +923,7 @@ where
 /// via [`decrypt_and_store_transaction`]. The `lock_time` parameter has no consensus meaning
 /// here; distinct values may be used to give otherwise-identical coinbase transactions
 /// distinct txids.
-fn fake_transparent_coinbase_tx(
+pub(crate) fn fake_transparent_coinbase_tx(
     lock_time: u32,
     value: Zatoshis,
     taddr: &TransparentAddress,

@@ -1026,6 +1026,180 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_orchard() {
+        testing::pool::shield_transparent_to_pool::<OrchardPoolTester>(
+            zcash_protocol::ShieldedPool::Orchard,
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_sapling() {
+        testing::pool::shield_transparent_to_pool::<OrchardPoolTester>(
+            zcash_protocol::ShieldedPool::Sapling,
+        )
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_ironwood() {
+        testing::pool::shield_transparent_to_pool::<OrchardPoolTester>(
+            zcash_protocol::ShieldedPool::Ironwood,
+        )
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_pool_without_receiver_fails() {
+        testing::pool::shield_transparent_to_pool_without_receiver_fails()
+    }
+
+    #[test]
+    #[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
+    fn shield_transparent_to_orchard_via_pczt() {
+        testing::pool::shield_transparent_to_pool_via_pczt::<OrchardPoolTester>(
+            zcash_protocol::ShieldedPool::Orchard,
+        )
+    }
+
+    #[test]
+    #[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
+    fn shield_transparent_to_ironwood_via_pczt() {
+        testing::pool::shield_transparent_to_pool_via_pczt::<OrchardPoolTester>(
+            zcash_protocol::ShieldedPool::Ironwood,
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_with_custom_fee_rule() {
+        testing::pool::shield_transparent_to_pool_with_custom_fee_rule::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_ignores_fee_rule_dust() {
+        testing::pool::shield_transparent_to_pool_ignores_fee_rule_dust::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_refuses_uneconomic_note() {
+        testing::pool::shield_transparent_to_pool_refuses_uneconomic_note::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_everything_reports_unselectable_funds() {
+        testing::pool::shield_transparent_to_pool_everything_reports_unselectable_funds::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_consolidates_source_addresses() {
+        testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<OrchardPoolTester>(
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_threshold_and_dust() {
+        testing::pool::shield_transparent_to_pool_threshold_and_dust::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_counts_locked_and_unconfirmed() {
+        testing::pool::shield_transparent_to_pool_counts_locked_and_unconfirmed::<OrchardPoolTester>(
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_input_cap() {
+        testing::pool::shield_transparent_to_pool_input_cap::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_rejects_foreign_source() {
+        testing::pool::shield_transparent_to_pool_rejects_foreign_source::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_pool_follows_ironwood_activation() {
+        testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_drains_input_cap_across_addresses() {
+        testing::pool::shield_transparent_to_pool_drains_input_cap_across_addresses::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_sums_funds_left_across_addresses() {
+        testing::pool::shield_transparent_to_pool_sums_funds_left_across_addresses::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_one_address_per_transaction() {
+        testing::pool::shield_transparent_to_pool_one_address_per_transaction::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses() {
+        testing::pool::shield_transparent_to_pool_from_internal_and_ephemeral_addresses::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_reads_source_list_as_set() {
+        testing::pool::shield_transparent_to_pool_reads_source_list_as_set::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_matches_model() {
+        testing::pool::shield_transparent_to_pool_matches_model::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_counts_immature_coinbase() {
+        testing::pool::shield_transparent_to_pool_counts_immature_coinbase::<OrchardPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_checks_everything_against_spent_inputs() {
+        testing::pool::shield_transparent_to_pool_checks_everything_against_spent_inputs::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_checks_inputs_selected_after_read() {
+        testing::pool::shield_transparent_to_pool_checks_inputs_selected_after_read::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
     fn birthday_in_anchor_shard() {
         testing::pool::birthday_in_anchor_shard::<OrchardPoolTester>()
     }

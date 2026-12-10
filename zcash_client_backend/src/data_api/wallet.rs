@@ -89,20 +89,26 @@ use zip321::Payment;
 #[cfg(feature = "orchard")]
 use {
     crate::data_api::anchor_retention::PoolMigrationParams,
-    zcash_protocol::{consensus::NetworkUpgrade, zip318::PoolMigrationConstants},
+    zcash_protocol::zip318::PoolMigrationConstants,
 };
+
+#[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
+use zcash_protocol::consensus::NetworkUpgrade;
 
 #[cfg(feature = "transparent-inputs")]
 use {
     super::CoinbaseFilter,
     crate::{
-        fees::ChangeValue,
+        fees::{
+            ChangeValue,
+            zip317::{self, Zip317FeeRule},
+        },
         proposal::StepOutput,
-        wallet::{TransparentAddressMetadata, TransparentAddressSource},
+        wallet::{TransparentAddressMetadata, TransparentAddressSource, WalletTransparentOutput},
     },
     core::convert::Infallible,
-    input_selection::ShieldingSelector,
-    std::collections::HashMap,
+    input_selection::{LockFilter, ShieldingSelector},
+    std::collections::{BTreeSet, HashMap},
     transparent::bundle::TxOut,
 };
 
@@ -133,8 +139,11 @@ use {
     std::collections::BTreeMap,
     transparent::pczt::Bip32Derivation,
     zcash_note_encryption::{Domain, ShieldedOutput, try_output_recovery_with_pkd_esk},
-    zcash_protocol::{consensus::NetworkConstants, value::BalanceError},
+    zcash_protocol::consensus::NetworkConstants,
 };
+
+#[cfg(any(feature = "transparent-inputs", feature = "pczt"))]
+use zcash_protocol::value::BalanceError;
 
 pub mod input_selection;
 use input_selection::{
@@ -1274,6 +1283,331 @@ where
     }
 
     Ok(proposal)
+}
+
+/// Constructs a proposal to shield all of the funds held at the provided transparent
+/// addresses into a single note of `account` in the `to_pool` shielded pool.
+///
+/// The value of that note is the total of the selected UTXOs less the fee, and must be at
+/// least `fee_rule`'s marginal fee, the dust limit. When the selected UTXOs are worth less
+/// than the fee plus the marginal fee, this returns [`Error::Change`] with
+/// [`ChangeError::InsufficientFunds`] instead of proposing a dust note, or a note worth
+/// nothing.
+///
+/// Where [`propose_shielding`] lets its change strategy prefer a pool, here `to_pool` is a
+/// requirement: if the value cannot be placed in it, this returns
+/// [`ProposalError::ShieldingPoolUnavailable`] and locks no inputs. That happens when the
+/// account has no receiver in `to_pool`, and when `to_pool` is not accepting deposits at the
+/// target height: Sapling is withdrawal-only from NU8, Orchard is unavailable before NU5
+/// and withdrawal-only from NU6.3, and Ironwood is unavailable before NU6.3.
+///
+/// Only funds of `account` are shielded: if `from_addrs` contains an address at which the
+/// wallet holds funds of another account, this returns
+/// [`ProposalError::ShieldingSourceNotOwned`].
+///
+/// Spending outputs from several of `from_addrs` in one transaction links those addresses
+/// on chain. Pass a single address to shield its funds without linking it to the others. An
+/// ephemeral address is never linked this way: if funds at an ephemeral address would be spent
+/// together with funds at any other address, this returns
+/// [`ProposalError::EphemeralAddressLinkability`], and the ephemeral address must be shielded
+/// on its own.
+///
+/// `mode` states what happens to outputs at `from_addrs` that `output_filter` admits but the
+/// proposal does not spend: those that lack the confirmations `confirmations_policy`
+/// requires, coinbase outputs that have not reached maturity, those locked by another
+/// proposal, and those beyond the number of inputs that fits in one transaction.
+/// [`MaxSpendMode::MaxSpendable`] leaves them unspent; [`MaxSpendMode::Everything`] returns
+/// [`ProposalError::ShieldingIncomplete`] instead. Outputs worth no more than `fee_rule`'s
+/// marginal fee, which cost more to spend than they are worth, are not counted.
+///
+/// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
+/// `output_filter` and `lock_inputs` have the meaning they have for [`propose_shielding`].
+///
+/// [`ChangeError::InsufficientFunds`]: crate::fees::ChangeError::InsufficientFunds
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn propose_shielding_to_pool<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
+    wallet_db: &mut DbT,
+    params: &ParamsT,
+    input_selector: &GreedyInputSelector<DbT>,
+    fee_rule: &FeeRuleT,
+    shielding_threshold: Zatoshis,
+    from_addrs: &[TransparentAddress],
+    account: <DbT as InputSource>::AccountId,
+    to_pool: ShieldedPool,
+    mode: MaxSpendMode,
+    confirmations_policy: ConfirmationsPolicy,
+    output_filter: CoinbaseFilter,
+    lock_inputs: Option<LockRequest>,
+) -> Result<
+    Proposal<FeeRuleT, Infallible>,
+    ProposeShieldingErrT<
+        DbT,
+        CommitmentTreeErrT,
+        GreedyInputSelector<DbT>,
+        zip317::SingleOutputChangeStrategy<FeeRuleT, DbT>,
+    >,
+>
+where
+    ParamsT: consensus::Parameters,
+    DbT: WalletWrite + InputSource<Error = <DbT as WalletRead>::Error>,
+    FeeRuleT: Zip317FeeRule + Clone,
+    <FeeRuleT as FeeRule>::Error: From<BalanceError>,
+{
+    let (target_height, anchor_height) = wallet_db
+        .get_target_and_anchor_heights(confirmations_policy.trusted)
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
+        .ok_or_else(|| Error::from(InputSelectorError::SyncRequired))?;
+
+    let pool_open = match to_pool {
+        ShieldedPool::Sapling => !params.is_nu_active(NetworkUpgrade::Nu8, target_height.into()),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Orchard => {
+            params.is_nu_active(NetworkUpgrade::Nu5, target_height.into())
+                && !ironwood_active_at(params, target_height)
+        }
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Ironwood => ironwood_active_at(params, target_height),
+        #[cfg(not(feature = "orchard"))]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => false,
+    };
+    if !pool_open {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
+
+    // The change strategy falls back to another pool when the account has no receiver in
+    // `to_pool`, and fails when it has no shielded receiver at all, so the receiver is checked
+    // here, before selection.
+    let can_receive = wallet_db
+        .get_change_receivers(account)
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
+        .can_receive(PoolType::Shielded(to_pool));
+    if !can_receive {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
+
+    // Every output at `from_addrs` that `output_filter` admits, whatever its confirmation
+    // depth, lock state or coinbase maturity: the outputs that ownership and
+    // `MaxSpendMode::Everything` are judged against.
+    let mut candidate_utxos = wallet_db
+        .get_spendable_transparent_outputs_for_addresses(
+            from_addrs,
+            target_height,
+            ConfirmationsPolicy::MIN,
+            output_filter,
+            LockFilter::Unfiltered,
+        )
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?;
+    candidate_utxos.extend(
+        wallet_db
+            .get_immature_coinbase_outputs_for_addresses(from_addrs, target_height, output_filter)
+            .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?,
+    );
+    if let Some(foreign) = candidate_utxos.iter().find(|utxo| {
+        utxo.recipient_account()
+            .is_some_and(|recipient| *recipient != account)
+    }) {
+        return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
+            *foreign.recipient_address(),
+        )));
+    }
+
+    // The wallet only drops outputs worth no more than the standard marginal fee, but the change
+    // strategy also leaves out those worth no more than `fee_rule`'s, which cost more to spend
+    // than they are worth. `MaxSpendMode::Everything` does not count those as left behind.
+    let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
+
+    // Under `MaxSpendMode::Everything`, any economic value at `from_addrs` that the selector
+    // cannot draw upon (locked, unconfirmed, or beyond the input cap) is left behind. The
+    // selector reports the outputs it draws upon, so this is decided before selection, whether
+    // or not selection would then succeed.
+    if let MaxSpendMode::Everything = mode {
+        let selectable = input_selector
+            .shielding_inputs(
+                wallet_db,
+                from_addrs,
+                target_height,
+                confirmations_policy,
+                output_filter,
+            )
+            .map_err(Error::from)?;
+        let selectable = selectable
+            .iter()
+            .map(|utxo| utxo.outpoint())
+            .collect::<BTreeSet<_>>();
+        check_shielding_complete(&candidate_utxos, &selectable, marginal_fee)?;
+    }
+
+    let change_strategy = zip317::SingleOutputChangeStrategy::<FeeRuleT, DbT>::new(
+        fee_rule.clone(),
+        None,
+        to_pool,
+        DustOutputPolicy::default(),
+    );
+    let proposal = input_selector
+        .propose_shielding(
+            params,
+            wallet_db,
+            &change_strategy,
+            shielding_threshold,
+            from_addrs,
+            account,
+            target_height,
+            anchor_height,
+            &wallet_db.pool_migration_params(params),
+            confirmations_policy,
+            output_filter,
+        )
+        .map_err(Error::from)?;
+
+    // The ownership check above read the outputs before selection, so an output recorded at
+    // `from_addrs` since then may have been selected without being checked.
+    let checked = candidate_utxos
+        .iter()
+        .map(|utxo| utxo.outpoint())
+        .collect::<BTreeSet<_>>();
+    check_shielding_inputs_owned(wallet_db, &proposal, &checked, &account, target_height)?;
+
+    // The change strategy only prefers `to_pool`: it falls back to another pool when the
+    // account cannot receive in `to_pool`, so the outcome is checked here, as the single
+    // note in `to_pool` that this function promises.
+    let lands_in_pool = proposal.steps().len() == 1
+        && matches!(
+            proposal.steps().first().balance().proposed_change(),
+            [change] if change.output_pool() == PoolType::Shielded(to_pool)
+        );
+    if !lands_in_pool {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
+
+    // The change strategy refuses a note worth less than the marginal fee, requiring the fee
+    // plus the marginal fee, but lets a zero-valued note through. Shielding into one would
+    // make the transaction's only effect paying the fee, so it is refused the same way.
+    let balance = proposal.steps().first().balance();
+    if balance
+        .proposed_change()
+        .iter()
+        .all(|change| change.value() == Zatoshis::ZERO)
+    {
+        return Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+            available: balance.total(),
+            required: (balance.fee_required() + marginal_fee)
+                .ok_or(Error::BalanceError(BalanceError::Overflow))?,
+        }));
+    }
+
+    // Selection read the outputs again, so an output that was selectable above may have been
+    // locked by another proposal since, and left out of this one.
+    if let MaxSpendMode::Everything = mode {
+        let spent = proposal
+            .steps()
+            .iter()
+            .flat_map(|step| step.transparent_inputs())
+            .map(|utxo| utxo.outpoint())
+            .collect::<BTreeSet<_>>();
+        check_shielding_complete(&candidate_utxos, &spent, marginal_fee)?;
+    }
+
+    proposal.check_transaction_size()?;
+
+    if let Some(request) = lock_inputs {
+        let lock_expiry_height = target_height + request.for_blocks();
+        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
+    }
+
+    Ok(proposal)
+}
+
+/// Returns [`ProposalError::ShieldingIncomplete`] if any of `candidates` that is not in
+/// `covered` is worth more than `marginal_fee`, reporting the total value of those outputs.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+pub(crate) fn check_shielding_complete<
+    AccountId,
+    DbErrT,
+    CommitmentTreeErrT,
+    SelectionErrT,
+    FeeErrT,
+    ChangeErrT,
+>(
+    candidates: &[WalletTransparentOutput<AccountId>],
+    covered: &BTreeSet<&OutPoint>,
+    marginal_fee: Zatoshis,
+) -> Result<(), Error<DbErrT, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, Infallible>> {
+    let value_left = candidates
+        .iter()
+        .filter(|utxo| !covered.contains(utxo.outpoint()))
+        .map(|utxo| utxo.value())
+        .filter(|value| *value > marginal_fee)
+        .sum::<Option<Zatoshis>>()
+        .ok_or(Error::BalanceError(BalanceError::Overflow))?;
+    if value_left > Zatoshis::ZERO {
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete {
+            value_left,
+        }))
+    } else {
+        Ok(())
+    }
+}
+
+/// Returns [`ProposalError::ShieldingSourceNotOwned`] if `proposal` spends a transparent
+/// output that is not in `checked` and that the wallet does not record as received by
+/// `account` and spendable at `target_height`. The outputs in `checked` are not looked up.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+pub(crate) fn check_shielding_inputs_owned<
+    DbT,
+    FeeRuleT,
+    CommitmentTreeErrT,
+    SelectionErrT,
+    FeeErrT,
+    ChangeErrT,
+>(
+    wallet_db: &DbT,
+    proposal: &Proposal<FeeRuleT, Infallible>,
+    checked: &BTreeSet<&OutPoint>,
+    account: &<DbT as InputSource>::AccountId,
+    target_height: TargetHeight,
+) -> Result<
+    (),
+    Error<
+        <DbT as InputSource>::Error,
+        CommitmentTreeErrT,
+        SelectionErrT,
+        FeeErrT,
+        ChangeErrT,
+        Infallible,
+    >,
+>
+where
+    DbT: InputSource,
+{
+    for input in proposal
+        .steps()
+        .iter()
+        .flat_map(|step| step.transparent_inputs())
+        .filter(|input| !checked.contains(input.outpoint()))
+    {
+        // An output's account never changes once recorded, so reading it after selection
+        // is sound. An output no longer spendable cannot be confirmed as `account`'s.
+        let owned = wallet_db
+            .get_unspent_transparent_output(input.outpoint(), target_height)
+            .map_err(Error::DataSource)?
+            .is_some_and(|output| output.recipient_account() == Some(account));
+        if !owned {
+            return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
+                *input.recipient_address(),
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Errors that may be generated in construction of proposals for shielding coinbase

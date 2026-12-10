@@ -122,7 +122,7 @@ zcash_note_encryption.workspace = true
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
 zcash_primitives = { workspace = true, features = ["test-dependencies", "non-standard-fees"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
-zcash_client_backend = { workspace = true, features = ["test-dependencies", "unstable-serialization", "unstable-spanning-tree"] }
+zcash_client_backend = { workspace = true, features = ["non-standard-fees", "test-dependencies", "unstable-serialization", "unstable-spanning-tree"] }
 zcash_address = { workspace = true, features = ["test-dependencies"] }
 zcash_script = { workspace = true, features = ["signature-validation"] }
 # The backend's shared conformance suite and proptest strategies, so the pool-migration store is
