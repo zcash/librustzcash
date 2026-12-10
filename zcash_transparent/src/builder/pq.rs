@@ -7,14 +7,37 @@ use zcash_script::{
     script,
 };
 
-use crate::bundle::{OutPoint, pq};
+use crate::bundle::{
+    EffectsOnly, OutPoint,
+    pq::{self, BONSAI_PUBLIC_KEY_BYTES},
+};
 
-/// The public-key payload length in the single-key body template of ZIP 273.
-const SINGLE_KEY_BYTES: usize = 40;
-/// The minimal direct-push opcode for the template's 40-byte public key.
-const PUSH_SINGLE_KEY: u8 = 0x28;
+/// The Bonsai key length fits in a minimal direct-push opcode.
+const PUSH_SINGLE_KEY: u8 = BONSAI_PUBLIC_KEY_BYTES as u8;
 /// One direct-push opcode, its public key, and one `OP_CHECKPQSIG`.
-const SINGLE_KEY_BODY_BYTES: usize = 1 + SINGLE_KEY_BYTES + 1;
+#[cfg(test)]
+const SINGLE_KEY_BODY_BYTES: usize = 1 + BONSAI_PUBLIC_KEY_BYTES + 1;
+
+/// The scheme and encoded public key of a recognized single-key spending body.
+///
+/// Recognition checks the body template and key length, not the key's validity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SingleKeyBody<'a> {
+    scheme: pq::Scheme,
+    public_key: &'a [u8],
+}
+
+impl<'a> SingleKeyBody<'a> {
+    /// Returns the signature scheme committed to by the spent coin.
+    pub fn scheme(&self) -> pq::Scheme {
+        self.scheme
+    }
+
+    /// Returns the public-key encoding pushed by the body.
+    pub fn public_key(&self) -> &'a [u8] {
+        self.public_key
+    }
+}
 
 /// An error constructing an unsigned PQ input record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,8 +49,6 @@ pub enum PqInputError {
     BodyTooLong {
         /// The body length in bytes.
         actual: usize,
-        /// The maximum body length in bytes.
-        limit: usize,
     },
     /// The body does not match the spent coin's commitment.
     CommitmentMismatch,
@@ -39,10 +60,10 @@ impl fmt::Display for PqInputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NullPrevout => f.write_str("null PQ prevout"),
-            Self::BodyTooLong { actual, limit } => {
+            Self::BodyTooLong { actual } => {
                 write!(
                     f,
-                    "PQ body is {actual} bytes, exceeding the limit of {limit}"
+                    "PQ body is {actual} bytes, exceeding the limit of {MAX_BODY_BYTES}"
                 )
             }
             Self::CommitmentMismatch => f.write_str("PQ body does not match the coin's commitment"),
@@ -66,7 +87,7 @@ impl core::error::Error for PqInputError {
 /// These structural checks do not guarantee that a spend can satisfy the body.
 #[derive(Clone, Debug)]
 pub struct PqInputInfo<V> {
-    outpoint: OutPoint,
+    input: pq::Input<EffectsOnly>,
     coin: pq::Output<V>,
     body: script::Code,
 }
@@ -80,19 +101,18 @@ impl<V> PqInputInfo<V> {
     /// [`PqInputError::BodyTooLong`] for a body exceeding [`MAX_BODY_BYTES`],
     /// [`PqInputError::CommitmentMismatch`] for a body not committed to by `coin`,
     /// or [`PqInputError::InvalidBody`] if [`zcash_script::pq::check_body`] rejects it.
-    /// The outpoint and length checks precede hashing and structural validation.
+    /// If several checks fail, returns the first error in the order listed above.
     pub fn from_parts(
         outpoint: OutPoint,
         coin: pq::Output<V>,
         body: script::Code,
     ) -> Result<Self, PqInputError> {
-        if outpoint == OutPoint::NULL {
-            return Err(PqInputError::NullPrevout);
-        }
+        let input = pq::Input::new(outpoint, (), u32::MAX).map_err(|error| match error {
+            pq::Error::NullPrevout => PqInputError::NullPrevout,
+        })?;
         if body.0.len() > MAX_BODY_BYTES {
             return Err(PqInputError::BodyTooLong {
                 actual: body.0.len(),
-                limit: MAX_BODY_BYTES,
             });
         }
         if pq::Commitment::from_body(&body.0) != *coin.commitment() {
@@ -100,16 +120,12 @@ impl<V> PqInputInfo<V> {
         }
         check_body(&body).map_err(PqInputError::InvalidBody)?;
 
-        Ok(Self {
-            outpoint,
-            coin,
-            body,
-        })
+        Ok(Self { input, coin, body })
     }
 
     /// Returns the outpoint of the PQ coin being spent.
     pub fn outpoint(&self) -> &OutPoint {
-        &self.outpoint
+        self.input.prevout()
     }
 
     /// Returns the original PQ coin data.
@@ -122,12 +138,37 @@ impl<V> PqInputInfo<V> {
         &self.body
     }
 
-    /// Returns whether the body is exactly a minimal push of 40 key bytes followed by
-    /// `OP_CHECKPQSIG`, independently of the coin's signature scheme.
-    pub fn is_single_key(&self) -> bool {
-        self.body.0.len() == SINGLE_KEY_BODY_BYTES
+    /// Returns the scheme and key if the body is a minimal public-key push followed by
+    /// `OP_CHECKPQSIG` for a known signature scheme, or `None` otherwise.
+    ///
+    /// Currently recognizes only [`pq::Scheme::BONSAI`]. The key bytes are not validated.
+    pub fn single_key_body(&self) -> Option<SingleKeyBody<'_>> {
+        let scheme = self.coin.scheme();
+        let key_len = match scheme {
+            pq::Scheme::BONSAI => BONSAI_PUBLIC_KEY_BYTES,
+            _ => return None,
+        };
+        let body_len = 1 + key_len + 1;
+        if self.body.0.len() == body_len
             && self.body.0[0] == PUSH_SINGLE_KEY
-            && self.body.0[SINGLE_KEY_BODY_BYTES - 1] == OP_CHECKPQSIG
+            && self.body.0[body_len - 1] == OP_CHECKPQSIG
+        {
+            Some(SingleKeyBody {
+                scheme,
+                public_key: &self.body.0[1..=key_len],
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Returns whether [`Self::single_key_body`] recognizes this coin and body.
+    pub fn is_single_key(&self) -> bool {
+        self.single_key_body().is_some()
+    }
+
+    pub(super) fn input(&self) -> &pq::Input<EffectsOnly> {
+        &self.input
     }
 }
 
@@ -145,13 +186,14 @@ mod tests {
         script,
     };
 
-    use super::{
-        PUSH_SINGLE_KEY, PqInputError, PqInputInfo, SINGLE_KEY_BODY_BYTES, SINGLE_KEY_BYTES,
+    use super::{PUSH_SINGLE_KEY, PqInputError, PqInputInfo, SINGLE_KEY_BODY_BYTES};
+    use crate::bundle::{
+        OutPoint,
+        pq::{self, BONSAI_PUBLIC_KEY_BYTES},
     };
-    use crate::bundle::{OutPoint, pq};
 
     /// Arbitrary bytes in the public-key slot; structural checks do not validate keys.
-    const TEST_KEY: [u8; SINGLE_KEY_BYTES] = [0xab; SINGLE_KEY_BYTES];
+    const TEST_KEY: [u8; BONSAI_PUBLIC_KEY_BYTES] = [0xab; BONSAI_PUBLIC_KEY_BYTES];
 
     fn single_key_body() -> script::Code {
         let mut body = vec![PUSH_SINGLE_KEY];
@@ -186,7 +228,6 @@ mod tests {
             error,
             PqInputError::BodyTooLong {
                 actual: MAX_BODY_BYTES + 1,
-                limit: MAX_BODY_BYTES,
             }
         );
     }
@@ -233,6 +274,20 @@ mod tests {
     }
 
     #[test]
+    fn checks_commitment_before_body_structure() {
+        let valid_body = single_key_body();
+        assert_eq!(
+            PqInputInfo::from_parts(
+                OutPoint::fake(),
+                coin(&valid_body),
+                script::Code(vec![Operation::OP_CHECKSIG as u8]),
+            )
+            .unwrap_err(),
+            PqInputError::CommitmentMismatch
+        );
+    }
+
+    #[test]
     fn accessors_and_clone_preserve_parts() {
         let outpoint = OutPoint::fake();
         let body = single_key_body();
@@ -270,17 +325,30 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_single_key_independently_of_scheme_and_key_bytes() {
+    fn recognizes_single_key_only_for_bonsai() {
         for byte in u8::MIN..=u8::MAX {
-            let mut body = single_key_body();
-            body.0[1..=SINGLE_KEY_BYTES].fill(byte);
+            let body = single_key_body();
             let coin = pq::Output::new(
                 (),
                 pq::Scheme::from_byte(byte),
                 pq::Commitment::from_body(&body.0),
             );
             let input = PqInputInfo::from_parts(OutPoint::fake(), coin, body).unwrap();
+            assert_eq!(input.is_single_key(), byte == pq::Scheme::BONSAI.to_byte());
+            assert_eq!(input.single_key_body().is_some(), input.is_single_key());
+        }
+    }
+
+    #[test]
+    fn recognizes_bonsai_single_key_with_arbitrary_key_bytes() {
+        for byte in u8::MIN..=u8::MAX {
+            let mut body = single_key_body();
+            body.0[1..=BONSAI_PUBLIC_KEY_BYTES].fill(byte);
+            let input = record(body);
             assert!(input.is_single_key());
+            let single_key = input.single_key_body().unwrap();
+            assert_eq!(single_key.scheme(), pq::Scheme::BONSAI);
+            assert_eq!(single_key.public_key(), &[byte; BONSAI_PUBLIC_KEY_BYTES]);
         }
     }
 
@@ -314,7 +382,7 @@ mod tests {
     #[test]
     fn single_key_recognition_rejects_near_misses() {
         // Preserve parseability when changing the key's direct-push length.
-        for key_len in [SINGLE_KEY_BYTES - 1, SINGLE_KEY_BYTES + 1] {
+        for key_len in [BONSAI_PUBLIC_KEY_BYTES - 1, BONSAI_PUBLIC_KEY_BYTES + 1] {
             let mut body = vec![u8::try_from(key_len).unwrap()];
             body.extend(vec![TEST_KEY[0]; key_len]);
             body.push(OP_CHECKPQSIG);
@@ -365,7 +433,6 @@ mod tests {
             PqInputInfo::from_parts(OutPoint::fake(), coin(&oversized), oversized).unwrap_err(),
             PqInputError::BodyTooLong {
                 actual: MAX_BODY_BYTES + 1,
-                limit: MAX_BODY_BYTES,
             }
         );
     }
@@ -376,7 +443,6 @@ mod tests {
             PqInputError::NullPrevout,
             PqInputError::BodyTooLong {
                 actual: MAX_BODY_BYTES + 1,
-                limit: MAX_BODY_BYTES,
             },
             PqInputError::CommitmentMismatch,
         ] {

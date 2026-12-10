@@ -14,7 +14,7 @@ use zcash_script::{
     script, signature,
 };
 
-use super::{Output, SIGNING_CONTEXT, Scheme};
+use super::{BONSAI_PUBLIC_KEY_BYTES, Output, SIGNING_CONTEXT, Scheme};
 use crate::address::Script;
 
 /// The size of the signature digest that a PQ input's signatures sign.
@@ -26,7 +26,7 @@ const SEQUENCE_FINAL: u32 = u32::MAX;
 
 /// The key and signature sizes of Bonsai, ZIP 273's `PublicKeyBytes` and `SignatureBytes`.
 const BONSAI_SIZES: SchemeSizes = SchemeSizes {
-    public_key_bytes: zpq_blake2_160::PUBLIC_KEY_BYTES,
+    public_key_bytes: BONSAI_PUBLIC_KEY_BYTES,
     signature_bytes: NonZeroUsize::new(zpq_blake2_160::SIGNATURE_BYTES)
         .expect("a Bonsai signature is not empty"),
 };
