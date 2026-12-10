@@ -7640,7 +7640,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_encoding"
-version = "0.5.1"
+version = "0.6.0-pre.0"
 dependencies = [
  "corez",
  "criterion",
