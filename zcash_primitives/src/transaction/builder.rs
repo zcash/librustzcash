@@ -2416,7 +2416,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         } else {
             ZatBalance::zero()
         };
-        let transparent_bundle = self.transparent_builder.build_for_pczt();
+        let transparent_bundle = self.transparent_builder.build_for_pczt()?;
 
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
