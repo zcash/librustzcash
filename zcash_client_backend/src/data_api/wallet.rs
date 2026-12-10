@@ -1301,7 +1301,11 @@ where
 /// [`ProposalError::ShieldingSourceNotOwned`].
 ///
 /// Spending outputs from several of `from_addrs` in one transaction links those addresses
-/// on chain. Pass a single address to shield its funds without linking it to the others.
+/// on chain. Pass a single address to shield its funds without linking it to the others. An
+/// ephemeral address is never linked this way: if funds at an ephemeral address would be spent
+/// together with funds at any other address, this returns
+/// [`ProposalError::EphemeralAddressLinkability`], and the ephemeral address must be shielded
+/// on its own.
 ///
 /// `mode` states what happens to outputs at `from_addrs` that `output_filter` admits but the
 /// proposal does not spend: those that lack the confirmations `confirmations_policy`
