@@ -87,6 +87,7 @@ sapling = { workspace = true, features = ["test-dependencies"] }
 orchard = { workspace = true, features = ["test-dependencies"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
+zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }

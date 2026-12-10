@@ -934,8 +934,16 @@ pub(crate) mod tests {
         fn outpoint(&self) -> &OutPoint {
             &self.outpoint
         }
-        fn coin(&self) -> &TxOut<Zatoshis> {
-            &self.coin
+        fn value(&self) -> Zatoshis {
+            self.coin.value()
+        }
+        fn serialized_size(&self) -> InputSize {
+            match self.coin.recipient_address() {
+                Some(::transparent::address::TransparentAddress::PublicKeyHash(_)) => {
+                    InputSize::STANDARD_P2PKH
+                }
+                _ => InputSize::Unknown(self.outpoint.clone()),
+            }
         }
     }
 

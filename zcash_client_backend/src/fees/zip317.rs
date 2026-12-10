@@ -374,7 +374,7 @@ mod tests {
     #![allow(deprecated)]
 
     use crate::fees::tests::all_change_receivers;
-    // `sapling_fees` is named by both the orchard and the transparent-inputs tests.
+
     #[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
     use crate::fees::sapling as sapling_fees;
 
@@ -384,7 +384,11 @@ mod tests {
             data_api::TransparentChangeKind,
             fees::{EphemeralBalance, TransparentChangePolicy},
         },
-        ::transparent::{address::TransparentAddress, bundle::OutPoint},
+        ::transparent::{
+            address::TransparentAddress,
+            builder::PqInputInfo,
+            bundle::{OutPoint, pq},
+        },
         zcash_primitives::transaction::fees::zip317::MINIMUM_FEE,
         zcash_protocol::memo::MemoBytes,
     };
@@ -427,6 +431,62 @@ mod tests {
     };
 
     use super::SingleOutputChangeStrategy;
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn change_with_pq_inputs_and_outputs() {
+        let params = Network::TestNetwork;
+        let height = params.activation_height(NetworkUpgrade::Nu5).unwrap();
+        let fee_rule = Zip317FeeRule::standard();
+        let expected_fee = (marginal_fee(&params, height) * 53usize).unwrap();
+        let value = Zatoshis::const_from_u64(1_000_000);
+        let body = zcash_script::script::Code(
+            hex::decode(
+                "28c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07ba",
+            )
+            .unwrap(),
+        );
+        let commitment = pq::Commitment::from_body(&body.0);
+        let input = PqInputInfo::from_parts(
+            ::transparent::bundle::OutPoint::fake(),
+            pq::Output::new(value, pq::Scheme::BONSAI, commitment),
+            body,
+        )
+        .unwrap();
+        let output = pq::Output::new(
+            (value - expected_fee).unwrap(),
+            pq::Scheme::BONSAI,
+            commitment,
+        );
+        let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+            fee_rule,
+            None,
+            ShieldedPool::Sapling,
+            DustOutputPolicy::default(),
+        );
+        let result = change_strategy
+            .compute_balance::<_, u32>(
+                &params,
+                height.into(),
+                BlockHeight::from_u32(1),
+                &PoolMigrationParams::new(
+                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                    AnchorRetentionInterval::ZIP_318,
+                ),
+                &[input],
+                &[output],
+                &sapling_fees::EmptyBundleView,
+                #[cfg(feature = "orchard")]
+                &orchard_fees::EmptyBundleView,
+                #[cfg(feature = "orchard")]
+                &orchard_fees::EmptyBundleView,
+                None,
+                &all_change_receivers(),
+            )
+            .unwrap();
+        assert!(result.proposed_change().is_empty());
+        assert_eq!(result.fee_required(), expected_fee);
+    }
 
     #[test]
     fn change_without_dust() {
