@@ -101,7 +101,7 @@ use {
             zip317::{self, Zip317FeeRule},
         },
         proposal::StepOutput,
-        wallet::{TransparentAddressMetadata, TransparentAddressSource},
+        wallet::{TransparentAddressMetadata, TransparentAddressSource, WalletTransparentOutput},
     },
     core::convert::Infallible,
     input_selection::{LockFilter, ShieldingSelector},
@@ -1411,12 +1411,6 @@ where
     // strategy also leaves out those worth no more than `fee_rule`'s, which cost more to spend
     // than they are worth. `MaxSpendMode::Everything` does not count those as left behind.
     let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
-    let economic_value = |values: &mut dyn Iterator<Item = Zatoshis>| {
-        values
-            .filter(|value| *value > marginal_fee)
-            .sum::<Option<Zatoshis>>()
-            .ok_or(Error::BalanceError(BalanceError::Overflow))
-    };
 
     // Under `MaxSpendMode::Everything`, any economic value at `from_addrs` that the selector
     // cannot draw upon (locked, unconfirmed, or beyond the input cap) is left behind. The
@@ -1431,21 +1425,12 @@ where
                 confirmations_policy,
                 output_filter,
             )
-            .map_err(Error::from)?
-            .into_iter()
-            .map(|utxo| utxo.outpoint().clone())
+            .map_err(Error::from)?;
+        let selectable = selectable
+            .iter()
+            .map(|utxo| utxo.outpoint())
             .collect::<BTreeSet<_>>();
-        let value_left = economic_value(
-            &mut candidate_utxos
-                .iter()
-                .filter(|utxo| !selectable.contains(utxo.outpoint()))
-                .map(|utxo| utxo.value()),
-        )?;
-        if value_left > Zatoshis::ZERO {
-            return Err(Error::Proposal(ProposalError::ShieldingIncomplete {
-                value_left,
-            }));
-        }
+        check_shielding_complete(&candidate_utxos, &selectable, marginal_fee)?;
     }
 
     let change_strategy = zip317::SingleOutputChangeStrategy::<FeeRuleT, DbT>::new(
@@ -1508,6 +1493,18 @@ where
         }));
     }
 
+    // Selection read the outputs again, so an output that was selectable above may have been
+    // locked by another proposal since, and left out of this one.
+    if let MaxSpendMode::Everything = mode {
+        let spent = proposal
+            .steps()
+            .iter()
+            .flat_map(|step| step.transparent_inputs())
+            .map(|utxo| utxo.outpoint())
+            .collect::<BTreeSet<_>>();
+        check_shielding_complete(&candidate_utxos, &spent, marginal_fee)?;
+    }
+
     proposal.check_transaction_size()?;
 
     if let Some(request) = lock_inputs {
@@ -1516,6 +1513,38 @@ where
     }
 
     Ok(proposal)
+}
+
+/// Returns [`ProposalError::ShieldingIncomplete`] if any of `candidates` that is not in
+/// `covered` is worth more than `marginal_fee`, reporting the total value of those outputs.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+pub(crate) fn check_shielding_complete<
+    AccountId,
+    DbErrT,
+    CommitmentTreeErrT,
+    SelectionErrT,
+    FeeErrT,
+    ChangeErrT,
+>(
+    candidates: &[WalletTransparentOutput<AccountId>],
+    covered: &BTreeSet<&OutPoint>,
+    marginal_fee: Zatoshis,
+) -> Result<(), Error<DbErrT, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, Infallible>> {
+    let value_left = candidates
+        .iter()
+        .filter(|utxo| !covered.contains(utxo.outpoint()))
+        .map(|utxo| utxo.value())
+        .filter(|value| *value > marginal_fee)
+        .sum::<Option<Zatoshis>>()
+        .ok_or(Error::BalanceError(BalanceError::Overflow))?;
+    if value_left > Zatoshis::ZERO {
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete {
+            value_left,
+        }))
+    } else {
+        Ok(())
+    }
 }
 
 /// Returns [`ProposalError::ShieldingSourceNotOwned`] if `proposal` spends a transparent

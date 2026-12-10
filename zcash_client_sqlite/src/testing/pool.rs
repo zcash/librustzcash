@@ -477,6 +477,16 @@ pub(crate) fn shield_transparent_to_pool_checks_inputs_selected_after_read<
 }
 
 #[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_checks_everything_against_spent_inputs::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
 pub(crate) fn shield_transparent_to_pool_drains_input_cap_across_addresses<
     T: ShieldedPoolTester,
 >() {

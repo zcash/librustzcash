@@ -1179,6 +1179,14 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_checks_everything_against_spent_inputs() {
+        testing::pool::shield_transparent_to_pool_checks_everything_against_spent_inputs::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_checks_inputs_selected_after_read() {
         testing::pool::shield_transparent_to_pool_checks_inputs_selected_after_read::<
             OrchardPoolTester,

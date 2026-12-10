@@ -5725,6 +5725,102 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
     );
 }
 
+/// Checks the completeness check that `propose_shielding_to_pool` applies under
+/// [`MaxSpendMode::Everything`] after selection, against the inputs the proposal actually
+/// spends, as when another proposal locks an output between the first read of the source
+/// addresses and selection.
+///
+/// A proposal that leaves out an output read at the source addresses is reported with the
+/// output's value, and one that spends every output is not. A dust output that the proposal
+/// leaves out is not counted.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
+    T: ShieldedPoolTester,
+    Dsf,
+>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr_a, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+    let taddr_b = next_external_taddr(st.wallet_mut(), account_id);
+    let value_b = Zatoshis::const_from_u64(70_000);
+    receive_utxo(st.wallet_mut(), account_id, taddr_b, value_b, h, 1);
+
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+    let mut proposals = vec![];
+    for from_addrs in [&[taddr_a][..], &[taddr_a, taddr_b][..]] {
+        proposals.push(
+            st.propose_shielding(
+                &GreedyInputSelector::new(),
+                &change_strategy,
+                Zatoshis::ZERO,
+                from_addrs,
+                account_id,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+            )
+            .unwrap(),
+        );
+    }
+    let [partial, complete] = &proposals[..] else {
+        unreachable!("one proposal per source list");
+    };
+    let target_height = complete.min_target_height();
+
+    // An output at the second address that no proposal spends, worth more than the standard
+    // marginal fee, so that the wallet returns it, but no more than the marginal fee of a fee
+    // rule charging more, under which it is dust.
+    let dust_value = (marginal_fee(st.network(), target_height.into())
+        + Zatoshis::const_from_u64(1_000))
+    .unwrap();
+    let fee_rule_marginal_fee = dust_value;
+    receive_utxo(st.wallet_mut(), account_id, taddr_b, dust_value, h, 2);
+    let candidates = st
+        .wallet()
+        .get_spendable_transparent_outputs_for_addresses(
+            &[taddr_a, taddr_b],
+            target_height,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            crate::data_api::locking::LockFilter::Unfiltered,
+        )
+        .unwrap();
+    macro_rules! check {
+        ($proposal:expr) => {{
+            let spent = $proposal
+                .steps()
+                .iter()
+                .flat_map(|step| step.transparent_inputs())
+                .map(|utxo| utxo.outpoint())
+                .collect::<BTreeSet<_>>();
+            crate::data_api::wallet::check_shielding_complete::<
+                _,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+            >(&candidates, &spent, fee_rule_marginal_fee)
+        }};
+    }
+
+    assert_matches!(
+        check!(partial),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == value_b
+    );
+    assert_eq!(candidates.len(), 3);
+    assert_matches!(check!(complete), Ok(()));
+}
+
 /// Checks that `propose_shielding_to_pool` rejects a pool in which the account has no
 /// receiver, rather than shielding into another pool: an account imported from a viewing
 /// key with transparent and Sapling components cannot shield into the Orchard pool, but can
