@@ -1165,6 +1165,27 @@ mod tests {
     }
 
     #[test]
+    fn test_zip321_uppercase_bech32_recipients() {
+        let sapling = "ztestsapling10yy2ex5dcqkclhc7z7yrnjq2z6feyjad56ptwlfgmy77dmaqqrl9gyhprdx59qgmsnyfska2kez";
+        let tex = "tex1s2rt77ggv6q989lr49rkgzmh5slsksa9khdgte";
+
+        let lower_uri = format!("zcash:{sapling}?amount=1&address.1={tex}&amount.1=2");
+        let upper_uri = format!(
+            "zcash:{}?amount=1&address.1={}&amount.1=2",
+            sapling.to_ascii_uppercase(),
+            tex.to_ascii_uppercase()
+        );
+        assert_eq!(
+            TransactionRequest::from_uri(&upper_uri),
+            TransactionRequest::from_uri(&lower_uri)
+        );
+
+        let mut mixed = sapling.to_string();
+        mixed[..1].make_ascii_uppercase();
+        assert!(TransactionRequest::from_uri(&format!("zcash:{mixed}?amount=1")).is_err());
+    }
+
+    #[test]
     fn test_zip321_spec_invalid_examples() {
         // invalid; empty string
         let invalid_0 = "";
