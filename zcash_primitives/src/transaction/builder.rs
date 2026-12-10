@@ -9,7 +9,11 @@ use corez::io;
 use rand_core::{CryptoRng, Rng};
 
 use ::sapling::{Note, PaymentAddress, builder::SaplingMetadata};
-use ::transparent::{address::TransparentAddress, builder::TransparentBuilder, bundle::TxOut};
+use ::transparent::{
+    address::TransparentAddress,
+    builder::TransparentBuilder,
+    bundle::{TxOut, pq},
+};
 use zcash_protocol::{
     PoolType,
     consensus::{self, BlockHeight, BranchId, Parameters},
@@ -35,22 +39,20 @@ use std::sync::mpsc::Sender;
 use {
     crate::transaction::{
         Authorization, Coinbase, TransactionData, Unauthorized,
-        sighash::{PrecomputedSighashData, SignableInput, V7SighashData},
+        sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
+        zip248::BundleType,
     },
     ::sapling::prover::{OutputProver, SpendProver},
     ::transparent::{
-        builder::{NoPqKeys, TransparentSigningSet},
+        builder::{PqSigner, TransparentSigningSet},
         bundle::Bundle as TransactionTransparentBundle,
         sighash::{SighashType, SignableTransparentInput, TransparentAuthorizingContext},
     },
     alloc::vec::Vec,
 };
 
-#[cfg(feature = "circuits")]
-use crate::transaction::{sighash::V7SignatureContext, zip248::BundleType};
-
 #[cfg(feature = "transparent-inputs")]
-use ::transparent::builder::TransparentInputInfo;
+use ::transparent::builder::{PqInputInfo, TransparentInputInfo};
 
 use super::components::sapling::zip212_enforcement;
 use super::sighash::SighashError;
@@ -1033,6 +1035,17 @@ impl<P, U> Builder<P, U> {
         self.transparent_builder.outputs()
     }
 
+    /// Returns the PQ inputs in their independent insertion order.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn transparent_pq_inputs(&self) -> &[PqInputInfo<Zatoshis>] {
+        self.transparent_builder.pq_inputs()
+    }
+
+    /// Returns the PQ outputs in insertion order.
+    pub fn transparent_pq_outputs(&self) -> &[pq::Output<Zatoshis>] {
+        self.transparent_builder.pq_outputs()
+    }
+
     /// Returns the set of Sapling inputs currently committed to be consumed
     /// by the transaction.
     pub fn sapling_inputs(&self) -> &[sapling::builder::SpendInfo] {
@@ -1076,6 +1089,23 @@ impl<P, U> Builder<P, U> {
                 self.consensus_branch_id,
                 version,
                 None,
+            ));
+        }
+
+        let has_pq = !self.transparent_pq_outputs().is_empty();
+        #[cfg(feature = "transparent-inputs")]
+        let has_pq = has_pq || !self.transparent_pq_inputs().is_empty();
+        if has_pq
+            && (version != TxVersion::V7
+                || !self
+                    .params
+                    .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
+                || self.build_config.is_coinbase())
+        {
+            return Err(Error::TargetIncompatible(
+                self.consensus_branch_id,
+                version,
+                Some(PoolType::TRANSPARENT),
             ));
         }
 
@@ -1510,6 +1540,23 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         self.transparent_builder.add_input(input)
     }
 
+    /// Adds a validated PQ coin to be spent, in independent PQ input order.
+    ///
+    /// Building requires V7, NU8 activation, and a non-coinbase configuration.
+    /// Select V7 explicitly with [`Self::propose_version`].
+    #[cfg(feature = "transparent-inputs")]
+    pub fn add_transparent_pq_input(&mut self, input: PqInputInfo<Zatoshis>) {
+        self.transparent_builder.add_pq_input(input);
+    }
+
+    /// Adds a PQ output, in insertion order.
+    ///
+    /// Building requires V7, NU8 activation, and a non-coinbase configuration.
+    /// Select V7 explicitly with [`Self::propose_version`].
+    pub fn add_transparent_pq_output(&mut self, output: pq::Output<Zatoshis>) {
+        self.transparent_builder.add_pq_output(output);
+    }
+
     /// Adds a transparent P2PKH coin to be spent in this transaction.
     #[cfg(feature = "transparent-inputs")]
     pub fn add_transparent_p2pkh_input(
@@ -1709,6 +1756,7 @@ fn transparent_value_balance(
         .inputs()
         .iter()
         .map(InputView::value)
+        .chain(builder.pq_inputs().iter().map(InputView::value))
         .sum::<Option<Zatoshis>>()
         .ok_or(BalanceError::Overflow)?;
 
@@ -1719,6 +1767,7 @@ fn transparent_value_balance(
         .outputs()
         .iter()
         .map(|vo| vo.value())
+        .chain(builder.pq_outputs().iter().map(|vo| vo.value()))
         .sum::<Option<Zatoshis>>()
         .ok_or(BalanceError::Overflow)?;
 
@@ -1746,26 +1795,36 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// Returns [`Error::Digest`] if digest precomputation fails, including when a V7
     /// effecting payload exceeds its per-entry size limit. Returns [`Error::Transaction`]
     /// if serialization fails, including for oversized authorizing payloads.
+    /// `pq_signer` supplies PQ input signatures; callers without PQ inputs can pass
+    /// [`transparent::builder::NoPqKeys`]. A missing key returns
+    /// [`Error::TransparentBuild`] with [`transparent::builder::Error::MissingSigningKey`].
+    /// Signer failures are converted into the builder's error.
     ///
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
     /// [final transaction]: Transaction
     #[allow(clippy::too_many_arguments)]
     #[cfg(feature = "circuits")]
-    pub fn build<R: Rng + CryptoRng, SP: SpendProver, OP: OutputProver, FR: FeeRule>(
+    pub fn build<R: Rng + CryptoRng, SP: SpendProver, OP: OutputProver, FR: FeeRule, S: PqSigner>(
         self,
         transparent_signing_set: &TransparentSigningSet,
+        pq_signer: &S,
         sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
         orchard_saks: &[orchard::keys::SpendAuthorizingKey],
         rng: R,
         spend_prover: &SP,
         output_prover: &OP,
         fee_rule: &FR,
-    ) -> Result<BuildResult, Error<FR::Error>> {
+    ) -> Result<BuildResult, Error<FR::Error>>
+    where
+        Error<FR::Error>: From<S::Error>,
+    {
         match &self.build_config {
             BuildConfig::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _>(
                 |b| Ok(b.build()),
-                |b, sighash_data| authorize_transparent(b, sighash_data, transparent_signing_set),
+                |b, sighash_data| {
+                    authorize_transparent(b, sighash_data, transparent_signing_set, pq_signer)
+                },
                 &[],
                 &[],
                 rng,
@@ -1798,7 +1857,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 self.build_internal::<Unauthorized, _, _, _, _>(
                     |b| Ok(b.build()),
                     |b, sighash_data| {
-                        authorize_transparent(b, sighash_data, transparent_signing_set)
+                        authorize_transparent(b, sighash_data, transparent_signing_set, pq_signer)
                     },
                     sapling_extsks,
                     orchard_saks,
@@ -2283,6 +2342,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
     /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
     /// if the Sapling outputs are worth more than the Sapling spends.
+    /// PQ data returns [`Error::TransparentBuild`] with
+    /// [`transparent::builder::Error::UnsupportedPq`].
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
@@ -2294,17 +2355,24 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         if self.zip233_amount != Zatoshis::ZERO {
             return Err(Error::Zip233UnsupportedByPczt);
         }
-        let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
+        let fee = self.get_fee(fee_rule);
         self.check_version_compatibility::<FR::Error>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
         self.check_sapling_pool_deposit::<FR::Error>()?;
+
+        // Preserve accounting before consuming the transparent builder, but propagate
+        // its PCZT compatibility error before any accounting error.
+        let value_balance = self.value_balance();
+        let transparent_bundle = self.transparent_builder.build_for_pczt()?;
+        let fee = fee.map_err(Error::Fee)?;
+        let value_balance = value_balance?;
 
         //
         // Consistency checks
         //
 
         // After fees are accounted for, the value balance of the transaction must be zero.
-        let balance_after_fees = (self.value_balance()? - fee).ok_or(BalanceError::Underflow)?;
+        let balance_after_fees = (value_balance - fee).ok_or(BalanceError::Underflow)?;
 
         match balance_after_fees.cmp(&ZatBalance::zero()) {
             Ordering::Less => {
@@ -2315,8 +2383,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             }
             Ordering::Equal => (),
         };
-
-        let transparent_bundle = self.transparent_builder.build_for_pczt()?;
 
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
@@ -2422,11 +2488,15 @@ enum BuilderSighashData<'a, A: Authorization> {
 }
 
 #[cfg(feature = "circuits")]
-fn authorize_transparent<FE>(
+fn authorize_transparent<FE, S: PqSigner>(
     b: &TransactionTransparentBundle<transparent::builder::Unauthorized<Zatoshis>, Zatoshis>,
     sighash_data: BuilderSighashData<'_, Unauthorized>,
     transparent_signing_set: &TransparentSigningSet,
-) -> Result<TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>, Error<FE>> {
+    pq_signer: &S,
+) -> Result<TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>, Error<FE>>
+where
+    Error<FE>: From<S::Error>,
+{
     // The builder binds each callback input to this bundle before signing.
     b.clone().try_apply_signatures(
         |input| match (&sighash_data, input) {
@@ -2460,8 +2530,7 @@ fn authorize_transparent<FE>(
                 .map_err(Error::Sighash),
         },
         transparent_signing_set,
-        // This builder cannot add PQ inputs, so no PQ input reaches the signer.
-        &NoPqKeys,
+        pq_signer,
     )
 }
 
@@ -2477,6 +2546,10 @@ fn check_v7_signature_counts<A: Authorization, FE>(
         (
             BundleType::TRANSPARENT,
             tx.transparent_bundle().map_or(0, |b| b.vin().len()),
+        ),
+        (
+            BundleType::TRANSPARENT,
+            tx.transparent_bundle().map_or(0, |b| b.pq_inputs().len()),
         ),
         (
             BundleType::SAPLING,
@@ -2578,6 +2651,7 @@ mod testing {
 
             self.build(
                 transparent_signing_set,
+                &transparent::builder::NoPqKeys,
                 sapling_extsks,
                 orchard_saks,
                 FakeCryptoRng(rng),
@@ -2595,6 +2669,9 @@ mod coinbase_tests;
 
 #[cfg(test)]
 mod pq_fee_tests;
+
+#[cfg(test)]
+mod pq_tests;
 
 #[cfg(all(
     test,
@@ -2697,15 +2774,20 @@ mod tests {
     // Fixtures are pre-Revision-2 (no NU7 activation), where the fee is the 5000-zatoshi constant.
     #![allow(deprecated)]
 
+    use {
+        super::{BuildConfig, BundlePadding},
+        zcash_protocol::consensus::BlockHeight,
+    };
+
     #[cfg(all(not(feature = "circuits"), feature = "non-standard-fees"))]
     use {
-        super::{BuildConfig, Builder, BundlePadding, DeferredPcztBuilder},
+        super::{Builder, DeferredPcztBuilder},
         crate::transaction::{TxVersion, fees::fixed},
         core::convert::Infallible,
         rand::rngs::SysRng,
         rand_core::UnwrapErr,
         zcash_protocol::{
-            consensus::{BlockHeight, NetworkUpgrade, Parameters},
+            consensus::{NetworkUpgrade, Parameters},
             value::Zatoshis,
         },
     };
@@ -2762,10 +2844,7 @@ mod tests {
             BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, Builder, DeferredPcztBuilder, Error,
             MAX_OP_RETURN_RELAY_BYTES, NU7_DEFAULT_TX_EXPIRY_DELTA,
         },
-        crate::transaction::{
-            builder::{BuildConfig, BundlePadding},
-            fees::zip317::MINIMUM_FEE,
-        },
+        crate::transaction::fees::zip317::MINIMUM_FEE,
         ::sapling::{Node, Rseed, zip32::ExtendedSpendingKey},
         ::transparent::{address::TransparentAddress, builder::TransparentSigningSet},
         assert_matches::assert_matches,
@@ -2775,7 +2854,7 @@ mod tests {
         rand::rngs::SysRng,
         rand_core::UnwrapErr,
         zcash_protocol::{
-            consensus::{BlockHeight, NetworkUpgrade, Parameters, TEST_NETWORK},
+            consensus::{NetworkUpgrade, Parameters, TEST_NETWORK},
             memo::MemoBytes,
             value::{BalanceError, ZatBalance, Zatoshis},
         },
@@ -2820,7 +2899,6 @@ mod tests {
         zcash_protocol::constants::MAX_BLOCK_BYTES,
     };
 
-    #[cfg(any(feature = "circuits", feature = "non-standard-fees"))]
     fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
         zcash_protocol::local_consensus::LocalNetwork {
             overwinter: Some(BlockHeight::from_u32(1)),
@@ -2860,7 +2938,6 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "circuits", feature = "non-standard-fees"))]
     pub(super) fn standard_build_config() -> BuildConfig {
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -3632,10 +3709,7 @@ mod tests {
         }
     }
 
-    /// A padded Orchard bundle and an unpadded Ironwood bundle can be combined in
-    /// one transaction: one real Orchard spend pads to 2 actions while the single
-    /// Ironwood output stays at 1.
-    #[cfg(any(feature = "circuits", feature = "non-standard-fees"))]
+    /// A network with NU8 active at height 11 and no NU7 activation.
     pub(super) fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
         zcash_protocol::local_consensus::LocalNetwork {
             nu8: Some(BlockHeight::from_u32(11)),
@@ -3892,6 +3966,7 @@ mod tests {
 
         let result = builder.build(
             &keys,
+            &transparent::builder::NoPqKeys,
             &[],
             &[],
             UnwrapErr(SysRng),
@@ -3936,6 +4011,7 @@ mod tests {
         assert_matches!(
             builder.build(
                 &TransparentSigningSet::new(),
+                &transparent::builder::NoPqKeys,
                 &[],
                 &[],
                 UnwrapErr(SysRng),

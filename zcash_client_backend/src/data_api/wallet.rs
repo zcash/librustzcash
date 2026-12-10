@@ -3176,6 +3176,7 @@ where
     let orchard_saks = vec![];
     let build_result = build_state.builder.build(
         &transparent_signing_set,
+        &transparent::builder::NoPqKeys,
         &sapling_extsks,
         &orchard_saks,
         rng,
