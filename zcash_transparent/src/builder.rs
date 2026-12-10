@@ -25,6 +25,11 @@ use {
 #[cfg(not(feature = "transparent-inputs"))]
 use {core::marker::PhantomData, zcash_script::Opcode};
 
+#[cfg(feature = "transparent-inputs")]
+mod pq;
+#[cfg(feature = "transparent-inputs")]
+pub use pq::{PqInputError, PqInputInfo};
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// The provided script contains unsupported opcodes.
