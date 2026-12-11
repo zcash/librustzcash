@@ -26,6 +26,8 @@ impl IoFinalizer {
     /// requirement even if there are no ordinary outputs.
     pub fn finalize_io<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Pczt, Error> {
         let Self { pczt } = self;
+        pczt.validate_v7_shielded_deltas()
+            .map_err(ExtractError::InvalidPczt)?;
 
         let has_orchard_actions = !pczt.orchard.actions.is_empty();
         let has_ironwood_actions = !pczt.ironwood.actions.is_empty();
