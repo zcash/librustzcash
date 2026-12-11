@@ -186,9 +186,57 @@ impl<I: BoundedIndex> Window<I> {
 
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
-    //! Property checks of the [`BoundedIndex`] laws, shared by every implementation.
+    //! Proptest strategies for windows, and property checks of the [`BoundedIndex`] laws,
+    //! shared by every implementation.
+
+    use alloc::collections::BTreeSet;
+    use core::num::NonZeroU32;
+
+    use proptest::{collection::btree_set, prelude::*};
 
     use super::BoundedIndex;
+    use crate::keys::transparent::{NonHardenedChildIndex, testing::arb_non_hardened_child_index};
+
+    /// The exclusive bound of the indices that [`arb_index_set`] generates; small, so that
+    /// generated sets often fill a window.
+    pub const INDEX_BOUND: u32 = 64;
+
+    /// The largest window size that [`arb_window_size`] generates.
+    pub const MAX_WINDOW_SIZE: u32 = 12;
+
+    /// The largest number of indices in a set that [`arb_index_set`] generates; large enough
+    /// that a set can move a window of [`MAX_WINDOW_SIZE`] past [`INDEX_BOUND`].
+    pub const MAX_INDEX_SET_LEN: usize = 24;
+
+    /// Returns a strategy for a window size in `1..=MAX_WINDOW_SIZE`.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the strategy.
+    ///
+    /// Side effects: None.
+    pub fn arb_window_size() -> impl Strategy<Value = NonZeroU32> {
+        (1..=MAX_WINDOW_SIZE).prop_map(|n| NonZeroU32::new(n).expect("the range excludes zero"))
+    }
+
+    /// Returns a strategy for a set of at most [`MAX_INDEX_SET_LEN`] child indices below
+    /// [`INDEX_BOUND`].
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the strategy.
+    ///
+    /// Side effects: None.
+    pub fn arb_index_set() -> impl Strategy<Value = BTreeSet<NonHardenedChildIndex>> {
+        btree_set(
+            arb_non_hardened_child_index(INDEX_BOUND),
+            0..=MAX_INDEX_SET_LEN,
+        )
+    }
 
     /// Asserts the [`BoundedIndex`] laws for `x` and `n`.
     ///
@@ -223,25 +271,19 @@ mod tests {
         prelude::*,
     };
 
-    use super::{BoundedIndex, Window, testing::check_bounded_index_laws};
+    use super::{
+        BoundedIndex, Window,
+        testing::{
+            INDEX_BOUND, MAX_WINDOW_SIZE, arb_index_set, arb_window_size, check_bounded_index_laws,
+        },
+    };
     use crate::keys::transparent::{NonHardenedChildIndex, testing::arb_non_hardened_child_index};
-
-    /// The exclusive bound of generated indices; small, so that windows overlap often.
-    const INDEX_BOUND: u32 = 64;
-
-    /// The largest window size that the tests generate.
-    const MAX_WINDOW_SIZE: u32 = 12;
 
     /// The settlement depth of the restore model; small, so that reorgs matter.
     const MODEL_DEPTH: u32 = 3;
 
-    fn arb_size() -> impl Strategy<Value = NonZeroU32> {
-        (1..=MAX_WINDOW_SIZE).prop_map(|n| NonZeroU32::new(n).unwrap())
-    }
-
-    fn arb_indices() -> impl Strategy<Value = BTreeSet<NonHardenedChildIndex>> {
-        btree_set(arb_non_hardened_child_index(INDEX_BOUND), 0..24)
-    }
+    /// The largest number of events in a run of the restore model.
+    const MAX_EVENTS: usize = 80;
 
     /// The first gap of BIP 44: the least `s` with `s - 1` used (or `s = 0`) and no used
     /// index in `[s, s + size)`.
@@ -250,6 +292,14 @@ mod tests {
             .chain(used.iter().map(|u| u + 1))
             .find(|s| used.range(*s..s + size).next().is_none())
             .expect("the candidate after the largest used index always qualifies")
+    }
+
+    /// The window that the first gap of BIP 44 determines in an index space whose greatest
+    /// index is `max`: its start and its last index, the window end clipped to `max`, or `None`
+    /// if the first gap starts past `max`.
+    fn model_window(used: &BTreeSet<u32>, size: u32, max: u32) -> Option<(u32, u32)> {
+        let start = first_gap_start(used, size);
+        (start <= max).then(|| (start, (start + size - 1).min(max)))
     }
 
     /// An event of the wallet and chain model of the restore test.
@@ -298,7 +348,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn iterated_restore_reaches_the_computed_window(used in arb_indices(), size in arb_size()) {
+        fn iterated_restore_reaches_the_computed_window(used in arb_index_set(), size in arb_window_size()) {
             prop_assert_eq!(restored_window(&used, size), Window::compute(&used, size));
         }
 
@@ -311,23 +361,23 @@ mod tests {
         }
 
         #[test]
-        fn window_start_equals_bip44_first_gap(used in arb_indices(), size in arb_size()) {
+        fn window_start_equals_bip44_first_gap(used in arb_index_set(), size in arb_window_size()) {
             let window = Window::compute(&used, size).unwrap();
             let used_positions = used.iter().map(|i| i.index()).collect::<BTreeSet<_>>();
             prop_assert_eq!(window.start().index(), first_gap_start(&used_positions, size.get()));
         }
 
         #[test]
-        fn window_holds_no_settled_index(used in arb_indices(), size in arb_size()) {
+        fn window_holds_no_settled_index(used in arb_index_set(), size in arb_window_size()) {
             let window = Window::compute(&used, size).unwrap();
             prop_assert!(used.iter().all(|i| !window.contains(*i)));
         }
 
         #[test]
         fn window_start_is_monotone_in_the_settled_set(
-            used in arb_indices(),
-            extra in arb_indices(),
-            size in arb_size(),
+            used in arb_index_set(),
+            extra in arb_index_set(),
+            size in arb_window_size(),
         ) {
             let more = used.union(&extra).copied().collect::<BTreeSet<_>>();
             let before = Window::compute(&used, size).unwrap();
@@ -337,8 +387,8 @@ mod tests {
 
         #[test]
         fn split_at_provisioned_partitions_the_window(
-            used in arb_indices(),
-            size in arb_size(),
+            used in arb_index_set(),
+            size in arb_window_size(),
             provisioned_len in 0..INDEX_BOUND + MAX_WINDOW_SIZE,
         ) {
             let window = Window::compute(&used, size).unwrap();
@@ -357,8 +407,8 @@ mod tests {
         /// later restore does not watch, when reorgs are shallower than the settlement depth.
         #[test]
         fn restored_window_covers_every_issued_index(
-            size in arb_size(),
-            events in vec(arb_event(), 1..80),
+            size in arb_window_size(),
+            events in vec(arb_event(), 1..MAX_EVENTS),
         ) {
             let mut tip = MODEL_DEPTH;
             let mut payments: Vec<(u32, u32)> = Vec::new();
@@ -412,62 +462,50 @@ mod tests {
         }
     }
 
-    fn tiny_set(indices: &[u32]) -> BTreeSet<Tiny> {
-        indices.iter().map(|i| Tiny(*i)).collect()
+    /// Returns a strategy for a set of indices of [`Tiny`], up to the whole space.
+    fn arb_tiny_set() -> impl Strategy<Value = BTreeSet<Tiny>> {
+        let space_len = usize::try_from(Tiny::MAX.0 + 1).unwrap();
+        btree_set((0..=Tiny::MAX.0).prop_map(Tiny), 0..=space_len)
+    }
+
+    /// Returns a strategy for a window size of [`Tiny`], up to one more than the whole space.
+    fn arb_tiny_window_size() -> impl Strategy<Value = NonZeroU32> {
+        (1..=Tiny::MAX.0 + 2).prop_map(|n| NonZeroU32::new(n).unwrap())
     }
 
     proptest! {
         #[test]
-        fn tiny_satisfies_bounded_index_laws(x in 0u32..=Tiny::MAX.0, n in 0u32..64) {
+        fn tiny_satisfies_bounded_index_laws(
+            x in 0u32..=Tiny::MAX.0,
+            n in prop_oneof![0u32..=Tiny::MAX.0, any::<u32>()],
+        ) {
             check_bounded_index_laws(Tiny(x), n);
         }
-    }
 
-    #[test]
-    fn window_at_the_end_of_the_index_space_is_clipped() {
-        // Every gap is 2, shorter than the window of 4, so the window moves past 12 and starts
-        // at 13; its last index is clipped from 16 to MAX = 15.
-        let window =
-            Window::compute(&tiny_set(&[0, 3, 6, 9, 12]), NonZeroU32::new(4).unwrap()).unwrap();
-        assert_eq!(window.start(), Tiny(13));
-        assert_eq!(window.last(), Tiny::MAX);
-        assert!(window.contains(Tiny::MAX));
-        assert_eq!(
-            window.split_at_provisioned(Tiny::MAX.0),
-            (Some(Tiny(13)..=Tiny(14)), Some(Tiny::MAX..=Tiny::MAX))
-        );
-    }
+        /// At the end of the index space, the window starts at the first gap of BIP 44 and
+        /// its end is clipped to the greatest index; there is no window if the first gap
+        /// starts past the greatest index.
+        #[test]
+        fn window_at_the_end_of_the_index_space_is_the_clipped_first_gap(
+            used in arb_tiny_set(),
+            size in arb_tiny_window_size(),
+        ) {
+            let used_positions = used.iter().map(|i| i.0).collect::<BTreeSet<_>>();
+            let exp_window = model_window(&used_positions, size.get(), Tiny::MAX.0);
+            let window = Window::compute(&used, size);
+            prop_assert_eq!(window.map(|w| (w.start().0, w.last().0)), exp_window);
+            if let Some(window) = window {
+                prop_assert!(used.iter().all(|i| !window.contains(*i)));
+            }
+        }
 
-    #[test]
-    fn window_larger_than_the_index_space_holds_every_index() {
-        let window = Window::compute(&tiny_set(&[15]), NonZeroU32::new(16).unwrap());
-        // Index 15 lies in [0, 16), so the window moves past it and the space is exhausted.
-        assert_eq!(window, None);
-        let window = Window::compute(&tiny_set(&[]), NonZeroU32::new(16).unwrap()).unwrap();
-        assert_eq!((window.start(), window.last()), (Tiny(0), Tiny::MAX));
-    }
-
-    #[test]
-    fn iterated_restore_at_the_end_of_the_index_space_matches_compute() {
-        let size = NonZeroU32::new(4).unwrap();
-        let used = tiny_set(&[0, 3, 6, 9, 12]);
-        let restored = restored_window(&used, size);
-        assert_eq!(restored, Window::compute(&used, size));
-        let window = restored.unwrap();
-        assert_eq!((window.start(), window.last()), (Tiny(13), Tiny::MAX));
-
-        let size = NonZeroU32::new(16).unwrap();
-        let used = tiny_set(&[Tiny::MAX.0]);
-        assert_eq!(restored_window(&used, size), None);
-        assert_eq!(Window::compute(&used, size), None);
-    }
-
-    #[test]
-    fn fully_used_index_space_has_no_window() {
-        let all = (0..=Tiny::MAX.0).collect::<Vec<_>>();
-        assert_eq!(
-            Window::compute(&tiny_set(&all), NonZeroU32::new(1).unwrap()),
-            None
-        );
+        /// A restore reaches the computed window, or its absence, at the end of the space too.
+        #[test]
+        fn iterated_restore_at_the_end_of_the_index_space_matches_compute(
+            used in arb_tiny_set(),
+            size in arb_tiny_window_size(),
+        ) {
+            prop_assert_eq!(restored_window(&used, size), Window::compute(&used, size));
+        }
     }
 }
