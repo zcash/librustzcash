@@ -818,6 +818,29 @@ impl Signer {
         Ok(())
     }
 
+    /// Answers the request for ZIP 333 public keys that the PCZT holds.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `answer` returns the public key of a requested origin, or `None` if the
+    ///   signer does not hold the key or does not disclose it.
+    /// - Outputs: `Ok(())`, or an error if the request is malformed or its network is
+    ///   unsupported. On an error, the PCZT is unchanged.
+    /// - Side effects: removes every answer that the PCZT already holds, because this
+    ///   signer did not write them. Then calls `answer` once for each requested origin,
+    ///   in canonical order, and stores each returned key.
+    ///
+    /// Deliver the result directly to the wallet over an authenticated channel:
+    /// the PCZT does not authenticate these answers.
+    #[cfg(feature = "pq-key-request")]
+    pub fn answer_pq_key_requests(
+        &mut self,
+        answer: impl FnMut(
+            &crate::pq_key_request::RequestedPqKey,
+        ) -> Option<::transparent::bundle::pq::bonsai::PublicKey>,
+    ) -> Result<(), crate::pq_key_request::Error> {
+        crate::pq_key_request::answer_requests(&mut self.global, answer)
+    }
+
     /// Finishes the Signer role, returning the updated PCZT.
     pub fn finish(self) -> Pczt {
         let Self {

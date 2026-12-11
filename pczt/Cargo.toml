@@ -79,6 +79,7 @@ zcash_primitives = { workspace = true, features = [
     "test-dependencies",
     "transparent-inputs",
 ] }
+zcash_keys = { workspace = true, features = ["pq-transparent"] }
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
@@ -133,6 +134,11 @@ zip-48 = [
   "dep:zcash_keys",
   "dep:zip32",
 ]
+
+## Enables the `pq_key_request` module and the role methods that use it. With them, a
+## wallet asks its signer for ZIP 333 public keys in `Global.proprietary`, and the signer
+## answers there. This exchange is a proprietary extension: no PCZT version specifies it.
+pq-key-request = ["transparent", "dep:zip32"]
 
 ## Enables building a PCZT from the output of `zcash_primitives`'s `Builder::build_for_pczt`.
 ## This does not enable proof creation.

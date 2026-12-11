@@ -33,6 +33,21 @@ impl Redactor {
         self
     }
 
+    /// Removes the request for ZIP 333 public keys, and keeps the answers.
+    #[cfg(feature = "pq-key-request")]
+    pub fn redact_pq_key_request(mut self) -> Self {
+        crate::pq_key_request::redact_request(&mut self.pczt.global);
+        self
+    }
+
+    /// Removes every answer to the request for ZIP 333 public keys, and keeps the
+    /// request.
+    #[cfg(feature = "pq-key-request")]
+    pub fn redact_pq_key_responses(mut self) -> Self {
+        crate::pq_key_request::redact_responses(&mut self.pczt.global);
+        self
+    }
+
     /// Finishes the Redactor role, returning the redacted PCZT.
     pub fn finish(self) -> Pczt {
         self.pczt

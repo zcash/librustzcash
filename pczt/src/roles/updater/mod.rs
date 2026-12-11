@@ -223,6 +223,32 @@ impl Updater {
         Ok(self)
     }
 
+    /// Adds origins to the request for ZIP 333 public keys that the PCZT holds.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `origins` holds the origins to request. An origin that the PCZT already
+    ///   requests has no effect.
+    /// - Outputs: the Updater, or one of these errors:
+    ///   - [`Error::InvalidOrigin`] if the coin type of the PCZT is not the coin type
+    ///     of Testnet and Regtest;
+    ///   - [`Error::MalformedRequest`] if the PCZT holds a malformed request;
+    ///   - [`Error::TooManyOrigins`] if the PCZT would request more origins than the
+    ///     [`pq_key_request`] module supports.
+    /// - Side effects: none.
+    ///
+    /// [`Error::InvalidOrigin`]: crate::pq_key_request::Error::InvalidOrigin
+    /// [`Error::MalformedRequest`]: crate::pq_key_request::Error::MalformedRequest
+    /// [`Error::TooManyOrigins`]: crate::pq_key_request::Error::TooManyOrigins
+    /// [`pq_key_request`]: crate::pq_key_request
+    #[cfg(feature = "pq-key-request")]
+    pub fn request_pq_keys(
+        mut self,
+        origins: impl IntoIterator<Item = crate::pq_key_request::RequestedPqKey>,
+    ) -> Result<Self, crate::pq_key_request::Error> {
+        crate::pq_key_request::add_requests(&mut self.pczt.global, origins)?;
+        Ok(self)
+    }
+
     /// Finishes the Updater role, returning the updated PCZT.
     pub fn finish(self) -> Pczt {
         self.pczt
