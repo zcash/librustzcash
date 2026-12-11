@@ -13,6 +13,13 @@
 //!   - Signatures (RedJubjub / RedPallas)
 //!   - A source of randomness.
 //!
+//! # Confirming a V7 transaction
+//!
+//! A signer that requests user confirmation must display a nonzero
+//! `Global::zip233_amount()` explicitly as an amount removed from circulation.
+//! Outputs and `Global::fee()` do not include this amount. This crate exposes
+//! the values but does not implement a wallet's confirmation interface.
+//!
 //! # Outputs a Signer must tolerate
 //!
 //! A zero-valued Orchard-protocol output whose `enc_ciphertext` does not decrypt is
