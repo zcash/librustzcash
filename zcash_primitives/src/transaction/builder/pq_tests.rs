@@ -154,15 +154,17 @@ fn pq_signature_counts_have_an_independent_index_space() {
     };
     let limit = super::MAX_V7_SIGNATURE_COUNT;
     check(limit, limit).unwrap();
-    for (legacy_count, pq_count) in [(limit + 1, 0), (0, limit + 1)] {
-        assert!(matches!(
-            check(legacy_count, pq_count),
-            Err(Error::TooManySignatureIndices {
-                bundle_type: crate::transaction::zip248::BundleType::TRANSPARENT,
-                count,
-            }) if count == limit + 1
-        ));
-    }
+    assert!(matches!(
+        check(limit + 1, 0),
+        Err(Error::TooManySignatureIndices {
+            bundle_type: crate::transaction::zip248::BundleType::TRANSPARENT,
+            count,
+        }) if count == limit + 1
+    ));
+    assert!(matches!(
+        check(0, limit + 1),
+        Err(Error::TooManyPqSignatureIndices { count }) if count == limit + 1
+    ));
 }
 
 #[cfg(all(feature = "circuits", feature = "transparent-inputs"))]

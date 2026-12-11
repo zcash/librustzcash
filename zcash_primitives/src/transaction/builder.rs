@@ -111,6 +111,12 @@ pub enum Error<FE, SE = Infallible> {
         /// The number of indexed signatures.
         count: usize,
     },
+    /// A V7 transparent bundle has more PQ inputs than the PQ signature indices can
+    /// address.
+    TooManyPqSignatureIndices {
+        /// The number of PQ inputs.
+        count: usize,
+    },
     /// An overflow or underflow occurred when computing value balances
     Balance(BalanceError),
     /// An error occurred in constructing the transparent parts of a transaction.
@@ -215,6 +221,10 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
             Error::TooManySignatureIndices { bundle_type, count } => write!(
                 f,
                 "{bundle_type:?} has too many V7 signature indices ({count})"
+            ),
+            Error::TooManyPqSignatureIndices { count } => write!(
+                f,
+                "The transparent bundle has too many V7 PQ signature indices ({count})"
             ),
             Error::TransparentBuild(err) => err.fmt(f),
             Error::NullDataTooLong { actual, limit } => write!(
@@ -2599,10 +2609,6 @@ fn check_v7_signature_counts<A: Authorization, FE, SE>(
             tx.transparent_bundle().map_or(0, |b| b.vin().len()),
         ),
         (
-            BundleType::TRANSPARENT,
-            tx.transparent_bundle().map_or(0, |b| b.pq_inputs().len()),
-        ),
-        (
             BundleType::SAPLING,
             tx.sapling_bundle().map_or(0, |b| b.shielded_spends().len()),
         ),
@@ -2618,6 +2624,11 @@ fn check_v7_signature_counts<A: Authorization, FE, SE>(
         if count > MAX_V7_SIGNATURE_COUNT {
             return Err(Error::TooManySignatureIndices { bundle_type, count });
         }
+    }
+    // PQ inputs have signature indices independent of the legacy inputs.
+    let pq_count = tx.transparent_bundle().map_or(0, |b| b.pq_inputs().len());
+    if pq_count > MAX_V7_SIGNATURE_COUNT {
+        return Err(Error::TooManyPqSignatureIndices { count: pq_count });
     }
     Ok(())
 }
