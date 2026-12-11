@@ -3,6 +3,9 @@
 //! Transaction-wide invariants and stored V7 accounting are checked before signing.
 //! Signing callbacks remain responsible for validating signature digests and the
 //! correspondence between private note data, commitments, and displayed recipients.
+//! For V7, a callback that requests user confirmation must display a nonzero
+//! `Global::zip233_amount()` as an amount removed from circulation, separately
+//! from the outputs and `Global::fee()`. The library does not implement a UI.
 
 use crate::Pczt;
 
