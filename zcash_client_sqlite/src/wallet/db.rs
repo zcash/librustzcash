@@ -163,8 +163,9 @@ CREATE TABLE zip48_account_descriptors (
 /// - `account_id`: the account whose IVK was used to derive this address.
 /// - `diversifier_index_be`: the diversifier index at which this address was derived.
 ///   This may be null for imported standalone addresses.
-/// - `key_scope`: the BIP 44 change-level index at which this address was derived, or `-1`
-///   for imported standalone transparent addresses (P2PKH or P2SH).
+/// - `key_scope`: the BIP 44 change-level index at which this address was derived, `-1`
+///   for imported standalone transparent addresses (P2PKH or P2SH), or `3` for the external
+///   scope of post-quantum keys.
 /// - `address`: The Unified, Sapling, or transparent address. For Unified and Sapling addresses,
 ///   only external-key scoped addresses should be stored in this table; for purely transparent
 ///   addresses, this may be an internal-scope (change) address, so that we can provide
@@ -212,6 +213,11 @@ CREATE TABLE zip48_account_descriptors (
 ///   wallet reserved, the expiry height of the transaction that reserved it, which is positive.
 ///   NULL means that the reservation is never released. The wallet ignores this column on
 ///   other rows.
+/// - `pq_key_index`: for a row in the external post-quantum key scope (`key_scope = 3`), the
+///   [ZIP 333] key index of its receiver, which equals its diversifier index. NULL on every
+///   other row.
+/// - `cached_pq_p2sh_receiver`: for a row with `key_scope = 3`, the post-quantum P2SH receiver
+///   of `address`: the scheme byte followed by the 32-byte commitment. NULL on every other row.
 ///
 /// At most one of `imported_transparent_receiver_pubkey` and
 /// `imported_transparent_receiver_script` may be set. An imported row (key_scope = -1) with
@@ -220,6 +226,7 @@ CREATE TABLE zip48_account_descriptors (
 /// them unless the corresponding pubkey or redeem script is subsequently imported.
 ///
 /// [`ReceiverFlags`]: crate::wallet::encoding::ReceiverFlags
+/// [ZIP 333]: https://zips.z.cash/zip-0333
 pub(super) const TABLE_ADDRESSES: &str = r#"
 CREATE TABLE "addresses" (
     id INTEGER NOT NULL PRIMARY KEY,
@@ -236,9 +243,12 @@ CREATE TABLE "addresses" (
     imported_transparent_receiver_pubkey BLOB,
     imported_transparent_receiver_script BLOB,
     reservation_expiry_height INTEGER CHECK (reservation_expiry_height > 0),
+    pq_key_index INTEGER,
+    cached_pq_p2sh_receiver BLOB,
     UNIQUE (account_id, key_scope, diversifier_index_be),
     UNIQUE (imported_transparent_receiver_pubkey),
     UNIQUE (imported_transparent_receiver_script),
+    UNIQUE (cached_pq_p2sh_receiver),
     CONSTRAINT ck_addr_transparent_index_consistency CHECK (
         (transparent_child_index IS NULL OR diversifier_index_be < x'0000000F00000000000000')
         AND (
@@ -270,6 +280,28 @@ CREATE TABLE "addresses" (
     ),
     CONSTRAINT ck_addr_foreign_or_diversified CHECK (
         (diversifier_index_be IS NULL) == (key_scope = -1)
+    ),
+    CONSTRAINT ck_addr_pq_consistency CHECK (
+        (
+            -- a post-quantum (key_scope = 3) row has an integer key index below 2^31
+            -- that equals its diversifier index, a 33-byte receiver, and no
+            -- transparent receiver
+            key_scope = 3
+            AND typeof(pq_key_index) = 'integer'
+            AND pq_key_index >= 0 AND pq_key_index < 2147483648
+            AND typeof(diversifier_index_be) = 'blob'
+            AND hex(diversifier_index_be) = printf('%022X', pq_key_index)
+            AND typeof(cached_pq_p2sh_receiver) = 'blob'
+            AND length(cached_pq_p2sh_receiver) = 33
+            AND transparent_child_index IS NULL
+            AND cached_transparent_receiver_address IS NULL
+        )
+        OR (
+            -- no other row has either post-quantum column
+            key_scope != 3
+            AND pq_key_index IS NULL
+            AND cached_pq_p2sh_receiver IS NULL
+        )
     )
 )"#;
 pub(super) const INDEX_ADDRESSES_ACCOUNTS: &str = r#"
@@ -291,6 +323,10 @@ CREATE INDEX idx_addresses_pubkeys ON addresses (
 pub(super) const INDEX_ADDRESSES_T_INDICES: &str = r#"
 CREATE INDEX idx_addresses_t_indices ON addresses (
     transparent_child_index ASC
+)"#;
+pub(super) const INDEX_ADDRESSES_PQ_INDICES: &str = r#"
+CREATE INDEX idx_addresses_pq_indices ON addresses (
+    pq_key_index ASC
 )"#;
 
 /// Stores information about every block that the wallet has scanned.
@@ -1853,8 +1889,9 @@ GROUP BY notes.account_id, notes.transaction_id
 ///   shielded output and the memo was received by the wallet, sent by the wallet or was able to be
 ///   decrypted with the wallet's outgoing viewing key.
 /// - `recipient_key_scope`: the ZIP 32 key scope of the key that received or decrypted this
-///   output, encoded as `0` for external scope, `1` for internal scope, and `2` for ephemeral
-///   scope.
+///   output, encoded as `0` for external scope, `1` for internal scope, `2` for ephemeral
+///   scope, `-1` for an imported standalone transparent address, and `3` for the external
+///   post-quantum scope.
 pub(super) const VIEW_TX_OUTPUTS: &str = "
 CREATE VIEW v_tx_outputs AS
 WITH unioned AS (
@@ -2181,25 +2218,29 @@ GROUP BY
 pub(super) const VIEW_ADDRESS_USES: &str = "
 CREATE VIEW v_address_uses AS
     SELECT orn.address_id, orn.account_id, orn.transaction_id, t.mined_height,
-           a.key_scope, a.diversifier_index_be, a.transparent_child_index
+           a.key_scope, a.diversifier_index_be, a.transparent_child_index,
+           a.pq_key_index
     FROM orchard_received_notes orn
     JOIN addresses a ON a.id = orn.address_id
     JOIN transactions t ON t.id_tx = orn.transaction_id
 UNION
     SELECT irn.address_id, irn.account_id, irn.transaction_id, t.mined_height,
-           a.key_scope, a.diversifier_index_be, a.transparent_child_index
+           a.key_scope, a.diversifier_index_be, a.transparent_child_index,
+           a.pq_key_index
     FROM ironwood_received_notes irn
     JOIN addresses a ON a.id = irn.address_id
     JOIN transactions t ON t.id_tx = irn.transaction_id
 UNION
     SELECT srn.address_id, srn.account_id, srn.transaction_id, t.mined_height,
-           a.key_scope, a.diversifier_index_be, a.transparent_child_index
+           a.key_scope, a.diversifier_index_be, a.transparent_child_index,
+           a.pq_key_index
     FROM sapling_received_notes srn
     JOIN addresses a ON a.id = srn.address_id
     JOIN transactions t ON t.id_tx = srn.transaction_id
 UNION
     SELECT tro.address_id, tro.account_id, tro.transaction_id, t.mined_height,
-           a.key_scope, a.diversifier_index_be, a.transparent_child_index
+           a.key_scope, a.diversifier_index_be, a.transparent_child_index,
+           a.pq_key_index
     FROM transparent_received_outputs tro
     JOIN addresses a ON a.id = tro.address_id
     JOIN transactions t ON t.id_tx = tro.transaction_id";
@@ -2212,8 +2253,9 @@ pub(super) const VIEW_ADDRESS_FIRST_USE: &str = "
         key_scope,
         diversifier_index_be,
         transparent_child_index,
+        pq_key_index,
         MIN(mined_height) AS first_use_height
     FROM v_address_uses
     GROUP BY
         address_id, account_id, key_scope,
-        diversifier_index_be, transparent_child_index";
+        diversifier_index_be, transparent_child_index, pq_key_index";

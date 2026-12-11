@@ -2723,7 +2723,15 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
         let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
         let lock_expiry_height: Option<u32> = row.get("lock_expiry_height")?;
         let key_scope_code: i64 = row.get("key_scope")?;
-        let key_origin = KeyScope::decode(key_scope_code)?.as_key_origin();
+        // TODO(#3536): Once the wallet stores post-quantum coins, handle the key origin of the
+        // external post-quantum scope here and below instead of reporting `CorruptedData`.
+        let key_origin = KeyScope::decode(key_scope_code)?
+            .as_key_origin()
+            .ok_or_else(|| {
+                SqliteClientError::CorruptedData(format!(
+                    "key scope {key_scope_code} has no transparent key origin"
+                ))
+            })?;
 
         let entry = result.entry(taddr).or_insert((key_origin, Balance::ZERO));
         if value <= uneconomic_threshold {
@@ -2782,7 +2790,13 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
             let taddr = TransparentAddress::decode(params, &taddr_str)?;
             let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
             let key_scope_code: i64 = row.get("key_scope")?;
-            let key_origin = KeyScope::decode(key_scope_code)?.as_key_origin();
+            let key_origin = KeyScope::decode(key_scope_code)?
+                .as_key_origin()
+                .ok_or_else(|| {
+                    SqliteClientError::CorruptedData(format!(
+                        "key scope {key_scope_code} has no transparent key origin"
+                    ))
+                })?;
 
             let entry = result.entry(taddr).or_insert((key_origin, Balance::ZERO));
             if value <= uneconomic_threshold {
