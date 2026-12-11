@@ -204,6 +204,11 @@ pub(crate) fn check_v7_signature_counts(
     Ok(())
 }
 
+fn signed_delta((magnitude, negative): (u64, bool)) -> i128 {
+    let value = i128::from(magnitude);
+    if negative { -value } else { value }
+}
+
 /// Checks the independent PQ input signature index space.
 pub(crate) fn check_v7_pq_signature_count(count: usize) -> Result<(), V7HeaderError> {
     if count > MAX_V7_SIGNATURE_COUNT {
@@ -346,15 +351,11 @@ impl Pczt {
             i128::from(i64::from(self.transparent.value_balance().map_err(
                 |_| ValidationError::ValueOutOfRange(PoolType::TRANSPARENT),
             )?));
-        let signed = |(magnitude, negative): (u64, bool)| {
-            let value = i128::from(magnitude);
-            if negative { -value } else { value }
-        };
         let deltas = [
             (PoolType::TRANSPARENT, transparent),
             (PoolType::SAPLING, self.sapling.value_sum),
-            (PoolType::ORCHARD, signed(self.orchard.value_sum)),
-            (PoolType::IRONWOOD, signed(self.ironwood.value_sum)),
+            (PoolType::ORCHARD, signed_delta(self.orchard.value_sum)),
+            (PoolType::IRONWOOD, signed_delta(self.ironwood.value_sum)),
         ];
         let mut sum = 0i128;
         for (pool, delta) in deltas {
@@ -429,21 +430,34 @@ impl Pczt {
         Ok(())
     }
 
-    /// Checks the ZIP 248 monetary range and sign of each shielded pool delta.
-    fn validate_v7_shielded_deltas(&self) -> Result<(), ValidationError> {
-        let signed = |(magnitude, negative): (u64, bool)| {
-            let value = i128::from(magnitude);
-            if negative { -value } else { value }
-        };
+    /// Checks the ZIP 248 monetary range of each V7 shielded pool delta.
+    pub(crate) fn validate_v7_shielded_ranges(&self) -> Result<(), ValidationError> {
+        if !self.global.is_v7() {
+            return Ok(());
+        }
         for (pool, delta) in [
             (PoolType::SAPLING, self.sapling.value_sum),
-            (PoolType::ORCHARD, signed(self.orchard.value_sum)),
-            (PoolType::IRONWOOD, signed(self.ironwood.value_sum)),
+            (PoolType::ORCHARD, signed_delta(self.orchard.value_sum)),
+            (PoolType::IRONWOOD, signed_delta(self.ironwood.value_sum)),
         ] {
             if delta < -i128::from(MAX_MONEY) || delta > i128::from(MAX_MONEY) {
                 return Err(ValidationError::ValueOutOfRange(pool));
             }
-            if delta < 0 && matches!(pool, PoolType::SAPLING | PoolType::ORCHARD) {
+        }
+        Ok(())
+    }
+
+    /// Checks the ZIP 248 monetary range and sign of each V7 shielded pool delta.
+    pub(crate) fn validate_v7_shielded_deltas(&self) -> Result<(), ValidationError> {
+        self.validate_v7_shielded_ranges()?;
+        if !self.global.is_v7() {
+            return Ok(());
+        }
+        for (pool, delta) in [
+            (PoolType::SAPLING, self.sapling.value_sum),
+            (PoolType::ORCHARD, signed_delta(self.orchard.value_sum)),
+        ] {
+            if delta < 0 {
                 return Err(ValidationError::NegativeShieldedBalance(pool));
             }
         }

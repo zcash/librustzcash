@@ -962,11 +962,12 @@ mod role_tests {
 
     use ::orchard::Anchor;
     use ::transparent::sighash::{SIGHASH_ALL, SighashType};
-    use proptest::{collection, prelude::*, sample::select};
+    use proptest::{collection, prelude::*, sample::select, strategy::ValueTree};
     use zcash_primitives::transaction::{
         TransactionBalanceError, builder::PcztParts, fees::zip317, zip248::BundleType,
     };
     use zcash_protocol::{
+        PoolType,
         consensus::{BlockHeight, BranchId},
         constants::mainnet,
         local_consensus::LocalNetwork,
@@ -989,6 +990,7 @@ mod role_tests {
             updater::Updater,
             verifier::Verifier,
         },
+        sapling,
         testing::{Funding, arb_funding, fee},
         transparent::FINAL_SEQUENCE,
     };
@@ -1037,6 +1039,135 @@ mod role_tests {
         SpendFinalizer::new(signer.finish())
             .finalize_spends()
             .unwrap()
+    }
+
+    /// Adds an incomplete shielded bundle so accounting checks run before bundle parsing.
+    fn with_shielded_delta(mut pczt: Pczt, pool: PoolType, delta: i128) -> Pczt {
+        match pool {
+            PoolType::SAPLING => {
+                pczt.sapling.outputs.push(sapling::Output {
+                    cv: [0; 32],
+                    cmu: [0; 32],
+                    ephemeral_key: [0; 32],
+                    enc_ciphertext: vec![],
+                    out_ciphertext: vec![],
+                    zkproof: None,
+                    recipient: None,
+                    value: None,
+                    rseed: None,
+                    rcv: None,
+                    ock: None,
+                    zip32_derivation: None,
+                    user_address: None,
+                    proprietary: Default::default(),
+                });
+                pczt.sapling.value_sum = delta;
+            }
+            PoolType::ORCHARD | PoolType::IRONWOOD => {
+                let bundle = if pool == PoolType::ORCHARD {
+                    &mut pczt.orchard
+                } else {
+                    &mut pczt.ironwood
+                };
+                bundle.actions.push(dummy_action());
+                bundle.value_sum = (delta.unsigned_abs() as u64, delta < 0);
+            }
+            _ => unreachable!(),
+        }
+        pczt
+    }
+
+    #[test]
+    fn shielded_delta_bounds_apply_before_all_v7_roles() {
+        let funding = arb_funding()
+            .new_tree(&mut proptest::test_runner::TestRunner::default())
+            .unwrap()
+            .current();
+        let incomplete = funded(&funding);
+        let complete = complete(&funding);
+        assert_eq!(incomplete.global.zip233_amount(), funding.zip233_amount);
+        let max = i128::from(MAX_MONEY);
+        for (pool, allowed, rejected) in [
+            (PoolType::SAPLING, [0, max], [-1, max + 1]),
+            (PoolType::ORCHARD, [0, max], [-1, max + 1]),
+            (PoolType::IRONWOOD, [-max, max], [-max - 1, max + 1]),
+        ] {
+            for delta in allowed {
+                assert!(
+                    with_shielded_delta(incomplete.clone(), pool, delta)
+                        .validate_v7_shielded_deltas()
+                        .is_ok()
+                );
+            }
+            for delta in rejected {
+                let invalid = with_shielded_delta(incomplete.clone(), pool, delta);
+                let expected = if delta < 0 && pool != PoolType::IRONWOOD && delta >= -max {
+                    ValidationError::NegativeShieldedBalance(pool)
+                } else {
+                    ValidationError::ValueOutOfRange(pool)
+                };
+                assert_eq!(invalid.validate_v7_shielded_deltas(), Err(expected));
+                assert!(matches!(
+                    LowLevelSigner::new(invalid.clone()),
+                    Err(ValidationError::ValueOutOfRange(p) | ValidationError::NegativeShieldedBalance(p)) if p == pool
+                ));
+                assert!(matches!(
+                    IoFinalizer::new(invalid.clone()).finalize_io(funding.rng()),
+                    Err(io_finalizer::Error::Extract(ExtractError::InvalidPczt(
+                        ValidationError::ValueOutOfRange(p) | ValidationError::NegativeShieldedBalance(p)
+                    ))) if p == pool
+                ));
+                assert!(matches!(
+                    Signer::new(invalid),
+                    Err(signer::Error::Extract(ExtractError::InvalidPczt(
+                        ValidationError::ValueOutOfRange(p) | ValidationError::NegativeShieldedBalance(p)
+                    ))) if p == pool
+                ));
+                if delta < -max || delta > max {
+                    assert!(matches!(
+                        TransactionExtractor::new(with_shielded_delta(
+                            complete.clone(),
+                            pool,
+                            delta
+                        ))
+                        .extract(funding.rng()),
+                        Err(tx_extractor::Error::Extract(ExtractError::InvalidPczt(
+                            ValidationError::ValueOutOfRange(p)
+                        ))) if p == pool
+                    ));
+                }
+            }
+        }
+
+        // The sum still balances: a lower transparent output offsets a negative
+        // shielded delta. The sign rule rejects it independently of the sum.
+        for pool in [PoolType::SAPLING, PoolType::ORCHARD] {
+            let mut balanced = incomplete.clone();
+            balanced.transparent.outputs[0].value -= 1;
+            let balanced = with_shielded_delta(balanced, pool, -1);
+            assert_eq!(
+                balanced.validate_v7_balance(),
+                Err(ValidationError::NegativeShieldedBalance(pool))
+            );
+            assert!(matches!(
+                LowLevelSigner::new(balanced.clone()),
+                Err(ValidationError::NegativeShieldedBalance(p)) if p == pool
+            ));
+            assert!(matches!(
+                IoFinalizer::new(balanced.clone()).finalize_io(funding.rng()),
+                Err(io_finalizer::Error::Extract(ExtractError::InvalidPczt(
+                    ValidationError::NegativeShieldedBalance(p)
+                ))) if p == pool
+            ));
+            assert!(matches!(
+                Signer::new(balanced),
+                Err(signer::Error::Extract(ExtractError::InvalidPczt(
+                    ValidationError::NegativeShieldedBalance(p)
+                ))) if p == pool
+            ));
+            // Complete, structurally valid negative-delta extraction fixtures
+            // are checked by the V7 consensus-classification tests.
+        }
     }
 
     /// A sequence number whose meaning differs from the final sequence number.
