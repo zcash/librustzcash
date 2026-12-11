@@ -29,6 +29,10 @@ audited_as = "0.31.0"
 version = "0.13.0-pre.0"
 audited_as = "0.12.0"
 
+[[unpublished.zcash_transparent]]
+version = "0.13.0-pre.1"
+audited_as = "0.13.0-pre.0"
+
 [[publisher.addchain]]
 version = "0.3.0"
 when = "2026-02-26"
