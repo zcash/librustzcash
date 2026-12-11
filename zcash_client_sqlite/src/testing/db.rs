@@ -210,6 +210,15 @@ pub struct TestDbFactory {
 }
 
 impl TestDbFactory {
+    /// Constructs a factory that applies only the given migration targets and their dependencies.
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn for_migrations(target_migrations: Vec<Uuid>) -> Self {
+        Self {
+            target_migrations: Some(target_migrations),
+            ..Self::default()
+        }
+    }
+
     /// Constructs a factory for tests that require a database file.
     pub fn file_backed() -> Self {
         Self {
