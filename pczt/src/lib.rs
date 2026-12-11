@@ -789,11 +789,6 @@ impl Pczt {
         }
         let consensus_branch_id = BranchId::try_from(global.consensus_branch_id)
             .map_err(|_| ExtractError::UnknownConsensusBranchId)?;
-        let orchard_protocol_revision = consensus_branch_id
-            .orchard_protocol_revision()
-            // The supported transaction formats do not exist prior to NU5, so no
-            // transaction could be extracted under such a branch in any case.
-            .ok_or(ExtractError::UnsupportedConsensusBranchId)?;
 
         let version = match (global.tx_version, global.version_group_id) {
             (V5_TX_VERSION, V5_VERSION_GROUP_ID) => Ok(TxVersion::V5),
@@ -804,6 +799,19 @@ impl Pczt {
                 version_group_id,
             }),
         }?;
+
+        // The V7 header rules include the branch rule, so a V7 PCZT on any branch
+        // that does not permit V7 transactions fails with the V7 header error.
+        if matches!(version, TxVersion::V7) {
+            self.check_v7_header(consensus_branch_id)
+                .map_err(ExtractError::from)?;
+        }
+
+        let orchard_protocol_revision = consensus_branch_id
+            .orchard_protocol_revision()
+            // The supported transaction formats do not exist prior to NU5, so no
+            // transaction could be extracted under such a branch in any case.
+            .ok_or(ExtractError::UnsupportedConsensusBranchId)?;
 
         match version {
             // Only V6 and later transaction formats carry an Ironwood bundle.
@@ -819,9 +827,8 @@ impl Pczt {
                     return Err(ExtractError::UnsupportedConsensusBranchId.into());
                 }
             }
-            TxVersion::V7 => self
-                .check_v7_header(consensus_branch_id)
-                .map_err(ExtractError::from)?,
+            // The V7 header rules were checked above.
+            TxVersion::V7 => {}
         }
 
         self.validate().map_err(ExtractError::InvalidPczt)?;
@@ -1341,7 +1348,13 @@ pub enum ExtractError {
     /// known network upgrade.
     UnknownConsensusBranchId,
     /// The PCZT's consensus branch ID does not support its transaction version.
+    ///
+    /// A V7 PCZT on a branch that does not permit V7 transactions fails with
+    /// [`ExtractError::V7NotActivated`] instead.
     UnsupportedConsensusBranchId,
+    /// The PCZT is a V7 PCZT, and its consensus branch does not permit V7
+    /// transactions.
+    V7NotActivated,
     /// The PCZT specifies an unsupported transaction version.
     UnsupportedTxVersion { version: u32, version_group_id: u32 },
 }
@@ -1404,6 +1417,9 @@ impl core::fmt::Display for ExtractError {
                 f,
                 "the consensus branch ID does not support the transaction version"
             ),
+            ExtractError::V7NotActivated => {
+                write!(f, "the consensus branch does not permit V7 transactions")
+            }
             ExtractError::UnsupportedTxVersion {
                 version,
                 version_group_id,
@@ -1419,9 +1435,7 @@ impl core::fmt::Display for ExtractError {
 impl From<validation::V7HeaderError> for ExtractError {
     fn from(error: validation::V7HeaderError) -> Self {
         match error {
-            validation::V7HeaderError::UnsupportedBranch => {
-                ExtractError::UnsupportedConsensusBranchId
-            }
+            validation::V7HeaderError::UnsupportedBranch => ExtractError::V7NotActivated,
             validation::V7HeaderError::InvalidExpiryHeight => ExtractError::InvalidExpiryHeight,
             validation::V7HeaderError::TooManySignatures { pool, count } => {
                 ExtractError::TooManySignatureIndices { pool, count }
@@ -1717,30 +1731,71 @@ mod extraction_tests {
 
         #[test]
         fn v7_import_rejects_inactive_branches_in_every_role() {
-            for branch in [BranchId::Nu6_3, BranchId::Nu7] {
+            for branch in [
+                BranchId::Canopy,
+                BranchId::Nu5,
+                BranchId::Nu6_3,
+                BranchId::Nu7,
+            ] {
                 let mut pczt = empty();
                 pczt.global.consensus_branch_id = branch.into();
                 let imported = imported(pczt);
                 assert!(matches!(
                     imported.clone().into_effects(),
-                    Err(ExtractError::UnsupportedConsensusBranchId)
+                    Err(ExtractError::V7NotActivated)
                 ));
                 #[cfg(feature = "signer")]
                 assert!(matches!(
                     crate::roles::signer::Signer::new(imported.clone()),
                     Err(crate::roles::signer::Error::Extract(
-                        ExtractError::UnsupportedConsensusBranchId
+                        ExtractError::V7NotActivated
                     ))
                 ));
                 #[cfg(feature = "tx-extractor")]
-                assert!(matches!(
-                    crate::roles::tx_extractor::TransactionExtractor::new(imported)
-                        .extract(ChaCha20Rng::from_seed(RNG_SEED)),
-                    Err(crate::roles::tx_extractor::Error::Extract(
-                        ExtractError::UnsupportedConsensusBranchId
-                    ))
-                ));
+                {
+                    let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                        .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                        .unwrap_err();
+                    assert!(
+                        matches!(
+                            error,
+                            crate::roles::tx_extractor::Error::Extract(
+                                ExtractError::V7NotActivated
+                            )
+                        ),
+                        "{error:?}"
+                    );
+                    assert!(error.is_v7_consensus_violation());
+                }
             }
+        }
+
+        /// Without `unstable-pczt-v3`, extraction derives the fee from the value
+        /// balances, so outputs worth more than the inputs give a negative fee.
+        #[cfg(all(feature = "tx-extractor", not(feature = "unstable-pczt-v3")))]
+        #[test]
+        fn v7_extraction_classifies_a_negative_derived_fee_as_a_consensus_violation() {
+            let mut pczt = empty();
+            pczt.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let mut funding = input(Zatoshis::const_from_u64(7));
+            funding.script_sig = Some(vec![]);
+            pczt.transparent.inputs.push(funding);
+            pczt.transparent
+                .outputs
+                .push(output(Zatoshis::const_from_u64(10)));
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported(pczt))
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Extract(ExtractError::TransactionBalance(
+                        zcash_primitives::transaction::TransactionBalanceError::FeeOutOfRange(_)
+                    ))
+                ),
+                "{error:?}"
+            );
+            assert!(error.is_v7_consensus_violation());
         }
 
         #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
@@ -2001,10 +2056,10 @@ mod extraction_tests {
                     "{branch:?}"
                 );
             }
-            // Every rejection maps to the extraction error it replaced.
+            // Every V7 header rejection maps to its extraction error.
             assert!(matches!(
                 ExtractError::from(V7HeaderError::UnsupportedBranch),
-                ExtractError::UnsupportedConsensusBranchId
+                ExtractError::V7NotActivated
             ));
             assert!(matches!(
                 ExtractError::from(V7HeaderError::InvalidExpiryHeight),
@@ -2036,13 +2091,21 @@ mod extraction_tests {
                 ))
             ));
             #[cfg(feature = "tx-extractor")]
-            assert!(matches!(
-                crate::roles::tx_extractor::TransactionExtractor::new(pczt)
-                    .extract(ChaCha20Rng::from_seed(RNG_SEED)),
-                Err(crate::roles::tx_extractor::Error::Extract(
-                    ExtractError::TooManySignatureIndices { .. }
-                ))
-            ));
+            {
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(pczt)
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        error,
+                        crate::roles::tx_extractor::Error::Extract(
+                            ExtractError::TooManySignatureIndices { .. }
+                        )
+                    ),
+                    "{error:?}"
+                );
+                assert!(error.is_v7_consensus_violation());
+            }
         }
 
         #[test]

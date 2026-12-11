@@ -397,22 +397,41 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns whether extraction detected a transaction-local V7 consensus violation.
+    /// Reports whether this extraction error is a transaction-local V7 consensus
+    /// violation.
     ///
-    /// Covers the V7 expiry bound, value imbalance detected during transaction
-    /// assembly, and the rules checked by
-    /// [`TransactionData::check_v7_consensus_rules`](zcash_primitives::transaction::TransactionData::check_v7_consensus_rules).
-    /// PCZT format and completeness errors and proof or signature verification
-    /// errors are outside this classification. A `false` result does not establish
-    /// that the transaction is valid.
+    /// - **Preconditions:** None.
+    /// - **Inputs:** None.
+    /// - **Outputs:** `true` for these errors:
+    ///   - [`Error::V7Consensus`], from
+    ///     [`TransactionData::check_v7_consensus_rules`](zcash_primitives::transaction::TransactionData::check_v7_consensus_rules);
+    ///   - [`ExtractError::V7NotActivated`](crate::ExtractError::V7NotActivated):
+    ///     the consensus branch does not permit V7 transactions;
+    ///   - [`ExtractError::InvalidExpiryHeight`](crate::ExtractError::InvalidExpiryHeight):
+    ///     the expiry height is above the V7 bound;
+    ///   - [`ExtractError::TooManySignatureIndices`](crate::ExtractError::TooManySignatureIndices):
+    ///     a pool has more signatures than V7 signature indices can address;
+    ///   - [`ExtractError::TransactionBalance`](crate::ExtractError::TransactionBalance)
+    ///     with `ValueImbalance` or `FeeOutOfRange`: the value balances do not
+    ///     give a fee in the monetary range, or do not match the stored fee.
+    ///
+    ///   `false` for every other error, including PCZT format and completeness
+    ///   errors and failed proof or signature verification. A `false` result does
+    ///   not show that the transaction is valid.
+    /// - **Side effects:** None.
     pub fn is_v7_consensus_violation(&self) -> bool {
         matches!(
             self,
             Self::V7Consensus(_)
-                | Self::Extract(crate::ExtractError::InvalidExpiryHeight)
-                | Self::Extract(crate::ExtractError::TransactionBalance(
-                    zcash_primitives::transaction::TransactionBalanceError::ValueImbalance
-                ))
+                | Self::Extract(
+                    crate::ExtractError::V7NotActivated
+                        | crate::ExtractError::InvalidExpiryHeight
+                        | crate::ExtractError::TooManySignatureIndices { .. }
+                        | crate::ExtractError::TransactionBalance(
+                            zcash_primitives::transaction::TransactionBalanceError::ValueImbalance
+                                | zcash_primitives::transaction::TransactionBalanceError::FeeOutOfRange(_)
+                        )
+                )
         )
     }
 }
