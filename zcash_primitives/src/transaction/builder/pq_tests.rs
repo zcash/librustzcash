@@ -150,7 +150,7 @@ fn pq_signature_counts_have_an_independent_index_space() {
             Default::default(),
         )
         .unwrap();
-        super::check_v7_signature_counts::<_, Infallible>(&tx)
+        super::check_v7_signature_counts::<_, Infallible, Infallible>(&tx)
     };
     let limit = super::MAX_V7_SIGNATURE_COUNT;
     check(limit, limit).unwrap();
@@ -263,12 +263,12 @@ mod signing {
         zip317::FeeRule::standard()
     }
 
-    fn build(
+    fn build<S: PqSigner>(
         builder: Builder<LocalNetwork, ()>,
         legacy: &TransparentSigningSet,
-        signer: &impl PqSigner<Error = Infallible>,
+        signer: &S,
         sapling_keys: &[ExtendedSpendingKey],
-    ) -> Result<super::super::BuildResult, Error<zip317::FeeError>> {
+    ) -> Result<super::super::BuildResult, Error<zip317::FeeError, S::Error>> {
         builder.build(
             legacy,
             signer,
@@ -394,6 +394,42 @@ mod signing {
             Err(Error::TransparentBuild(
                 transparent::builder::Error::MissingSigningKey
             ))
+        ));
+    }
+
+    /// The error of [`FailingSigner`].
+    #[derive(Debug, PartialEq, Eq)]
+    struct DeviceUnavailable;
+
+    /// A signer that reports a failure for every PQ input.
+    struct FailingSigner;
+
+    impl PqSigner for FailingSigner {
+        type Error = DeviceUnavailable;
+
+        fn sign(
+            &self,
+            _: &pq::bonsai::PublicKey,
+            _: &[u8; 32],
+        ) -> Result<Option<pq::bonsai::Signature>, Self::Error> {
+            Err(DeviceUnavailable)
+        }
+    }
+
+    #[test]
+    fn pq_signer_failure_returns_the_signer_error() {
+        let signer = Signer::new();
+        let mut builder = v7_builder();
+        builder.add_transparent_pq_input(record(
+            OutPoint::fake(),
+            output(PQ_VALUE, signer.public_key()),
+            &signer,
+        ));
+        let fee = builder.get_fee(&fee_rule()).unwrap();
+        builder.add_transparent_pq_output(output((PQ_VALUE - fee).unwrap(), signer.public_key()));
+        assert!(matches!(
+            build(builder, &TransparentSigningSet::new(), &FailingSigner, &[]),
+            Err(Error::PqSigner(DeviceUnavailable))
         ));
     }
 

@@ -83,8 +83,11 @@ impl<FE: fmt::Display> fmt::Display for FeeError<FE> {
 }
 
 /// Errors that can occur during transaction construction.
+///
+/// `FE` is the error type of the fee rule. `SE` is the error type of the PQ signer
+/// passed to [`Builder::build`]; operations that sign no PQ input use [`Infallible`].
 #[derive(Debug)]
-pub enum Error<FE> {
+pub enum Error<FE, SE = Infallible> {
     /// Insufficient funds were provided to the transaction builder; the given
     /// additional amount is required in order to construct the transaction.
     InsufficientFunds(ZatBalance),
@@ -186,9 +189,11 @@ pub enum Error<FE> {
     /// support a feature required by the transaction under construction, or the proposed
     /// transaction version is not supported on the given consensus branch.
     TargetIncompatible(BranchId, TxVersion, Option<PoolType>),
+    /// The PQ signer holds the key for a PQ input but failed to sign it.
+    PqSigner(SE),
 }
 
-impl<FE: fmt::Display> fmt::Display for Error<FE> {
+impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Error::InsufficientFunds(amount) => write!(
@@ -286,50 +291,54 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                     "{t} is not supported for proposed transaction version {version:?} or consensus branch {branch_id:?}"
                 ),
             },
+            Error::PqSigner(err) => write!(f, "The PQ signer failed to sign a PQ input: {err}"),
         }
     }
 }
 
 #[cfg(feature = "std")]
-impl<FE: fmt::Debug + fmt::Display> std::error::Error for Error<FE> {}
+impl<FE: fmt::Debug + fmt::Display, SE: fmt::Debug + fmt::Display> std::error::Error
+    for Error<FE, SE>
+{
+}
 
-impl<FE> From<BalanceError> for Error<FE> {
+impl<FE, SE> From<BalanceError> for Error<FE, SE> {
     fn from(e: BalanceError) -> Self {
         Error::Balance(e)
     }
 }
 
-impl<FE> From<Infallible> for Error<FE> {
+impl<FE, SE> From<Infallible> for Error<FE, SE> {
     fn from(never: Infallible) -> Self {
         match never {}
     }
 }
 
-impl<FE> From<transparent::builder::Error> for Error<FE> {
+impl<FE, SE> From<transparent::builder::Error> for Error<FE, SE> {
     fn from(err: transparent::builder::Error) -> Self {
         Error::TransparentBuild(err)
     }
 }
 
-impl<FE> From<FeeError<FE>> for Error<FE> {
+impl<FE, SE> From<FeeError<FE>> for Error<FE, SE> {
     fn from(e: FeeError<FE>) -> Self {
         Error::Fee(e)
     }
 }
 
-impl<FE> From<sapling::builder::Error> for Error<FE> {
+impl<FE, SE> From<sapling::builder::Error> for Error<FE, SE> {
     fn from(e: sapling::builder::Error) -> Self {
         Error::SaplingBuild(e)
     }
 }
 
-impl<FE> From<orchard::builder::SpendError> for Error<FE> {
+impl<FE, SE> From<orchard::builder::SpendError> for Error<FE, SE> {
     fn from(e: orchard::builder::SpendError) -> Self {
         Error::OrchardSpend(e)
     }
 }
 
-impl<FE> From<coinbase::Error> for Error<FE> {
+impl<FE, SE> From<coinbase::Error> for Error<FE, SE> {
     fn from(e: coinbase::Error) -> Self {
         Error::Coinbase(e)
     }
@@ -621,10 +630,10 @@ fn orchard_action_count(
     bundle_type.num_actions(flags, num_spends, num_outputs)
 }
 
-fn check_non_coinbase_expiry_height<FE>(
+fn check_non_coinbase_expiry_height<FE, SE>(
     version: TxVersion,
     expiry_height: BlockHeight,
-) -> Result<(), Error<FE>> {
+) -> Result<(), Error<FE, SE>> {
     if version == TxVersion::V7 && u32::from(expiry_height) > zip248::MAX_EXPIRY_HEIGHT {
         Err(Error::InvalidExpiryHeight { expiry_height })
     } else {
@@ -1080,7 +1089,7 @@ impl<P, U> Builder<P, U> {
 
     /// Checks that the given version supports all features required by the inputs and
     /// outputs already added to the builder.
-    fn check_version_compatibility<FE>(&self, version: TxVersion) -> Result<(), Error<FE>>
+    fn check_version_compatibility<FE, SE>(&self, version: TxVersion) -> Result<(), Error<FE, SE>>
     where
         P: consensus::Parameters,
     {
@@ -1203,7 +1212,7 @@ impl<P, U> Builder<P, U> {
     where
         P: consensus::Parameters,
     {
-        self.check_version_compatibility(version)?;
+        self.check_version_compatibility::<FE, Infallible>(version)?;
         self.tx_version = version;
         Ok(())
     }
@@ -1340,7 +1349,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Verifies that a coinbase transaction's expiry height matches its target
     /// block height, as required for coinbase transactions.
-    fn check_coinbase_expiry_height<FE>(&self) -> Result<(), Error<FE>> {
+    fn check_coinbase_expiry_height<FE, SE>(&self) -> Result<(), Error<FE, SE>> {
         if self.build_config.is_coinbase() && self.expiry_height != self.target_height {
             Err(Error::CoinbaseExpiryHeightMismatch {
                 target_height: self.target_height,
@@ -1358,7 +1367,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// nonnegative from NU8 activation onward, in every transaction version.
     ///
     /// [ZIP 219]: https://zips.z.cash/zip-0219
-    fn check_sapling_pool_deposit<FE>(&self) -> Result<(), Error<FE>>
+    fn check_sapling_pool_deposit<FE, SE>(&self) -> Result<(), Error<FE, SE>>
     where
         P: consensus::Parameters,
     {
@@ -1798,14 +1807,20 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// `pq_signer` supplies PQ input signatures; callers without PQ inputs can pass
     /// [`transparent::builder::NoPqKeys`]. A missing key returns
     /// [`Error::TransparentBuild`] with [`transparent::builder::Error::MissingSigningKey`].
-    /// Signer failures are converted into the builder's error.
+    /// A failure of `pq_signer` returns [`Error::PqSigner`] with the signer's error.
     ///
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
     /// [final transaction]: Transaction
     #[allow(clippy::too_many_arguments)]
     #[cfg(feature = "circuits")]
-    pub fn build<R: Rng + CryptoRng, SP: SpendProver, OP: OutputProver, FR: FeeRule, S: PqSigner>(
+    pub fn build<
+        R: Rng + CryptoRng,
+        SP: SpendProver,
+        OP: OutputProver,
+        FR: FeeRule,
+        S: PqSigner,
+    >(
         self,
         transparent_signing_set: &TransparentSigningSet,
         pq_signer: &S,
@@ -1815,12 +1830,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         spend_prover: &SP,
         output_prover: &OP,
         fee_rule: &FR,
-    ) -> Result<BuildResult, Error<FR::Error>>
-    where
-        Error<FR::Error>: From<S::Error>,
-    {
+    ) -> Result<BuildResult, Error<FR::Error, S::Error>> {
         match &self.build_config {
-            BuildConfig::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _>(
+            BuildConfig::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _, _>(
                 |b| Ok(b.build()),
                 |b, sighash_data| {
                     authorize_transparent(b, sighash_data, transparent_signing_set, pq_signer)
@@ -1836,7 +1848,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 let target_height = self.target_height;
                 let miner_data = miner_data.clone();
 
-                self.build_internal::<Coinbase, _, _, _, _>(
+                self.build_internal::<Coinbase, _, _, _, _, _>(
                     |b| {
                         coinbase::build_transparent_bundle(b, target_height, miner_data)
                             .map(Some)
@@ -1854,7 +1866,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             BuildConfig::Standard { .. } => {
                 let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
-                self.build_internal::<Unauthorized, _, _, _, _>(
+                self.build_internal::<Unauthorized, _, _, _, _, _>(
                     |b| Ok(b.build()),
                     |b, sighash_data| {
                         authorize_transparent(b, sighash_data, transparent_signing_set, pq_signer)
@@ -1872,20 +1884,20 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
     #[allow(clippy::too_many_arguments)]
     #[cfg(feature = "circuits")]
-    fn build_internal<A, R, SP, OP, FE>(
+    fn build_internal<A, R, SP, OP, FE, SE>(
         self,
         build_transparent: impl FnOnce(
             TransparentBuilder<Zatoshis>,
         ) -> Result<
             Option<::transparent::bundle::Bundle<A::TransparentAuth, Zatoshis>>,
-            Error<FE>,
+            Error<FE, SE>,
         >,
         authorize_transparent: impl FnOnce(
             &TransactionTransparentBundle<A::TransparentAuth, Zatoshis>,
             BuilderSighashData<'_, A>,
         ) -> Result<
             TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>,
-            Error<FE>,
+            Error<FE, SE>,
         >,
         sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
         orchard_saks: &[orchard::keys::SpendAuthorizingKey],
@@ -1893,7 +1905,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         spend_prover: &SP,
         output_prover: &OP,
         fee: Option<Zatoshis>,
-    ) -> Result<BuildResult, Error<FE>>
+    ) -> Result<BuildResult, Error<FE, SE>>
     where
         A: Authorization<
                 SaplingAuth = sapling::builder::InProgress<
@@ -1910,9 +1922,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         SP: SpendProver,
         OP: OutputProver,
     {
-        self.check_version_compatibility::<FE>(self.tx_version)?;
-        self.check_coinbase_expiry_height::<FE>()?;
-        self.check_sapling_pool_deposit::<FE>()?;
+        self.check_version_compatibility::<FE, SE>(self.tx_version)?;
+        self.check_coinbase_expiry_height::<FE, SE>()?;
+        self.check_sapling_pool_deposit::<FE, SE>()?;
 
         //
         // Consistency checks
@@ -2096,7 +2108,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         )
         .expect("builder constructs only recognized bundles with empty unrecognized maps");
         if is_v7 {
-            check_v7_signature_counts(&unauthed_tx)?;
+            check_v7_signature_counts::<_, FE, SE>(&unauthed_tx)?;
             unauthed_tx
                 .check_v7_contextual_rules(&self.params, self.target_height)
                 .map_err(Error::V7Consensus)?;
@@ -2356,9 +2368,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             return Err(Error::Zip233UnsupportedByPczt);
         }
         let fee = self.get_fee(fee_rule);
-        self.check_version_compatibility::<FR::Error>(self.tx_version)?;
-        self.check_coinbase_expiry_height::<FR::Error>()?;
-        self.check_sapling_pool_deposit::<FR::Error>()?;
+        self.check_version_compatibility::<FR::Error, Infallible>(self.tx_version)?;
+        self.check_coinbase_expiry_height::<FR::Error, Infallible>()?;
+        self.check_sapling_pool_deposit::<FR::Error, Infallible>()?;
 
         // Preserve accounting before consuming the transparent builder, but propagate
         // its PCZT compatibility error before any accounting error.
@@ -2493,10 +2505,10 @@ fn authorize_transparent<FE, S: PqSigner>(
     sighash_data: BuilderSighashData<'_, Unauthorized>,
     transparent_signing_set: &TransparentSigningSet,
     pq_signer: &S,
-) -> Result<TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>, Error<FE>>
-where
-    Error<FE>: From<S::Error>,
-{
+) -> Result<
+    TransactionTransparentBundle<transparent::bundle::Authorized, Zatoshis>,
+    Error<FE, S::Error>,
+> {
     // The builder binds each callback input to this bundle before signing.
     b.clone().try_apply_signatures(
         |input| match (&sighash_data, input) {
@@ -2530,8 +2542,43 @@ where
                 .map_err(Error::Sighash),
         },
         transparent_signing_set,
-        pq_signer,
+        &TaggedPqSigner(pq_signer),
     )
+}
+
+/// A failure of the PQ signer that a caller passed to [`Builder::build`].
+#[cfg(feature = "circuits")]
+struct PqSignerFailure<SE>(SE);
+
+#[cfg(feature = "circuits")]
+impl<FE, SE> From<PqSignerFailure<SE>> for Error<FE, SE> {
+    fn from(failure: PqSignerFailure<SE>) -> Self {
+        Error::PqSigner(failure.0)
+    }
+}
+
+/// A [`PqSigner`] that delegates to the signer it holds and wraps each failure of that
+/// signer in [`PqSignerFailure`].
+///
+/// The wrapper lets [`Error`] convert a failure of any signer into [`Error::PqSigner`],
+/// which a direct conversion from the signer's own error type cannot do without
+/// overlapping the other conversions into [`Error`].
+#[cfg(feature = "circuits")]
+struct TaggedPqSigner<'a, S>(&'a S);
+
+#[cfg(feature = "circuits")]
+impl<S: PqSigner> PqSigner for TaggedPqSigner<'_, S> {
+    type Error = PqSignerFailure<S::Error>;
+
+    fn sign(
+        &self,
+        public_key: &pq::bonsai::PublicKey,
+        signature_digest: &[u8; 32],
+    ) -> Result<Option<pq::bonsai::Signature>, Self::Error> {
+        self.0
+            .sign(public_key, signature_digest)
+            .map_err(PqSignerFailure)
+    }
 }
 
 /// ZIP 248 encodes zero-based signature indices as two-byte unsigned integers.
@@ -2539,9 +2586,9 @@ where
 const MAX_V7_SIGNATURE_COUNT: usize = u16::MAX as usize + 1;
 
 #[cfg(feature = "circuits")]
-fn check_v7_signature_counts<A: Authorization, FE>(
+fn check_v7_signature_counts<A: Authorization, FE, SE>(
     tx: &TransactionData<A>,
-) -> Result<(), Error<FE>> {
+) -> Result<(), Error<FE, SE>> {
     for (bundle_type, count) in [
         (
             BundleType::TRANSPARENT,
@@ -3339,7 +3386,7 @@ mod tests {
         );
         builder.set_zip233_amount(Zatoshis::const_from_u64(1));
         assert!(matches!(
-            builder.check_version_compatibility::<Infallible>(TxVersion::V6),
+            builder.check_version_compatibility::<Infallible, Infallible>(TxVersion::V6),
             Err(Error::TargetIncompatible(
                 BranchId::Nu6_3,
                 TxVersion::V6,
@@ -3349,7 +3396,7 @@ mod tests {
         builder.consensus_branch_id = BranchId::Nu7;
         for version in [TxVersion::V5, TxVersion::V6] {
             assert!(matches!(
-                builder.check_version_compatibility::<Infallible>(version),
+                builder.check_version_compatibility::<Infallible, Infallible>(version),
                 Err(Error::TargetIncompatible(BranchId::Nu7, _, None))
             ));
         }
