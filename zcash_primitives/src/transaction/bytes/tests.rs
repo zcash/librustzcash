@@ -4732,7 +4732,7 @@ mod v7 {
                 transparent_auth.extend_from_slice(script);
             }
             transparent_auth.extend_from_slice(h(b"ZTxAuthPqTrnHash", &[]).as_bytes());
-            let transparent_auth = h(b"ZTxAuthTransHash", &transparent_auth);
+            let transparent_auth = h(b"ZTxAuthTransH_v7", &transparent_auth);
 
             // A.1.2: anchor, proofs, each sighash-info-prefixed spend
             // signature, output proofs, and the binding signature.
@@ -4940,7 +4940,7 @@ mod v7 {
                 &mut auth_entry,
                 0,
                 0,
-                &h(b"ZTxAuthTransHash", &auth_preimage),
+                &h(b"ZTxAuthTransH_v7", &auth_preimage),
             );
 
             assert_preimages(
