@@ -2358,7 +2358,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
     /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
     /// if the Sapling outputs are worth more than the Sapling spends.
-    /// PQ data returns [`Error::TransparentBuild`] with
+    /// This method cannot put PQ inputs or outputs in a PCZT. If the builder holds PQ
+    /// data, the method returns [`Error::TargetIncompatible`] unless the builder targets
+    /// V7 and NU8 is active at the target height. The default version at NU8 is V6.
+    /// Otherwise, the method returns [`Error::TransparentBuild`] with
     /// [`transparent::builder::Error::UnsupportedPq`].
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
