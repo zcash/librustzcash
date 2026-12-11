@@ -400,6 +400,15 @@ impl<V> TransparentBuilder<V> {
         &self.pq_vout
     }
 
+    /// Returns whether any PQ input or PQ output has been added.
+    pub fn has_pq(&self) -> bool {
+        #[cfg(feature = "transparent-inputs")]
+        let has_pq_inputs = !self.pq_inputs.is_empty();
+        #[cfg(not(feature = "transparent-inputs"))]
+        let has_pq_inputs = false;
+        has_pq_inputs || !self.pq_vout.is_empty()
+    }
+
     /// Appends a validated PQ input record to the independent PQ input list.
     #[cfg(feature = "transparent-inputs")]
     pub fn add_pq_input(&mut self, input: PqInputInfo<V>) {
@@ -511,11 +520,7 @@ impl<V: Copy> TransparentBuilder<V> {
     ///
     /// Returns [`Error::UnsupportedPq`] if either PQ list is nonempty.
     pub fn build_for_pczt(self) -> Result<Option<pczt::Bundle<V>>, Error> {
-        if !self.pq_vout.is_empty() {
-            return Err(Error::UnsupportedPq);
-        }
-        #[cfg(feature = "transparent-inputs")]
-        if !self.pq_inputs.is_empty() {
+        if self.has_pq() {
             return Err(Error::UnsupportedPq);
         }
 

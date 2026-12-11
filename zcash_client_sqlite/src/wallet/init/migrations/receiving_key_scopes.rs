@@ -409,6 +409,7 @@ mod tests {
         let res = builder
             .build(
                 &transparent_signing_set,
+                &::transparent::builder::NoPqKeys,
                 &[],
                 &[],
                 UnwrapErr(SysRng),
