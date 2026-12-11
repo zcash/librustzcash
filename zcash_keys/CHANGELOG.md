@@ -9,6 +9,25 @@ workspace.
 
 ## [Unreleased]
 
+## [0.18.0-pre.1] - 2026-12-10
+
+### Added
+- A `pq-transparent` feature flag, which enables the
+  `zcash_keys::keys::transparent::pq` module:
+  - `PqKeyIndex`, `PqKeyOrigin` and `PqDerivationError`
+  - `MIN_SEED_BYTES` and `MAX_SEED_BYTES`
+  - `pq_receiver`
+  - `SeedPqSigner` and `PqSignError`
+
+### Changed
+- Migrated to `zcash_protocol 0.12.0-pre.1`, `zcash_address 0.15.0-pre.1`,
+  `zcash_transparent 0.13.0-pre.1`.
+
+### Fixed
+- `zcash_keys::encoding::{decode_extended_spending_key,
+  decode_extended_full_viewing_key, decode_extfvk_with_network,
+  decode_payment_address}` now accept all-uppercase Bech32 encodings while
+  continuing to reject mixed-case strings.
 ## [0.18.0-pre.0] - 2026-12-09
 
 ### Added

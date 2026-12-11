@@ -10,6 +10,30 @@ workspace.
 
 ## [Unreleased]
 
+## [0.15.0-pre.1] - 2026-12-10
+
+### Changed
+- Migrated to `zcash_protocol 0.12.0-pre.1`.
+- `zcash_address::unified::Encoding::decode` accepts a Revision 0 Unified
+  Address that holds a `Receiver::PqP2sh` and an Orchard receiver, if the address
+  is otherwise valid. `Encoding::try_from_items` still returns
+  `unified::ParseError::NotDefinedInRevision` for a Revision 0 Unified Address
+  that holds a `Receiver::PqP2sh`. `ZcashAddress::try_from_encoded` changes in
+  the same way as `Encoding::decode`, and returns each error inside
+  `zcash_address::ParseError::Unified`. For a Revision 0 Unified Address that
+  holds a `Receiver::PqP2sh`, `Encoding::decode` previously returned
+  `unified::ParseError::NotDefinedInRevision`. It now returns:
+  - `unified::ParseError::NotPermittedBesidePqP2sh` if the address also holds a
+    P2PKH, P2SH or Sapling receiver;
+  - `unified::ParseError::OnlyTransparent` if the address holds none of these
+    receivers and no Orchard receiver.
+
+### Fixed
+- `ZcashAddress::from_str` and `zcash_address::unified::Encoding::decode` now
+  accept all-uppercase Bech32 and Bech32m Sapling, TEX, and Unified (UA, UFVK,
+  UIVK) encodings, treating them as their lowercase form while continuing to
+  reject mixed-case strings.
+
 ## [0.15.0-pre.0] - 2026-12-09
 
 ### Added
