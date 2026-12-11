@@ -1,7 +1,9 @@
 //! Types and operations specific to generation of transparent addresses using a "gap limit"
-//! strategy, as described by [`BIP 44`].
+//! strategy, as described by [`BIP 44`]. [`GapLimits`] also holds the [ZIP 333] window size
+//! of the external scope of post-quantum keys.
 //!
 //! [`BIP 44`]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
+//! [ZIP 333]: https://zips.z.cash/zip-0333
 
 use alloc::vec::Vec;
 use core::{hash::Hash, num::NonZeroU32, ops::RangeInclusive};
@@ -27,6 +29,9 @@ const DEFAULT_EXTERNAL: NonZeroU32 = NonZeroU32::new(10).unwrap();
 const DEFAULT_INTERNAL: NonZeroU32 = NonZeroU32::new(5).unwrap();
 /// The default ephemeral window size.
 const DEFAULT_EPHEMERAL: NonZeroU32 = NonZeroU32::new(10).unwrap();
+/// The default window size of the external post-quantum scope. ZIP 333 "Initial
+/// restrictions" sets `W = 1` for that scope.
+const DEFAULT_PQ_EXTERNAL: NonZeroU32 = NonZeroU32::MIN;
 
 /// Configuration for gap limits used in transparent address management.
 ///
@@ -44,11 +49,16 @@ const DEFAULT_EPHEMERAL: NonZeroU32 = NonZeroU32::new(10).unwrap();
 /// - **External addresses**: Addresses shared with external parties.
 /// - **Internal (change) addresses**: Used for transparent change outputs.
 /// - **Ephemeral addresses**: Used for single-use purposes like ZIP-320 TEX address transfers.
+/// - **Post-quantum external keys**: the [ZIP 333] window size of the external scope of
+///   post-quantum keys.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct GapLimits {
     external: NonZeroU32,
     internal: NonZeroU32,
     ephemeral: NonZeroU32,
+    pq_external: NonZeroU32,
 }
 
 impl GapLimits {
@@ -61,15 +71,25 @@ impl GapLimits {
     /// - `external`: the gap limit for external-scoped addresses.
     /// - `internal`: the gap limit for internal-scoped addresses.
     /// - `ephemeral`: the gap limit for ephemeral-scoped addresses.
+    /// - `pq_external`: the window size of the external scope of post-quantum keys. [ZIP 333]
+    ///   "Initial restrictions" currently requires this size to be 1.
     ///
     /// This constructor is available under the `unstable` or `test-dependencies` feature, as it
     /// is not recommended for general use.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
     #[cfg(any(test, feature = "test-dependencies", feature = "unstable"))]
-    pub fn new(external: NonZeroU32, internal: NonZeroU32, ephemeral: NonZeroU32) -> Self {
+    pub fn new(
+        external: NonZeroU32,
+        internal: NonZeroU32,
+        ephemeral: NonZeroU32,
+        pq_external: NonZeroU32,
+    ) -> Self {
         Self {
             external,
             internal,
             ephemeral,
+            pq_external,
         }
     }
 
@@ -88,8 +108,17 @@ impl GapLimits {
         self.ephemeral
     }
 
+    /// Returns the window size for the external scope of post-quantum keys. [ZIP 333]
+    /// "Initial restrictions" currently requires this size to be 1.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    pub fn pq_external(&self) -> NonZeroU32 {
+        self.pq_external
+    }
+
     /// Returns the gap limit for the given transparent key scope, or `None` if the key scope is
-    /// one for which gap limits are not managed by this type.
+    /// one for which gap limits are not managed by this type. The post-quantum window size is
+    /// available only through [`Self::pq_external`].
     pub fn limit_for(&self, scope: TransparentKeyScope) -> Option<NonZeroU32> {
         match scope {
             TransparentKeyScope::EXTERNAL => Some(self.external()),
@@ -105,6 +134,7 @@ impl GapLimits {
 /// - external addresses: 10
 /// - transparent internal (change) addresses: 5
 /// - ephemeral addresses: 10
+/// - post-quantum external keys: 1 (ZIP 333 "Initial restrictions")
 ///
 /// These limits are chosen with the following rationale:
 /// - At present, many wallets query light wallet servers with a set of addresses, because querying
@@ -128,6 +158,7 @@ impl Default for GapLimits {
             external: DEFAULT_EXTERNAL,
             internal: DEFAULT_INTERNAL,
             ephemeral: DEFAULT_EPHEMERAL,
+            pq_external: DEFAULT_PQ_EXTERNAL,
         }
     }
 }
@@ -465,14 +496,16 @@ mod tests {
         },
     };
 
-    /// The default window sizes are the ZIP 333 parameters `W_external = 10` and
-    /// `W_internal = 5`; the ephemeral size is 10.
+    /// The default window sizes are the ZIP 333 parameters: `W_external = 10`,
+    /// `W_internal = 5`, and `W = 1` for the external post-quantum scope ("Initial
+    /// restrictions"); the ephemeral size is 10.
     #[test]
     fn default_gap_limits_match_zip333() {
         let limits = GapLimits::default();
         assert_eq!(limits.external().get(), 10);
         assert_eq!(limits.internal().get(), 5);
         assert_eq!(limits.ephemeral().get(), 10);
+        assert_eq!(limits.pq_external().get(), 1);
     }
 
     /// The seeds of the participants of the test multisig account.

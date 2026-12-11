@@ -2457,6 +2457,7 @@ fn multi_step_gap_limits() -> GapLimits {
         defaults.external(),
         defaults.internal(),
         MULTI_STEP_EPHEMERAL_GAP_LIMIT,
+        defaults.pq_external(),
     )
 }
 

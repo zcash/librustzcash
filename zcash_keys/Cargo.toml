@@ -112,10 +112,10 @@ transparent-inputs = [
     "transparent/transparent-inputs",
 ]
 
-## Enables post-quantum transparent keys and receivers, derived from a wallet
-## seed as specified in ZIP 333, and a signer for post-quantum transparent
-## inputs. ZIP 333 is a draft, and Mainnet keys cannot be derived while its
-## context string is provisional.
+## Enables the derivation of post-quantum transparent keys from a wallet seed,
+## as specified in ZIP 333, and a signer for post-quantum transparent inputs.
+## ZIP 333 is a draft, and Mainnet keys cannot be derived while its context
+## string is provisional.
 # `transparent-inputs` makes the `keys` module available, which holds the PQ keys.
 pq-transparent = ["transparent-inputs", "transparent/pq-signing", "zeroize"]
 
