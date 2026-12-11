@@ -427,7 +427,8 @@ mod tests {
         derive_signing_key(&SEED, origin).unwrap().public_key()
     }
 
-    // TODO(#3534): add the test vectors of ZIP 333 once the ZIP has them.
+    // TODO(#3574): test key derivation and receiver derivation against the ZIP 333 test
+    // vectors.
 
     #[test]
     fn derivation_follows_the_zip_333_path() {
