@@ -1176,11 +1176,22 @@ impl<P: Parameters> PcztParts<P> {
         let (fee, zip233_amount) = (_legacy_fee, Zatoshis::ZERO);
         let mut prevouts = self.transparent.iter().flat_map(|b| b.inputs());
         let transparent_value_balance = transparent_balance_from_values(
-            prevouts.clone().map(|input| *input.value()),
+            prevouts.clone().map(|input| *input.value()).chain(
+                self.transparent
+                    .iter()
+                    .flat_map(|b| b.pq_inputs())
+                    .map(|input| *input.value()),
+            ),
             self.transparent
                 .iter()
                 .flat_map(|b| b.outputs())
-                .map(|output| *output.value()),
+                .map(|output| *output.value())
+                .chain(
+                    self.transparent
+                        .iter()
+                        .flat_map(|b| b.pq_outputs())
+                        .map(|output| *output.value()),
+                ),
         )?;
         let tx = TransactionData::<EffectsOnly>::from_parts_v7(
             self.consensus_branch_id,
@@ -2610,11 +2621,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
     /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
     /// if the Sapling outputs are worth more than the Sapling spends.
-    /// This method cannot put PQ inputs or outputs in a PCZT. If the builder holds PQ
-    /// data, the method returns [`Error::TargetIncompatible`] unless the builder targets
-    /// V7 and NU8 is active at the target height. The default version at NU8 is V6.
-    /// Otherwise, the method returns [`Error::TransparentBuild`] with
-    /// [`transparent::builder::Error::UnsupportedPq`].
+    /// PQ inputs and outputs require V7 and NU8 activation at the target height;
+    /// otherwise this method returns [`Error::TargetIncompatible`]. The default
+    /// transaction version at NU8 is V6. A PQ coin with a scheme unsupported
+    /// by PCZT v3 returns [`Error::TransparentBuild`].
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
@@ -2634,7 +2644,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         self.check_sapling_pool_deposit::<FR::Error, Infallible>()?;
 
         // Preserve accounting before consuming the transparent builder, but propagate
-        // its PCZT compatibility error before any accounting error.
+        // unsupported PQ schemes before any accounting error.
         let value_balance = self.value_balance();
         let transparent_bundle = self.transparent_builder.build_for_pczt()?;
         let fee = fee.map_err(Error::Fee)?;

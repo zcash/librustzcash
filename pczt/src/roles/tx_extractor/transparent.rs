@@ -11,7 +11,7 @@ impl MapAuth<Unbound<Zatoshis>, Authorized> for RemoveInputInfo {
         &self,
         s: <Unbound<Zatoshis> as Authorization>::ScriptSig,
     ) -> <Authorized as Authorization>::ScriptSig {
-        s.into()
+        s
     }
 
     fn map_authorization(&self, _: Unbound<Zatoshis>) -> Authorized {
