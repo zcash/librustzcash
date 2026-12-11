@@ -474,11 +474,8 @@ fn reconcile_input<P: consensus::Parameters>(
         Some(prevout_tx) => {
             let txout = prevout_tx
                 .transparent_bundle()
-                .and_then(|bundle| {
-                    bundle
-                        .vout()
-                        .get(usize::try_from(prevout.n()).expect("an output index fits in a usize"))
-                })
+                .and_then(|bundle| bundle.output(prevout.n()))
+                .and_then(|output| output.legacy())
                 .cloned();
 
             match txout {
@@ -600,9 +597,8 @@ fn queue_prevout_retrieval(
         queue_tx_retrieval(
             conn,
             bundle
-                .vin()
-                .iter()
-                .map(|txin| TxId::from_bytes(*txin.prevout().hash())),
+                .prevouts()
+                .map(|prevout| TxId::from_bytes(*prevout.hash())),
             Some(tx_ref),
         )?;
     }

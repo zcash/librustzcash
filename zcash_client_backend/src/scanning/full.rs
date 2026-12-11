@@ -542,10 +542,7 @@ where
             .transparent_bundle()
             .filter(|_| !is_coinbase(&tx))
             .map(|bundle| {
-                find_transparent_spends(
-                    bundle.vin().iter().map(|txin| txin.prevout().clone()),
-                    spend_ids.transparent(),
-                )
+                find_transparent_spends(bundle.prevouts().cloned(), spend_ids.transparent())
             })
             .unwrap_or_default();
 
