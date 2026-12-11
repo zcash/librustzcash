@@ -1101,10 +1101,7 @@ impl<P, U> Builder<P, U> {
             ));
         }
 
-        let has_pq = !self.transparent_pq_outputs().is_empty();
-        #[cfg(feature = "transparent-inputs")]
-        let has_pq = has_pq || !self.transparent_pq_inputs().is_empty();
-        if has_pq
+        if self.transparent_builder.has_pq()
             && (version != TxVersion::V7
                 || !self
                     .params
