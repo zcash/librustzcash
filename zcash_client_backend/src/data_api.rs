@@ -4302,11 +4302,21 @@ pub trait WalletWrite:
     /// at the index of the next unexposed external [ZIP 48] multisig address within the
     /// transparent gap limit.
     ///
+    /// With the `transparent-inputs` feature, for a request that requires a post-quantum P2SH
+    /// receiver, the address carries the receiver of the first unissued key index in the
+    /// account's issue window among the receivers stored with `store_pq_p2sh_receivers`, and
+    /// the returned diversifier index is that key index. The issue window is the [ZIP 333]
+    /// window computed over the key indices whose payments have [`SETTLEMENT_DEPTH`]
+    /// confirmations. The implementation records the key index as issued before it returns
+    /// the address, and returns an error if the window holds no such key index.
+    ///
     /// Returns `Ok(None)` if the account identifier does not correspond to a known
     /// account.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     /// [ZIP 48]: https://zips.z.cash/zip-0048
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    /// [`SETTLEMENT_DEPTH`]: zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH
     fn get_next_available_address(
         &mut self,
         account: <Self as WalletRead>::AccountId,

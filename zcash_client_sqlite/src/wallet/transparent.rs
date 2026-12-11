@@ -98,7 +98,6 @@ use {
 pub(crate) mod ephemeral;
 #[cfg(feature = "transparent-inputs")]
 pub(crate) mod observations;
-pub(crate) mod pq;
 
 pub(crate) fn detect_spending_accounts<'a>(
     conn: &Connection,
@@ -700,6 +699,9 @@ macro_rules! used_key_indices_query {
     };
 }
 
+// Declared after the SQL macros above, so that its queries can use them.
+pub(crate) mod pq;
+
 /// A key index type whose values a column of the `addresses` table holds.
 ///
 /// The type selects the column: [`NonHardenedChildIndex`] is the `transparent_child_index` of
@@ -764,7 +766,7 @@ pub(crate) fn used_key_indices<I: StoredKeyIndex>(
 /// index space of `I`.
 ///
 /// Side effects: None.
-fn decode_key_index<I: BoundedIndex>(value: i64) -> Result<I, SqliteClientError> {
+pub(crate) fn decode_key_index<I: BoundedIndex>(value: i64) -> Result<I, SqliteClientError> {
     u32::try_from(value)
         .ok()
         .and_then(I::from_index)
@@ -844,7 +846,7 @@ pub(crate) fn watch_window(
 /// Side effects: None.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333
-fn settled_at_or_below(tip: BlockHeight) -> Option<BlockHeight> {
+pub(crate) fn settled_at_or_below(tip: BlockHeight) -> Option<BlockHeight> {
     u32::from(tip)
         .checked_add(1)?
         .checked_sub(SETTLEMENT_DEPTH)

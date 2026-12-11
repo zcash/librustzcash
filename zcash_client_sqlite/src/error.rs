@@ -37,6 +37,7 @@ use crate::{
 use {
     crate::wallet::transparent::SchedulingError,
     ::transparent::address::TransparentAddress,
+    std::ops::RangeInclusive,
     zcash_keys::{
         encoding::{TransparentCodecError, UnifiedDecodingError},
         keys::transparent::{
@@ -342,6 +343,21 @@ pub enum SqliteClientError {
     /// index or for another account.
     #[cfg(feature = "transparent-inputs")]
     PqReceiverConflict(PqKeyIndex),
+
+    /// The wallet cannot issue a post-quantum P2SH address, because it stores no receiver at
+    /// these key indices of the account's issue window. The application obtains the receivers
+    /// from the account's signer and stores them with [`WalletWrite::store_pq_p2sh_receivers`].
+    ///
+    /// [`WalletWrite::store_pq_p2sh_receivers`]: zcash_client_backend::data_api::WalletWrite::store_pq_p2sh_receivers
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiversNotProvisioned(RangeInclusive<PqKeyIndex>),
+
+    /// The wallet has issued the post-quantum P2SH receiver of every key index in the account's
+    /// issue window. The window moves once a payment to an issued receiver has
+    /// [`SETTLEMENT_DEPTH`] confirmations. The value is the position after the last key index
+    /// of the window.
+    #[cfg(feature = "transparent-inputs")]
+    PqWindowFull(u32),
 
     /// A `zcash_client_backend` error value carried a variant that this crate has no
     /// translation for; the wrapped value carries the error itself.
@@ -753,6 +769,21 @@ impl fmt::Display for SqliteClientError {
                 "The post-quantum P2SH receiver given for key index {} is already stored at \
                  another key index or for another account",
                 index.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiversNotProvisioned(indices) => write!(
+                f,
+                "The wallet stores no post-quantum P2SH receiver at key indices {} through {} of \
+                 the issue window; the application must obtain them from the account's signer",
+                indices.start().to_u32(),
+                indices.end().to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqWindowFull(next_index) => write!(
+                f,
+                "Every post-quantum P2SH receiver of the issue window has been issued. A new \
+                 receiver can be issued once a payment to an issued receiver is settled (has \
+                 {SETTLEMENT_DEPTH} confirmations); the window ends before position {next_index}."
             ),
             SqliteClientError::BackendError(e) => write!(
                 f,
