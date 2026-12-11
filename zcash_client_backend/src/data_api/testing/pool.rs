@@ -2453,7 +2453,13 @@ pub fn spend_everything_multi_step_single_note_proposed_transfer<T: ShieldedPool
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| builder.with_gap_limits(GapLimits::new(10, 5, 3)))
+        .map(|builder| {
+            builder.with_gap_limits(GapLimits::new(
+                NonZeroU32::new(10).unwrap(),
+                NonZeroU32::new(5).unwrap(),
+                NonZeroU32::new(3).unwrap(),
+            ))
+        })
         .build::<T>();
 
     let account = st.test_account().cloned().unwrap();
@@ -2602,7 +2608,13 @@ pub fn spend_everything_multi_step_many_notes_proposed_transfer<T: ShieldedPoolT
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| builder.with_gap_limits(GapLimits::new(10, 5, 3)))
+        .map(|builder| {
+            builder.with_gap_limits(GapLimits::new(
+                NonZeroU32::new(10).unwrap(),
+                NonZeroU32::new(5).unwrap(),
+                NonZeroU32::new(3).unwrap(),
+            ))
+        })
         .build::<T>();
 
     let number_of_notes = 3u64;
@@ -2748,7 +2760,13 @@ pub fn spend_everything_multi_step_with_marginal_notes_proposed_transfer<
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| builder.with_gap_limits(GapLimits::new(10, 5, 3)))
+        .map(|builder| {
+            builder.with_gap_limits(GapLimits::new(
+                NonZeroU32::new(10).unwrap(),
+                NonZeroU32::new(5).unwrap(),
+                NonZeroU32::new(3).unwrap(),
+            ))
+        })
         .build::<T>();
 
     let number_of_notes = 10u64;
@@ -3130,7 +3148,11 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
 ) where
     Dsf: DataStoreFactory,
 {
-    let gap_limits = GapLimits::new(10, 5, 3);
+    let gap_limits = GapLimits::new(
+        NonZeroU32::new(10).unwrap(),
+        NonZeroU32::new(5).unwrap(),
+        NonZeroU32::new(3).unwrap(),
+    );
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
         .map(|builder| builder.with_gap_limits(gap_limits))
         .build::<T>();
@@ -3342,7 +3364,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         .unwrap();
     assert_eq!(
         known_addrs.len(),
-        usize::try_from(gap_limits.ephemeral() + 2).unwrap()
+        usize::try_from(gap_limits.ephemeral().get() + 2).unwrap()
     );
 
     // Check that the addresses are all distinct.
@@ -3359,7 +3381,8 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         );
     }
 
-    let (colliding_addr, _) = &known_addrs[usize::try_from(gap_limits.ephemeral() - 1).unwrap()];
+    let (colliding_addr, _) =
+        &known_addrs[usize::try_from(gap_limits.ephemeral().get() - 1).unwrap()];
     let utxo_value = (value - minimum_fee_at_target(&st)).unwrap();
     let to = Address::from(*colliding_addr);
     let proposal = st.propose_transfer_to(&to, utxo_value);
@@ -3390,7 +3413,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         .unwrap();
     assert_eq!(
         new_known_addrs.len(),
-        usize::try_from(gap_limits.ephemeral() * 2).unwrap()
+        usize::try_from(gap_limits.ephemeral().get() * 2).unwrap()
     );
 
     // check that known_addrs is a prefix of new_known_addrs; we have already checked their
@@ -3421,7 +3444,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         };
 
     assert_matches!(
-        known_addrs[usize::try_from(gap_limits.ephemeral()).unwrap()]
+        known_addrs[usize::try_from(gap_limits.ephemeral().get()).unwrap()]
             .1
             .exposure(),
         Exposure::Unknown
@@ -3431,7 +3454,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
 
     // By reserving the address, its exposure has transitioned from "unknown" to "exposed".
     let gap_position = 0;
-    let expected = &known_addrs[usize::try_from(gap_limits.ephemeral()).unwrap()];
+    let expected = &known_addrs[usize::try_from(gap_limits.ephemeral().get()).unwrap()];
     let actual = &next_reserved[usize::try_from(gap_position).unwrap()];
     assert_eq!(actual.0, expected.0);
     assert_eq!(actual.1.source(), expected.1.source());
@@ -3442,7 +3465,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
             at_height: st.latest_block_height.unwrap(),
             gap_metadata: crate::wallet::GapMetadata::InGap {
                 gap_position,
-                gap_limit: gap_limits.ephemeral(),
+                gap_limit: gap_limits.ephemeral().get(),
             }
         }
     );
@@ -3451,10 +3474,14 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
     // 0..(gap_limits.ephemeral() * 2 - 1)`, and we have already reserved or used
     // `gap_limits.ephemeral() + 1`, addresses, so trying to reserve another
     // `gap_limits.ephemeral()` should fail.
-    reservation_should_fail(&mut st, gap_limits.ephemeral(), gap_limits.ephemeral() * 2);
-    reservation_should_succeed(&mut st, gap_limits.ephemeral() - 1);
+    reservation_should_fail(
+        &mut st,
+        gap_limits.ephemeral().get(),
+        gap_limits.ephemeral().get() * 2,
+    );
+    reservation_should_succeed(&mut st, gap_limits.ephemeral().get() - 1);
     // Now we've reserved everything we can, we can't reserve one more
-    reservation_should_fail(&mut st, 1, gap_limits.ephemeral() * 2);
+    reservation_should_fail(&mut st, 1, gap_limits.ephemeral().get() * 2);
 }
 
 /// Tests spending all funds within the given shielded pool in a single transaction.
@@ -3615,7 +3642,13 @@ pub fn spend_all_funds_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| builder.with_gap_limits(GapLimits::new(10, 5, 3)))
+        .map(|builder| {
+            builder.with_gap_limits(GapLimits::new(
+                NonZeroU32::new(10).unwrap(),
+                NonZeroU32::new(5).unwrap(),
+                NonZeroU32::new(3).unwrap(),
+            ))
+        })
         .build::<T>();
 
     let account = st.test_account().cloned().unwrap();

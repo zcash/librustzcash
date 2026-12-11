@@ -2,7 +2,7 @@
 use core::ops::Range;
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
-    num::TryFromIntError,
+    num::{NonZeroU32, TryFromIntError},
     ops::DerefMut,
     rc::Rc,
     time::{Duration, SystemTime, SystemTimeError},
@@ -304,7 +304,7 @@ pub(crate) fn get_transparent_receivers<P: consensus::Parameters>(
         .iter()
         .filter_map(|key_scope| {
             key_scope.as_transparent().and_then(|t_key_scope| {
-                gap_limits.limit_for(t_key_scope).and_then(|limit| {
+                gap_limits.limit_for(t_key_scope).map(NonZeroU32::get).and_then(|limit| {
                     find_gap_start(conn, account_id, t_key_scope, limit)
                         .transpose()
                         .map(|res| res.map(|child_idx| (t_key_scope, (limit, child_idx))))
@@ -820,7 +820,7 @@ pub(crate) fn recognize_internal_addresses<P: consensus::Parameters>(
                 account.ufvk(),
                 key_scope,
                 UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
-                next_index..next_index.saturating_add(gap_limits.internal()),
+                next_index..next_index.saturating_add(gap_limits.internal().get()),
                 false,
             )?;
             // The untracked addresses up to the last one recognized are to be tracked.
@@ -1247,7 +1247,7 @@ pub(crate) fn generate_gap_addresses<P: consensus::Parameters>(
     }
 
     let mut highest_used: Option<NonHardenedChildIndex> = None;
-    while let Some(gap_start) = find_gap_start(conn, account_id, key_scope, gap_limit)? {
+    while let Some(gap_start) = find_gap_start(conn, account_id, key_scope, gap_limit.get())? {
         // Reconciliation reported an address used at or beyond this gap start, so the stored
         // addresses disagree with it. Deriving a window that overlaps the previous one could
         // repeat forever, so stop here; that window has already been stored and checked.
@@ -1260,7 +1260,7 @@ pub(crate) fn generate_gap_addresses<P: consensus::Parameters>(
             account.ufvk(),
             key_scope,
             request,
-            gap_start..gap_start.saturating_add(gap_limit),
+            gap_start..gap_start.saturating_add(gap_limit.get()),
             require_key,
         )?;
         store_address_range(conn, params, account_id, key_scope, address_list.clone())?;
@@ -1475,8 +1475,8 @@ pub(crate) fn utxo_query_height(
         }
     };
 
-    let h_external = get_height(TransparentKeyScope::EXTERNAL, gap_limits.external())?;
-    let h_internal = get_height(TransparentKeyScope::INTERNAL, gap_limits.internal())?;
+    let h_external = get_height(TransparentKeyScope::EXTERNAL, gap_limits.external().get())?;
+    let h_internal = get_height(TransparentKeyScope::INTERNAL, gap_limits.internal().get())?;
 
     match (h_external, h_internal) {
         (Some(ext), Some(int)) => Ok(std::cmp::min(ext, int)),
@@ -3155,7 +3155,10 @@ fn address_metadata_from_row(
                 let exposure = exposed_at_height.map_or(
                     Ok::<_, SqliteClientError>(Exposure::Unknown),
                     |at_height| {
-                        let gap_metadata = match gap_limits.limit_for(t_key_scope) {
+                        let gap_metadata = match gap_limits
+                            .limit_for(t_key_scope)
+                            .map(NonZeroU32::get)
+                        {
                             None => GapMetadata::DerivationUnknown,
                             Some(gap_limit) => {
                                 find_gap_start(conn, account_id, t_key_scope, gap_limit)?.map_or(
@@ -5524,7 +5527,7 @@ mod tests {
                 &db.conn,
                 account_id,
                 TransparentKeyScope::EPHEMERAL,
-                db.gap_limits.ephemeral(),
+                db.gap_limits.ephemeral().get(),
             );
             assert_matches!(
                 gap_start, Ok(addr_index)
@@ -5541,15 +5544,16 @@ mod tests {
             )
             .unwrap();
 
-            let expected_metadata: Vec<TransparentAddressMetadata> = (0..db.gap_limits.ephemeral())
-                .map(|i| {
-                    ephemeral::metadata(
-                        NonHardenedChildIndex::from_index(i).unwrap(),
-                        Exposure::Unknown,
-                        None,
-                    )
-                })
-                .collect();
+            let expected_metadata: Vec<TransparentAddressMetadata> =
+                (0..db.gap_limits.ephemeral().get())
+                    .map(|i| {
+                        ephemeral::metadata(
+                            NonHardenedChildIndex::from_index(i).unwrap(),
+                            Exposure::Unknown,
+                            None,
+                        )
+                    })
+                    .collect();
             let actual_metadata: Vec<TransparentAddressMetadata> =
                 known_addrs.into_iter().map(|(_, meta)| meta).collect();
             assert_eq!(actual_metadata, expected_metadata);
@@ -5561,11 +5565,14 @@ mod tests {
                 &db.params,
                 account_id,
                 TransparentKeyScope::EPHEMERAL,
-                db.gap_limits.ephemeral(),
-                (db.gap_limits.ephemeral() / 2) as usize,
+                db.gap_limits.ephemeral().get(),
+                (db.gap_limits.ephemeral().get() / 2) as usize,
             )
             .unwrap();
-            assert_eq!(reserved.len(), (db.gap_limits.ephemeral() / 2) as usize);
+            assert_eq!(
+                reserved.len(),
+                (db.gap_limits.ephemeral().get() / 2) as usize
+            );
 
             // we have not yet used any of the addresses, so the maximum available address index
             // should not have increased, and therefore attempting to reserve a full gap limit
@@ -5576,8 +5583,8 @@ mod tests {
                     &db.params,
                     account_id,
                     TransparentKeyScope::EPHEMERAL,
-                    db.gap_limits.ephemeral(),
-                    db.gap_limits.ephemeral() as usize
+                    db.gap_limits.ephemeral().get(),
+                    db.gap_limits.ephemeral().get() as usize
                 ),
                 Err(SqliteClientError::ReachedGapLimit(..))
             );

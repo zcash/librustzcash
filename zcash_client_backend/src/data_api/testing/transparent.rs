@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     convert::Infallible,
+    num::NonZeroU32,
 };
 
 use assert_matches::assert_matches;
@@ -1347,7 +1348,7 @@ where
         .unwrap();
     assert_eq!(
         u32::try_from(external_taddrs.len()).unwrap(),
-        gap_limits.external()
+        gap_limits.external().get()
     );
     let internal_taddrs = st
         .wallet()
@@ -1355,7 +1356,7 @@ where
         .unwrap();
     assert_eq!(
         u32::try_from(internal_taddrs.len()).unwrap(),
-        gap_limits.external() + gap_limits.internal()
+        gap_limits.external().get() + gap_limits.internal().get()
     );
     let ephemeral_taddrs = st
         .wallet()
@@ -1363,7 +1364,7 @@ where
         .unwrap();
     assert_eq!(
         u32::try_from(ephemeral_taddrs.len()).unwrap(),
-        gap_limits.ephemeral()
+        gap_limits.ephemeral().get()
     );
 
     // Add some funds to the wallet
@@ -1383,7 +1384,7 @@ where
         .unwrap();
     assert_eq!(
         u32::try_from(external_taddrs.len()).unwrap(),
-        gap_limits.external()
+        gap_limits.external().get()
             + (u32::try_from(ufvk.sapling().unwrap().default_address().0).unwrap() + 1)
     );
 
@@ -1417,7 +1418,7 @@ where
         .unwrap();
     assert_eq!(
         u32::try_from(external_taddrs.len()).unwrap(),
-        gap_limits.external()
+        gap_limits.external().get()
             + (u32::try_from(ufvk.sapling().unwrap().default_address().0).unwrap() + 1)
     );
 
@@ -1435,7 +1436,7 @@ where
         .unwrap();
     assert_eq!(
         u32::try_from(external_taddrs.len()).unwrap(),
-        gap_limits.external() + 5
+        gap_limits.external().get() + 5
     );
 
     // The utxo query height should be equal to the minimum mined height among transactions
@@ -2496,7 +2497,11 @@ pub fn mark_transparent_addresses_exposed_bulk<DSF>(dsf: DSF)
 where
     DSF: DataStoreFactory,
 {
-    let gap_limits = GapLimits::new(5, 2, 2);
+    let gap_limits = GapLimits::new(
+        NonZeroU32::new(5).unwrap(),
+        NonZeroU32::new(2).unwrap(),
+        NonZeroU32::new(2).unwrap(),
+    );
     let mut st = TestBuilder::new()
         .with_data_store_factory(dsf)
         .with_gap_limits(gap_limits)

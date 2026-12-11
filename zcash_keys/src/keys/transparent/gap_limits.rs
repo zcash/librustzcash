@@ -4,8 +4,7 @@
 //! [`BIP 44`]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
 
 use alloc::vec::Vec;
-use core::hash::Hash;
-use core::ops::Range;
+use core::{hash::Hash, num::NonZeroU32, ops::Range};
 
 use crate::{
     address::Address,
@@ -21,6 +20,13 @@ use crate::{
 use transparent::address::TransparentAddress;
 use zcash_address::unified::Typecode;
 use zip32::{DiversifierIndex, Scope};
+
+/// The default external window size; ZIP 333 `W_external`.
+const DEFAULT_EXTERNAL: NonZeroU32 = NonZeroU32::new(10).unwrap();
+/// The default internal window size; ZIP 333 `W_internal`.
+const DEFAULT_INTERNAL: NonZeroU32 = NonZeroU32::new(5).unwrap();
+/// The default ephemeral window size.
+const DEFAULT_EPHEMERAL: NonZeroU32 = NonZeroU32::new(10).unwrap();
 
 /// Configuration for gap limits used in transparent address management.
 ///
@@ -40,9 +46,9 @@ use zip32::{DiversifierIndex, Scope};
 /// - **Ephemeral addresses**: Used for single-use purposes like ZIP-320 TEX address transfers.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct GapLimits {
-    external: u32,
-    internal: u32,
-    ephemeral: u32,
+    external: NonZeroU32,
+    internal: NonZeroU32,
+    ephemeral: NonZeroU32,
 }
 
 impl GapLimits {
@@ -51,10 +57,15 @@ impl GapLimits {
     /// The gap limits recommended for use with this crate are supplied by the [`Default`]
     /// implementation for this type.
     ///
-    /// This constructor is only available under the `unstable` feature, as it is not recommended
-    /// for general use.
+    /// Inputs:
+    /// - `external`: the gap limit for external-scoped addresses.
+    /// - `internal`: the gap limit for internal-scoped addresses.
+    /// - `ephemeral`: the gap limit for ephemeral-scoped addresses.
+    ///
+    /// This constructor is available under the `unstable` or `test-dependencies` feature, as it
+    /// is not recommended for general use.
     #[cfg(any(test, feature = "test-dependencies", feature = "unstable"))]
-    pub fn new(external: u32, internal: u32, ephemeral: u32) -> Self {
+    pub fn new(external: NonZeroU32, internal: NonZeroU32, ephemeral: NonZeroU32) -> Self {
         Self {
             external,
             internal,
@@ -63,23 +74,23 @@ impl GapLimits {
     }
 
     /// Returns the gap limit for external-scoped addresses.
-    pub fn external(&self) -> u32 {
+    pub fn external(&self) -> NonZeroU32 {
         self.external
     }
 
     /// Returns the gap limit for internal-scoped addresses.
-    pub fn internal(&self) -> u32 {
+    pub fn internal(&self) -> NonZeroU32 {
         self.internal
     }
 
     /// Returns the gap limit for ephemeral-scoped addresses.
-    pub fn ephemeral(&self) -> u32 {
+    pub fn ephemeral(&self) -> NonZeroU32 {
         self.ephemeral
     }
 
     /// Returns the gap limit for the given transparent key scope, or `None` if the key scope is
     /// one for which gap limits are not managed by this type.
-    pub fn limit_for(&self, scope: TransparentKeyScope) -> Option<u32> {
+    pub fn limit_for(&self, scope: TransparentKeyScope) -> Option<NonZeroU32> {
         match scope {
             TransparentKeyScope::EXTERNAL => Some(self.external()),
             TransparentKeyScope::INTERNAL => Some(self.internal()),
@@ -114,9 +125,9 @@ impl GapLimits {
 impl Default for GapLimits {
     fn default() -> Self {
         Self {
-            external: 10,
-            internal: 5,
-            ephemeral: 10,
+            external: DEFAULT_EXTERNAL,
+            internal: DEFAULT_INTERNAL,
+            ephemeral: DEFAULT_EPHEMERAL,
         }
     }
 }
@@ -379,7 +390,7 @@ where
 
     let mut highest_used: Option<NonHardenedChildIndex> = None;
     while let Some(gap_start) = wallet_db
-        .find_gap_start(account_id, key_scope, gap_limit)
+        .find_gap_start(account_id, key_scope, gap_limit.get())
         .map_err(GapAddressesError::Storage)?
     {
         // Reconciliation reported an address used at or beyond this gap start, so the store
@@ -394,7 +405,7 @@ where
             account_ufvk,
             key_scope,
             request,
-            gap_start..gap_start.saturating_add(gap_limit),
+            gap_start..gap_start.saturating_add(gap_limit.get()),
             require_key,
         )
         .map_err(GapAddressesError::AddressGeneration)?;
@@ -425,7 +436,7 @@ mod tests {
     use zcash_protocol::consensus::MAIN_NETWORK;
     use zip32::{AccountId, Scope};
 
-    use super::generate_address_list;
+    use super::{GapLimits, generate_address_list};
     use crate::{
         address::Address,
         keys::{
@@ -436,6 +447,16 @@ mod tests {
             },
         },
     };
+
+    /// The default window sizes are the ZIP 333 parameters `W_external = 10` and
+    /// `W_internal = 5`; the ephemeral size is 10.
+    #[test]
+    fn default_gap_limits_match_zip333() {
+        let limits = GapLimits::default();
+        assert_eq!(limits.external().get(), 10);
+        assert_eq!(limits.internal().get(), 5);
+        assert_eq!(limits.ephemeral().get(), 10);
+    }
 
     /// The seeds of the participants of the test multisig account.
     const PARTICIPANT_SEEDS: [[u8; 32]; 3] = [[1; 32], [2; 32], [3; 32]];

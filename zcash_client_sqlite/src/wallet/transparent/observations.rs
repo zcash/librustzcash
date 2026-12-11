@@ -1210,7 +1210,7 @@ pub(crate) mod tests {
                 &tx,
                 account_ref,
                 TransparentKeyScope::EXTERNAL,
-                GapLimits::default().external(),
+                GapLimits::default().external().get(),
             )
             .unwrap(),
             NonHardenedChildIndex::from_index(2),
@@ -1463,7 +1463,7 @@ pub(crate) mod tests {
                     &conn,
                     account_ref,
                     TransparentKeyScope::EXTERNAL,
-                    GapLimits::default().external(),
+                    GapLimits::default().external().get(),
                 )
                 .unwrap(),
                 NonHardenedChildIndex::from_index(22),

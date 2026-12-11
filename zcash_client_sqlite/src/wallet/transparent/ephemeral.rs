@@ -70,7 +70,7 @@ pub(crate) fn get_known_ephemeral_addresses<P: consensus::Parameters>(
         conn,
         account_id,
         TransparentKeyScope::EPHEMERAL,
-        gap_limits.ephemeral(),
+        gap_limits.ephemeral().get(),
     )?;
 
     let mut stmt = conn.prepare(
@@ -113,10 +113,10 @@ pub(crate) fn get_known_ephemeral_addresses<P: consensus::Parameters>(
                                 if let Some(gap_position) = address_index.index().checked_sub(gap_start.index()) {
                                     GapMetadata::InGap {
                                         gap_position,
-                                        gap_limit: gap_limits.ephemeral(),
+                                        gap_limit: gap_limits.ephemeral().get(),
                                     }
                                 } else {
-                                    GapMetadata::GapRecoverable { gap_limit: gap_limits.ephemeral() }
+                                    GapMetadata::GapRecoverable { gap_limit: gap_limits.ephemeral().get() }
                                 }
                             }
                         )

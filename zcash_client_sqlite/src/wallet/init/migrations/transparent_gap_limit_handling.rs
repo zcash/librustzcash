@@ -152,7 +152,7 @@ pub(super) fn insert_initial_transparent_addrs<P: consensus::Parameters>(
                 // to `get_transparent_receivers, even if we have no other addresses generated
                 // (which shouldn't ordinarily be the case anyway)
                 .unwrap_or(NonHardenedChildIndex::const_from_index(1)),
-            NonHardenedChildIndex::from_index(GapLimits::default().external())
+            NonHardenedChildIndex::from_index(GapLimits::default().external().get())
                 .expect("default external gap limit fits in non-hardened child index space."),
         );
 
@@ -763,7 +763,7 @@ impl<P: consensus::Parameters, C: Clock, R: Rng> RusqliteMigration for Migration
                     }
                 };
 
-                if let Some(gap_start) = find_gap_start(conn, account_id, key_scope, gap_limit)? {
+                if let Some(gap_start) = find_gap_start(conn, account_id, key_scope, gap_limit.get())? {
                     generate_address_range_internal(
                         conn,
                         &self.params,
@@ -772,7 +772,7 @@ impl<P: consensus::Parameters, C: Clock, R: Rng> RusqliteMigration for Migration
                         ufvk.as_ref(),
                         key_scope,
                         UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
-                        gap_start..gap_start.saturating_add(gap_limit),
+                        gap_start..gap_start.saturating_add(gap_limit.get()),
                         false,
                     )?;
                 }

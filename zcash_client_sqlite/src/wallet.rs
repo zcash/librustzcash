@@ -1303,9 +1303,10 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
                 params,
                 account.internal_id(),
                 TransparentKeyScope::EXTERNAL,
-                gap_limits.external(),
+                gap_limits.external().get(),
                 gap_limits
                     .external()
+                    .get()
                     .try_into()
                     .expect("gap limit fits in usize"),
             )?;
@@ -1320,7 +1321,7 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
                 })
                 .ok_or(SqliteClientError::ReachedGapLimit(
                     TransparentKeyScope::EXTERNAL,
-                    gap_start.index() + gap_limits.external(),
+                    gap_start.index() + gap_limits.external().get(),
                 ))?
         }
     } else {

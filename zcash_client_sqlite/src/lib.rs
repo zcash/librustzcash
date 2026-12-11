@@ -2812,7 +2812,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             &self.params,
             account_id,
             TransparentKeyScope::EPHEMERAL,
-            self.gap_limits.ephemeral(),
+            self.gap_limits.ephemeral().get(),
             n,
         )?;
 
@@ -2832,7 +2832,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             &self.params,
             account_id,
             TransparentKeyScope::INTERNAL,
-            self.gap_limits.internal(),
+            self.gap_limits.internal().get(),
             n,
         )?;
 
@@ -5451,7 +5451,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             receivers.len(),
-            usize::try_from(gap_limits.external()).unwrap()
+            usize::try_from(gap_limits.external().get()).unwrap()
         );
         assert!(
             receivers.contains_key(
@@ -5487,7 +5487,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             stored_addresses.len(),
-            usize::try_from(gap_limits.external()).unwrap()
+            usize::try_from(gap_limits.external().get()).unwrap()
         );
         for address in &stored_addresses {
             assert!(
@@ -5912,7 +5912,7 @@ mod tests {
 
         assert_eq!(
             ephemeral_addrs.len(),
-            GapLimits::default().ephemeral() as usize
+            GapLimits::default().ephemeral().get() as usize
         );
 
         st.wallet_mut()

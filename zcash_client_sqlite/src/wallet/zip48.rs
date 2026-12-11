@@ -534,8 +534,16 @@ pub(crate) mod tests {
 
         let (external, internal) = zip48_receivers(&st, account.id());
         for (scope, addresses, limit) in [
-            (zip32::Scope::External, &external, gap_limits.external()),
-            (zip32::Scope::Internal, &internal, gap_limits.internal()),
+            (
+                zip32::Scope::External,
+                &external,
+                gap_limits.external().get(),
+            ),
+            (
+                zip32::Scope::Internal,
+                &internal,
+                gap_limits.internal().get(),
+            ),
         ] {
             assert_eq!(addresses.len(), usize::try_from(limit).unwrap());
             for (index, address) in addresses {
@@ -639,15 +647,23 @@ pub(crate) mod tests {
 
         // Receiving at the last address of each window extends it by a full gap limit.
         let (external, internal) = zip48_receivers(&st, account.id());
-        let external_last = last_index(gap_limits.external());
-        let internal_last = last_index(gap_limits.internal());
+        let external_last = last_index(gap_limits.external().get());
+        let internal_last = last_index(gap_limits.internal().get());
         receive(&mut st, &external[&external_last], EXTERNAL_LAST_OUTPOINT);
         receive(&mut st, &internal[&internal_last], INTERNAL_LAST_OUTPOINT);
 
         let (external, internal) = zip48_receivers(&st, account.id());
         for (scope, addresses, limit) in [
-            (zip32::Scope::External, &external, gap_limits.external()),
-            (zip32::Scope::Internal, &internal, gap_limits.internal()),
+            (
+                zip32::Scope::External,
+                &external,
+                gap_limits.external().get(),
+            ),
+            (
+                zip32::Scope::Internal,
+                &internal,
+                gap_limits.internal().get(),
+            ),
         ] {
             let extended = EXTENDED_WINDOWS * limit;
             assert_eq!(addresses.len(), usize::try_from(extended).unwrap());
@@ -679,7 +695,7 @@ pub(crate) mod tests {
             .unwrap();
         let account = account.id();
         let gap_limits = KeysGapLimits::default();
-        let external_last = last_index(gap_limits.external());
+        let external_last = last_index(gap_limits.external().get());
         let address = fvk.derive_address(zip32::Scope::External, external_last).0;
 
         // Scan a block paying someone else, so that the wallet knows the chain tip.
@@ -747,7 +763,7 @@ pub(crate) mod tests {
             Some((_, balance)) if balance.total() == RECEIVED_VALUE
         );
         let (external, _) = zip48_receivers(&st, account);
-        let extended = EXTENDED_WINDOWS * gap_limits.external();
+        let extended = EXTENDED_WINDOWS * gap_limits.external().get();
         assert_eq!(external.len(), usize::try_from(extended).unwrap());
     }
 
@@ -827,7 +843,7 @@ pub(crate) mod tests {
             .import_account_zip48("multisig", &fvk, &birthday, None)
             .unwrap();
         st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
-        let internal_limit = KeysGapLimits::default().internal();
+        let internal_limit = KeysGapLimits::default().internal().get();
 
         // The whole internal window can be reserved, in index order.
         let reserved = st
@@ -881,7 +897,7 @@ pub(crate) mod tests {
     fn expose_internal_addresses_beyond_the_gap_window() {
         let fvk = testnet_2_of_3_fvk();
         let (mut st, account) = funded_zip48_account(&fvk);
-        let internal_limit = KeysGapLimits::default().internal();
+        let internal_limit = KeysGapLimits::default().internal().get();
         let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
         let beyond_window = child_index(internal_limit + 2);
         // One gap limit beyond the tracked addresses once `beyond_window` is.
@@ -949,7 +965,7 @@ pub(crate) mod tests {
     fn expose_internal_addresses_fills_the_gap_after_a_used_address() {
         let fvk = testnet_2_of_3_fvk();
         let (mut st, account) = funded_zip48_account(&fvk);
-        let internal_limit = KeysGapLimits::default().internal();
+        let internal_limit = KeysGapLimits::default().internal().get();
         let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
         let used = child_index(internal_limit + 2);
         let gap_end = child_index(used.index() + internal_limit);
@@ -1002,7 +1018,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let (mut st, account) = funded_zip48_account(&fvk);
         let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
-        let beyond_window = child_index(KeysGapLimits::default().internal());
+        let beyond_window = child_index(KeysGapLimits::default().internal().get());
 
         for addresses in [
             [
@@ -1041,7 +1057,7 @@ pub(crate) mod tests {
         let beyond_window = fvk
             .derive_address(
                 zip32::Scope::Internal,
-                child_index(KeysGapLimits::default().internal()),
+                child_index(KeysGapLimits::default().internal().get()),
             )
             .0;
         st.wallet()
@@ -1880,7 +1896,7 @@ pub(crate) mod tests {
         // The creator's wallet has observed an output at the last internal address of its
         // initial gap window, and so allocates change beyond the window of the cosigners'
         // wallets, which have not.
-        let internal_limit = KeysGapLimits::default().internal();
+        let internal_limit = KeysGapLimits::default().internal().get();
         receive(
             &mut st,
             &fvk.derive_address(zip32::Scope::Internal, last_index(internal_limit))
@@ -2392,7 +2408,7 @@ pub(crate) mod tests {
 
         // The cosigner verifies as many PCZTs as its gap window has internal addresses, each
         // paying change to a different one, and accepts none of them.
-        for _ in 0..KeysGapLimits::default().internal() {
+        for _ in 0..KeysGapLimits::default().internal().get() {
             let request = transparent_and_shielded_request(&st);
             let proposal = propose(
                 &mut st,
