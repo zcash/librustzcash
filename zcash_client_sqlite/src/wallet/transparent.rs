@@ -2920,7 +2920,8 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
                 COALESCE(tro.max_observed_unspent_height + 1, t.mined_height) AS block_range_start
              FROM transparent_spend_search_queue ssq
              JOIN transactions t ON t.id_tx = ssq.transaction_id
-             JOIN transparent_received_outputs tro ON tro.transaction_id = t.id_tx
+             JOIN transparent_received_outputs tro
+                ON tro.transaction_id = ssq.transaction_id AND tro.output_index = ssq.output_index
              JOIN addresses ON addresses.id = tro.address_id
              LEFT OUTER JOIN transparent_received_output_spends tros
                 ON tros.transparent_received_output_id = tro.id
@@ -3767,6 +3768,9 @@ mod tests {
         zcash_protocol::consensus::{NetworkUpgrade, Parameters},
     };
 
+    #[cfg(not(feature = "spend-index"))]
+    use crate::TxRef;
+
     #[test]
     fn put_received_transparent_utxo() {
         zcash_client_backend::data_api::testing::transparent::put_received_transparent_utxo(
@@ -3975,6 +3979,105 @@ mod tests {
         st.wallet_mut().update_chain_tip(mined_at + 20).unwrap();
         let requests = st.wallet().transaction_data_requests().unwrap();
         assert!(asks_for_spend(&requests));
+    }
+
+    /// Without `spend-index`, the wallet asks about the spend of a queued output only when that
+    /// output itself is eligible. An eligible output of the same transaction at another address
+    /// does not make the queued output's address eligible.
+    #[test]
+    #[cfg(not(feature = "spend-index"))]
+    fn spend_search_requests_match_the_queued_outpoint() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+
+        let account_id = st.test_account().unwrap().id();
+        let birthday = st.test_account().unwrap().birthday().height();
+        let mined_at = birthday + 100;
+        let stored_at = mined_at + 10;
+        st.wallet_mut().update_chain_tip(stored_at).unwrap();
+
+        let observed_now = *st
+            .wallet()
+            .get_last_generated_address_matching(
+                account_id,
+                UnifiedAddressRequest::AllAvailableKeys,
+            )
+            .unwrap()
+            .unwrap()
+            .transparent()
+            .and_then(TransparentReceiver::legacy)
+            .unwrap();
+        let observed_before = *st
+            .wallet_mut()
+            .get_next_available_address(account_id, UnifiedAddressRequest::AllAvailableKeys)
+            .unwrap()
+            .unwrap()
+            .0
+            .transparent()
+            .and_then(TransparentReceiver::legacy)
+            .unwrap();
+        assert_ne!(observed_now, observed_before);
+
+        let params = *st.network();
+        let tx = st.wallet_mut().db_mut().conn.transaction().unwrap();
+        for (output_index, address) in [(0, observed_now), (1, observed_before)] {
+            let output = WalletTransparentOutput::from_parts(
+                OutPoint::new([7; 32], output_index),
+                TxOut::new(Zatoshis::const_from_u64(100_000), address.script().into()),
+                Some(mined_at),
+                Some(account_id),
+                Some(TransparentKeyScope::EXTERNAL),
+                None,
+            )
+            .unwrap();
+            let (_, _, _, utxo_id) = super::put_transparent_output(
+                &tx,
+                &params,
+                &GapLimits::default(),
+                &output,
+                stored_at,
+                true,
+                super::GapAdvance::Immediate,
+            )
+            .unwrap();
+            let tx_ref = tx
+                .query_row(
+                    "SELECT transaction_id FROM transparent_received_outputs WHERE id = :utxo_id",
+                    named_params! { ":utxo_id": utxo_id.0 },
+                    |row| row.get(0).map(TxRef),
+                )
+                .unwrap();
+            super::queue_transparent_spend_detection(&tx, &params, address, tx_ref, output_index)
+                .unwrap();
+        }
+        tx.commit().unwrap();
+
+        // At the new tip, the address of output 0 is seen with output 0 unspent, so its spend
+        // cannot be searched for yet. Output 1 was last seen unspent below the tip, so its spend
+        // can be.
+        let tip = stored_at + 5;
+        st.wallet_mut().update_chain_tip(tip).unwrap();
+        let tx = st.wallet_mut().db_mut().conn.transaction().unwrap();
+        super::update_observed_unspent_heights(&tx, &params, observed_now, tip).unwrap();
+        tx.commit().unwrap();
+
+        let requested = |address: TransparentAddress| {
+            st.wallet()
+                .transaction_data_requests()
+                .unwrap()
+                .iter()
+                .any(|request| {
+                    matches!(
+                        request,
+                        TransactionDataRequest::TransactionsInvolvingAddress(involving)
+                            if involving.address() == address
+                    )
+                })
+        };
+        assert!(requested(observed_before));
+        assert!(!requested(observed_now));
     }
 
     /// `v_tx_outputs.to_address` must report the transparent receiver at which a transparent
