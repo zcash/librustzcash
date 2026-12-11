@@ -30,7 +30,8 @@ use subtle::ConditionallySelectable;
 #[cfg(feature = "transparent-inputs")]
 use {
     super::{
-        CoinbaseFilter, TransactionExpiry, TransactionsInvolvingAddress, TransparentBalances,
+        CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
+        TransparentBalances,
         wallet::{
             input_selection::ShieldingSelector, propose_shielding, propose_shielding_coinbase,
             propose_shielding_to_pool, shield_transparent_funds,
@@ -41,7 +42,8 @@ use {
         address::{Script, TransparentAddress},
         bundle::OutPoint,
     },
-    zcash_keys::keys::transparent::{TransparentKeyScope, gap_limits::GapLimits},
+    zcash_address::unified::PqP2shReceiver,
+    zcash_keys::keys::transparent::{TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex},
     zcash_protocol::value::BalanceError,
 };
 
@@ -3650,6 +3652,14 @@ impl WalletRead for MockWalletDb {
         Ok(BlockHeight::from(0u32))
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn pq_p2sh_receiver_request(
+        &self,
+        _account_id: Self::AccountId,
+    ) -> Result<Option<PqReceiverRequest<Self::AccountId>>, Self::Error> {
+        Ok(None)
+    }
+
     fn transaction_data_requests(&self) -> Result<Vec<TransactionDataRequest>, Self::Error> {
         Ok(vec![])
     }
@@ -3898,6 +3908,16 @@ impl WalletWrite for MockWalletDb {
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Err(())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        _start: PqKeyIndex,
+        _receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        Ok(())
     }
 
     #[cfg(feature = "zip-48")]

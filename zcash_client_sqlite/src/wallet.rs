@@ -491,7 +491,12 @@ pub(crate) fn add_account<P: consensus::Parameters>(
             (ViewingKey::Incoming(_), None) => {
                 // IVK-over-IVK: the upgrade function validates that the new
                 // UIVK strictly adds capability.
-                return upgrade_account_uivk(conn, params, &existing_account, &uivk);
+                let account = upgrade_account_uivk(conn, params, &existing_account, &uivk)?;
+                // The new UIVK may extend the post-quantum P2SH list; the stored receivers
+                // must agree with it at every index that both hold.
+                #[cfg(feature = "transparent-inputs")]
+                transparent::pq::store_uivk_receivers(conn, params, account.internal_id(), &uivk)?;
+                return Ok(account);
             }
         }
     }
@@ -727,6 +732,10 @@ pub(crate) fn add_account<P: consensus::Parameters>(
             false,
         )?;
     }
+
+    // Store the post-quantum P2SH receivers that the viewing key carries.
+    #[cfg(feature = "transparent-inputs")]
+    transparent::pq::store_uivk_receivers(conn, params, account_id, &uivk)?;
 
     // Check every address the wallet now holds against transparent involvement it observed
     // before this account existed. The gap generation above reconciles the windows it derives,
@@ -1672,8 +1681,12 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
 ///   inserted for the given account and diversifier index, and the `exposed_at_height` column
 ///   is currently `NULL` (i.e. the address at this diversifier index has not yet been exposed)
 ///   then the value of the `address` column will be replaced with the provided address.
+///
+/// If the stored address is exposed and carries a post-quantum P2SH receiver, the wallet also
+/// marks the account's post-quantum row at the same index as exposed, as
+/// `transparent::pq::mark_exposed_with_external_row` describes.
 pub(crate) fn upsert_address<P: consensus::Parameters>(
-    conn: &rusqlite::Connection,
+    conn: &rusqlite::Transaction,
     params: &P,
     account_id: AccountRef,
     diversifier_index: DiversifierIndex,
@@ -1783,22 +1796,32 @@ pub(crate) fn upsert_address<P: consensus::Parameters>(
     #[cfg(not(feature = "transparent-inputs"))]
     let (transparent_child_index, cached_taddr): (Option<u32>, Option<String>) = (None, None);
 
-    stmt.query_row(
-        named_params![
-            ":account_id": account_id.0,
-            // the diversifier index is stored in big-endian order to allow sorting
-            ":diversifier_index_be": &di_be,
-            ":key_scope": KeyScope::EXTERNAL.encode(),
-            ":address": &address.encode(params),
-            ":transparent_child_index": transparent_child_index,
-            ":cached_transparent_receiver_address": &cached_taddr,
-            ":exposed_at_height": exposed_at_height.map(u32::from),
-            ":force_update_address": force_update_address,
-            ":receiver_flags": ReceiverFlags::from(address).bits()
-        ],
-        |row| row.get(0).map(AddressRef),
-    )
-    .map_err(SqliteClientError::from)
+    let address_ref = stmt
+        .query_row(
+            named_params![
+                ":account_id": account_id.0,
+                // the diversifier index is stored in big-endian order to allow sorting
+                ":diversifier_index_be": &di_be,
+                ":key_scope": KeyScope::EXTERNAL.encode(),
+                ":address": &address.encode(params),
+                ":transparent_child_index": transparent_child_index,
+                ":cached_transparent_receiver_address": &cached_taddr,
+                ":exposed_at_height": exposed_at_height.map(u32::from),
+                ":force_update_address": force_update_address,
+                ":receiver_flags": ReceiverFlags::from(address).bits()
+            ],
+            |row| row.get(0).map(AddressRef),
+        )
+        .map_err(SqliteClientError::from)?;
+
+    // An exposed address that carries a post-quantum P2SH receiver shows the receiver of the
+    // post-quantum row at the same index, if the wallet stores that row.
+    #[cfg(feature = "transparent-inputs")]
+    if address.pq_p2sh().is_some() {
+        transparent::pq::mark_exposed_with_external_row(conn, account_id, diversifier_index)?;
+    }
+
+    Ok(address_ref)
 }
 
 /// Records an external address and reconciles a newly added transparent receiver against stored
