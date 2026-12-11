@@ -347,6 +347,9 @@ pub mod v1 {
 
         fn try_from(pczt: super::Pczt) -> Result<Self, Self::Error> {
             pczt.validate().map_err(super::EncodingError::InvalidPczt)?;
+            if !pczt.transparent.pq_inputs.is_empty() || !pczt.transparent.pq_outputs.is_empty() {
+                return Err(super::EncodingError::RequiresV3);
+            }
             if !encodes(pczt.global.tx_version) {
                 return Err(super::EncodingError::UnsupportedTxVersion);
             }
@@ -360,7 +363,7 @@ pub mod v1 {
 
             Ok(Self {
                 global: pczt.global.try_into()?,
-                transparent: pczt.transparent.into(),
+                transparent: pczt.transparent.try_into()?,
                 sapling: sapling::v1::Bundle::try_from(pczt.sapling)?,
                 orchard: orchard::v1::Bundle::try_from(pczt.orchard)?,
             })
@@ -468,13 +471,17 @@ pub mod v2 {
 
         fn try_from(pczt: super::Pczt) -> Result<Self, Self::Error> {
             pczt.validate().map_err(super::EncodingError::InvalidPczt)?;
+            if !pczt.transparent.pq_inputs.is_empty() || !pczt.transparent.pq_outputs.is_empty() {
+                return Err(super::EncodingError::RequiresV3);
+            }
             if !encodes(pczt.global.tx_version) {
                 return Err(super::EncodingError::UnsupportedTxVersion);
             }
             Ok(Self {
                 global: pczt.global.try_into()?,
                 transparent: (pczt.transparent != transparent::EMPTY_BUNDLE)
-                    .then(|| pczt.transparent.into()),
+                    .then(|| pczt.transparent.try_into())
+                    .transpose()?,
                 sapling: sapling::v2::encode(pczt.sapling),
                 orchard: orchard::v2::encode(pczt.orchard, &orchard::EMPTY_ORCHARD)?,
                 ironwood: orchard::v2::encode(pczt.ironwood, &orchard::EMPTY_IRONWOOD)?,
@@ -622,10 +629,12 @@ pub enum EncodingError {
     UnsupportedOrchardNoteVersion,
     /// The PCZT contains data that can only be represented in v2.
     RequiresV2,
-    /// The PCZT contains global information that requires the v3 encoding.
+    /// The PCZT contains information that requires the v3 encoding.
     RequiresV3,
     /// The PCZT's V7 global fields are missing or inconsistent.
     InvalidV3Global,
+    /// A PQ coin has a format or signature scheme unsupported by PCZT v3.
+    InvalidV3PqCoin,
     /// The v3 encoding requires Orchard-protocol commitments or ciphertext that
     /// cannot be resolved from the available fields and enabled protocol features.
     #[cfg(feature = "unstable-pczt-v3")]
@@ -653,7 +662,10 @@ impl Pczt {
     pub fn has_data_in_pool(&self, pool: PoolType) -> bool {
         match pool {
             PoolType::TRANSPARENT => {
-                !self.transparent.inputs().is_empty() || !self.transparent.outputs().is_empty()
+                !self.transparent.inputs().is_empty()
+                    || !self.transparent.outputs().is_empty()
+                    || !self.transparent.pq_inputs().is_empty()
+                    || !self.transparent.pq_outputs().is_empty()
             }
             PoolType::SAPLING => {
                 !self.sapling.spends().is_empty() || !self.sapling.outputs().is_empty()
@@ -1464,6 +1476,8 @@ pub enum ParseError {
     UnsupportedTxVersion(u32),
     /// The v3 global fields violate their format constraints.
     InvalidV3Global,
+    /// A PQ coin has a format or signature scheme unsupported by PCZT v3.
+    InvalidV3PqCoin,
     /// Bytes remain after a complete v3 PCZT.
     TrailingData,
     /// The bytes do not contain a PCZT.
@@ -1485,6 +1499,7 @@ impl core::fmt::Display for ParseError {
             ParseError::InvalidPczt(error) => write!(f, "invalid PCZT: {error}"),
             ParseError::UnsupportedTxVersion(v) => write!(f, "unsupported transaction version {v}"),
             ParseError::InvalidV3Global => write!(f, "invalid v3 global fields"),
+            ParseError::InvalidV3PqCoin => write!(f, "invalid v3 PQ coin format or scheme"),
             ParseError::TrailingData => write!(f, "trailing PCZT data"),
             ParseError::NotPczt => write!(f, "the bytes do not contain a PCZT"),
             ParseError::Invalid(e) => write!(f, "invalid PCZT encoding: {e}"),
