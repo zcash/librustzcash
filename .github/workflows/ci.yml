@@ -533,7 +533,7 @@ jobs:
             transaction::v4_sapling_tests::
       - name: Check standalone pczt roles
         run: .github/helpers/check-pczt-features.sh
-      - name: Test PCZT compatibility and NuTachyon V7 workflows
+      - name: Test PCZT compatibility, activation, and NuTachyon V7 workflows
         run: .github/helpers/test-pczt-v7.sh
       # The `circuits` feature adds proof creation to both shielded protocols.
       # Probe it outside the workspace to avoid feature unification.

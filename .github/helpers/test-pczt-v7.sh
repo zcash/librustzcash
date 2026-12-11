@@ -19,11 +19,17 @@ for cfg in '' '--cfg zcash_unstable="nutachyon"'; do
     roles::creator::tests::tx_version_follows_branch \
     roles::creator::tests::nutachyon_defaults_to_v7 \
     roles::signer::tests::io_finalizer_and_signer_succeed_with_absent_ironwood_anchor \
+    roles::creator::tests::v7_creation_rejects_pre_nu8_branches \
+    roles::creator::tests::v7_creation_uses_target_height_not_expiry \
     extraction_tests::
   RUSTFLAGS="$cfg" cargo test -p pczt --lib --no-default-features \
     --features "unstable-pczt-v3,$roles" -- \
+    roles::creator::tests:: \
     v3::tests:: \
     serialize_tests:: \
     extraction_tests::
+  RUSTFLAGS="$cfg" cargo test -p pczt --lib --all-features -- \
+    v3::role_tests:: \
+    extraction_tests::v7::
   echo "::endgroup::"
 done
