@@ -19,6 +19,13 @@ use {
     zcash_script::{pattern::push_script, pv, script, script::Evaluable as _, solver},
 };
 
+/// The smallest value of a PQ output that is not dust under the relay policy of [ZIP 273].
+///
+/// This is not a consensus rule.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273#relay-policy
+pub const PQ_OUTPUT_DUST_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(57);
+
 /// The size of a transparent input, or the outpoint corresponding to the input
 /// if the size of the script required to spend that input is unknown.
 #[derive(Clone, Debug, PartialEq, Eq)]
