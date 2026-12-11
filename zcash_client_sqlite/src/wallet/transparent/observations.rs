@@ -1528,7 +1528,7 @@ pub(crate) mod tests {
         .unwrap();
         let hole = NonHardenedChildIndex::from_index(HOLE_INDEX).unwrap();
         assert!(issue_window.contains(hole));
-        assert!(selected.iter().all(|(_, _, index, _)| *index != hole));
+        assert!(selected.iter().all(|(_, _, index, _, _)| *index != hole));
         assert!(output_recorded_at(&conn, &network, &hole_address));
     }
 
@@ -1592,7 +1592,7 @@ pub(crate) mod tests {
             .collect::<Vec<_>>();
         assert_eq!(stored, vec![1; 4]);
         // The selection reads the recomputed window: it includes index 10, outside [0, 9].
-        assert!(selected.iter().any(|(_, _, i, _)| *i == index(10)));
+        assert!(selected.iter().any(|(_, _, i, _, _)| *i == index(10)));
     }
 
     /// Selection never returns an address that has received an output in a mined transaction,
@@ -1653,7 +1653,7 @@ pub(crate) mod tests {
         // mined-use condition of the selection excludes it.
         let used = NonHardenedChildIndex::from_index(USED_INDEX).unwrap();
         assert!(issue_window.contains(used));
-        assert!(selected.iter().all(|(_, _, index, _)| *index != used));
+        assert!(selected.iter().all(|(_, _, index, _, _)| *index != used));
     }
 
     /// Advancing the gap limit recognizes stored involvement with each address the advance

@@ -61,7 +61,8 @@ use super::TestAccount;
 use crate::{
     data_api::{
         Account as _, AccountBalance, Balance, BlockMetadata, CoinbaseFilter, InputSource as _,
-        MaxSpendMode, ScannedBlock, TargetValue, WalletRead, WalletTest as _, WalletWrite,
+        MaxSpendMode, ScannedBlock, TargetValue, TransactionExpiry, WalletRead, WalletTest as _,
+        WalletWrite,
         chain::ChainState,
         testing::{
             AddressType, DataStoreFactory, ShieldedPool, TestBuilder, TestCache, TestState,
@@ -4083,7 +4084,7 @@ pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
     // under the internal (change) key scope.
     let reserved = st
         .wallet_mut()
-        .reserve_next_n_internal_addresses(account_id, 3)
+        .reserve_next_n_internal_addresses(account_id, 3, TransactionExpiry::NEVER)
         .unwrap();
     assert_eq!(reserved.len(), 3);
     for (i, (_, meta)) in reserved.iter().enumerate() {
@@ -4101,7 +4102,7 @@ pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
     // distinct from those of the first batch.
     let more = st
         .wallet_mut()
-        .reserve_next_n_internal_addresses(account_id, 2)
+        .reserve_next_n_internal_addresses(account_id, 2, TransactionExpiry::NEVER)
         .unwrap();
     assert_eq!(more.len(), 2);
     for (i, (_, meta)) in more.iter().enumerate() {
@@ -4121,19 +4122,149 @@ pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
     assert_eq!(unique_addrs.len(), reserved.len() + more.len());
 
     assert_matches!(
-        st.wallet_mut().reserve_next_n_internal_addresses(account_id, 1),
+        st.wallet_mut().reserve_next_n_internal_addresses(account_id, 1, TransactionExpiry::NEVER),
         Err(e) if is_reached_gap_limit(&e, account_id, 5)
     );
 
     // Internal-scope reservations must not consume ephemeral-scope gap space.
     let ephemeral = st
         .wallet_mut()
-        .reserve_next_n_ephemeral_addresses(account_id, 1)
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
         .unwrap();
     assert_eq!(ephemeral[0].1.scope(), Some(TransparentKeyScope::EPHEMERAL),);
     assert_eq!(
         ephemeral[0].1.address_index(),
         Some(NonHardenedChildIndex::const_from_index(0)),
+    );
+}
+
+/// Tests that a reserved internal address becomes available again exactly when the block at
+/// the expiry height of its reserving transaction gets [`SETTLEMENT_DEPTH`] confirmations, and
+/// that a reservation without an expiry height is never released.
+///
+/// `is_reached_gap_limit` must hold exactly when the error is the backend's "reached gap
+/// limit" error for [`TransparentKeyScope::INTERNAL`] at the given address index.
+pub fn internal_reservation_is_released_after_expiry<DSF>(
+    dsf: DSF,
+    cache: impl TestCache,
+    is_reached_gap_limit: impl Fn(&<DSF::DataStore as WalletRead>::Error, DSF::AccountId, u32) -> bool,
+) where
+    DSF: DataStoreFactory,
+{
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(dsf)
+        .with_block_cache(cache)
+        .with_account_from_sapling_activation(BlockHash([0; 32]))
+        .build();
+    let account_id = st.test_account().cloned().unwrap().id();
+    let internal = GapLimits::default().internal().get();
+    let (h0, _) = st.generate_empty_block();
+    st.scan_cached_blocks(h0, 1);
+
+    // W - 1 reservations that never expire, then one for a transaction expiring at h0 + 2.
+    let held = st
+        .wallet_mut()
+        .reserve_next_n_internal_addresses(
+            account_id,
+            usize::try_from(internal - 1).unwrap(),
+            TransactionExpiry::NEVER,
+        )
+        .unwrap();
+    assert_eq!(u32::try_from(held.len()).unwrap(), internal - 1);
+    let expiry = h0 + 2;
+    let released = st
+        .wallet_mut()
+        .reserve_next_n_internal_addresses(
+            account_id,
+            1,
+            TransactionExpiry::from_expiry_height(expiry),
+        )
+        .unwrap();
+    let released_index = released[0].1.address_index().unwrap();
+    assert_matches!(
+        st.wallet_mut().reserve_next_n_internal_addresses(account_id, 1, TransactionExpiry::NEVER),
+        Err(e) if is_reached_gap_limit(&e, account_id, internal)
+    );
+
+    // The reservation is released at tip `expiry + SETTLEMENT_DEPTH - 1`, where the block at
+    // `expiry` has SETTLEMENT_DEPTH confirmations. Mine to one block short of that tip.
+    let release_tip = expiry + (SETTLEMENT_DEPTH - 1);
+    settle_payment_at::<DSF>(&mut st, expiry - 1);
+    assert_eq!(st.wallet().chain_height().unwrap(), Some(release_tip - 1));
+    assert_matches!(
+        st.wallet_mut().reserve_next_n_internal_addresses(account_id, 1, TransactionExpiry::NEVER),
+        Err(e) if is_reached_gap_limit(&e, account_id, internal)
+    );
+
+    // One more block releases exactly the expiring reservation.
+    settle_payment_at::<DSF>(&mut st, expiry);
+    assert_eq!(st.wallet().chain_height().unwrap(), Some(release_tip));
+    let again = st
+        .wallet_mut()
+        .reserve_next_n_internal_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_eq!(again[0].1.address_index(), Some(released_index));
+    assert_matches!(
+        st.wallet_mut().reserve_next_n_internal_addresses(account_id, 1, TransactionExpiry::NEVER),
+        Err(e) if is_reached_gap_limit(&e, account_id, internal)
+    );
+}
+
+/// Tests that a reserved ephemeral address is released once the block at the expiry height of
+/// its reserving transaction gets [`SETTLEMENT_DEPTH`] confirmations, and not before, so that
+/// the wallet then reserves the same index again.
+pub fn ephemeral_reservation_is_released_after_expiry<DSF>(dsf: DSF, cache: impl TestCache)
+where
+    DSF: DataStoreFactory,
+{
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(dsf)
+        .with_block_cache(cache)
+        .with_account_from_sapling_activation(BlockHash([0; 32]))
+        .build();
+    let account_id = st.test_account().cloned().unwrap().id();
+    let (h0, _) = st.generate_empty_block();
+    st.scan_cached_blocks(h0, 1);
+
+    let expiry = h0 + 2;
+    let first = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(
+            account_id,
+            1,
+            TransactionExpiry::from_expiry_height(expiry),
+        )
+        .unwrap();
+    let first_index = first[0].1.address_index();
+    let release_tip = expiry + (SETTLEMENT_DEPTH - 1);
+
+    // One block short of the release, the next reservation takes the following index.
+    settle_payment_at::<DSF>(&mut st, expiry - 1);
+    assert_eq!(st.wallet().chain_height().unwrap(), Some(release_tip - 1));
+    let held = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_ne!(held[0].1.address_index(), first_index);
+
+    // At the release tip, the first index is available again.
+    settle_payment_at::<DSF>(&mut st, expiry);
+    assert_eq!(st.wallet().chain_height().unwrap(), Some(release_tip));
+    let again = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_eq!(again[0].1.address_index(), first_index);
+
+    // The wallet reports the lower of the stored exposure height and the chain tip, so the
+    // re-reserved address keeps the height of its first exposure.
+    let first_exposure = assert_matches!(
+        first[0].1.exposure(),
+        Exposure::Exposed { at_height, .. } => at_height
+    );
+    assert_matches!(
+        again[0].1.exposure(),
+        Exposure::Exposed { at_height, .. } if at_height == first_exposure
     );
 }
 

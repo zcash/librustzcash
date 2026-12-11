@@ -22,7 +22,7 @@ use zcash_address::unified::{Ivk, Uivk};
 use zcash_client_backend::{
     data_api::{
         Account, AccountBalance, Balance, CoinbaseFilter, OutputStatusFilter, TargetValue,
-        TransactionDataRequest, TransactionStatusFilter, TransparentBalances,
+        TransactionDataRequest, TransactionExpiry, TransactionStatusFilter, TransparentBalances,
         scanning::ScanPriority,
         wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
     },
@@ -77,6 +77,7 @@ use crate::{
     error::{SqliteClientError, Zip48AddressError},
     util::Clock,
     wallet::{
+        TxQueryType,
         common::tx_unexpired_condition,
         get_account,
         locking::{
@@ -593,6 +594,85 @@ macro_rules! mined_use_of_address {
     };
 }
 
+/// Expands to a SQL condition that holds when the transaction with alias `t` is mined, or the
+/// wallet lacks evidence that it can no longer be mined at a chain tip of height `:tip`.
+///
+/// The wallet holds that evidence only when all of the following hold:
+/// - the transaction is unmined;
+/// - it has a non-zero expiry height `E`;
+/// - the block at height `E` has at least `:settlement_depth` confirmations, that is,
+///   `:tip + 1 - E >= :settlement_depth`;
+/// - the wallet observed the transaction absent from the chain at a tip of height `E` or above
+///   (`confirmed_unmined_at_height >= E`).
+///
+/// `:tip` is the scan-queue tip, which can be above the last scanned block. The last condition
+/// keeps the wallet from treating as expired a transaction that a block not yet scanned holds.
+/// A transaction with an unknown or zero expiry height is always minable, and so is every
+/// transaction if `:tip` is NULL. The condition is never NULL.
+macro_rules! tx_mined_or_minable {
+    () => {
+        "NOT (
+            t.mined_height IS NULL
+            AND IFNULL(t.expiry_height, 0) > 0
+            AND :tip IS NOT NULL
+            AND :tip + 1 - t.expiry_height >= :settlement_depth
+            AND t.confirmed_unmined_at_height IS NOT NULL
+            AND t.confirmed_unmined_at_height >= t.expiry_height
+        )"
+    };
+}
+
+/// Expands to a SQL condition that holds when the wallet stores a transaction that pays an
+/// output, transparent or shielded, to the address with row id `a.id`, and that transaction
+/// satisfies the condition of `tx_mined_or_minable!`.
+///
+/// SQLite evaluates the condition with one lookup per received-output table, through the
+/// `address_id` index of that table.
+macro_rules! minable_payment_to_address {
+    () => {
+        concat!(
+            "(
+                EXISTS (
+                    SELECT 1
+                    FROM orchard_received_notes rn
+                    JOIN transactions t ON t.id_tx = rn.transaction_id
+                    WHERE rn.address_id = a.id
+                    AND ",
+            tx_mined_or_minable!(),
+            "
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM ironwood_received_notes rn
+                    JOIN transactions t ON t.id_tx = rn.transaction_id
+                    WHERE rn.address_id = a.id
+                    AND ",
+            tx_mined_or_minable!(),
+            "
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM sapling_received_notes rn
+                    JOIN transactions t ON t.id_tx = rn.transaction_id
+                    WHERE rn.address_id = a.id
+                    AND ",
+            tx_mined_or_minable!(),
+            "
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM transparent_received_outputs rn
+                    JOIN transactions t ON t.id_tx = rn.transaction_id
+                    WHERE rn.address_id = a.id
+                    AND ",
+            tx_mined_or_minable!(),
+            "
+                )
+            )"
+        )
+    };
+}
+
 /// Returns the child indices in one account and transparent key scope whose addresses have
 /// received an output in a mined transaction, optionally only those mined at or below a height.
 ///
@@ -707,6 +787,8 @@ fn settled_at_or_below(tip: BlockHeight) -> Option<BlockHeight> {
 ///   wallet passes the scan-queue tip ([`chain_tip_height`]). [ZIP 333] does not specify
 ///   whether only blocks that the wallet scanned may count; a transparent output that a UTXO query
 ///   finds has no scanned block, so the scan-queue tip is the only height that covers it.
+///   [`select_addrs_to_reserve`] counts the confirmations for the release of reservations
+///   against the same tip.
 ///
 /// Outputs: the window, or `None` if the index space is exhausted. Returns the errors of
 /// [`used_child_indices`].
@@ -821,12 +903,30 @@ fn stored_child_indices(
     Ok(stored)
 }
 
-/// An address of the issue window that the wallet has not issued: its row id, its address, its
-/// child index and its metadata.
+/// Returns whether the wallet releases the reservations of a transparent key scope.
+///
+/// Preconditions: None.
+///
+/// Inputs: `key_scope`: the key scope.
+///
+/// Outputs: `true` for the internal and ephemeral scopes, whose addresses the wallet reserves
+/// for its own transactions, and `false` for any other scope. The wallet never releases an
+/// external address, because a third party to whom the wallet gave the address can pay it at
+/// any time.
+///
+/// Side effects: None.
+fn releases_reservations(key_scope: TransparentKeyScope) -> bool {
+    key_scope == TransparentKeyScope::INTERNAL || key_scope == TransparentKeyScope::EPHEMERAL
+}
+
+/// An address of the issue window that is available for issuance: its row id, its address, its
+/// child index, the height at which the wallet first exposed it if the wallet released an
+/// earlier reservation of it, and its metadata.
 pub(crate) type UnissuedAddress = (
     AddressRef,
     TransparentAddress,
     NonHardenedChildIndex,
+    Option<BlockHeight>,
     TransparentAddressMetadata,
 );
 
@@ -844,9 +944,22 @@ pub(crate) type UnissuedAddress = (
 /// - `account_id`, `key_scope`: the account and the key scope.
 /// - `n`: the greatest number of addresses to return.
 ///
-/// Outputs: the [`issue_window`] and the addresses within it whose `exposed_at_height` is unset
-/// and that have not received an output in a mined transaction. Returns an error in these
-/// cases:
+/// Outputs: the [`issue_window`] and the available addresses within it. An address is available
+/// if it has not received an output in a mined transaction, and either the wallet has not
+/// issued it (its `exposed_at_height` is unset) or the wallet has released its reservation. The
+/// wallet releases a reservation of an internal or ephemeral address once both of the following
+/// hold:
+/// - the block at its `reservation_expiry_height` has at least [`SETTLEMENT_DEPTH`]
+///   confirmations at the chain tip;
+/// - every stored transaction that pays the address is unmined, has a non-zero expiry height
+///   whose block has at least [`SETTLEMENT_DEPTH`] confirmations, and was observed absent from
+///   the chain at a tip at or above that expiry height.
+///
+/// The chain tip is the scan-queue tip ([`chain_tip_height`]), which can be above the last
+/// scanned block; the observation of absence keeps the wallet from releasing an index whose
+/// paying transaction a block not yet scanned holds. A reservation without an expiry height, an
+/// unknown chain tip, and an external address each prevent the release.
+/// Returns an error in these cases:
 /// - [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
 /// - [`SqliteClientError::AddressGeneration`] with
 ///   [`AddressGenerationError::UnsupportedTransparentKeyScope`], if `gap_limits` has no limit
@@ -914,19 +1027,37 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
     };
 
     let mut stmt_addrs_to_reserve = conn.prepare_cached(concat!(
-        "SELECT a.id, a.transparent_child_index, a.cached_transparent_receiver_address
+        "SELECT a.id, a.transparent_child_index, a.cached_transparent_receiver_address,
+                a.exposed_at_height
          FROM addresses a
          WHERE a.account_id = :account_id
          AND a.key_scope = :key_scope
          AND a.transparent_child_index >= :gap_start
          AND a.transparent_child_index <= :gap_last
-         AND a.exposed_at_height IS NULL
          -- An address that has received an output in a mined transaction is never issued
          -- again, even where the path that recorded the output did not set
          -- `exposed_at_height`.
          AND NOT ",
         mined_use_of_address!(),
         "
+         AND (
+             -- The wallet has not issued the address.
+             a.exposed_at_height IS NULL
+             -- Or the wallet reserved the address in a scope whose reservations it releases,
+             -- and no transaction that pays the address can be mined any more: the block at
+             -- the expiry height of the reserving transaction has SETTLEMENT_DEPTH
+             -- confirmations, and the wallet has evidence that every stored transaction that
+             -- pays the address can no longer be mined. A reserving transaction that the
+             -- wallet never stored, such as an abandoned PCZT, needs only the first part.
+             OR (
+                 :releasable
+                 AND a.reservation_expiry_height IS NOT NULL
+                 AND :tip + 1 - a.reservation_expiry_height >= :settlement_depth
+                 AND NOT ",
+        minable_payment_to_address!(),
+        "
+             )
+         )
          ORDER BY a.transparent_child_index
          LIMIT :n",
     ))?;
@@ -939,6 +1070,9 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
                 ":gap_start": window.start().index(),
                 ":gap_last": window.last().index(),
                 ":max_height": Option::<u32>::None,
+                ":releasable": releases_reservations(key_scope),
+                ":tip": chain_tip.map(u32::from),
+                ":settlement_depth": SETTLEMENT_DEPTH,
                 ":n": n
             },
             |row| {
@@ -951,6 +1085,9 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
                     .get::<_, Option<String>>("cached_transparent_receiver_address")?
                     .map(|addr_str| TransparentAddress::decode(params, &addr_str))
                     .transpose()?;
+                let exposed_at = row
+                    .get::<_, Option<u32>>("exposed_at_height")?
+                    .map(BlockHeight::from);
 
                 transparent_child_index
                     .zip(address)
@@ -959,6 +1096,7 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
                             address_id,
                             a,
                             i,
+                            exposed_at,
                             derivation.metadata(key_scope, i, Exposure::Unknown, None)?,
                         ))
                     })
@@ -1107,22 +1245,34 @@ pub(crate) fn recognize_internal_addresses<P: consensus::Parameters>(
     Ok(RecognizedInternalAddresses { indices, untracked })
 }
 
-/// Recognizes each of `addresses` as an internal-scope address of the given account, and marks
-/// the recognized address as exposed at the current chain tip height.
+/// Reserves the change address of a transaction among `addresses`, if one of them is an
+/// internal-scope address of the given account.
 ///
-/// An address is recognized if the wallet tracks it, or if the account derives it within the
-/// internal gap limit of `gap_limits` after the last internal address that the wallet tracks.
-/// In the second case the wallet starts to track it and the addresses before it, and checks
-/// them against the observed transaction involvement as [`generate_gap_addresses`] does. An
-/// address further away is not recognized. Returns, for each address in order, its address
-/// index if it was recognized.
+/// Preconditions: None.
 ///
-/// # Errors
+/// Inputs:
+/// - `gap_limits`: the wallet's gap limits; the internal limit bounds the search for untracked
+///   addresses.
+/// - `account_id`: the account.
+/// - `addresses`: the transparent output addresses of the transaction.
+/// - `expiry`: the expiry of the transaction.
 ///
-/// * [`SqliteClientError::MultipleChangeAddresses`], before any write, if more than one of
+/// Outputs: for each address in order, its address index if the wallet recognizes it. An address
+/// is recognized if the wallet tracks it, or if the account derives it within the internal gap
+/// limit after the last internal address that the wallet tracks. Returns an error in these
+/// cases:
+/// - [`SqliteClientError::MultipleChangeAddresses`], before any write, if more than one of
 ///   `addresses` is recognized.
-/// * [`SqliteClientError::ChainHeightUnknown`], if the chain tip height is not known.
-/// * [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
+/// - [`SqliteClientError::ChainHeightUnknown`], if the chain tip height is not known.
+/// - [`SqliteClientError::AccountUnknown`], if there is no account with the given id.
+///
+/// Side effects: for a recognized address that the wallet does not track, stores it and the
+/// addresses before it, and checks them against the observed transaction involvement as
+/// [`generate_gap_addresses`] does. Sets the `exposed_at_height` of the recognized address to the
+/// chain tip height unless an earlier height is recorded. An unreserved address gets the last
+/// minable height of `expiry` as its `reservation_expiry_height`. An address that is already
+/// exposed keeps the later of the two last minable heights, and none if either transaction
+/// never expires, so that this call never releases a reservation earlier.
 #[cfg(feature = "zip-48")]
 pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
@@ -1130,6 +1280,7 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
     gap_limits: &GapLimits,
     account_id: AccountRef,
     addresses: &[TransparentAddress],
+    expiry: TransactionExpiry,
 ) -> Result<Vec<Option<NonHardenedChildIndex>>, SqliteClientError> {
     let key_scope = TransparentKeyScope::INTERNAL;
     let encoded_scope = KeyScope::try_from(key_scope)?.encode();
@@ -1164,13 +1315,22 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
             .collect::<Vec<_>>(),
     );
     conn.execute(
+        // The right-hand sides read the values of the row before this update. An address that
+        // is already exposed may be reserved for another transaction, so it keeps the later
+        // expiry height, and no expiry height if either reservation has none.
         "UPDATE addresses
-         SET exposed_at_height = MIN(IFNULL(exposed_at_height, :height), :height)
+         SET exposed_at_height = MIN(IFNULL(exposed_at_height, :height), :height),
+             reservation_expiry_height = CASE
+                 WHEN exposed_at_height IS NULL THEN :expiry_height
+                 WHEN reservation_expiry_height IS NULL OR :expiry_height IS NULL THEN NULL
+                 ELSE MAX(reservation_expiry_height, :expiry_height)
+             END
          WHERE account_id = :account_id
          AND key_scope = :key_scope
          AND transparent_child_index IN rarray(:indices)",
         named_params![
             ":height": u32::from(chain_tip),
+            ":expiry_height": expiry.last_minable_height().map(u32::from),
             ":account_id": account_id.0,
             ":key_scope": encoded_scope,
             ":indices": &exposed_ptr,
@@ -1180,8 +1340,8 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
     Ok(indices)
 }
 
-/// Returns a vector with the next `n` previously unreserved transparent addresses for the given
-/// account, having marked each address as having been exposed at the current chain-tip height.
+/// Reserves the next `n` available transparent addresses of the given account and key scope for
+/// a transaction with the given `expiry`.
 ///
 /// Preconditions: None.
 ///
@@ -1189,15 +1349,19 @@ pub(crate) fn expose_internal_addresses<P: consensus::Parameters>(
 /// - `gap_limits`: the wallet's gap limits; the limit of `key_scope` is the window size.
 /// - `account_id`, `key_scope`: the account and the key scope.
 /// - `n`: the number of addresses to reserve.
+/// - `expiry`: the expiry of the transaction that will pay the addresses.
 ///
-/// Outputs: `n` addresses of the [`issue_window`] of the scope, in index order, with their
-/// metadata. Returns an error in these cases, and the errors of [`select_addrs_to_reserve`]:
-/// - [`SqliteClientError::ReachedGapLimit`], if the issue window holds fewer than `n` addresses
-///   that the wallet has not issued; the error reports the first index after the window.
+/// Outputs: `n` addresses of the [`issue_window`] of the scope that are available as
+/// [`select_addrs_to_reserve`] defines, in index order, with their metadata. Returns an error in
+/// these cases, and the errors of [`select_addrs_to_reserve`]:
+/// - [`SqliteClientError::ReachedGapLimit`], if the issue window holds fewer than `n` available
+///   addresses; the error reports the first index after the window.
 /// - [`SqliteClientError::ChainHeightUnknown`], if the chain tip height is not known.
 ///
-/// Side effects: derives and stores addresses as [`select_addrs_to_reserve`] does, and sets the
-/// `exposed_at_height` of each returned address to the chain tip height.
+/// Side effects: derives and stores addresses as [`select_addrs_to_reserve`] does. For each
+/// returned address, sets `exposed_at_height` to the chain tip height unless an earlier height
+/// is recorded, which the returned metadata then reports. Sets `reservation_expiry_height` to
+/// the last minable height of `expiry`, or to NULL if that transaction never expires.
 pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
@@ -1205,6 +1369,7 @@ pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
     account_id: AccountRef,
     key_scope: TransparentKeyScope,
     n: usize,
+    expiry: TransactionExpiry,
 ) -> Result<Vec<(AddressRef, TransparentAddress, TransparentAddressMetadata)>, SqliteClientError> {
     if n == 0 {
         return Ok(vec![]);
@@ -1224,29 +1389,32 @@ pub(crate) fn reserve_next_n_addresses<P: consensus::Parameters>(
 
     let reserve_id_values: Vec<Value> = addresses_to_reserve
         .iter()
-        .map(|(id, _, _, _)| Value::Integer(id.0))
+        .map(|(id, _, _, _, _)| Value::Integer(id.0))
         .collect();
     let reserved_ptr = Rc::new(reserve_id_values);
     conn.execute(
+        // A released address keeps the height at which the wallet first exposed it.
         "UPDATE addresses
-         SET exposed_at_height = :chain_tip_height
+         SET exposed_at_height =
+                 MIN(IFNULL(exposed_at_height, :chain_tip_height), :chain_tip_height),
+             reservation_expiry_height = :expiry_height
          WHERE id IN rarray(:reserved_ptr)",
         named_params! {
             ":chain_tip_height": u32::from(current_chain_tip),
+            ":expiry_height": expiry.last_minable_height().map(u32::from),
             ":reserved_ptr": &reserved_ptr
         },
     )?;
 
     Ok(addresses_to_reserve
         .into_iter()
-        .map(|(id, addr, address_index, meta)| {
+        .map(|(id, addr, address_index, exposed_at, meta)| {
+            // A released address keeps the height at which the wallet first exposed it.
+            let exposed_at = exposed_at.map_or(current_chain_tip, |h| h.min(current_chain_tip));
             (
                 id,
                 addr,
-                meta.with_exposure_at(
-                    current_chain_tip,
-                    gap_metadata_in_window(&window, address_index),
-                ),
+                meta.with_exposure_at(exposed_at, gap_metadata_in_window(&window, address_index)),
             )
         })
         .collect())
@@ -1649,9 +1817,17 @@ pub(crate) fn update_gap_limits<P: consensus::Parameters>(
 }
 
 /// Check whether `address` has previously been used as the recipient address for any previously
-/// received output. This is intended primarily for use in ensuring that the wallet does not create
-/// ZIP 320 transactions that reuse the same ephemeral address, although it is written in such a
-/// way that it may be used for detection of transparent address reuse more generally.
+/// received output in a transaction that is mined or can still be mined. This is intended
+/// primarily for use in ensuring that the wallet does not create ZIP 320 transactions that reuse
+/// the same ephemeral address, although it is written in such a way that it may be used for
+/// detection of transparent address reuse more generally.
+///
+/// An output does not count as a use if the wallet has evidence that its transaction can no
+/// longer be mined: the transaction is unmined, the block at its non-zero expiry height has at
+/// least [`SETTLEMENT_DEPTH`] confirmations at the chain tip, and the wallet observed the
+/// transaction absent from the chain at a tip at or above that expiry height. The wallet
+/// releases a reservation under the same rule. If the chain tip height is not known, every
+/// transaction counts.
 ///
 /// If the address was already used in an output we received, this method will return
 /// the [`SqliteClientError::AddressReuse`] error variant.
@@ -1661,18 +1837,23 @@ pub(crate) fn check_ephemeral_address_reuse<P: consensus::Parameters>(
     address: &TransparentAddress,
 ) -> Result<(), SqliteClientError> {
     let taddr_str = address.encode(params);
-    let mut stmt = conn.prepare_cached(
+    let chain_tip = chain_tip_height(conn)?;
+    let mut stmt = conn.prepare_cached(concat!(
         "SELECT t.txid
          FROM transactions t
          JOIN v_received_outputs vro ON vro.transaction_id = t.id_tx
          JOIN addresses a ON a.id = vro.address_id
-         WHERE a.cached_transparent_receiver_address = :transparent_address",
-    )?;
+         WHERE a.cached_transparent_receiver_address = :transparent_address
+         AND ",
+        tx_mined_or_minable!(),
+    ))?;
 
     let txids = stmt
         .query_and_then(
             named_params![
                 ":transparent_address": taddr_str,
+                ":tip": chain_tip.map(u32::from),
+                ":settlement_depth": SETTLEMENT_DEPTH,
             ],
             |row| Ok(TxId::from_bytes(row.get::<_, [u8; 32]>(0)?)),
         )?
@@ -3069,7 +3250,8 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
 
 /// Marks each of the given transparent addresses as having been exposed to an external party
 /// at or before its paired block height. For any address whose wallet row already tracks an
-/// earlier exposure, that earlier height is retained.
+/// earlier exposure, that earlier height is retained. The wallet never releases a reservation of
+/// an address marked here, because the external party can pay the address at any time.
 ///
 /// The operation is atomic: if any address in `exposures` does not match a wallet row, the
 /// call returns [`SqliteClientError::AddressNotRecognized`] for the first such address and
@@ -3088,7 +3270,8 @@ pub(crate) fn mark_transparent_addresses_exposed<P: consensus::Parameters>(
          SET exposed_at_height = MIN(
              IFNULL(exposed_at_height, :height),
              :height
-         )
+         ),
+         reservation_expiry_height = NULL
          WHERE cached_transparent_receiver_address = :addr_str",
     )?;
 
@@ -3285,7 +3468,93 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
     for request in ephemeral_check_rows {
         requests.push(request?);
     }
+    requests.extend(
+        reservation_release_status_requests(conn, chain_tip_height)?
+            .into_iter()
+            .map(TransactionDataRequest::GetStatus),
+    );
     Ok(requests)
+}
+
+/// Returns the transactions whose mined status the wallet must observe before it can release
+/// a reservation of an internal or ephemeral address.
+///
+/// The wallet releases such a reservation only after it observes that each stored transaction
+/// paying the address is absent from the chain at a tip at or above the expiry height of the
+/// transaction. Compact-block scanning never records that observation, so the wallet requests
+/// it for each transaction that meets all of the following conditions:
+/// - the transaction pays an output, transparent or shielded, to an internal or ephemeral
+///   address that has a reservation expiry height;
+/// - the transaction is unmined, and has a non-zero expiry height `E` with `E <=
+///   chain_tip_height`;
+/// - the wallet has not observed the transaction absent at a tip of height `E` or above;
+/// - the transaction has no status entry in the retrieval queue. The queue already produces a
+///   status request for such a transaction under these conditions.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `chain_tip_height`: the height of the chain tip.
+///
+/// Outputs: the txids of the transactions, in no particular order.
+///
+/// Side effects: None.
+fn reservation_release_status_requests(
+    conn: &rusqlite::Connection,
+    chain_tip_height: BlockHeight,
+) -> Result<Vec<TxId>, SqliteClientError> {
+    let mut stmt = conn.prepare_cached(
+        "WITH reserved_addresses AS (
+            SELECT id
+            FROM addresses
+            WHERE key_scope IN (:internal_key_scope, :ephemeral_key_scope)
+            AND reservation_expiry_height IS NOT NULL
+         ),
+         paying_transactions AS (
+            SELECT rn.transaction_id
+            FROM transparent_received_outputs rn
+            JOIN reserved_addresses a ON a.id = rn.address_id
+            UNION
+            SELECT rn.transaction_id
+            FROM sapling_received_notes rn
+            JOIN reserved_addresses a ON a.id = rn.address_id
+            UNION
+            SELECT rn.transaction_id
+            FROM orchard_received_notes rn
+            JOIN reserved_addresses a ON a.id = rn.address_id
+            UNION
+            SELECT rn.transaction_id
+            FROM ironwood_received_notes rn
+            JOIN reserved_addresses a ON a.id = rn.address_id
+         )
+         SELECT t.txid
+         FROM paying_transactions p
+         JOIN transactions t ON t.id_tx = p.transaction_id
+         WHERE t.mined_height IS NULL
+         AND t.expiry_height > 0
+         AND t.expiry_height <= :chain_tip_height
+         AND (
+            t.confirmed_unmined_at_height IS NULL
+            OR t.confirmed_unmined_at_height < t.expiry_height
+         )
+         AND NOT EXISTS (
+            SELECT 1
+            FROM tx_retrieval_queue q
+            WHERE q.txid = t.txid
+            AND q.query_type = :status_type
+         )",
+    )?;
+
+    stmt.query_and_then(
+        named_params! {
+            ":internal_key_scope": KeyScope::INTERNAL.encode(),
+            ":ephemeral_key_scope": KeyScope::Ephemeral.encode(),
+            ":chain_tip_height": u32::from(chain_tip_height),
+            ":status_type": TxQueryType::Status.code(),
+        },
+        |row| Ok(TxId::from_bytes(row.get::<_, [u8; 32]>(0)?)),
+    )?
+    .collect()
 }
 
 pub(crate) fn get_transparent_address_metadata<P: consensus::Parameters>(
@@ -4012,8 +4281,11 @@ mod tests {
     };
     use zcash_client_backend::{
         data_api::{
-            Account as _, AddressSource, TransactionDataRequest, WalletRead, WalletWrite,
-            testing::{TestBuilder, transparent::pay_external_index_zero_and_fill_issue_window},
+            Account as _, AddressSource, TransactionDataRequest, TransactionExpiry,
+            TransactionStatus, WalletRead, WalletWrite,
+            testing::{
+                TestBuilder, TestState, transparent::pay_external_index_zero_and_fill_issue_window,
+            },
         },
         wallet::{Exposure, GapMetadata, TransparentAddressMetadata, WalletTransparentOutput},
     };
@@ -4023,14 +4295,17 @@ mod tests {
     use crate::{
         GapLimits, WalletDb,
         error::SqliteClientError,
-        testing::{BlockCache, db::TestDbFactory},
+        testing::{
+            BlockCache,
+            db::{TestDb, TestDbFactory},
+        },
         wallet::{
             chain_tip_height,
             encoding::{KeyScope, ReceiverFlags, encode_diversifier_index_be},
             get_account_ref,
             transparent::{
-                ephemeral, gap_metadata_in_window, issue_window, reserve_next_n_addresses,
-                used_child_indices, watch_window,
+                check_ephemeral_address_reuse, ephemeral, gap_metadata_in_window, issue_window,
+                reserve_next_n_addresses, used_child_indices, watch_window,
             },
             upsert_address,
         },
@@ -4041,10 +4316,18 @@ mod tests {
         encoding::AddressCodec,
         keys::{
             ReceiverRequirement, UnifiedAddressRequest,
-            transparent::{NonHardenedChildIndex, TransparentKeyScope, window::Window},
+            transparent::{
+                NonHardenedChildIndex, TransparentKeyScope,
+                window::{SETTLEMENT_DEPTH, Window},
+            },
         },
     };
-    use zcash_protocol::value::Zatoshis;
+    use zcash_protocol::{
+        TxId,
+        consensus::{self, BlockHeight},
+        local_consensus::LocalNetwork,
+        value::Zatoshis,
+    };
     #[cfg(feature = "transparent-key-import")]
     use {
         proptest::prelude::*,
@@ -4702,6 +4985,29 @@ mod tests {
     }
 
     #[test]
+    fn internal_reservation_is_released_after_expiry() {
+        zcash_client_backend::data_api::testing::transparent::internal_reservation_is_released_after_expiry(
+            TestDbFactory::default(),
+            BlockCache::new(),
+            |e, _, expected_bad_index| {
+                matches!(
+                    e,
+                    SqliteClientError::ReachedGapLimit(scope, bad_index)
+                    if scope == &TransparentKeyScope::INTERNAL && bad_index == &expected_bad_index
+                )
+            },
+        );
+    }
+
+    #[test]
+    fn ephemeral_reservation_is_released_after_expiry() {
+        zcash_client_backend::data_api::testing::transparent::ephemeral_reservation_is_released_after_expiry(
+            TestDbFactory::default(),
+            BlockCache::new(),
+        );
+    }
+
+    #[test]
     fn propose_t2t_with_transparent_change() {
         zcash_client_backend::data_api::testing::transparent::propose_t2t_with_transparent_change(
             TestDbFactory::default(),
@@ -4891,18 +5197,20 @@ mod tests {
         assert!(max_issued <= restored.last().index());
     }
 
-    /// Returns the number of address rows and the number of exposed address rows.
-    fn address_row_counts(conn: &rusqlite::Connection) -> (i64, i64) {
+    /// Returns the number of address rows, the number of exposed address rows, and the number
+    /// of address rows with a reservation expiry height.
+    fn address_row_counts(conn: &rusqlite::Connection) -> (i64, i64, i64) {
         conn.query_row(
-            "SELECT COUNT(*), COUNT(exposed_at_height) FROM addresses",
+            "SELECT COUNT(*), COUNT(exposed_at_height), COUNT(reservation_expiry_height)
+             FROM addresses",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap()
     }
 
-    /// A reservation inside a transaction that then returns an error stores and exposes no
-    /// address.
+    /// A reservation inside a transaction that then returns an error stores, exposes and
+    /// records a reservation expiry height for no address.
     #[test]
     fn reservation_rolls_back_on_error() {
         let mut st = TestBuilder::new()
@@ -4912,7 +5220,9 @@ mod tests {
             .build();
         let account_uuid = st.test_account().unwrap().id();
         // Reservation records the chain tip height as the exposure height.
-        st.generate_and_scan_empty_blocks(1);
+        let tip = st.generate_and_scan_empty_blocks(1);
+        // The expiry height of the transaction that the reserved addresses would pay.
+        let expiry_height = tip + 10;
 
         // Without stored internal addresses, the reservation must store them before it exposes
         // any, so that it both inserts and updates rows.
@@ -4928,16 +5238,389 @@ mod tests {
 
         let result: Result<(), SqliteClientError> =
             st.wallet_mut().db_mut().transactionally(|wdb| {
-                let reserved = wdb.reserve_next_n_internal_addresses(account_uuid, 2)?;
+                let reserved = wdb.reserve_next_n_internal_addresses(
+                    account_uuid,
+                    2,
+                    TransactionExpiry::from_expiry_height(expiry_height),
+                )?;
                 assert_eq!(reserved.len(), 2);
-                let (rows, exposed) = address_row_counts(wdb.conn.0);
+                let (rows, exposed, expiring) = address_row_counts(wdb.conn.0);
                 assert!(rows > before.0);
                 assert_eq!(exposed, before.1 + 2);
+                assert_eq!(expiring, before.2 + 2);
                 Err(SqliteClientError::AccountUnknown)
             });
         assert_matches!(result, Err(SqliteClientError::AccountUnknown));
 
         assert_eq!(address_row_counts(&st.wallet().db().conn), before);
+    }
+
+    /// Returns the reservation expiry height recorded for the address row of `address`.
+    fn reservation_expiry_height(
+        st: &TestState<BlockCache, TestDb, LocalNetwork>,
+        address: &TransparentAddress,
+    ) -> Option<u32> {
+        st.wallet()
+            .db()
+            .conn
+            .query_row(
+                "SELECT reservation_expiry_height FROM addresses
+                 WHERE cached_transparent_receiver_address = :address",
+                named_params![":address": address.encode(st.network())],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The pool of the output in a transaction that [`store_unmined_payment`] stores.
+    #[derive(Clone, Copy)]
+    enum PaymentPool {
+        Transparent,
+        Sapling,
+    }
+
+    /// Stores an unmined transaction with expiry height `expiry_height` that pays an output in
+    /// `pool` to the address row of `address`, and returns its txid, which is `id_tx` repeated.
+    fn store_unmined_payment(
+        st: &TestState<BlockCache, TestDb, LocalNetwork>,
+        id_tx: u8,
+        expiry_height: BlockHeight,
+        address: &TransparentAddress,
+        pool: PaymentPool,
+    ) -> TxId {
+        let conn = &st.wallet().db().conn;
+        let tip = chain_tip_height(conn).unwrap().unwrap();
+        let txid = [id_tx; 32];
+        conn.execute(
+            "INSERT INTO transactions (id_tx, txid, expiry_height, min_observed_height)
+             VALUES (:id_tx, :txid, :expiry_height, :tip)",
+            named_params![
+                ":id_tx": id_tx,
+                ":txid": &txid[..],
+                ":expiry_height": u32::from(expiry_height),
+                ":tip": u32::from(tip),
+            ],
+        )
+        .unwrap();
+        let address = address.encode(st.network());
+        match pool {
+            PaymentPool::Transparent => conn.execute(
+                "INSERT INTO transparent_received_outputs
+                 (transaction_id, output_index, account_id, address, script, value_zat, address_id)
+                 SELECT :id_tx, 0, account_id, :address, X'00', 1000, id
+                 FROM addresses WHERE cached_transparent_receiver_address = :address",
+                named_params![":id_tx": id_tx, ":address": address],
+            ),
+            PaymentPool::Sapling => conn.execute(
+                "INSERT INTO sapling_received_notes
+                 (transaction_id, output_index, account_id, diversifier, value, rcm, is_change,
+                  address_id)
+                 SELECT :id_tx, 0, account_id, zeroblob(11), 1000, zeroblob(32), 1, id
+                 FROM addresses WHERE cached_transparent_receiver_address = :address",
+                named_params![":id_tx": id_tx, ":address": address],
+            ),
+        }
+        .unwrap();
+        TxId::from_bytes(txid)
+    }
+
+    /// Mines and scans empty blocks until the chain tip reaches `height`.
+    fn mine_to(st: &mut TestState<BlockCache, TestDb, LocalNetwork>, height: BlockHeight) {
+        let tip = st.wallet().chain_height().unwrap().unwrap();
+        let blocks = usize::try_from(u32::from(height) - u32::from(tip)).unwrap();
+        st.generate_and_scan_empty_blocks(blocks);
+        assert_eq!(st.wallet().chain_height().unwrap(), Some(height));
+    }
+
+    /// A stored transaction that pays an ephemeral address counts as a reuse of that address
+    /// until the block at its expiry height has `SETTLEMENT_DEPTH` confirmations and the wallet
+    /// has observed the transaction unmined at or above its expiry height, and not after.
+    #[test]
+    fn ephemeral_address_reuse_ignores_transactions_that_cannot_be_mined() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account_uuid = st.test_account().unwrap().id();
+        let tip = st.generate_and_scan_empty_blocks(1);
+        let expiry = tip + 2;
+        let (address, _) = st
+            .wallet_mut()
+            .reserve_next_n_ephemeral_addresses(
+                account_uuid,
+                1,
+                TransactionExpiry::from_expiry_height(expiry),
+            )
+            .unwrap()[0];
+        let txid = store_unmined_payment(&st, 1, expiry, &address, PaymentPool::Transparent);
+        let check = |st: &TestState<BlockCache, TestDb, LocalNetwork>| {
+            let tx = st.wallet().db().conn.unchecked_transaction().unwrap();
+            check_ephemeral_address_reuse(&tx, st.network(), &address)
+        };
+
+        // At the release tip, the transaction counts as a use until the wallet observes it
+        // unmined.
+        let release_tip = expiry + (SETTLEMENT_DEPTH - 1);
+        mine_to(&mut st, release_tip);
+        assert_matches!(check(&st), Err(SqliteClientError::AddressReuse(_, _)));
+
+        st.wallet_mut()
+            .set_transaction_status(txid, TransactionStatus::TxidNotRecognized)
+            .unwrap();
+        assert_matches!(check(&st), Ok(()));
+    }
+
+    /// The wallet releases a reservation only once it has evidence that every stored transaction
+    /// that pays the address can no longer be mined: the block at the expiry height of that
+    /// transaction has `SETTLEMENT_DEPTH` confirmations, and the wallet observed the transaction
+    /// unmined at a tip at or above that height. A stored paying transaction that never expires
+    /// keeps the reservation.
+    #[test]
+    fn stored_paying_transactions_hold_a_reservation() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account_uuid = st.test_account().unwrap().id();
+        let internal = GapLimits::default().internal().get();
+        let tip = st.generate_and_scan_empty_blocks(1);
+        let expiry = tip + 2;
+        let later_expiry = expiry + 5;
+
+        // W - 2 reservations that never expire, then two for transactions expiring at `expiry`.
+        st.wallet_mut()
+            .reserve_next_n_internal_addresses(
+                account_uuid,
+                usize::try_from(internal - 2).unwrap(),
+                TransactionExpiry::NEVER,
+            )
+            .unwrap();
+        let reserved = st
+            .wallet_mut()
+            .reserve_next_n_internal_addresses(
+                account_uuid,
+                2,
+                TransactionExpiry::from_expiry_height(expiry),
+            )
+            .unwrap();
+        let [(later, later_meta), (never, _)] = &reserved[..] else {
+            panic!("two addresses were reserved");
+        };
+
+        // A Sapling note in an unmined transaction that expires at `later_expiry` pays `later`,
+        // and a transparent output in an unmined transaction that never expires pays `never`.
+        let later_txid = store_unmined_payment(&st, 1, later_expiry, later, PaymentPool::Sapling);
+        let never_txid =
+            store_unmined_payment(&st, 2, consensus::H0, never, PaymentPool::Transparent);
+        // The wallet observes `later_txid` unmined below its expiry height.
+        st.wallet_mut()
+            .set_transaction_status(later_txid, TransactionStatus::TxidNotRecognized)
+            .unwrap();
+        let assert_window_full = |st: &mut TestState<BlockCache, TestDb, LocalNetwork>| {
+            assert_matches!(
+                st.wallet_mut().reserve_next_n_internal_addresses(
+                    account_uuid,
+                    1,
+                    TransactionExpiry::NEVER
+                ),
+                Err(SqliteClientError::ReachedGapLimit(TransparentKeyScope::INTERNAL, index))
+                    if index == internal
+            );
+        };
+
+        // At the release tip of `expiry`, the stored paying transactions hold both reservations.
+        mine_to(&mut st, expiry + (SETTLEMENT_DEPTH - 1));
+        assert_window_full(&mut st);
+
+        // At the release tip of `later_expiry`, an observation below that height is no evidence.
+        mine_to(&mut st, later_expiry + (SETTLEMENT_DEPTH - 1));
+        assert_window_full(&mut st);
+
+        // Once the wallet observes `later_txid` unmined at or above its expiry height, it releases
+        // `later`.
+        st.wallet_mut()
+            .set_transaction_status(later_txid, TransactionStatus::TxidNotRecognized)
+            .unwrap();
+        let again = st
+            .wallet_mut()
+            .reserve_next_n_internal_addresses(account_uuid, 1, TransactionExpiry::NEVER)
+            .unwrap();
+        assert_eq!(again[0].1.address_index(), later_meta.address_index());
+
+        // A paying transaction that never expires keeps `never` reserved, even once the wallet
+        // observes it unmined.
+        st.wallet_mut()
+            .set_transaction_status(never_txid, TransactionStatus::TxidNotRecognized)
+            .unwrap();
+        assert_window_full(&mut st);
+    }
+
+    /// An exposure of an address whose reservation the wallet released records the expiry of the
+    /// new transaction.
+    #[cfg(feature = "zip-48")]
+    #[test]
+    fn exposure_of_a_released_address_records_the_new_expiry() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account_uuid = st.test_account().unwrap().id();
+        let tip = st.generate_and_scan_empty_blocks(1);
+        let expiry = tip + 2;
+        let (address, meta) = st
+            .wallet_mut()
+            .reserve_next_n_internal_addresses(
+                account_uuid,
+                1,
+                TransactionExpiry::from_expiry_height(expiry),
+            )
+            .unwrap()
+            .remove(0);
+
+        // The reservation is released at this tip.
+        let release_tip = expiry + (SETTLEMENT_DEPTH - 1);
+        mine_to(&mut st, release_tip);
+        let new_expiry = release_tip + 10;
+        assert_eq!(
+            st.wallet_mut()
+                .expose_internal_addresses(
+                    account_uuid,
+                    &[address],
+                    TransactionExpiry::from_expiry_height(new_expiry),
+                )
+                .unwrap(),
+            [meta.address_index()]
+        );
+        assert_eq!(
+            reservation_expiry_height(&st, &address),
+            Some(u32::from(new_expiry))
+        );
+
+        // The address is reserved again, so the next reservation takes another index.
+        let next = st
+            .wallet_mut()
+            .reserve_next_n_internal_addresses(account_uuid, 1, TransactionExpiry::NEVER)
+            .unwrap();
+        assert_ne!(next[0].1.address_index(), meta.address_index());
+    }
+
+    /// An expiry height field of zero means that the transaction never expires, so a reservation
+    /// for it is never released.
+    #[test]
+    fn zero_expiry_height_reservation_is_never_released() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account_uuid = st.test_account().unwrap().id();
+        let internal = GapLimits::default().internal().get();
+        st.generate_and_scan_empty_blocks(1);
+        let expiry = TransactionExpiry::from_expiry_height(consensus::H0);
+        assert_eq!(expiry, TransactionExpiry::NEVER);
+
+        let reserved = st
+            .wallet_mut()
+            .reserve_next_n_internal_addresses(
+                account_uuid,
+                usize::try_from(internal).unwrap(),
+                expiry,
+            )
+            .unwrap();
+        for (address, _) in &reserved {
+            assert_eq!(reservation_expiry_height(&st, address), None);
+        }
+
+        // Mine until the tip is past `0 + SETTLEMENT_DEPTH` and the block at the tip at the time
+        // of the reservation has SETTLEMENT_DEPTH confirmations.
+        let tip = st.generate_and_scan_empty_blocks(usize::try_from(SETTLEMENT_DEPTH).unwrap());
+        assert!(u32::from(tip) > SETTLEMENT_DEPTH);
+        assert_matches!(
+            st.wallet_mut()
+                .reserve_next_n_internal_addresses(account_uuid, 1, TransactionExpiry::NEVER),
+            Err(SqliteClientError::ReachedGapLimit(TransparentKeyScope::INTERNAL, index))
+                if index == internal
+        );
+    }
+
+    /// An explicit exposure makes a reservation permanent, and an exposure of an address that is
+    /// already reserved never lets the wallet release that address earlier.
+    #[cfg(feature = "zip-48")]
+    #[test]
+    fn exposure_never_shortens_a_reservation() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account_uuid = st.test_account().unwrap().id();
+        let tip = st.generate_and_scan_empty_blocks(1);
+        let expiry = tip + 2;
+        let later_expiry = expiry + 5;
+        let reserved = st
+            .wallet_mut()
+            .reserve_next_n_internal_addresses(
+                account_uuid,
+                3,
+                TransactionExpiry::from_expiry_height(expiry),
+            )
+            .unwrap();
+        let [(marked, _), (re_exposed, _), (held, _)] = reserved[..] else {
+            panic!("three addresses were reserved");
+        };
+
+        // An address marked as exposed to an external party is never released.
+        assert_eq!(
+            reservation_expiry_height(&st, &marked),
+            Some(u32::from(expiry))
+        );
+        st.wallet_mut()
+            .mark_transparent_addresses_exposed(&[(marked, tip)])
+            .unwrap();
+        assert_eq!(reservation_expiry_height(&st, &marked), None);
+
+        // A second reservation of an address keeps the later expiry height.
+        for expiry_height in [later_expiry, expiry] {
+            st.wallet_mut()
+                .expose_internal_addresses(
+                    account_uuid,
+                    &[re_exposed],
+                    TransactionExpiry::from_expiry_height(expiry_height),
+                )
+                .unwrap();
+            assert_eq!(
+                reservation_expiry_height(&st, &re_exposed),
+                Some(u32::from(later_expiry))
+            );
+        }
+
+        // An exposure with expiry height zero, which means that the transaction does not
+        // expire, makes a reservation with a finite expiry height permanent.
+        st.wallet_mut()
+            .expose_internal_addresses(
+                account_uuid,
+                &[re_exposed],
+                TransactionExpiry::from_expiry_height(consensus::H0),
+            )
+            .unwrap();
+        assert_eq!(reservation_expiry_height(&st, &re_exposed), None);
+
+        // An exposure for a transaction that does not expire makes the reservation permanent,
+        // and a later exposure with an expiry height does not change that.
+        st.wallet_mut()
+            .expose_internal_addresses(account_uuid, &[held], TransactionExpiry::NEVER)
+            .unwrap();
+        st.wallet_mut()
+            .expose_internal_addresses(
+                account_uuid,
+                &[held],
+                TransactionExpiry::from_expiry_height(later_expiry),
+            )
+            .unwrap();
+        assert_eq!(reservation_expiry_height(&st, &held), None);
     }
 
     /// Every unified address that gap-limit generation stores keeps the transparent receiver
@@ -6041,6 +6724,7 @@ mod tests {
                 account_id,
                 TransparentKeyScope::EPHEMERAL,
                 (db.gap_limits.ephemeral().get() / 2) as usize,
+                TransactionExpiry::NEVER,
             )
             .unwrap();
             assert_eq!(
@@ -6058,7 +6742,8 @@ mod tests {
                     &db.gap_limits,
                     account_id,
                     TransparentKeyScope::EPHEMERAL,
-                    db.gap_limits.ephemeral().get() as usize
+                    db.gap_limits.ephemeral().get() as usize,
+                    TransactionExpiry::NEVER,
                 ),
                 Err(SqliteClientError::ReachedGapLimit(..))
             );

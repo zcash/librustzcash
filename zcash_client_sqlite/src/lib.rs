@@ -122,7 +122,7 @@ use {
     std::time::SystemTime,
     zcash_client_backend::{
         data_api::{
-            CoinbaseFilter, TransactionsInvolvingAddress, TransparentBalances,
+            CoinbaseFilter, TransactionExpiry, TransactionsInvolvingAddress, TransparentBalances,
             ll::wallet::generate_transparent_gap_addresses,
         },
         fees::StandardFeeRule,
@@ -2207,9 +2207,10 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
-        self.transactionally(|wdb| wdb.reserve_next_n_ephemeral_addresses(account_id, n))
+        self.transactionally(|wdb| wdb.reserve_next_n_ephemeral_addresses(account_id, n, expiry))
     }
 
     #[cfg(feature = "transparent-inputs")]
@@ -2217,9 +2218,10 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
-        self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n))
+        self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n, expiry))
     }
 
     #[cfg(feature = "zip-48")]
@@ -2227,8 +2229,9 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         addresses: &[TransparentAddress],
+        expiry: TransactionExpiry,
     ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
-        self.transactionally(|wdb| wdb.expose_internal_addresses(account_id, addresses))
+        self.transactionally(|wdb| wdb.expose_internal_addresses(account_id, addresses, expiry))
     }
 
     fn set_transaction_status(
@@ -2805,6 +2808,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         let account_id = wallet::get_account_ref(self.conn.0, account_id)?;
@@ -2815,6 +2819,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             account_id,
             TransparentKeyScope::EPHEMERAL,
             n,
+            expiry,
         )?;
 
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
@@ -2825,6 +2830,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         let account_id = wallet::get_account_ref(self.conn.0, account_id)?;
@@ -2835,6 +2841,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             account_id,
             TransparentKeyScope::INTERNAL,
             n,
+            expiry,
         )?;
 
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
@@ -2845,6 +2852,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         addresses: &[TransparentAddress],
+        expiry: TransactionExpiry,
     ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
         let account_id = wallet::get_account_ref(self.conn.0, account_id)?;
         wallet::transparent::expose_internal_addresses(
@@ -2853,6 +2861,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             &self.gap_limits,
             account_id,
             addresses,
+            expiry,
         )
     }
 
@@ -4431,6 +4440,7 @@ mod tests {
     #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
     use {
         crate::{AccountRef, wallet::transparent},
+        zcash_client_backend::data_api::TransactionExpiry,
         zcash_keys::keys::transparent::NonHardenedChildIndex,
     };
     #[cfg(feature = "transparent-inputs")]
@@ -6249,6 +6259,7 @@ mod tests {
                     AccountRef(account_rowid),
                     TransparentKeyScope::EXTERNAL,
                     1,
+                    TransactionExpiry::NEVER,
                 )?;
                 Ok::<_, SqliteClientError>(())
             })

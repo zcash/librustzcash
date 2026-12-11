@@ -97,7 +97,7 @@ use zcash_protocol::consensus::NetworkUpgrade;
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    super::CoinbaseFilter,
+    super::{CoinbaseFilter, TransactionExpiry},
     crate::{
         fees::{
             ChangeValue,
@@ -2386,6 +2386,10 @@ where
 
     // The expiry height the built transaction will carry, or `None` if it does not expire.
     let tx_expiry_height = Some(builder.expiry_height()).filter(|h| *h != consensus::H0);
+    // The expiry of the built transaction, under which the wallet reserves its transparent
+    // change and ephemeral addresses.
+    #[cfg(feature = "transparent-inputs")]
+    let tx_expiry = TransactionExpiry::from_expiry_height(builder.expiry_height());
 
     if let Some(version) = proposed_version {
         builder.propose_version(version)?;
@@ -2939,9 +2943,9 @@ where
         }
     }
 
-    // This reserves the ephemeral addresses even if transaction construction fails.
-    // It is not worth the complexity of being able to unreserve them, because there
-    // are few failure modes after this point that would allow us to do so.
+    // This reserves the ephemeral addresses even if transaction construction fails. The wallet
+    // releases the reservation once the transaction, had it been completed, could no longer be
+    // mined.
     #[cfg(feature = "transparent-inputs")]
     {
         let ephemeral_outputs: Vec<(usize, &ChangeValue)> = proposal_step
@@ -2955,7 +2959,7 @@ where
             .collect();
 
         let addresses_and_metadata = wallet_db
-            .reserve_next_n_ephemeral_addresses(account_id, ephemeral_outputs.len())
+            .reserve_next_n_ephemeral_addresses(account_id, ephemeral_outputs.len(), tx_expiry)
             .map_err(Error::DataSource)?;
         assert_eq!(addresses_and_metadata.len(), ephemeral_outputs.len());
 
@@ -3000,7 +3004,11 @@ where
 
         if !transparent_change_outputs.is_empty() {
             let addresses_and_metadata = wallet_db
-                .reserve_next_n_internal_addresses(account_id, transparent_change_outputs.len())
+                .reserve_next_n_internal_addresses(
+                    account_id,
+                    transparent_change_outputs.len(),
+                    tx_expiry,
+                )
                 .map_err(Error::DataSource)?;
             assert_eq!(
                 addresses_and_metadata.len(),
@@ -4149,7 +4157,7 @@ where
 
 /// Marks the change output of `pczt`, if it pays an internal-scope transparent address of
 /// `account_id`, as exposed at the current chain tip height, so that the wallet does not
-/// reserve that address for other change.
+/// reserve that address for other change while the transaction of `pczt` can be mined.
 ///
 /// The change address is recognized as [`WalletWrite::expose_internal_addresses`] recognizes
 /// it. Returns the address index of the change address, or `None` if no transparent output of
@@ -4179,8 +4187,10 @@ where
             Ok(())
         })?;
 
+    let expiry =
+        TransactionExpiry::from_expiry_height(BlockHeight::from(*pczt.global().expiry_height()));
     Ok(wallet_db
-        .expose_internal_addresses(account_id, &output_addresses)
+        .expose_internal_addresses(account_id, &output_addresses, expiry)
         .map_err(Error::DataSource)?
         .into_iter()
         .flatten()

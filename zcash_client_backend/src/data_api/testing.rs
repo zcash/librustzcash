@@ -29,7 +29,7 @@ use subtle::ConditionallySelectable;
 #[cfg(feature = "transparent-inputs")]
 use {
     super::{
-        CoinbaseFilter, TransactionsInvolvingAddress, TransparentBalances,
+        CoinbaseFilter, TransactionExpiry, TransactionsInvolvingAddress, TransparentBalances,
         wallet::{
             input_selection::ShieldingSelector, propose_shielding, propose_shielding_coinbase,
             propose_shielding_to_pool, shield_transparent_funds,
@@ -3859,6 +3859,7 @@ impl WalletWrite for MockWalletDb {
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,
         _n: usize,
+        _expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Err(())
@@ -3869,6 +3870,7 @@ impl WalletWrite for MockWalletDb {
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,
         _n: usize,
+        _expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Err(())
@@ -3879,6 +3881,7 @@ impl WalletWrite for MockWalletDb {
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,
         addresses: &[TransparentAddress],
+        _expiry: TransactionExpiry,
     ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
         Ok(vec![None; addresses.len()])
     }

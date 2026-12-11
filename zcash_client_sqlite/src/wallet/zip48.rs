@@ -135,7 +135,8 @@ pub(crate) mod tests {
     use zcash_address::unified::{Encoding as _, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk};
     use zcash_client_backend::{
         data_api::{
-            Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
+            Account as _, AccountBirthday, AccountPurpose, AccountSource, TransactionExpiry,
+            WalletRead, WalletWrite,
             chain::ChainState,
             error::Error,
             testing::{
@@ -854,6 +855,7 @@ pub(crate) mod tests {
             .reserve_next_n_internal_addresses(
                 account.id(),
                 usize::try_from(internal_limit).unwrap(),
+                TransactionExpiry::NEVER,
             )
             .unwrap();
         for (expected_index, (address, meta)) in (0..internal_limit).map(child_index).zip(&reserved)
@@ -873,8 +875,11 @@ pub(crate) mod tests {
             Some(testnet_address(TESTNET_INTERNAL_ADDRESS_0))
         );
         assert_matches!(
-            st.wallet_mut()
-                .reserve_next_n_internal_addresses(account.id(), SINGLE_ADDRESS),
+            st.wallet_mut().reserve_next_n_internal_addresses(
+                account.id(),
+                SINGLE_ADDRESS,
+                TransactionExpiry::NEVER
+            ),
             Err(SqliteClientError::ReachedGapLimit(
                 TransparentKeyScope::INTERNAL,
                 _
@@ -892,7 +897,11 @@ pub(crate) mod tests {
             .unwrap();
         assert_matches!(
             st.wallet_mut()
-                .reserve_next_n_internal_addresses(account.id(), SINGLE_ADDRESS)
+                .reserve_next_n_internal_addresses(
+                    account.id(),
+                    SINGLE_ADDRESS,
+                    TransactionExpiry::NEVER,
+                )
                 .as_deref(),
             Ok([(_, meta)]) if matches!(
                 meta.source(),
@@ -937,7 +946,7 @@ pub(crate) mod tests {
             let addresses = [addresses, foreign.to_vec()].concat();
             assert_eq!(
                 st.wallet_mut()
-                    .expose_internal_addresses(account, &addresses)
+                    .expose_internal_addresses(account, &addresses, TransactionExpiry::NEVER)
                     .unwrap(),
                 [Some(recognized), None, None, None]
             );
@@ -953,7 +962,11 @@ pub(crate) mod tests {
         }
         assert_matches!(
             st.wallet_mut()
-                .reserve_next_n_internal_addresses(account, SINGLE_ADDRESS)
+                .reserve_next_n_internal_addresses(
+                    account,
+                    SINGLE_ADDRESS,
+                    TransactionExpiry::NEVER,
+                )
                 .as_deref(),
             Ok([(address, _)]) if *address == internal(child_index(1))
         );
@@ -999,7 +1012,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             st.wallet_mut()
-                .expose_internal_addresses(account, &[internal(used)])
+                .expose_internal_addresses(account, &[internal(used)], TransactionExpiry::NEVER)
                 .unwrap(),
             [Some(used)]
         );
@@ -1047,8 +1060,11 @@ pub(crate) mod tests {
             ],
         ] {
             assert_matches!(
-                st.wallet_mut()
-                    .expose_internal_addresses(account, &addresses),
+                st.wallet_mut().expose_internal_addresses(
+                    account,
+                    &addresses,
+                    TransactionExpiry::NEVER
+                ),
                 Err(SqliteClientError::MultipleChangeAddresses)
             );
         }
@@ -1087,8 +1103,11 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_matches!(
-            st.wallet_mut()
-                .expose_internal_addresses(account, &[beyond_window]),
+            st.wallet_mut().expose_internal_addresses(
+                account,
+                &[beyond_window],
+                TransactionExpiry::NEVER
+            ),
             Err(SqliteClientError::DbError(_))
         );
         // The address that was generated before the failure is not tracked.
@@ -1108,8 +1127,11 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_matches!(
-            st.wallet_mut()
-                .reserve_next_n_ephemeral_addresses(account.id(), SINGLE_ADDRESS),
+            st.wallet_mut().reserve_next_n_ephemeral_addresses(
+                account.id(),
+                SINGLE_ADDRESS,
+                TransactionExpiry::NEVER
+            ),
             Err(SqliteClientError::AddressGeneration(
                 AddressGenerationError::UnsupportedTransparentKeyScope(
                     TransparentKeyScope::EPHEMERAL

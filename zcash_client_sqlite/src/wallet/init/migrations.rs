@@ -121,6 +121,7 @@ migration_modules!(
     add_transparent_receiver_address_index,
     add_transparent_value_index,
     add_utxo_account,
+    address_reservation_expiry,
     addresses_table,
     ensure_default_transparent_address,
     ensure_orchard_ua_receiver,
@@ -337,6 +338,8 @@ pub(super) fn all_migrations<
     //                                                                                                                   zip48_account_descriptors
     //                                                                                                                               |
     //                                                                                                                transparent_utxo_queue_backfill
+    //                                                                                                                               |
+    //                                                                                                                  address_reservation_expiry
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
@@ -478,6 +481,7 @@ pub(super) fn all_migrations<
             params: params.clone(),
         }),
         Box::new(transparent_utxo_queue_backfill::Migration),
+        Box::new(address_reservation_expiry::Migration),
     ]
 }
 

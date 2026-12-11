@@ -114,8 +114,8 @@ use {
     super::transparent::settle_payment_at,
     crate::{
         data_api::{
-            CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionStatus,
-            wallet::input_selection::TransparentSpendPolicy,
+            CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionExpiry,
+            TransactionStatus, wallet::input_selection::TransparentSpendPolicy,
         },
         fees::ChangeValue,
         proposal::{Proposal, ProposalError, StepOutput, StepOutputIndex},
@@ -130,7 +130,7 @@ use {
     std::str::FromStr,
     transparent::bundle::{OutPoint, TxOut},
     zcash_keys::keys::transparent::{
-        NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits,
+        NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits, window::SETTLEMENT_DEPTH,
     },
     zcash_primitives::transaction::fees::{FeeRule, transparent::InputSize, zip317},
     zcash_protocol::{
@@ -3436,7 +3436,11 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
     let reservation_should_succeed = |st: &mut TestState<_, Dsf::DataStore, _>, n: u32| {
         let reserved = st
             .wallet_mut()
-            .reserve_next_n_ephemeral_addresses(account_id, n.try_into().unwrap())
+            .reserve_next_n_ephemeral_addresses(
+                account_id,
+                n.try_into().unwrap(),
+                TransactionExpiry::NEVER,
+            )
             .unwrap();
         assert_eq!(reserved.len(), usize::try_from(n).unwrap());
         reserved
@@ -3445,7 +3449,11 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         |st: &mut TestState<_, Dsf::DataStore, _>, n: u32, expected_bad_index| {
             assert_matches!(st
             .wallet_mut()
-            .reserve_next_n_ephemeral_addresses(account_id, n.try_into().unwrap()),
+            .reserve_next_n_ephemeral_addresses(
+                account_id,
+                n.try_into().unwrap(),
+                TransactionExpiry::NEVER,
+            ),
             Err(e) if is_reached_gap_limit(&e, account_id, expected_bad_index));
         };
 
@@ -3774,6 +3782,180 @@ pub fn spend_all_funds_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
 
     let ending_balance = st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN);
     assert_eq!(initial_balance - total_sent, ending_balance.into());
+}
+
+/// Sends an unmined ZIP 320 transfer to a TEX address, funded by a shielded note of the test
+/// account.
+///
+/// Preconditions: the wallet has scanned every block of the block cache.
+///
+/// Inputs: the test state.
+///
+/// Outputs: the txids of the two transactions of the transfer, the child index of the
+/// ephemeral address that the first transaction pays, and the expiry height of the first
+/// transaction.
+///
+/// Side effects: mines and scans a block that funds the test account, and stores the two
+/// transactions of the transfer unmined. Panics if any step fails.
+#[cfg(feature = "transparent-inputs")]
+fn send_unmined_shielded_funded_tex_transfer<T: ShieldedPoolTester, Dsf: DataStoreFactory>(
+    st: &mut TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+) -> (NonEmpty<TxId>, NonHardenedChildIndex, BlockHeight) {
+    let account = st.test_account().cloned().unwrap();
+    let dfvk = T::test_account_fvk(st);
+    let (h, _, _) = st.generate_next_block(
+        &dfvk,
+        AddressType::DefaultExternal,
+        Zatoshis::const_from_u64(100_000),
+    );
+    st.scan_cached_blocks(h, 1);
+
+    let proposal = st
+        .propose_standard_transfer::<Infallible>(
+            account.id(),
+            StandardFeeRule::Zip317,
+            ConfirmationsPolicy::MIN,
+            &Address::Tex([0x4; 20]),
+            Zatoshis::const_from_u64(50_000),
+            None,
+            None,
+            T::SHIELDED_PROTOCOL,
+        )
+        .unwrap();
+    let txids = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap();
+    assert_eq!(txids.len(), 2);
+
+    let ephemeral_index = st
+        .wallet()
+        .get_sent_outputs(txids.first())
+        .unwrap()
+        .into_iter()
+        .find_map(|output| output.ephemeral_address.map(|(_, index)| index))
+        .expect("the first transaction pays an ephemeral address");
+    let expiry = st
+        .wallet()
+        .get_transaction(*txids.first())
+        .unwrap()
+        .expect("the wallet stores the transaction it sent")
+        .expiry_height();
+
+    (txids, ephemeral_index, expiry)
+}
+
+/// Responds to each status request that the wallet emits, reporting that the chain does not
+/// hold the transaction.
+#[cfg(feature = "transparent-inputs")]
+fn report_requested_transactions_absent<Dsf: DataStoreFactory>(
+    st: &mut TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+) {
+    for request in st.wallet().transaction_data_requests().unwrap() {
+        if let TransactionDataRequest::GetStatus(txid) = request {
+            st.wallet_mut()
+                .set_transaction_status(txid, TransactionStatus::TxidNotRecognized)
+                .unwrap();
+        }
+    }
+}
+
+/// Tests that the wallet releases the ephemeral address of a ZIP 320 transfer funded from a
+/// shielded note once the first transaction of the transfer expires unmined, when the caller
+/// answers only the transaction data requests that the wallet emits.
+#[cfg(feature = "transparent-inputs")]
+pub fn expired_shielded_funded_tex_transfer_releases_its_ephemeral_address<
+    T: ShieldedPoolTester,
+    Dsf,
+>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let account_id = st.test_account().cloned().unwrap().id();
+    let (txids, ephemeral_index, expiry) =
+        send_unmined_shielded_funded_tex_transfer::<T, Dsf>(&mut st);
+
+    // Compact-block scanning observes neither transaction, and the block at the expiry height
+    // gets SETTLEMENT_DEPTH confirmations.
+    settle_payment_at::<Dsf>(&mut st, expiry);
+
+    // Without an observation of absence, the address stays reserved.
+    let held = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_ne!(held[0].1.address_index(), Some(ephemeral_index));
+
+    // The wallet requests the status of the shielded-funded transaction, and the answers
+    // release the address.
+    assert!(
+        st.wallet()
+            .transaction_data_requests()
+            .unwrap()
+            .contains(&TransactionDataRequest::GetStatus(*txids.first()))
+    );
+    report_requested_transactions_absent::<Dsf>(&mut st);
+    let again = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_eq!(again[0].1.address_index(), Some(ephemeral_index));
+}
+
+/// Tests that an observation of absence made on blocks that a reorg discards does not release
+/// the ephemeral address of a ZIP 320 transfer, even after the chain tip advances past the
+/// settlement depth and before the wallet scans the replacement blocks, and that the wallet
+/// requests the status of the transaction again.
+#[cfg(feature = "transparent-inputs")]
+pub fn absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address<
+    T: ShieldedPoolTester,
+    Dsf,
+>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let account_id = st.test_account().cloned().unwrap().id();
+    let (txids, ephemeral_index, expiry) =
+        send_unmined_shielded_funded_tex_transfer::<T, Dsf>(&mut st);
+
+    // Mine and scan empty blocks up to the expiry height, and observe the transactions absent
+    // at that tip.
+    let tip = st.latest_cached_block().unwrap().height();
+    let blocks = usize::try_from(u32::from(expiry) - u32::from(tip)).unwrap();
+    for _ in 0..blocks {
+        st.generate_empty_block();
+    }
+    st.scan_cached_blocks(tip + 1, blocks);
+    report_requested_transactions_absent::<Dsf>(&mut st);
+
+    // A reorg replaces the block at the expiry height. The chain tip then advances so that the
+    // expiry height has SETTLEMENT_DEPTH confirmations, but the wallet scans no replacement
+    // block.
+    st.truncate_to_height(expiry - 1);
+    st.wallet_mut()
+        .update_chain_tip(expiry + (SETTLEMENT_DEPTH - 1))
+        .unwrap();
+
+    let held = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_ne!(held[0].1.address_index(), Some(ephemeral_index));
+    assert!(
+        st.wallet()
+            .transaction_data_requests()
+            .unwrap()
+            .contains(&TransactionDataRequest::GetStatus(*txids.first()))
+    );
 }
 
 #[cfg(feature = "transparent-inputs")]
@@ -7406,7 +7588,7 @@ pub fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses<
         .expect("the wallet tracks internal addresses within the gap limit");
     let [(ephemeral_taddr, _)] = &st
         .wallet_mut()
-        .reserve_next_n_ephemeral_addresses(account.id(), 1)
+        .reserve_next_n_ephemeral_addresses(account.id(), 1, TransactionExpiry::NEVER)
         .unwrap()[..]
     else {
         panic!("expected one ephemeral address");

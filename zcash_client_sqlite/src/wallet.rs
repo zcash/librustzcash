@@ -1307,7 +1307,7 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
             // Find the first index that generates an address conforming to the request.
             addrs
                 .iter()
-                .find_map(|(_, _, address_index, _)| {
+                .find_map(|(_, _, address_index, _, _)| {
                     let j = DiversifierIndex::from(*address_index);
                     account.uivk().address(j, request).ok().map(|ua| (ua, j))
                 })
@@ -4545,6 +4545,31 @@ pub(crate) fn truncate_to_height_internal<P: consensus::Parameters>(
          FROM transactions tx
          WHERE tx.id_tx = transaction_id
          AND max_observed_unspent_height > :height",
+        named_params![":height": u32::from(truncation_height)],
+    )?;
+
+    // An observation that an unmined transaction is absent from the chain at a tip above the
+    // truncation height may describe blocks that the truncation discards. The observation
+    // still holds for the retained blocks, so lower it to the truncation height. The wallet
+    // removes the status request of a transaction once it observes the transaction absent at
+    // or above the expiry height, so restore that request first.
+    conn.execute(
+        "INSERT INTO tx_retrieval_queue (txid, query_type)
+         SELECT txid, :status_type
+         FROM transactions
+         WHERE mined_height IS NULL
+         AND confirmed_unmined_at_height > :height
+         ON CONFLICT (txid, query_type) DO NOTHING",
+        named_params![
+            ":height": u32::from(truncation_height),
+            ":status_type": TxQueryType::Status.code(),
+        ],
+    )?;
+    conn.execute(
+        "UPDATE transactions
+         SET confirmed_unmined_at_height = :height
+         WHERE mined_height IS NULL
+         AND confirmed_unmined_at_height > :height",
         named_params![":height": u32::from(truncation_height)],
     )?;
 

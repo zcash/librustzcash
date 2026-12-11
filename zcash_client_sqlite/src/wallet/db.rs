@@ -208,6 +208,10 @@ CREATE TABLE zip48_account_descriptors (
 /// - `imported_transparent_receiver_script`: The serialized redeem script for an imported
 ///   standalone P2SH address. When present, `cached_transparent_receiver_address` holds the P2SH
 ///   address derived from this script. This is only set for imported addresses (key_scope = -1).
+/// - `reservation_expiry_height`: for an internal-scope or ephemeral-scope address that the
+///   wallet reserved, the expiry height of the transaction that reserved it, which is positive.
+///   NULL means that the reservation is never released. The wallet ignores this column on
+///   other rows.
 ///
 /// At most one of `imported_transparent_receiver_pubkey` and
 /// `imported_transparent_receiver_script` may be set. An imported row (key_scope = -1) with
@@ -231,6 +235,7 @@ CREATE TABLE "addresses" (
     transparent_receiver_next_check_time INTEGER,
     imported_transparent_receiver_pubkey BLOB,
     imported_transparent_receiver_script BLOB,
+    reservation_expiry_height INTEGER CHECK (reservation_expiry_height > 0),
     UNIQUE (account_id, key_scope, diversifier_index_be),
     UNIQUE (imported_transparent_receiver_pubkey),
     UNIQUE (imported_transparent_receiver_script),
