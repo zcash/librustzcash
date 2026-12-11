@@ -4,8 +4,15 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+#[cfg(feature = "unstable-pczt-v3")]
+use core::cmp::Ordering;
 
 use crate::Pczt;
+#[cfg(feature = "unstable-pczt-v3")]
+use crate::{
+    common::Global,
+    transparent::{PqInput, PqOutput},
+};
 
 pub struct Combiner {
     pczts: Vec<Pczt>,
@@ -39,6 +46,26 @@ impl Combiner {
 }
 
 fn merge(lhs: Pczt, rhs: Pczt) -> Result<Pczt, Error> {
+    #[cfg(feature = "unstable-pczt-v3")]
+    let (lhs, rhs) = {
+        let (mut lhs, mut rhs) = (lhs, rhs);
+        // Merge PQ entries before the legacy bundle merge; each side sees the same
+        // merged PQ lists thereafter. No signature or metadata is silently dropped.
+        let (inputs, outputs) = merge_pq_lists(
+            &lhs.transparent.pq_inputs,
+            &rhs.transparent.pq_inputs,
+            &lhs.transparent.pq_outputs,
+            &rhs.transparent.pq_outputs,
+            &lhs.global,
+            &rhs.global,
+        )
+        .ok_or(Error::DataMismatch)?;
+        lhs.transparent.pq_inputs = inputs.clone();
+        rhs.transparent.pq_inputs = inputs;
+        lhs.transparent.pq_outputs = outputs.clone();
+        rhs.transparent.pq_outputs = outputs;
+        (lhs, rhs)
+    };
     // Per-protocol bundles are merged first, because each is only interpretable in the
     // context of its own global.
     let transparent = lhs
@@ -68,6 +95,180 @@ fn merge(lhs: Pczt, rhs: Pczt) -> Result<Pczt, Error> {
         orchard,
         ironwood,
     })
+}
+
+#[cfg(feature = "unstable-pczt-v3")]
+fn merge_pq_lists(
+    lhs_inputs: &[PqInput],
+    rhs_inputs: &[PqInput],
+    lhs_outputs: &[PqOutput],
+    rhs_outputs: &[PqOutput],
+    lhs_global: &Global,
+    rhs_global: &Global,
+) -> Option<(Vec<PqInput>, Vec<PqOutput>)> {
+    fn prefix<T: Clone>(
+        lhs: &[T],
+        rhs: &[T],
+        lhs_modifiable: bool,
+        rhs_modifiable: bool,
+        mut merge: impl FnMut(&mut T, &T) -> bool,
+    ) -> Option<Vec<T>> {
+        match (lhs_modifiable, rhs_modifiable, lhs.len().cmp(&rhs.len())) {
+            (false, _, Ordering::Less) | (_, false, Ordering::Greater) => return None,
+            _ => {}
+        }
+        let mut combined = lhs.to_vec();
+        for (left, right) in combined.iter_mut().zip(rhs) {
+            if !merge(left, right) {
+                return None;
+            }
+        }
+        if rhs.len() > lhs.len() {
+            combined.extend_from_slice(&rhs[lhs.len()..]);
+        }
+        Some(combined)
+    }
+
+    let inputs = prefix(
+        lhs_inputs,
+        rhs_inputs,
+        lhs_global.inputs_modifiable(),
+        rhs_global.inputs_modifiable(),
+        |left, right| {
+            if left.prevout_txid != right.prevout_txid
+                || left.prevout_index != right.prevout_index
+                || left.sequence.unwrap_or(u32::MAX) != right.sequence.unwrap_or(u32::MAX)
+                || left.required_time_lock_time != right.required_time_lock_time
+                || left.required_height_lock_time != right.required_height_lock_time
+                || left.value != right.value
+                || left.format != right.format
+                || left.scheme != right.scheme
+                || left.commitment != right.commitment
+            {
+                return false;
+            }
+            left.sequence = left.sequence.or(right.sequence);
+            merge_optional(&mut left.input_script, right.input_script.clone())
+                && merge_optional(&mut left.body, right.body.clone())
+                && merge_map(
+                    &mut left.partial_signatures,
+                    right.partial_signatures.clone(),
+                )
+                && merge_map(&mut left.key_origins, right.key_origins.clone())
+                && merge_map(&mut left.proprietary, right.proprietary.clone())
+        },
+    )?;
+    let outputs = prefix(
+        lhs_outputs,
+        rhs_outputs,
+        lhs_global.outputs_modifiable(),
+        rhs_global.outputs_modifiable(),
+        |left, right| {
+            if left.value != right.value
+                || left.format != right.format
+                || left.scheme != right.scheme
+                || left.commitment != right.commitment
+            {
+                return false;
+            }
+            merge_optional(&mut left.body, right.body.clone())
+                && merge_map(&mut left.key_origins, right.key_origins.clone())
+                && merge_optional(&mut left.user_address, right.user_address.clone())
+                && merge_map(&mut left.proprietary, right.proprietary.clone())
+        },
+    )?;
+    Some((inputs, outputs))
+}
+
+#[cfg(all(test, feature = "unstable-pczt-v3"))]
+mod pq_tests {
+    use alloc::{collections::BTreeMap, vec};
+
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
+
+    use super::merge_pq_lists;
+    use crate::{
+        roles::creator::Creator,
+        transparent::{PqInput, PqOutput},
+    };
+
+    fn input(index: u32) -> PqInput {
+        PqInput {
+            prevout_txid: [1; 32],
+            prevout_index: index,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 1_000,
+            format: 0,
+            scheme: 1,
+            commitment: [2; 32],
+            body: None,
+            partial_signatures: BTreeMap::new(),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    fn output() -> PqOutput {
+        PqOutput {
+            value: 500,
+            format: 0,
+            scheme: 1,
+            commitment: [3; 32],
+            body: None,
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn pq_map_conflicts_and_disjoint_signatures() {
+        let global = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap()
+            .global;
+        let mut lhs = input(0);
+        lhs.partial_signatures.insert([1; 40], [4; 7812]);
+        let mut rhs = input(0);
+        rhs.partial_signatures.insert([2; 40], [5; 7812]);
+        let result = merge_pq_lists(&[lhs.clone()], &[rhs.clone()], &[], &[], &global, &global)
+            .expect("independent signers can combine");
+        assert_eq!(result.0[0].partial_signatures.len(), 2);
+        rhs.partial_signatures.insert([1; 40], [6; 7812]);
+        assert!(merge_pq_lists(&[lhs], &[rhs], &[], &[], &global, &global).is_none());
+    }
+
+    #[test]
+    fn pq_optional_metadata_and_ordered_prefixes() {
+        let global = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap()
+            .global;
+        let lhs = input(0);
+        let mut rhs = input(0);
+        rhs.body = Some(vec![1, 2]);
+        let outputs = vec![output()];
+        let merged = merge_pq_lists(
+            &[lhs.clone()],
+            &[rhs.clone(), input(1)],
+            &[],
+            &outputs,
+            &global,
+            &global,
+        )
+        .expect("compatible prefixes and optional metadata combine");
+        assert_eq!(merged.0.len(), 2);
+        assert_eq!(merged.0[0].body, rhs.body);
+        assert_eq!(merged.1, outputs);
+
+        rhs.prevout_index = 2;
+        assert!(merge_pq_lists(&[lhs], &[rhs], &[], &[], &global, &global).is_none());
+    }
 }
 
 /// Merges two values for an optional field together.

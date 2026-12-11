@@ -5,6 +5,10 @@
 use ::transparent::sighash::SighashPolicy;
 
 use crate::Pczt;
+#[cfg(feature = "unstable-pczt-v3")]
+use crate::{ExtractError, ParsedPczt, PcztSighashData, precompute_sighash_data};
+#[cfg(feature = "unstable-pczt-v3")]
+use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 pub struct SpendFinalizer {
     pczt: Pczt,
@@ -52,6 +56,68 @@ impl SpendFinalizer {
             sighash_policy,
         } = self;
 
+        #[cfg(feature = "unstable-pczt-v3")]
+        if !pczt.transparent.pq_inputs.is_empty() {
+            let anchor_requirement =
+                crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);
+            let ParsedPczt {
+                global,
+                mut transparent,
+                sapling,
+                orchard,
+                ironwood,
+                tx_data,
+            } = pczt
+                .extract_tx_data(
+                    anchor_requirement,
+                    |t| {
+                        t.extract_effects()
+                            .map_err(ExtractError::TransparentExtract)
+                    },
+                    |s| {
+                        crate::extract_sapling_effects(s, anchor_requirement)
+                            .map_err(ExtractError::SaplingExtract)
+                    },
+                    |o| {
+                        crate::extract_orchard_effects(o, anchor_requirement)
+                            .map_err(ExtractError::OrchardExtract)
+                    },
+                    |i| {
+                        crate::extract_orchard_effects(i, anchor_requirement)
+                            .map_err(ExtractError::IronwoodExtract)
+                    },
+                )
+                .map_err(Error::Extract)?;
+            let data =
+                precompute_sighash_data(&global, tx_data, &transparent).map_err(Error::Extract)?;
+            let PcztSighashData::V7(data) = data else {
+                return Err(Error::UnsupportedPqTransaction);
+            };
+            let digests = (0..transparent.pq_inputs().len())
+                .map(|index| {
+                    data.signature_hash(&V7SignatureContext::Pq { index })
+                        .map(|digest| *digest.as_ref())
+                        .map_err(ExtractError::Sighash)
+                })
+                .collect::<Result<alloc::vec::Vec<_>, _>>()
+                .map_err(Error::Extract)?;
+            transparent
+                .finalize_pq_spends(&digests)
+                .map_err(Error::TransparentFinalize)?;
+            transparent
+                .finalize_spends_with_sighash_policy(crate::roles::v7_sighash_policy(
+                    sighash_policy,
+                ))
+                .map_err(Error::TransparentFinalize)?;
+            return Ok(Pczt {
+                global,
+                transparent: crate::transparent::Bundle::serialize_from(transparent),
+                sapling: sapling.reserialize(),
+                orchard: orchard.reserialize(),
+                ironwood: ironwood.reserialize(),
+            });
+        }
+
         let Pczt {
             global,
             transparent,
@@ -87,6 +153,12 @@ impl SpendFinalizer {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// Transaction data cannot be extracted for PQ signature verification.
+    #[cfg(feature = "unstable-pczt-v3")]
+    Extract(crate::ExtractError),
+    /// PQ inputs require a version 7 transaction.
+    #[cfg(feature = "unstable-pczt-v3")]
+    UnsupportedPqTransaction,
     /// The PCZT violates a transaction-wide invariant.
     InvalidPczt(crate::ValidationError),
     TransparentFinalize(transparent::pczt::SpendFinalizerError),

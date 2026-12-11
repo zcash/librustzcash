@@ -6,6 +6,7 @@ use zcash_protocol::{
     PoolType,
     consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT},
     constants::V7_VERSION_GROUP_ID,
+    value::MAX_MONEY,
 };
 
 use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
@@ -25,12 +26,14 @@ pub enum ValidationError {
     RepeatedOutpoint,
     /// PQ inputs or outputs require a V7 transaction.
     PqRequiresV7,
-    /// The PQ output format or signature scheme is unsupported.
+    /// A PQ coin's output format or signature scheme is unsupported.
     UnsupportedPqProtocol,
     /// An empty shielded bundle carries a nonzero value sum.
     NonzeroEmptyBundle(PoolType),
     /// A transparent coin or value-pool delta is outside its permitted range.
     ValueOutOfRange(PoolType),
+    /// A V7 Sapling or Orchard pool delta is negative.
+    NegativeShieldedBalance(PoolType),
     /// The V7 PCZT has no explicit transaction fee.
     MissingFee,
     /// The stored V7 value-pool deltas, fee, and ZIP 233 amount do not balance.
@@ -63,6 +66,9 @@ impl core::fmt::Display for ValidationError {
                 write!(f, "empty {pool} bundle has a nonzero value sum")
             }
             Self::ValueOutOfRange(pool) => write!(f, "{pool} value is out of range"),
+            Self::NegativeShieldedBalance(pool) => {
+                write!(f, "{pool} pool delta is negative")
+            }
             Self::MissingFee => f.write_str("V7 PCZT has no explicit fee"),
             Self::ValueImbalance => f.write_str("V7 PCZT value-pool deltas do not balance"),
             Self::DummySpendKey => f.write_str("PCZT contains a dummy spend secret key"),
@@ -139,10 +145,6 @@ impl Pczt {
                 return Err(ValidationError::RepeatedOutpoint);
             }
         }
-        Ok(())
-    }
-
-    fn validate_pq_protocol(&self) -> Result<(), ValidationError> {
         if self
             .transparent
             .pq_inputs
@@ -195,6 +197,7 @@ impl Pczt {
             return Ok(());
         }
         self.validate_empty_balances()?;
+        self.validate_v7_shielded_deltas()?;
         let transparent =
             i128::from(i64::from(self.transparent.value_balance().map_err(
                 |_| ValidationError::ValueOutOfRange(PoolType::TRANSPARENT),
@@ -249,7 +252,6 @@ impl Pczt {
 
     pub(crate) fn validate_for_signer(&self) -> Result<(), ValidationError> {
         self.validate()?;
-        self.validate_pq_protocol()?;
         self.validate_signer_keys()?;
         if self.global.is_v7() {
             let branch = BranchId::try_from(self.global.consensus_branch_id)
@@ -273,9 +275,32 @@ impl Pczt {
             // Without `unstable-pczt-v3` a PCZT stores no fee, and the fee is the
             // balance of its deltas, as for the high-level Signer.
             self.validate_empty_balances()?;
+            #[cfg(not(feature = "unstable-pczt-v3"))]
+            self.validate_v7_shielded_deltas()?;
         }
         #[cfg(feature = "unstable-pczt-v3")]
         self.validate_v7_balance()?;
+        Ok(())
+    }
+
+    /// Checks the ZIP 248 monetary range and sign of each shielded pool delta.
+    fn validate_v7_shielded_deltas(&self) -> Result<(), ValidationError> {
+        let signed = |(magnitude, negative): (u64, bool)| {
+            let value = i128::from(magnitude);
+            if negative { -value } else { value }
+        };
+        for (pool, delta) in [
+            (PoolType::SAPLING, self.sapling.value_sum),
+            (PoolType::ORCHARD, signed(self.orchard.value_sum)),
+            (PoolType::IRONWOOD, signed(self.ironwood.value_sum)),
+        ] {
+            if delta < -i128::from(MAX_MONEY) || delta > i128::from(MAX_MONEY) {
+                return Err(ValidationError::ValueOutOfRange(pool));
+            }
+            if delta < 0 && matches!(pool, PoolType::SAPLING | PoolType::ORCHARD) {
+                return Err(ValidationError::NegativeShieldedBalance(pool));
+            }
+        }
         Ok(())
     }
 
@@ -316,8 +341,62 @@ impl Pczt {
 
 #[cfg(test)]
 mod tests {
+    use alloc::collections::BTreeMap;
+
+    #[cfg(feature = "tx-extractor")]
+    use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
+    use zcash_protocol::{
+        PoolType,
+        consensus::{BlockHeight, BranchId},
+        value::MAX_MONEY,
+    };
+
     use super::{V7HeaderError, check_v7_pq_signature_count};
-    use crate::common::MAX_V7_SIGNATURE_COUNT;
+    use crate::{
+        Pczt, ValidationError,
+        common::MAX_V7_SIGNATURE_COUNT,
+        roles::creator::Creator,
+        transparent::{PqInput, PqOutput},
+    };
+
+    fn v7() -> Pczt {
+        Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    fn pq_input() -> PqInput {
+        PqInput {
+            prevout_txid: [1; 32],
+            prevout_index: 0,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 0,
+            format: 0,
+            scheme: 1,
+            commitment: [2; 32],
+            body: None,
+            partial_signatures: BTreeMap::new(),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    fn pq_output() -> PqOutput {
+        PqOutput {
+            value: 0,
+            format: 0,
+            scheme: 1,
+            commitment: [2; 32],
+            body: None,
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        }
+    }
 
     #[test]
     fn pq_signature_indices_have_an_independent_limit() {
@@ -326,6 +405,103 @@ mod tests {
             check_v7_pq_signature_count(MAX_V7_SIGNATURE_COUNT + 1),
             Err(V7HeaderError::TooManyPqSignatures { count })
                 if count == MAX_V7_SIGNATURE_COUNT + 1
+        ));
+    }
+
+    #[test]
+    fn shared_validation_rejects_unsupported_pq_coins() {
+        let mut pczt = v7();
+        pczt.transparent.pq_inputs.push(pq_input());
+        pczt.transparent.pq_inputs[0].format = 2;
+        assert_eq!(pczt.validate(), Err(ValidationError::UnsupportedPqProtocol));
+        #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+        assert!(matches!(
+            pczt.clone().into_effects(),
+            Err(crate::ExtractError::InvalidPczt(
+                ValidationError::UnsupportedPqProtocol
+            ))
+        ));
+        #[cfg(feature = "signer")]
+        assert!(matches!(
+            crate::roles::signer::Signer::new(pczt.clone()),
+            Err(crate::roles::signer::Error::Extract(
+                crate::ExtractError::InvalidPczt(ValidationError::UnsupportedPqProtocol)
+            ))
+        ));
+        #[cfg(feature = "tx-extractor")]
+        assert!(matches!(
+            crate::roles::tx_extractor::TransactionExtractor::new(pczt.clone())
+                .extract(ChaCha20Rng::from_seed([0; 32])),
+            Err(crate::roles::tx_extractor::Error::Extract(
+                crate::ExtractError::InvalidPczt(ValidationError::UnsupportedPqProtocol)
+            ))
+        ));
+        pczt.transparent.pq_inputs[0].format = 0;
+        pczt.transparent.pq_inputs[0].scheme = 2;
+        assert_eq!(pczt.validate(), Err(ValidationError::UnsupportedPqProtocol));
+        pczt.transparent.pq_inputs[0].scheme = 1;
+        pczt.transparent.pq_outputs.push(pq_output());
+        pczt.transparent.pq_outputs[0].format = 2;
+        assert_eq!(pczt.validate(), Err(ValidationError::UnsupportedPqProtocol));
+        pczt.transparent.pq_outputs[0].format = 0;
+        pczt.transparent.pq_outputs[0].scheme = 2;
+        assert_eq!(pczt.validate(), Err(ValidationError::UnsupportedPqProtocol));
+    }
+
+    #[test]
+    fn v7_shielded_deltas_are_bounded_and_sapling_orchard_nonnegative() {
+        let mut pczt = v7();
+        for pool in [PoolType::SAPLING, PoolType::ORCHARD, PoolType::IRONWOOD] {
+            for magnitude in [MAX_MONEY, MAX_MONEY + 1, u64::MAX] {
+                for negative in [false, true] {
+                    pczt.sapling.value_sum = 0;
+                    pczt.orchard.value_sum = (0, false);
+                    pczt.ironwood.value_sum = (0, false);
+                    match pool {
+                        PoolType::SAPLING => {
+                            pczt.sapling.value_sum = if negative {
+                                -i128::from(magnitude)
+                            } else {
+                                i128::from(magnitude)
+                            };
+                        }
+                        PoolType::ORCHARD => pczt.orchard.value_sum = (magnitude, negative),
+                        PoolType::IRONWOOD => pczt.ironwood.value_sum = (magnitude, negative),
+                        _ => unreachable!(),
+                    }
+                    let expected = if magnitude > MAX_MONEY {
+                        Err(ValidationError::ValueOutOfRange(pool))
+                    } else if negative && pool != PoolType::IRONWOOD {
+                        Err(ValidationError::NegativeShieldedBalance(pool))
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(pczt.validate_v7_shielded_deltas(), expected);
+                }
+            }
+        }
+    }
+
+    #[cfg(all(
+        feature = "unstable-pczt-v3",
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
+    #[test]
+    fn low_level_signer_checks_shielded_ranges_before_signing() {
+        let mut pczt = v7();
+        pczt.orchard
+            .actions
+            .push(crate::orchard::testing::dummy_action());
+        pczt.orchard.value_sum = (1, true);
+        assert!(matches!(
+            crate::roles::low_level_signer::Signer::new(pczt.clone()),
+            Err(ValidationError::NegativeShieldedBalance(PoolType::ORCHARD))
+        ));
+        pczt.orchard.value_sum = (MAX_MONEY + 1, false);
+        assert!(matches!(
+            crate::roles::low_level_signer::Signer::new(pczt),
+            Err(ValidationError::ValueOutOfRange(PoolType::ORCHARD))
         ));
     }
 }

@@ -90,6 +90,9 @@ impl<V: Copy + Debug> super::Bundle<V> {
             .pq_inputs
             .iter()
             .map(|input| {
+                if input.format != pq::Format::V0 || input.scheme != pq::Scheme::BONSAI {
+                    return Err(TxExtractorError::UnsupportedPqProtocol.into());
+                }
                 pq::Input::new(
                     OutPoint::new(input.prevout_txid, input.prevout_index),
                     pq_script_sig(input)?,
@@ -108,7 +111,7 @@ impl<V: Copy + Debug> super::Bundle<V> {
                 }
                 Ok(pq::Output::new(
                     output.value,
-                    pq::Scheme::BONSAI,
+                    output.scheme,
                     output.commitment,
                 ))
             })
@@ -257,6 +260,11 @@ mod tests {
         assert!(effects.vout().is_empty());
         assert_eq!(effects.pq_inputs().len(), 1);
         assert_eq!(effects.pq_outputs().len(), 1);
+        assert_eq!(effects.pq_outputs()[0].scheme(), pq::Scheme::BONSAI);
+        assert_eq!(
+            *effects.pq_outputs()[0].commitment(),
+            pq::Commitment::from_bytes([9; 32])
+        );
     }
 
     #[test]
@@ -272,5 +280,21 @@ mod tests {
         let extracted = bundle.extract().unwrap().unwrap();
         assert_eq!(extracted.pq_inputs()[0].script_sig(), &script);
         assert_eq!(extracted.pq_outputs()[0].value(), 9);
+    }
+
+    #[test]
+    fn extraction_rejects_unsupported_pq_protocol_without_normalizing_it() {
+        let mut bundle = pq_only_bundle(None);
+        bundle.pq_inputs[0].format = pq::Format::from_byte(3);
+        assert!(matches!(
+            bundle.extract_effects(),
+            Err(TxExtractorError::UnsupportedPqProtocol)
+        ));
+        let mut bundle = pq_only_bundle(None);
+        bundle.pq_outputs[0].scheme = pq::Scheme::from_byte(2);
+        assert!(matches!(
+            bundle.extract_effects(),
+            Err(TxExtractorError::UnsupportedPqProtocol)
+        ));
     }
 }

@@ -10,10 +10,55 @@ use crate::{
 
 use super::{Bundle, Input};
 
+#[cfg(feature = "pq-verification")]
+use crate::bundle::pq::{self, bonsai};
+
 /// The number of signatures that a P2PKH script requires.
 pub(super) const SINGLE_SIGNATURE: u8 = 1;
 
 impl<V> Bundle<V> {
+    /// Finalizes each single-key PQ spend over its own V7 signature digest,
+    /// rejecting an invalid body or signature rather than placing it on chain.
+    ///
+    /// `digests` must have one entry for each PQ input, in bundle order.
+    #[cfg(feature = "pq-verification")]
+    pub fn finalize_pq_spends(&mut self, digests: &[[u8; 32]]) -> Result<(), SpendFinalizerError> {
+        if digests.len() != self.pq_inputs.len() {
+            return Err(SpendFinalizerError::InvalidPqDigestCount);
+        }
+        for (input, digest) in self.pq_inputs.iter_mut().zip(digests) {
+            let key = input
+                .single_key()
+                .map_err(SpendFinalizerError::InvalidPqBody)?;
+            let signature_bytes = input
+                .partial_signatures
+                .get(key.as_bytes())
+                .ok_or(SpendFinalizerError::MissingSignature)?;
+            let signature = bonsai::Signature::from_bytes(signature_bytes)
+                .map_err(|_| SpendFinalizerError::InvalidSignature)?;
+            if !key.verify(digest, &signature) {
+                return Err(SpendFinalizerError::InvalidSignature);
+            }
+            let body = input
+                .body
+                .as_ref()
+                .ok_or(SpendFinalizerError::MissingSignature)?;
+            let script = pq::input_script(
+                &[signature.as_bytes()],
+                &zcash_script::script::Code(body.clone()),
+            )
+            .map_err(SpendFinalizerError::InvalidPqInputScript)?;
+            input.input_script = Some(script.0.0);
+        }
+        // Signatures are already represented in each finalized script; origins
+        // are not transaction data. Retain the body and spent coin for extraction.
+        for input in &mut self.pq_inputs {
+            input.partial_signatures.clear();
+            input.key_origins.clear();
+        }
+        Ok(())
+    }
+
     /// Finalizes the spends for this bundle.
     ///
     /// Every partial signature that is used commits to the transaction in full: a
@@ -221,6 +266,15 @@ fn check_sighash_type(
 /// Errors that can occur while finalizing the transparent inputs of a PCZT bundle.
 #[derive(Debug)]
 pub enum SpendFinalizerError {
+    /// The digest count differs from the PQ input count.
+    #[cfg(feature = "pq-verification")]
+    InvalidPqDigestCount,
+    /// The PQ coin's body is missing, inconsistent, or unsupported.
+    #[cfg(feature = "pq-verification")]
+    InvalidPqBody(super::VerifyError),
+    /// The PQ input script exceeds ZIP 273 limits.
+    #[cfg(feature = "pq-verification")]
+    InvalidPqInputScript(crate::bundle::pq::InputScriptError),
     /// A partial signature's sighash type is not permitted by the Spend Finalizer's
     /// [`SighashPolicy`].
     DisallowedSighashType(SighashType),
@@ -467,5 +521,99 @@ mod tests {
             &[(1, SIGHASH_ALL), (2, SIGHASH_ALL), (3, 0x05)],
         );
         assert!(finalize(input, SighashPolicy::ALL_ONLY).is_ok());
+    }
+}
+
+#[cfg(all(test, feature = "pq-verification"))]
+mod pq_tests {
+    use alloc::{collections::BTreeMap, vec};
+
+    use crate::{
+        bundle::pq::{Commitment, bonsai},
+        pczt::{Bundle, PqInput, SpendFinalizerError, VerifyError},
+    };
+
+    fn input() -> PqInput<u64> {
+        let key = bonsai::PublicKey::from_array([1; bonsai::PUBLIC_KEY_BYTES]);
+        let body = key.single_key_body();
+        PqInput::parse(
+            [2; 32],
+            0,
+            None,
+            None,
+            None,
+            None,
+            1_000,
+            0,
+            1,
+            *Commitment::from_body(&body).as_bytes(),
+            Some(body.to_vec()),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn pq_finalizer_refuses_inconsistent_body_and_invalid_signature() {
+        let mut invalid_body = input();
+        invalid_body.body = Some(vec![0]);
+        let mut bundle = Bundle::parse_with_pq(vec![], vec![], vec![invalid_body], vec![]).unwrap();
+        assert!(matches!(
+            bundle.finalize_pq_spends(&[[0; 32]]),
+            Err(SpendFinalizerError::InvalidPqBody(VerifyError::WrongPqBody))
+        ));
+        assert!(bundle.pq_inputs[0].input_script.is_none());
+
+        let mut invalid_signature = input();
+        invalid_signature
+            .partial_signatures
+            .insert([1; bonsai::PUBLIC_KEY_BYTES], [0; bonsai::SIGNATURE_BYTES]);
+        let mut bundle =
+            Bundle::parse_with_pq(vec![], vec![], vec![invalid_signature], vec![]).unwrap();
+        assert!(matches!(
+            bundle.finalize_pq_spends(&[[0; 32]]),
+            Err(SpendFinalizerError::InvalidSignature)
+        ));
+        assert!(bundle.pq_inputs[0].input_script.is_none());
+        assert_eq!(bundle.pq_inputs[0].partial_signatures.len(), 1);
+    }
+
+    #[cfg(feature = "pq-signing")]
+    #[test]
+    fn pq_finalizer_pushes_verified_signature_then_body_minimally() {
+        use crate::bundle::pq::bonsai::{KeyMode, SigningKey, SigningSecret};
+
+        let key = SigningKey::from_seed(
+            KeyMode::Regular,
+            &SigningSecret::from_bytes([7; bonsai::SECRET_BYTES]),
+            &[8; bonsai::PUBLIC_SEED_BYTES],
+        );
+        let public_key = key.public_key();
+        let body = public_key.single_key_body();
+        let digest = [9; 32];
+        let signature = key.sign(&digest);
+        let mut input = input();
+        input.commitment = Commitment::from_body(&body);
+        input.body = Some(body.to_vec());
+        input
+            .partial_signatures
+            .insert(*public_key.as_bytes(), *signature.as_bytes());
+        let mut bundle = Bundle::parse_with_pq(vec![], vec![], vec![input], vec![]).unwrap();
+        bundle.finalize_pq_spends(&[digest]).unwrap();
+        let script = bundle.pq_inputs[0].input_script.as_deref().unwrap();
+        assert_eq!(script[0], 0x4d); // OP_PUSHDATA2, required by the Bonsai signature size.
+        assert_eq!(
+            &script[1..3],
+            &(bonsai::SIGNATURE_BYTES as u16).to_le_bytes()
+        );
+        assert_eq!(
+            &script[3..3 + bonsai::SIGNATURE_BYTES],
+            signature.as_bytes()
+        );
+        assert_eq!(script[3 + bonsai::SIGNATURE_BYTES], body.len() as u8);
+        assert_eq!(&script[4 + bonsai::SIGNATURE_BYTES..], &body);
+        assert!(bundle.pq_inputs[0].partial_signatures.is_empty());
     }
 }
