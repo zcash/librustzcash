@@ -11,13 +11,10 @@ use core::fmt;
 
 use secrecy::{ExposeSecret, SecretVec, zeroize::Zeroizing};
 use transparent::{
-    builder::PqSigner,
+    builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
     bundle::pq::{
         Commitment, Scheme,
-        bonsai::{
-            KeyMode, PUBLIC_SEED_BYTES, PublicKey, SECRET_BYTES, Signature, SigningKey,
-            SigningSecret,
-        },
+        bonsai::{KeyMode, PUBLIC_SEED_BYTES, PublicKey, SECRET_BYTES, SigningKey, SigningSecret},
     },
 };
 use zcash_address::unified::{PqP2shReceiver, PqScheme};
@@ -279,11 +276,13 @@ impl core::error::Error for PqSignError {
     }
 }
 
-/// A [`PqSigner`] that holds a wallet seed and derives each post-quantum transparent key
-/// under [ZIP 333] when a signature is requested, erasing the key afterwards.
+/// A [`PqSigner`] that holds a wallet seed and derives post-quantum transparent keys
+/// under [ZIP 333].
 ///
-/// The signer signs for the public keys registered with [`Self::register`]. Its
-/// [`Debug`] output shows only how many keys are registered.
+/// The signer signs for the public keys registered with [`Self::register`]. In each
+/// [`PqSigner::sign`] call, it derives each key that the requests name once, and erases
+/// every derived key before it returns. Its [`Debug`] output shows only how many keys are
+/// registered.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333
 pub struct SeedPqSigner {
@@ -338,45 +337,97 @@ impl fmt::Debug for SeedPqSigner {
     }
 }
 
+/// Derives the key of each origin in `registered`, once for each distinct public key.
+///
+/// Inputs: `registered` holds pairs of a public key and the origin registered for it. A
+/// pair can occur more than once.
+///
+/// Outputs: the derived keys, in the order in which their public keys first occur in
+/// `registered`.
+///
+/// # Errors
+///
+/// - [`PqSignError::Derivation`] if the key of an origin cannot be derived.
+/// - [`PqSignError::KeyMismatch`] if the key derived for an origin does not have the
+///   public key registered with it.
+fn derive_distinct_keys(
+    seed: &[u8],
+    registered: &[&(PublicKey, PqKeyOrigin)],
+) -> Result<Vec<SigningKey>, PqSignError> {
+    registered.iter().try_fold(
+        Vec::new(),
+        |mut keys: Vec<SigningKey>, (public_key, origin)| {
+            if keys.iter().all(|key| key.public_key() != *public_key) {
+                let key = derive_signing_key(seed, origin).map_err(PqSignError::Derivation)?;
+                if key.public_key() == *public_key {
+                    keys.push(key);
+                } else {
+                    return Err(PqSignError::KeyMismatch);
+                }
+            }
+            Ok(keys)
+        },
+    )
+}
+
 impl PqSigner for SeedPqSigner {
     type Error = PqSignError;
 
-    /// Signs `signature_digest` with the key registered for `public_key`, or returns
-    /// `Ok(None)` if none is registered.
+    /// Signs each request with the key registered for its public key.
+    ///
+    /// Outputs:
+    /// - `Ok(PqSigningOutcome::Signed(signatures))`: one signature for each request, in the
+    ///   order of the requests.
+    /// - `Ok(PqSigningOutcome::MissingKey(i))`: no origin is registered for the public key
+    ///   of `requests[i]`. The signer derived no key and made no signature.
     ///
     /// # Errors
     ///
-    /// - [`PqSignError::Derivation`] if the key of the registered origin cannot be
-    ///   derived.
-    /// - [`PqSignError::KeyMismatch`] if the derived key does not have `public_key`.
-    fn sign(
-        &self,
-        public_key: &PublicKey,
-        signature_digest: &[u8; 32],
-    ) -> Result<Option<Signature>, PqSignError> {
-        self.keys
+    /// The signer makes no signature in either case:
+    /// - [`PqSignError::Derivation`] if the key of a registered origin cannot be derived.
+    /// - [`PqSignError::KeyMismatch`] if the key derived for a registered origin does not
+    ///   have the public key registered with it.
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, PqSignError> {
+        let registered = requests
             .iter()
-            .find(|(registered, _)| registered == public_key)
-            .map(|(_, origin)| {
-                let key = derive_signing_key(self.seed.expose_secret(), origin)
-                    .map_err(PqSignError::Derivation)?;
-                if key.public_key() == *public_key {
-                    Ok(key.sign(signature_digest))
-                } else {
-                    Err(PqSignError::KeyMismatch)
-                }
+            .enumerate()
+            .map(|(position, request)| {
+                self.keys
+                    .iter()
+                    .find(|(public_key, _)| public_key == request.public_key())
+                    .ok_or(position)
             })
-            .transpose()
+            .collect::<Result<Vec<_>, _>>();
+        match registered {
+            Err(position) => Ok(PqSigningOutcome::MissingKey(position)),
+            Ok(registered) => {
+                let keys = derive_distinct_keys(self.seed.expose_secret(), &registered)?;
+                Ok(PqSigningOutcome::Signed(
+                    requests
+                        .iter()
+                        .map(|request| {
+                            keys.iter()
+                                .find(|key| key.public_key() == *request.public_key())
+                                .expect("the signer derived the key of every request")
+                                .sign(request.signature_digest())
+                        })
+                        .collect(),
+                ))
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use alloc::{vec, vec::Vec};
 
     use secrecy::SecretVec;
     use transparent::{
-        builder::{Error, PqInputInfo, PqSigner, TransparentBuilder, TransparentSigningSet},
+        builder::{
+            Error, PqInputInfo, PqSigner, PqSigningOutcome, PqSigningRequest, TransparentBuilder,
+            TransparentSigningSet,
+        },
         bundle::{
             OutPoint,
             pq::{
@@ -385,6 +436,7 @@ mod tests {
                 verification::BonsaiSignatureChecker,
             },
         },
+        sighash::SignableTransparentInput,
     };
     use zcash_protocol::consensus::NetworkType;
     use zcash_script::script;
@@ -392,7 +444,7 @@ mod tests {
 
     use super::{
         MAX_SEED_BYTES, MIN_SEED_BYTES, PqDerivationError, PqKeyIndex, PqKeyOrigin, PqSignError,
-        SeedPqSigner, derive_signing_key, pq_receiver, scope_index,
+        SeedPqSigner, derive_distinct_keys, derive_signing_key, pq_receiver, scope_index,
     };
 
     /// A seed of the shortest length ZIP 32 allows.
@@ -595,20 +647,103 @@ mod tests {
     }
 
     #[test]
+    fn a_derived_key_spends_two_of_its_coins() {
+        let origin = origin(0, 0, KeyMode::Regular);
+        let mut signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
+        let public_key = signer.public_key(&origin).unwrap();
+        signer.register(origin, public_key);
+
+        let receiver = pq_receiver(&public_key);
+        let coin = Output::new(
+            1u64,
+            Scheme::from_byte(receiver.scheme().to_u8()),
+            Commitment::from_bytes(*receiver.commitment()),
+        );
+        let mut builder = TransparentBuilder::empty();
+        for output_index in 0..2 {
+            builder.add_pq_input(
+                PqInputInfo::from_parts(
+                    OutPoint::new([1; 32], output_index),
+                    coin.clone(),
+                    script::Code(public_key.single_key_body().to_vec()),
+                )
+                .unwrap(),
+            );
+        }
+        // Each input signs a digest of its own.
+        let digest = |index: usize| [0x60 + u8::try_from(index).unwrap(); 32];
+        let signed = builder
+            .build()
+            .unwrap()
+            .try_apply_signatures(
+                |input| match input {
+                    SignableTransparentInput::Pq(input) => {
+                        Ok::<_, TestError>(digest(*input.index()))
+                    }
+                    SignableTransparentInput::Legacy(_) => {
+                        panic!("the bundle has no legacy inputs")
+                    }
+                },
+                &TransparentSigningSet::new(),
+                &signer,
+            )
+            .unwrap();
+        assert_eq!(signed.pq_inputs().len(), 2);
+        for (index, input) in signed.pq_inputs().iter().enumerate() {
+            assert_eq!(
+                coin.verify_spend(
+                    input.script_sig(),
+                    &BonsaiSignatureChecker::new(digest(index), 0, input.sequence()),
+                ),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
     fn the_signer_signs_only_for_registered_matching_keys() {
         let key_origin = origin(0, 0, KeyMode::Regular);
         let mut signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
         let public_key = signer.public_key(&key_origin).unwrap();
-        assert_eq!(signer.sign(&public_key, &DIGEST), Ok(None));
+        let request = PqSigningRequest::new(public_key, DIGEST);
+        assert_eq!(signer.sign(&[request]), Ok(PqSigningOutcome::MissingKey(0)));
 
         // A pair whose public key belongs to another origin.
         let other = signer.public_key(&origin(0, 1, KeyMode::Regular)).unwrap();
         signer.register(key_origin, other);
-        assert_eq!(signer.sign(&other, &DIGEST), Err(PqSignError::KeyMismatch));
+        assert_eq!(
+            signer.sign(&[PqSigningRequest::new(other, DIGEST)]),
+            Err(PqSignError::KeyMismatch)
+        );
 
         signer.register(key_origin, public_key);
-        let signature = signer.sign(&public_key, &DIGEST).unwrap().unwrap();
-        assert!(public_key.verify(&DIGEST, &signature));
+        // The second request names a key that is not registered.
+        let unregistered = signer.public_key(&origin(0, 2, KeyMode::Regular)).unwrap();
+        assert_eq!(
+            signer.sign(&[request, PqSigningRequest::new(unregistered, DIGEST)]),
+            Ok(PqSigningOutcome::MissingKey(1))
+        );
+        match signer.sign(&[request]).unwrap() {
+            PqSigningOutcome::Signed(signatures) => {
+                assert_eq!(signatures.len(), 1);
+                assert!(public_key.verify(&DIGEST, &signatures[0]));
+            }
+            PqSigningOutcome::MissingKey(_) => panic!("the key is registered"),
+        }
+    }
+
+    #[test]
+    fn the_signer_derives_each_distinct_key_once() {
+        let pair = |index| {
+            let origin = origin(0, index, KeyMode::Regular);
+            (public_key(&origin), origin)
+        };
+        let (first, second) = (pair(0), pair(1));
+        let keys = derive_distinct_keys(&SEED, &[&first, &second, &first, &second]).unwrap();
+        assert_eq!(
+            keys.iter().map(SigningKey::public_key).collect::<Vec<_>>(),
+            [first.0, second.0]
+        );
     }
 
     #[test]
@@ -625,7 +760,7 @@ mod tests {
         );
         signer.register(mainnet, public_key);
         assert_eq!(
-            signer.sign(&public_key, &DIGEST),
+            signer.sign(&[PqSigningRequest::new(public_key, DIGEST)]),
             Err(PqSignError::Derivation(
                 PqDerivationError::ProvisionalMainnet
             ))

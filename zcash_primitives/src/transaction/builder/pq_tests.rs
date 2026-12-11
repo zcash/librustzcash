@@ -180,7 +180,10 @@ mod signing {
     use secp256k1::{Message, SecretKey, ecdsa::Signature};
     use transparent::{
         address::TransparentAddress,
-        builder::{NoPqKeys, PqInputInfo, PqSigner, TransparentSigningSet},
+        builder::{
+            NoPqKeys, PqInputInfo, PqSigner, PqSigningOutcome, PqSigningRequest,
+            TransparentSigningSet,
+        },
         bundle::{OutPoint, TxOut, pq::verification::BonsaiSignatureChecker},
         sighash::TransparentSigningContext,
     };
@@ -226,17 +229,27 @@ mod signing {
     impl PqSigner for Signer {
         type Error = Infallible;
 
-        fn sign(
-            &self,
-            public_key: &pq::bonsai::PublicKey,
-            digest: &[u8; 32],
-        ) -> Result<Option<pq::bonsai::Signature>, Self::Error> {
-            Ok((*public_key == self.public_key()).then(|| {
-                pq::bonsai::Signature::from_bytes(
-                    &self.0.sign(digest, pq::SIGNING_CONTEXT).unwrap(),
-                )
-                .unwrap()
-            }))
+        fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+            let missing = requests
+                .iter()
+                .position(|request| *request.public_key() != self.public_key());
+            Ok(match missing {
+                Some(position) => PqSigningOutcome::MissingKey(position),
+                None => PqSigningOutcome::Signed(
+                    requests
+                        .iter()
+                        .map(|request| {
+                            pq::bonsai::Signature::from_bytes(
+                                &self
+                                    .0
+                                    .sign(request.signature_digest(), pq::SIGNING_CONTEXT)
+                                    .unwrap(),
+                            )
+                            .unwrap()
+                        })
+                        .collect(),
+                ),
+            })
         }
     }
 
@@ -403,17 +416,13 @@ mod signing {
     #[derive(Debug, PartialEq, Eq)]
     struct DeviceUnavailable;
 
-    /// A signer that reports a failure for every PQ input.
+    /// A signer that reports a failure for every call.
     struct FailingSigner;
 
     impl PqSigner for FailingSigner {
         type Error = DeviceUnavailable;
 
-        fn sign(
-            &self,
-            _: &pq::bonsai::PublicKey,
-            _: &[u8; 32],
-        ) -> Result<Option<pq::bonsai::Signature>, Self::Error> {
+        fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
             Err(DeviceUnavailable)
         }
     }

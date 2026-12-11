@@ -22,7 +22,7 @@ use crate::transaction::{
 #[cfg(feature = "transparent-inputs")]
 use {
     sapling::prover::mock::{MockOutputProver, MockSpendProver},
-    transparent::builder::PqSigner,
+    transparent::builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
 };
 
 /// The block height used by the local NU8 network.
@@ -290,11 +290,7 @@ fn v7_coinbase_builder_rejects_pq_inputs_before_signing() {
     impl PqSigner for MustNotSign {
         type Error = Infallible;
 
-        fn sign(
-            &self,
-            _: &pq::bonsai::PublicKey,
-            _: &[u8; 32],
-        ) -> Result<Option<pq::bonsai::Signature>, Self::Error> {
+        fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
             panic!("coinbase PQ inputs must be rejected before signing");
         }
     }
