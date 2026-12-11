@@ -44,7 +44,7 @@ use {
     },
     ::sapling::prover::{OutputProver, SpendProver},
     ::transparent::{
-        builder::{PqSigner, TransparentSigningSet},
+        builder::{PqSigner, PqSigningOutcome, PqSigningRequest, TransparentSigningSet},
         bundle::Bundle as TransactionTransparentBundle,
         sighash::{SighashType, SignableTransparentInput, TransparentAuthorizingContext},
     },
@@ -2584,14 +2584,8 @@ struct TaggedPqSigner<'a, S>(&'a S);
 impl<S: PqSigner> PqSigner for TaggedPqSigner<'_, S> {
     type Error = PqSignerFailure<S::Error>;
 
-    fn sign(
-        &self,
-        public_key: &pq::bonsai::PublicKey,
-        signature_digest: &[u8; 32],
-    ) -> Result<Option<pq::bonsai::Signature>, Self::Error> {
-        self.0
-            .sign(public_key, signature_digest)
-            .map_err(PqSignerFailure)
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+        self.0.sign(requests).map_err(PqSignerFailure)
     }
 }
 

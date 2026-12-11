@@ -63,6 +63,14 @@ pub enum Error {
         /// The index of the input in the PQ input list.
         index: usize,
     },
+    /// A [`PqSigner`] returned a number of signatures that differs from the number of PQ
+    /// inputs.
+    PqSignatureCountMismatch {
+        /// The number of PQ inputs.
+        expected: usize,
+        /// The number of signatures that the signer returned.
+        actual: usize,
+    },
     /// A provided external signature was not valid for any transparent input.
     InvalidExternalSignature {
         sig_index: usize,
@@ -100,6 +108,10 @@ impl fmt::Display for Error {
             Error::InvalidPqSignature { index } => write!(
                 f,
                 "The PQ signer returned an invalid signature for PQ input {index}"
+            ),
+            Error::PqSignatureCountMismatch { expected, actual } => write!(
+                f,
+                "The PQ signer returned {actual} signatures for {expected} PQ inputs"
             ),
             Error::InvalidExternalSignature { sig_index } => write!(
                 f,
@@ -146,6 +158,44 @@ impl From<Infallible> for Error {
     }
 }
 
+/// A request for one Bonsai signature of the signature digest of a PQ input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PqSigningRequest {
+    public_key: bonsai::PublicKey,
+    signature_digest: [u8; 32],
+}
+
+impl PqSigningRequest {
+    /// Constructs a request for a signature of `signature_digest`, made with the key of
+    /// `public_key`.
+    pub const fn new(public_key: bonsai::PublicKey, signature_digest: [u8; 32]) -> Self {
+        Self {
+            public_key,
+            signature_digest,
+        }
+    }
+
+    /// Returns the public key of the key that the signer must sign with.
+    pub const fn public_key(&self) -> &bonsai::PublicKey {
+        &self.public_key
+    }
+
+    /// Returns the signature digest that the signer must sign.
+    pub const fn signature_digest(&self) -> &[u8; 32] {
+        &self.signature_digest
+    }
+}
+
+/// The outcome of a [`PqSigner::sign`] call in which the signer did not fail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PqSigningOutcome {
+    /// One signature for each request, in the order of the requests.
+    Signed(Vec<bonsai::Signature>),
+    /// The signer holds no key for the request at this position in the list of requests.
+    /// The signer made no signature.
+    MissingKey(usize),
+}
+
 /// A source of Bonsai signatures for the PQ inputs of a transparent bundle.
 ///
 /// An implementor holds Bonsai signing keys, or can reach a device that holds them.
@@ -153,24 +203,48 @@ pub trait PqSigner {
     /// A failure of the signer, as distinct from its having no key.
     type Error;
 
-    /// Signs `signature_digest`, the signature digest of a PQ input, under the key of
-    /// `public_key`.
+    /// Signs the signature digests of all PQ inputs of one transparent bundle.
+    ///
+    /// Each Bonsai key has a signing budget ([ZIP 274]). The signer receives every request
+    /// of the bundle in one call, so that it can refuse all of them before it makes any
+    /// signature.
+    ///
+    /// Inputs: `requests` holds one request for each PQ input, in the order of the PQ
+    /// input list. Two requests can name the same public key.
     ///
     /// Outputs:
-    /// - `Ok(Some(signature))`: a Bonsai signature of `signature_digest` under
-    ///   [`pq::SIGNING_CONTEXT`](pq_bundle::SIGNING_CONTEXT), made with the key of
-    ///   `public_key`. The builder verifies it when the `pq-verification` feature is
-    ///   enabled, and trusts it otherwise.
-    /// - `Ok(None)`: the signer holds no key for `public_key`.
+    /// - `Ok(PqSigningOutcome::Signed(signatures))`: `signatures[i]` is a Bonsai signature
+    ///   of the signature digest of `requests[i]` under
+    ///   [`pq::SIGNING_CONTEXT`](pq_bundle::SIGNING_CONTEXT), made with the key of the
+    ///   public key of `requests[i]`. The builder verifies each signature when the
+    ///   `pq-verification` feature is enabled, and trusts it otherwise.
+    /// - `Ok(PqSigningOutcome::MissingKey(i))`: the signer holds no key for `requests[i]`.
+    ///   An implementor must return this outcome before it makes any signature.
     ///
     /// # Errors
     ///
-    /// Returns the signer's error if it has a key for `public_key` but fails to sign.
-    fn sign(
-        &self,
-        public_key: &bonsai::PublicKey,
-        signature_digest: &[u8; 32],
-    ) -> Result<Option<bonsai::Signature>, Self::Error>;
+    /// Returns the signer's error if the signer holds a key for every request but cannot
+    /// sign all of them.
+    ///
+    /// [ZIP 274]: https://zips.z.cash/zip-0274
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error>;
+}
+
+/// Returns whether `signature` is a valid signature of the signature digest of `request`
+/// under the public key of `request`.
+///
+/// Without the `pq-verification` feature, the function verifies nothing and returns
+/// `true`.
+#[cfg(feature = "transparent-inputs")]
+#[cfg_attr(not(feature = "pq-verification"), allow(unused_variables))]
+fn pq_signature_is_valid(request: &PqSigningRequest, signature: &bonsai::Signature) -> bool {
+    #[cfg(feature = "pq-verification")]
+    let valid = request
+        .public_key()
+        .verify(request.signature_digest(), signature);
+    #[cfg(not(feature = "pq-verification"))]
+    let valid = true;
+    valid
 }
 
 /// A [`PqSigner`] that holds no keys, for a caller with no PQ inputs to sign.
@@ -180,12 +254,13 @@ pub struct NoPqKeys;
 impl PqSigner for NoPqKeys {
     type Error = Infallible;
 
-    fn sign(
-        &self,
-        _: &bonsai::PublicKey,
-        _: &[u8; 32],
-    ) -> Result<Option<bonsai::Signature>, Self::Error> {
-        Ok(None)
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+        Ok(if requests.is_empty() {
+            PqSigningOutcome::Signed(Vec::new())
+        } else {
+            // This signer lacks the key of every request, and reports the first one.
+            PqSigningOutcome::MissingKey(0)
+        })
     }
 }
 
@@ -722,8 +797,9 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ///
     /// The function checks every input against its signing record, and every PQ input's
     /// body, before it calls `calculate_sighash` or `pq_signer`. It signs the legacy
-    /// inputs before the PQ inputs, so a missing legacy key costs no Bonsai signature. A
-    /// later PQ input can still fail after earlier PQ inputs were signed.
+    /// inputs before the PQ inputs, so a missing legacy key costs no Bonsai signature. It
+    /// then computes the signature digest of every PQ input, and calls `pq_signer` once
+    /// with all of them. A bundle without PQ inputs makes no call to `pq_signer`.
     ///
     /// # Errors
     ///
@@ -734,6 +810,8 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ///   single-key body, or a legacy input's script is not supported;
     /// - [`Error::MissingSigningKey`] if `signing_set` or `pq_signer` has no key for an
     ///   input;
+    /// - [`Error::PqSignatureCountMismatch`] if `pq_signer` returns a number of signatures
+    ///   that differs from the number of PQ inputs;
     /// - [`Error::InvalidPqSignature`] if `pq_signer` returns a signature that does not
     ///   verify, when the `pq-verification` feature is enabled;
     /// - the error of `calculate_sighash` or of `pq_signer`, converted into `E`.
@@ -874,42 +952,63 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
             .collect::<Result<_, _>>()?;
 
         #[cfg(feature = "transparent-inputs")]
-        let pq_vin = self
-            .authorization
-            .pq_inputs
-            .iter()
-            .zip(&self.pq_vin)
-            .zip(&pq_keys)
-            .enumerate()
-            .map(|(index, ((info, txin), public_key))| -> Result<_, E> {
-                let signature_digest =
+        let pq_vin = {
+            let requests = self
+                .authorization
+                .pq_inputs
+                .iter()
+                .zip(&self.pq_vin)
+                .zip(pq_keys)
+                .enumerate()
+                .map(|(index, ((info, txin), public_key))| {
                     calculate_sighash(SignableTransparentInput::Pq(SignablePqInput {
                         index,
                         prevout: info.outpoint().clone(),
                         sequence: txin.sequence(),
                         coin: info.coin(),
-                    }))?;
-                let signature = pq_signer
-                    .sign(public_key, &signature_digest)?
-                    .ok_or(Error::MissingSigningKey)?;
-                #[cfg(feature = "pq-verification")]
-                let valid = public_key.verify(&signature_digest, &signature);
-                #[cfg(not(feature = "pq-verification"))]
-                let valid = true;
-                if valid {
-                    // The compile-time checks on single-key input scripts show that this one
-                    // is within every limit.
-                    let script_sig = pq_bundle::input_script(&[signature.as_bytes()], info.body())
-                        .expect("a single-key input script is within the limits");
-                    Ok(
-                        pq_bundle::Input::new(info.outpoint().clone(), script_sig, txin.sequence())
-                            .expect("PQ input records have non-null outpoints"),
-                    )
-                } else {
-                    Err(Error::InvalidPqSignature { index }.into())
-                }
-            })
-            .collect::<Result<_, _>>()?;
+                    }))
+                    .map(|signature_digest| PqSigningRequest::new(public_key, signature_digest))
+                })
+                .collect::<Result<Vec<_>, E>>()?;
+            let signatures = if requests.is_empty() {
+                Vec::new()
+            } else {
+                match pq_signer.sign(&requests)? {
+                    PqSigningOutcome::Signed(signatures) if signatures.len() == requests.len() => {
+                        Ok(signatures)
+                    }
+                    PqSigningOutcome::Signed(signatures) => Err(Error::PqSignatureCountMismatch {
+                        expected: requests.len(),
+                        actual: signatures.len(),
+                    }),
+                    PqSigningOutcome::MissingKey(_) => Err(Error::MissingSigningKey),
+                }?
+            };
+            self.authorization
+                .pq_inputs
+                .iter()
+                .zip(&self.pq_vin)
+                .zip(requests.iter().zip(&signatures))
+                .enumerate()
+                .map(|(index, ((info, txin), (request, signature)))| {
+                    if pq_signature_is_valid(request, signature) {
+                        // The compile-time checks on single-key input scripts show that this
+                        // one is within every limit.
+                        let script_sig =
+                            pq_bundle::input_script(&[signature.as_bytes()], info.body())
+                                .expect("a single-key input script is within the limits");
+                        Ok(pq_bundle::Input::new(
+                            info.outpoint().clone(),
+                            script_sig,
+                            txin.sequence(),
+                        )
+                        .expect("PQ input records have non-null outpoints"))
+                    } else {
+                        Err(Error::InvalidPqSignature { index })
+                    }
+                })
+                .collect::<Result<Vec<_>, Error>>()?
+        };
         #[cfg(not(feature = "transparent-inputs"))]
         let pq_vin = vec![];
 
@@ -1445,7 +1544,7 @@ mod pq_tests {
     #[cfg(feature = "transparent-inputs")]
     mod signing {
         use alloc::{vec, vec::Vec};
-        use core::cell::RefCell;
+        use core::cell::{Cell, RefCell};
 
         use secp256k1::Message;
         use zcash_script::{
@@ -1458,8 +1557,8 @@ mod pq_tests {
         use crate::{
             address::Script,
             builder::{
-                Error, PqInputInfo, PqSigner, TransparentBuilder, TransparentSigningSet,
-                construct_script_sig,
+                Error, PqInputInfo, PqSigner, PqSigningOutcome, PqSigningRequest,
+                TransparentBuilder, TransparentSigningSet, construct_script_sig,
             },
             bundle::{
                 Authorized, Bundle, OutPoint,
@@ -1523,17 +1622,26 @@ mod pq_tests {
             }
         }
 
-        /// A signer holding Bonsai keys, which records the public keys it is asked for.
+        /// A Bonsai signature of `signature_digest` made with `key`.
+        fn bonsai_signature(key: &SigningKey, signature_digest: &[u8; 32]) -> bonsai::Signature {
+            bonsai::Signature::from_bytes(&key.sign(signature_digest, SIGNING_CONTEXT).unwrap())
+                .unwrap()
+        }
+
+        /// A signer holding Bonsai keys. It records the public keys of the requests of each
+        /// call, and counts the signatures that it makes.
         struct KeySigner {
             keys: Vec<SigningKey>,
-            requests: RefCell<Vec<bonsai::PublicKey>>,
+            calls: RefCell<Vec<Vec<bonsai::PublicKey>>>,
+            signatures_made: Cell<usize>,
         }
 
         impl KeySigner {
             fn new(keys: Vec<SigningKey>) -> Self {
                 Self {
                     keys,
-                    requests: RefCell::new(vec![]),
+                    calls: RefCell::new(vec![]),
+                    signatures_made: Cell::new(0),
                 }
             }
         }
@@ -1543,35 +1651,59 @@ mod pq_tests {
 
             fn sign(
                 &self,
-                public_key: &bonsai::PublicKey,
-                signature_digest: &[u8; 32],
-            ) -> Result<Option<bonsai::Signature>, SignerFailure> {
-                self.requests.borrow_mut().push(*public_key);
-                Ok(self
-                    .keys
+                requests: &[PqSigningRequest],
+            ) -> Result<PqSigningOutcome, SignerFailure> {
+                self.calls.borrow_mut().push(
+                    requests
+                        .iter()
+                        .map(|request| *request.public_key())
+                        .collect(),
+                );
+                let keys = requests
                     .iter()
-                    .find(|key| key.public_key() == *public_key.as_bytes())
-                    .map(|key| {
-                        bonsai::Signature::from_bytes(
-                            &key.sign(signature_digest, SIGNING_CONTEXT).unwrap(),
-                        )
-                        .unwrap()
-                    }))
+                    .enumerate()
+                    .map(|(position, request)| {
+                        self.keys
+                            .iter()
+                            .find(|key| key.public_key() == *request.public_key().as_bytes())
+                            .ok_or(position)
+                    })
+                    .collect::<Result<Vec<_>, _>>();
+                Ok(match keys {
+                    Err(position) => PqSigningOutcome::MissingKey(position),
+                    Ok(keys) => PqSigningOutcome::Signed(
+                        requests
+                            .iter()
+                            .zip(keys)
+                            .map(|(request, key)| {
+                                self.signatures_made.set(self.signatures_made.get() + 1);
+                                bonsai_signature(key, request.signature_digest())
+                            })
+                            .collect(),
+                    ),
+                })
             }
         }
 
-        /// A signer that fails on every request.
+        /// A signer that fails on every call.
         struct FailingSigner;
 
         impl PqSigner for FailingSigner {
             type Error = SignerFailure;
 
-            fn sign(
-                &self,
-                _: &bonsai::PublicKey,
-                _: &[u8; 32],
-            ) -> Result<Option<bonsai::Signature>, SignerFailure> {
+            fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, SignerFailure> {
                 Err(SignerFailure)
+            }
+        }
+
+        /// A signer that returns no signatures, whatever the requests are.
+        struct NoSignaturesSigner;
+
+        impl PqSigner for NoSignaturesSigner {
+            type Error = SignerFailure;
+
+            fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, SignerFailure> {
+                Ok(PqSigningOutcome::Signed(vec![]))
             }
         }
 
@@ -1759,7 +1891,7 @@ mod pq_tests {
                     ),
                     Err(TestError::Builder(Error::UnsupportedScript))
                 );
-                assert!(signer.requests.borrow().is_empty());
+                assert!(signer.calls.borrow().is_empty());
             }
         }
 
@@ -1780,7 +1912,7 @@ mod pq_tests {
                     index: 0
                 }))
             );
-            assert!(signer.requests.borrow().is_empty());
+            assert!(signer.calls.borrow().is_empty());
         }
 
         /// A signer that signs every request with one fixed key.
@@ -1793,14 +1925,13 @@ mod pq_tests {
 
             fn sign(
                 &self,
-                _: &bonsai::PublicKey,
-                signature_digest: &[u8; 32],
-            ) -> Result<Option<bonsai::Signature>, SignerFailure> {
-                Ok(Some(
-                    bonsai::Signature::from_bytes(
-                        &self.0.sign(signature_digest, SIGNING_CONTEXT).unwrap(),
-                    )
-                    .unwrap(),
+                requests: &[PqSigningRequest],
+            ) -> Result<PqSigningOutcome, SignerFailure> {
+                Ok(PqSigningOutcome::Signed(
+                    requests
+                        .iter()
+                        .map(|request| bonsai_signature(&self.0, request.signature_digest()))
+                        .collect(),
                 ))
             }
         }
@@ -1829,7 +1960,85 @@ mod pq_tests {
                 sign(builder, &TransparentSigningSet::new(), &signer),
                 Err(TestError::Builder(Error::MissingSigningKey))
             );
-            assert_eq!(*signer.requests.borrow(), [public_key(&bonsai_key(1))]);
+            assert_eq!(*signer.calls.borrow(), [vec![public_key(&bonsai_key(1))]]);
+        }
+
+        #[test]
+        fn a_missing_pq_key_costs_no_pq_signature() {
+            let (held, missing) = (bonsai_key(1), bonsai_key(2));
+            let mut builder = TransparentBuilder::empty();
+            builder.add_pq_input(single_key_input(0, &held, pq::Scheme::BONSAI));
+            builder.add_pq_input(single_key_input(1, &missing, pq::Scheme::BONSAI));
+            let signer = KeySigner::new(vec![bonsai_key(1)]);
+            assert_eq!(
+                sign(builder, &TransparentSigningSet::new(), &signer),
+                Err(TestError::Builder(Error::MissingSigningKey))
+            );
+            assert_eq!(
+                *signer.calls.borrow(),
+                [vec![public_key(&held), public_key(&missing)]]
+            );
+            assert_eq!(signer.signatures_made.get(), 0);
+        }
+
+        #[test]
+        fn two_pq_inputs_of_one_key_are_signed_in_one_call() {
+            let key = bonsai_key(1);
+            let inputs = [0, 1].map(|index| single_key_input(index, &key, pq::Scheme::BONSAI));
+            let mut builder = TransparentBuilder::empty();
+            for input in &inputs {
+                builder.add_pq_input(input.clone());
+            }
+            let signer = KeySigner::new(vec![bonsai_key(1)]);
+            let signed = sign(builder, &TransparentSigningSet::new(), &signer).unwrap();
+            assert_eq!(
+                *signer.calls.borrow(),
+                [vec![public_key(&key), public_key(&key)]]
+            );
+            assert_eq!(signer.signatures_made.get(), inputs.len());
+            for (index, pq_input) in signed.pq_inputs().iter().enumerate() {
+                assert_eq!(
+                    pq_input.script_sig(),
+                    &expected_script_sig(&key, &pq_digest(index))
+                );
+                #[cfg(feature = "pq-verification")]
+                assert_eq!(
+                    inputs[index].coin().verify_spend(
+                        pq_input.script_sig(),
+                        &pq::verification::BonsaiSignatureChecker::new(
+                            pq_digest(index),
+                            0,
+                            pq_input.sequence(),
+                        ),
+                    ),
+                    Ok(())
+                );
+            }
+        }
+
+        #[test]
+        fn signing_rejects_a_wrong_number_of_signatures() {
+            let mut builder = TransparentBuilder::empty();
+            builder.add_pq_input(single_key_input(0, &bonsai_key(1), pq::Scheme::BONSAI));
+            assert_eq!(
+                sign(builder, &TransparentSigningSet::new(), &NoSignaturesSigner),
+                Err(TestError::Builder(Error::PqSignatureCountMismatch {
+                    expected: 1,
+                    actual: 0
+                }))
+            );
+        }
+
+        #[test]
+        fn a_bundle_without_pq_inputs_makes_no_signer_call() {
+            let (legacy_key, legacy) = legacy_input(0);
+            let mut builder = TransparentBuilder::empty();
+            builder.add_input(legacy);
+            let mut signing_set = TransparentSigningSet::new();
+            signing_set.add_key(legacy_key);
+            let signer = KeySigner::new(vec![]);
+            assert!(sign(builder, &signing_set, &signer).is_ok());
+            assert!(signer.calls.borrow().is_empty());
         }
 
         #[test]
@@ -1853,7 +2062,7 @@ mod pq_tests {
                 sign(builder, &TransparentSigningSet::new(), &signer),
                 Err(TestError::Builder(Error::MissingSigningKey))
             );
-            assert!(signer.requests.borrow().is_empty());
+            assert!(signer.calls.borrow().is_empty());
         }
 
         #[test]
