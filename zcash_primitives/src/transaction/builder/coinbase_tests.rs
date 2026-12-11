@@ -2,7 +2,7 @@ use core::convert::Infallible;
 
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
-use transparent::{address::TransparentAddress, builder::TransparentSigningSet};
+use transparent::{address::TransparentAddress, builder::TransparentSigningSet, bundle::pq};
 use zcash_protocol::{
     consensus::BlockHeight,
     value::{ZatBalance, Zatoshis},
@@ -19,10 +19,19 @@ use crate::transaction::{
     },
 };
 
+#[cfg(feature = "transparent-inputs")]
+use {
+    sapling::prover::mock::{MockOutputProver, MockSpendProver},
+    transparent::builder::PqSigner,
+};
+
 /// The block height used by the local NU8 network.
 const HEIGHT: u32 = 11;
 /// A transparent recipient whose key need not be known to construct a coinbase.
 const RECIPIENT: TransparentAddress = TransparentAddress::PublicKeyHash([7; 20]);
+/// A fixed Bonsai recipient whose secret key is not needed for coinbase outputs.
+const PQ_RECIPIENT: pq::bonsai::PublicKey =
+    pq::bonsai::PublicKey::from_array([3; pq::bonsai::PUBLIC_KEY_BYTES]);
 
 fn config(height: u32, subsidy: u64, lockbox: u64, fees: u64) -> V7CoinbaseConfig {
     V7CoinbaseConfig::new(
@@ -245,6 +254,74 @@ fn v7_coinbase_builder_rejects_transparent_inputs() {
         build(builder),
         Err(Error::V7Consensus(
             crate::transaction::V7ConsensusError::CoinbaseTransparentInputs { .. }
+        ))
+    ));
+}
+
+/// Returns a PQ output of `value` zatoshis that pays a fixed Bonsai key.
+fn pq_output(value: u64) -> pq::Output<Zatoshis> {
+    pq::Output::new(
+        Zatoshis::from_u64(value).unwrap(),
+        pq::Scheme::BONSAI,
+        pq::Commitment::from_body(&PQ_RECIPIENT.single_key_body()),
+    )
+}
+
+#[test]
+fn v7_coinbase_builder_splits_payout_between_legacy_and_pq_outputs() {
+    let mut builder = builder(config(HEIGHT, 100, 20, 10), 42);
+    let paid = pq_output(42);
+    builder.add_transparent_pq_output(paid.clone());
+    let tx = build(builder).unwrap();
+    let transparent = tx.transparent_bundle().unwrap();
+    assert_eq!(transparent.vout()[0].value(), Zatoshis::const_from_u64(42));
+    assert_eq!(transparent.pq_outputs(), core::slice::from_ref(&paid));
+    tx.check_v7_consensus_rules().unwrap();
+    let mut wire = vec![];
+    tx.write(&mut wire).unwrap();
+    assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);
+}
+
+#[test]
+#[cfg(feature = "transparent-inputs")]
+fn v7_coinbase_builder_rejects_pq_inputs_before_signing() {
+    struct MustNotSign;
+
+    impl PqSigner for MustNotSign {
+        type Error = Infallible;
+
+        fn sign(
+            &self,
+            _: &pq::bonsai::PublicKey,
+            _: &[u8; 32],
+        ) -> Result<Option<pq::bonsai::Signature>, Self::Error> {
+            panic!("coinbase PQ inputs must be rejected before signing");
+        }
+    }
+
+    let mut builder = builder(config(HEIGHT, 1, 0, 0), 1);
+    let body = zcash_script::script::Code(PQ_RECIPIENT.single_key_body().to_vec());
+    builder.add_transparent_pq_input(
+        transparent::builder::PqInputInfo::from_parts(
+            transparent::bundle::OutPoint::new([1; 32], 0),
+            pq_output(0),
+            body,
+        )
+        .unwrap(),
+    );
+    assert!(matches!(
+        builder.build(
+            &TransparentSigningSet::new(),
+            &MustNotSign,
+            &[],
+            &[],
+            UnwrapErr(SysRng),
+            &MockSpendProver,
+            &MockOutputProver,
+            &zip317::FeeRule::standard(),
+        ),
+        Err(Error::V7Consensus(
+            crate::transaction::V7ConsensusError::CoinbaseTransparentInputs { tx_in_count: 1 }
         ))
     ));
 }

@@ -1108,8 +1108,7 @@ impl<P, U> Builder<P, U> {
             && (version != TxVersion::V7
                 || !self
                     .params
-                    .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
-                || self.build_config.is_coinbase())
+                    .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height))
         {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
@@ -1551,8 +1550,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Adds a validated PQ coin to be spent, in independent PQ input order.
     ///
-    /// Building requires V7, NU8 activation, and a non-coinbase configuration.
-    /// Select V7 explicitly with [`Self::propose_version`].
+    /// Building requires V7 and NU8 activation. Select V7 explicitly with
+    /// [`Self::propose_version`]. A coinbase transaction cannot spend a PQ coin, so
+    /// building a [`BuildConfig::V7Coinbase`] transaction with a PQ input returns
+    /// [`Error::V7Consensus`].
     #[cfg(feature = "transparent-inputs")]
     pub fn add_transparent_pq_input(&mut self, input: PqInputInfo<Zatoshis>) {
         self.transparent_builder.add_pq_input(input);
@@ -1560,8 +1561,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Adds a PQ output, in insertion order.
     ///
-    /// Building requires V7, NU8 activation, and a non-coinbase configuration.
-    /// Select V7 explicitly with [`Self::propose_version`].
+    /// Building requires V7 and NU8 activation. Select V7 explicitly with
+    /// [`Self::propose_version`]; a [`BuildConfig::V7Coinbase`] builder always builds V7.
     pub fn add_transparent_pq_output(&mut self, output: pq::Output<Zatoshis>) {
         self.transparent_builder.add_pq_output(output);
     }
@@ -1938,13 +1939,16 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     block_height: config.bundle.block_height(),
                 });
             }
+            // The consensus rule counts legacy and PQ inputs together.
             #[cfg(feature = "transparent-inputs")]
-            if !self.transparent_builder.inputs().is_empty() {
-                return Err(Error::V7Consensus(
-                    super::V7ConsensusError::CoinbaseTransparentInputs {
-                        tx_in_count: self.transparent_builder.inputs().len(),
-                    },
-                ));
+            {
+                let tx_in_count = self.transparent_builder.inputs().len()
+                    + self.transparent_builder.pq_inputs().len();
+                if tx_in_count != 0 {
+                    return Err(Error::V7Consensus(
+                        super::V7ConsensusError::CoinbaseTransparentInputs { tx_in_count },
+                    ));
+                }
             }
             Some(config.bundle.clone())
         } else {
