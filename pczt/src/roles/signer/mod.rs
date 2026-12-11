@@ -69,7 +69,7 @@ use crate::{
         FLAG_HAS_SIGHASH_SINGLE, FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE,
         FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE, Global,
     },
-    is_v7_version, precompute_sighash_data,
+    precompute_sighash_data,
 };
 
 pub use crate::EffectsOnly;
@@ -173,6 +173,8 @@ impl Signer {
     /// Returns [`Error::Extract`] if the transaction version, branch, v7 expiry
     /// height or signature counts are unsupported, or a bundle cannot be extracted.
     pub fn new(pczt: Pczt) -> Result<Self, Error> {
+        pczt.validate_signer_keys()
+            .map_err(ExtractError::InvalidPczt)?;
         let anchor_requirement =
             crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);
         let empty_ironwood = pczt
@@ -239,7 +241,7 @@ impl Signer {
 
     /// Returns the policy applied to transparent inputs.
     fn transparent_sighash_policy(&self) -> SighashPolicy {
-        if is_v7_version(self.global.tx_version) {
+        if self.global.is_v7() {
             crate::roles::v7_sighash_policy(self.transparent_sighash_policy)
         } else {
             self.transparent_sighash_policy
@@ -525,9 +527,7 @@ impl Signer {
 
         // Update transaction modifiability: all transaction effects have been committed
         // to by the signature.
-        self.global.tx_modifiable &= !(FLAG_TRANSPARENT_INPUTS_MODIFIABLE
-            | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
-            | FLAG_SHIELDED_MODIFIABLE);
+        self.global.freeze_modifications();
 
         Ok(())
     }
@@ -620,9 +620,7 @@ impl Signer {
 
         // Update transaction modifiability: all transaction effects have been committed
         // to by the signature.
-        self.global.tx_modifiable &= !(FLAG_TRANSPARENT_INPUTS_MODIFIABLE
-            | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
-            | FLAG_SHIELDED_MODIFIABLE);
+        self.global.freeze_modifications();
 
         Ok(())
     }
@@ -691,9 +689,7 @@ impl Signer {
 
         // Update transaction modifiability: all transaction effects have been committed
         // to by the signature.
-        self.global.tx_modifiable &= !(FLAG_TRANSPARENT_INPUTS_MODIFIABLE
-            | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
-            | FLAG_SHIELDED_MODIFIABLE);
+        self.global.freeze_modifications();
 
         Ok(())
     }
@@ -930,6 +926,11 @@ mod tests {
         let rejected = signer.finish();
         assert!(rejected.sapling.spends[0].spend_auth_sig.is_none());
         assert_eq!(
+            rejected.sapling.spends[1].spend_auth_sig,
+            baseline.sapling.spends[1].spend_auth_sig
+        );
+        #[cfg(feature = "unstable-pczt-v3")]
+        assert_eq!(
             rejected.serialize().unwrap(),
             baseline.clone().serialize().unwrap()
         );
@@ -968,8 +969,12 @@ mod tests {
                     )
                 )
             ));
+            let rejected = signer.finish();
+            assert_eq!(rejected.orchard, baseline.orchard);
+            assert_eq!(rejected.ironwood, baseline.ironwood);
+            #[cfg(feature = "unstable-pczt-v3")]
             assert_eq!(
-                signer.finish().serialize().unwrap(),
+                rejected.serialize().unwrap(),
                 baseline.clone().serialize().unwrap()
             );
             let mut signer = Signer::new(baseline.clone()).unwrap();
@@ -1063,6 +1068,7 @@ mod tests {
             // runs; nothing about signing required it to be present.
             let anchor = orchard::Anchor::empty_tree();
             let pczt = Updater::new(pczt)
+                .expect("valid PCZT")
                 .set_ironwood_anchor(anchor)
                 .unwrap()
                 .finish();
@@ -1218,6 +1224,10 @@ mod v7_policy_tests {
             user_address: None,
             proprietary: BTreeMap::new(),
         });
+        #[cfg(feature = "unstable-pczt-v3")]
+        {
+            pczt.global.fee = Some(zcash_protocol::value::Zatoshis::const_from_u64(500));
+        }
         (pczt, sk)
     }
 

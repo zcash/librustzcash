@@ -514,7 +514,7 @@ jobs:
         shell: bash
         run: |
           cargo check -p zcash_primitives --lib --no-default-features
-          for feature in circuits test-dependencies transparent-inputs; do
+          for feature in circuits test-dependencies transparent-inputs unstable-pczt-v3; do
             cargo check \
               -p zcash_primitives \
               --lib \
@@ -532,26 +532,9 @@ jobs:
             transaction::tests::tx_serialization_roundtrip_nu7 \
             transaction::v4_sapling_tests::
       - name: Check standalone pczt roles
-        shell: bash
-        run: |
-          for feature in orchard sapling spend-finalizer zcp-builder signer io-finalizer tx-extractor; do
-            cargo check \
-              -p pczt \
-              --lib \
-              --no-default-features \
-              --features "$feature"
-          done
+        run: .github/helpers/check-pczt-features.sh
       - name: Test PCZT compatibility and NuTachyon V7 workflows
-        shell: bash
-        run: |
-          for cfg in '' '--cfg zcash_unstable="nutachyon"'; do
-            RUSTFLAGS="$cfg" cargo test -p pczt --lib --no-default-features \
-              --features zcp-builder,signer,spend-finalizer,io-finalizer -- \
-              roles::creator::tests::tx_version_follows_branch \
-              roles::creator::tests::nutachyon_defaults_to_v7 \
-              roles::signer::tests::io_finalizer_and_signer_succeed_with_absent_ironwood_anchor \
-              extraction_tests::
-          done
+        run: .github/helpers/test-pczt-v7.sh
       # The `circuits` feature adds proof creation to both shielded protocols.
       # Probe it outside the workspace to avoid feature unification.
       - name: Check standalone proving feature boundaries from a downstream crate
@@ -1015,6 +998,16 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint CI shell scripts
+        run: shellcheck .github/helpers/*.sh
+
   readme-graph:
     name: Readme dependency graph
     runs-on: ubuntu-latest
@@ -1164,6 +1157,7 @@ jobs:
       - doc-links
       - fmt
       - protobuf
+      - shellcheck
       - release-tags
       - uuid
     if: ${{ always() }}

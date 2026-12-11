@@ -135,7 +135,7 @@ pub(crate) fn finalize_pczt<P: Parameters, R: Rng + CryptoRng>(
     account_derivation: Option<&AccountDerivation>,
 ) -> Result<pczt::Pczt, BuildError> {
     let created = Creator::build_from_parts(parts)
-        .ok_or_else(|| BuildError::Build("pczt creation failed".into()))?;
+        .map_err(|e| BuildError::Build(format!("pczt creation: {e:?}")))?;
     let finalized = IoFinalizer::new(created)
         .finalize_io(rng)
         .map_err(|e| BuildError::Build(format!("io finalize: {e:?}")))?;
@@ -173,6 +173,7 @@ pub(crate) fn finalize_pczt<P: Parameters, R: Rng + CryptoRng>(
     }
 
     Updater::new(finalized)
+        .expect("PCZT was IO-finalized")
         .update_orchard_with(|updater| stamp(updater, params, derivation))
         .map_err(|e| BuildError::Build(format!("stamp orchard derivation: {e:?}")))?
         .update_ironwood_with(|updater| stamp(updater, params, derivation))
@@ -249,6 +250,7 @@ pub(crate) mod test_util {
 
         let (mut unsigned, mut unidentifiable) = (0, 0);
         pczt::roles::verifier::Verifier::new(pczt.clone())
+            .expect("PCZT was constructed by the builder")
             .with_orchard::<core::convert::Infallible, _>(|bundle| {
                 count(bundle, &mut unsigned, &mut unidentifiable);
                 Ok(())

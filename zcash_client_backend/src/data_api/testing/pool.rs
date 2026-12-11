@@ -6500,7 +6500,7 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
     }
 
     let branch_id = consensus::BranchId::try_from(*pczt.global().consensus_branch_id()).unwrap();
-    let prover = Prover::new(pczt);
+    let prover = Prover::new(pczt).expect("valid PCZT");
     let prover = match to_pool {
         ShieldedPool::Sapling => {
             let sapling_prover = LocalTxProver::bundled();
@@ -11890,6 +11890,7 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
         }
     }
     pczt::roles::verifier::Verifier::new(pczt_created.clone())
+        .expect("valid PCZT")
         .with_orchard::<Infallible, _>(|bundle| {
             assert_signable_orchard_bundle(bundle);
             Ok(())
@@ -11937,6 +11938,7 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
         .circuit_version(),
     );
     let pczt_proven = Prover::new(pczt_updated)
+        .expect("valid PCZT")
         .create_orchard_proof(UnwrapErr(SysRng), orchard_pk)
         .unwrap()
         .create_sapling_proofs(UnwrapErr(SysRng), &sapling_prover, &sapling_prover)
@@ -13409,6 +13411,7 @@ where
         let mut orchard = vec![];
         let mut ironwood = vec![];
         pczt::roles::verifier::Verifier::new(pczt)
+            .expect("valid PCZT")
             .with_orchard::<Infallible, _>(|bundle| {
                 orchard = for_bundle(bundle);
                 Ok(())
@@ -13660,6 +13663,7 @@ where
     let usk = st.get_account().usk().clone();
     let ask = orchard::keys::SpendAuthorizingKey::from(OrchardPoolTester::usk_to_sk(&usk));
     let signed_view = pczt::roles::low_level_signer::Signer::new(transported_view)
+        .expect("valid PCZT")
         .sign_orchard_with::<pczt::roles::low_level_signer::OrchardParseError, _>(|_, bundle, _| {
             for &index in &orchard_signable {
                 bundle.actions_mut()[index]
@@ -13771,6 +13775,7 @@ where
         .circuit_version(),
     );
     let proven = Prover::new(authorized)
+        .expect("valid PCZT")
         .create_orchard_proof(UnwrapErr(SysRng), orchard_pk)
         .unwrap()
         .create_ironwood_proof(UnwrapErr(SysRng), orchard_pk)

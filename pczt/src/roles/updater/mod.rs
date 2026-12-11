@@ -8,6 +8,9 @@ use alloc::{string::String, vec::Vec};
 use crate::{Pczt, common::Global};
 
 #[cfg(any(feature = "sapling", feature = "orchard"))]
+use crate::common::AnchorRequirement;
+
+#[cfg(any(feature = "sapling", feature = "orchard"))]
 use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 #[cfg(any(feature = "sapling", feature = "orchard"))]
 use zcash_protocol::{
@@ -36,8 +39,11 @@ pub struct Updater {
 
 impl Updater {
     /// Instantiates the Updater role with the given PCZT.
-    pub fn new(pczt: Pczt) -> Self {
-        Self { pczt }
+    ///
+    /// Returns an error for repeated transparent outpoints or invalid modification flags.
+    pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
+        pczt.validate()?;
+        Ok(Self { pczt })
     }
 
     /// Updates the global transaction details with information in the given closure.
@@ -73,17 +79,23 @@ impl Updater {
     /// Sapling spend proofs depend on the anchor, so this must be called before
     /// proof creation for Sapling spends.
     ///
-    /// Returns an error if the PCZT's transaction format does not support this
-    /// update, if any Sapling spend proof is already present, or if the PCZT
-    /// already contains a different Sapling anchor.
+    /// Replacing the anchor clears the bundle's spend proofs; setting the current
+    /// anchor again keeps them. Returns an error for an unsupported transaction format
+    /// or if a present witness cannot be verified against the anchor.
     #[cfg(feature = "sapling")]
     pub fn set_sapling_anchor(
         mut self,
         anchor: ::sapling::Anchor,
     ) -> Result<Self, AnchorUpdateError> {
         ensure_anchor_update_supported(&self.pczt.global)?;
-        ensure_no_sapling_spend_proof(&self.pczt.sapling)?;
-        set_anchor(&mut self.pczt.sapling.anchor, anchor.to_bytes())?;
+        let anchor = Some(anchor.to_bytes());
+        if self.pczt.sapling.anchor != anchor {
+            self.pczt.sapling.anchor = anchor;
+            for spend in &mut self.pczt.sapling.spends {
+                spend.zkproof = None;
+            }
+        }
+        check_sapling_witnesses(&self.pczt.sapling)?;
         Ok(self)
     }
 
@@ -94,17 +106,20 @@ impl Updater {
     /// Orchard proofs depend on the anchor, so this must be called before proof
     /// creation.
     ///
-    /// Returns an error if the PCZT's transaction format does not support this
-    /// update, if an Orchard proof is already present, or if the PCZT already
-    /// contains a different Orchard anchor.
+    /// Replacing the anchor clears the bundle's proof; setting the current anchor
+    /// again keeps it. Returns an error for an unsupported transaction format or if a
+    /// present witness cannot be verified against the anchor.
     #[cfg(feature = "orchard")]
     pub fn set_orchard_anchor(
         mut self,
         anchor: ::orchard::Anchor,
     ) -> Result<Self, AnchorUpdateError> {
-        ensure_anchor_update_supported(&self.pczt.global)?;
-        ensure_no_orchard_proof_for_anchor(&self.pczt.orchard)?;
-        set_anchor(&mut self.pczt.orchard.anchor, anchor.to_bytes())?;
+        set_orchard_protocol_anchor(
+            &mut self.pczt.orchard,
+            &self.pczt.global,
+            ::orchard::ValuePool::Orchard,
+            anchor,
+        )?;
         Ok(self)
     }
 
@@ -115,17 +130,20 @@ impl Updater {
     /// Ironwood proofs depend on the anchor, so this must be called before proof
     /// creation.
     ///
-    /// Returns an error if the PCZT's transaction format does not support this
-    /// update, if an Ironwood proof is already present, or if the PCZT already
-    /// contains a different Ironwood anchor.
+    /// Replacing the anchor clears the bundle's proof; setting the current anchor
+    /// again keeps it. Returns an error for an unsupported transaction format or if a
+    /// present witness cannot be verified against the anchor.
     #[cfg(feature = "orchard")]
     pub fn set_ironwood_anchor(
         mut self,
         anchor: ::orchard::Anchor,
     ) -> Result<Self, AnchorUpdateError> {
-        ensure_anchor_update_supported(&self.pczt.global)?;
-        ensure_no_orchard_proof_for_anchor(&self.pczt.ironwood)?;
-        set_anchor(&mut self.pczt.ironwood.anchor, anchor.to_bytes())?;
+        set_orchard_protocol_anchor(
+            &mut self.pczt.ironwood,
+            &self.pczt.global,
+            ::orchard::ValuePool::Ironwood,
+            anchor,
+        )?;
         Ok(self)
     }
 
@@ -136,13 +154,15 @@ impl Updater {
     /// creation for the updated spends.
     ///
     /// Returns an error if any witness references a spend index that does not
-    /// exist, or if a target spend proof is already present.
+    /// exist, a target spend proof is already present, or a present witness cannot
+    /// be verified against the bundle's anchor.
     #[cfg(feature = "sapling")]
     pub fn set_sapling_spend_witnesses(
         mut self,
         witnesses: impl IntoIterator<Item = (usize, ::sapling::MerklePath)>,
     ) -> Result<Self, SpendWitnessUpdateError> {
         set_sapling_spend_witnesses(&mut self.pczt.sapling.spends, witnesses)?;
+        check_sapling_witnesses(&self.pczt.sapling)?;
 
         Ok(self)
     }
@@ -155,7 +175,8 @@ impl Updater {
     ///
     /// Returns an error if any witness references an action index that does not
     /// exist, if the Orchard bundle is not using Orchard note plaintexts, or if
-    /// an Orchard proof is already present.
+    /// an Orchard proof is already present. Present witnesses must verify against
+    /// the bundle's anchor when it is set.
     #[cfg(feature = "orchard")]
     pub fn set_orchard_spend_witnesses(
         mut self,
@@ -166,6 +187,11 @@ impl Updater {
         }
         ensure_no_orchard_proof_for_witness(&self.pczt.orchard)?;
         set_orchard_spend_witnesses(&mut self.pczt.orchard.actions, witnesses)?;
+        check_orchard_witnesses(
+            &self.pczt.orchard,
+            &self.pczt.global,
+            ::orchard::ValuePool::Orchard,
+        )?;
 
         Ok(self)
     }
@@ -178,7 +204,8 @@ impl Updater {
     ///
     /// Returns an error if any witness references an action index that does not
     /// exist, if the Ironwood bundle is not using Ironwood note plaintexts, or if
-    /// an Ironwood proof is already present.
+    /// an Ironwood proof is already present. Present witnesses must verify against
+    /// the bundle's anchor when it is set.
     #[cfg(feature = "orchard")]
     pub fn set_ironwood_spend_witnesses(
         mut self,
@@ -189,6 +216,11 @@ impl Updater {
         }
         ensure_no_orchard_proof_for_witness(&self.pczt.ironwood)?;
         set_orchard_spend_witnesses(&mut self.pczt.ironwood.actions, witnesses)?;
+        check_orchard_witnesses(
+            &self.pczt.ironwood,
+            &self.pczt.global,
+            ::orchard::ValuePool::Ironwood,
+        )?;
 
         Ok(self)
     }
@@ -199,21 +231,39 @@ impl Updater {
     }
 }
 
-#[cfg(feature = "sapling")]
-fn ensure_no_sapling_spend_proof(bundle: &crate::sapling::Bundle) -> Result<(), AnchorUpdateError> {
-    if bundle.spends.iter().any(|spend| spend.zkproof.is_some()) {
-        Err(AnchorUpdateError::ProofAlreadyPresent)
-    } else {
-        Ok(())
+/// Sets an Orchard-protocol bundle's anchor, clears its proof if this replaces the
+/// anchor, and verifies its present witnesses against the anchor.
+#[cfg(feature = "orchard")]
+fn set_orchard_protocol_anchor(
+    bundle: &mut crate::orchard::Bundle,
+    global: &Global,
+    pool: ::orchard::ValuePool,
+    anchor: ::orchard::Anchor,
+) -> Result<(), AnchorUpdateError> {
+    ensure_anchor_update_supported(global)?;
+    let anchor = Some(anchor.to_bytes());
+    if bundle.anchor != anchor {
+        bundle.anchor = anchor;
+        bundle.zkproof = None;
     }
+    check_orchard_witnesses(bundle, global, pool)?;
+    Ok(())
 }
 
-#[cfg(feature = "orchard")]
-fn ensure_no_orchard_proof_for_anchor(
-    bundle: &crate::orchard::Bundle,
-) -> Result<(), AnchorUpdateError> {
-    if bundle.zkproof.is_some() {
-        Err(AnchorUpdateError::ProofAlreadyPresent)
+/// A spend's serialized Merkle witness: its note position and authentication path.
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+type Witness = Option<(u32, [[u8; 32]; 32])>;
+
+/// Runs `check` if the witnesses `after` an update differ from the `before`
+/// snapshot, so that an update leaving every witness unchanged is not re-verified.
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+fn check_if_witnesses_changed(
+    before: &[Witness],
+    after: impl Iterator<Item = Witness>,
+    check: impl FnOnce() -> Result<(), WitnessUpdateError>,
+) -> Result<(), WitnessUpdateError> {
+    if after.ne(before.iter().copied()) {
+        check()
     } else {
         Ok(())
     }
@@ -248,17 +298,6 @@ fn ensure_anchor_update_supported(global: &Global) -> Result<(), AnchorUpdateErr
         Ok(BranchId::NuTachyon) => Ok(()),
         Ok(_) => Err(AnchorUpdateError::UnsupportedConsensusBranchId),
         Err(_) => Err(AnchorUpdateError::UnknownConsensusBranchId),
-    }
-}
-
-#[cfg(any(feature = "sapling", feature = "orchard"))]
-fn set_anchor(slot: &mut Option<[u8; 32]>, anchor: [u8; 32]) -> Result<(), AnchorUpdateError> {
-    match slot {
-        Some(existing) if *existing != anchor => Err(AnchorUpdateError::ConflictingAnchor),
-        _ => {
-            *slot = Some(anchor);
-            Ok(())
-        }
     }
 }
 
@@ -314,27 +353,94 @@ impl GlobalUpdater<'_> {
     }
 }
 
+/// Errors from checking a shielded bundle's present witnesses against its anchor.
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WitnessUpdateError {
+    /// The bundle cannot be parsed for witness verification.
+    InvalidBundle,
+    /// A present witness cannot be verified against the bundle's anchor.
+    InconsistentWitness,
+}
+
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+impl core::fmt::Display for WitnessUpdateError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidBundle => f.write_str("bundle cannot be parsed for witness verification"),
+            Self::InconsistentWitness => {
+                f.write_str("witness cannot be verified against the anchor")
+            }
+        }
+    }
+}
+
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+impl core::error::Error for WitnessUpdateError {}
+
+#[cfg(feature = "sapling")]
+fn check_sapling_witnesses(bundle: &crate::sapling::Bundle) -> Result<(), WitnessUpdateError> {
+    if bundle.anchor.is_none() || bundle.spends.iter().all(|spend| spend.witness.is_none()) {
+        return Ok(());
+    }
+    let parsed = bundle
+        .clone()
+        .into_parsed(AnchorRequirement::Required)
+        .map_err(|_| WitnessUpdateError::InvalidBundle)?;
+    crate::sapling::verify_witnesses_root_to_anchor(&parsed.bundle, *parsed.bundle.anchor())
+        .map_err(|_| WitnessUpdateError::InconsistentWitness)
+}
+
+#[cfg(feature = "orchard")]
+fn check_orchard_witnesses(
+    bundle: &crate::orchard::Bundle,
+    global: &Global,
+    pool: ::orchard::ValuePool,
+) -> Result<(), WitnessUpdateError> {
+    if bundle.anchor.is_none()
+        || bundle
+            .actions
+            .iter()
+            .all(|action| action.spend.witness.is_none())
+    {
+        return Ok(());
+    }
+    let parsed = match pool {
+        ::orchard::ValuePool::Orchard => bundle.clone().into_parsed_with_version(
+            crate::orchard::orchard_bundle_version(global)
+                .ok_or(WitnessUpdateError::InvalidBundle)?,
+            AnchorRequirement::Required,
+        ),
+        ::orchard::ValuePool::Ironwood => bundle
+            .clone()
+            .into_ironwood_parsed(AnchorRequirement::Required),
+    }
+    .map_err(|_| WitnessUpdateError::InvalidBundle)?;
+    crate::orchard::verify_witnesses_root_to_anchor(&parsed.bundle, *parsed.bundle.anchor())
+        .map_err(|_| WitnessUpdateError::InconsistentWitness)
+}
+
 /// Errors that can occur while setting Sapling, Orchard, or Ironwood anchors.
 #[cfg(any(feature = "sapling", feature = "orchard"))]
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AnchorUpdateError {
+    /// A present witness could not be verified against the requested anchor.
+    Witness(WitnessUpdateError),
     /// The PCZT transaction format does not support this update.
     UnsupportedTransactionFormat,
     /// The PCZT's consensus branch ID is unrecognized.
     UnknownConsensusBranchId,
     /// The PCZT's consensus branch ID does not support this update.
     UnsupportedConsensusBranchId,
-    /// The bundle already contains a proof that depends on the current anchor.
-    ProofAlreadyPresent,
-    /// The bundle already contains a different anchor.
-    ConflictingAnchor,
 }
 
 #[cfg(any(feature = "sapling", feature = "orchard"))]
 impl core::fmt::Display for AnchorUpdateError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            AnchorUpdateError::Witness(error) => write!(f, "invalid witness: {error}"),
             AnchorUpdateError::UnsupportedTransactionFormat => {
                 write!(
                     f,
@@ -350,15 +456,6 @@ impl core::fmt::Display for AnchorUpdateError {
                     "consensus branch ID does not support shielded anchor updates"
                 )
             }
-            AnchorUpdateError::ProofAlreadyPresent => {
-                write!(
-                    f,
-                    "shielded proof that depends on the anchor is already present"
-                )
-            }
-            AnchorUpdateError::ConflictingAnchor => {
-                write!(f, "bundle already contains a different anchor")
-            }
         }
     }
 }
@@ -368,6 +465,8 @@ impl core::fmt::Display for AnchorUpdateError {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SpendWitnessUpdateError {
+    /// A present witness could not be verified against the bundle's anchor.
+    Witness(WitnessUpdateError),
     /// The requested Sapling spend index or Orchard/Ironwood action index does not exist.
     InvalidSpendIndex(usize),
     /// The bundle already contains a proof that depends on the current witness.
@@ -382,6 +481,7 @@ pub enum SpendWitnessUpdateError {
 impl core::fmt::Display for SpendWitnessUpdateError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            SpendWitnessUpdateError::Witness(error) => write!(f, "invalid witness: {error}"),
             SpendWitnessUpdateError::InvalidSpendIndex(index) => {
                 write!(f, "spend index {index} does not exist")
             }
@@ -400,6 +500,214 @@ impl core::fmt::Display for SpendWitnessUpdateError {
                     "bundle note-plaintext version does not match the pool being updated"
                 )
             }
+        }
+    }
+}
+
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+impl From<WitnessUpdateError> for AnchorUpdateError {
+    fn from(error: WitnessUpdateError) -> Self {
+        Self::Witness(error)
+    }
+}
+
+#[cfg(any(feature = "sapling", feature = "orchard"))]
+impl From<WitnessUpdateError> for SpendWitnessUpdateError {
+    fn from(error: WitnessUpdateError) -> Self {
+        Self::Witness(error)
+    }
+}
+
+#[cfg(all(test, feature = "sapling"))]
+mod tests {
+    use incrementalmerkletree::Hashable;
+    use proptest::prelude::*;
+    use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
+    use zcash_protocol::{
+        consensus::BranchId,
+        constants::{
+            V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID, mainnet,
+        },
+        value::MAX_MONEY,
+    };
+
+    use super::{AnchorUpdateError, SpendWitnessUpdateError, Updater, WitnessUpdateError};
+    use crate::{Pczt, common::MAX_V7_EXPIRY_HEIGHT, roles::creator::Creator};
+
+    /// The bytes of a Sapling spend proof.
+    const SPEND_PROOF_BYTES: usize = 192;
+
+    /// A PCZT with one Sapling spend, the anchor its witness roots to, that witness,
+    /// and the spend's index.
+    struct SaplingSpend {
+        pczt: Pczt,
+        anchor: ::sapling::Anchor,
+        path: ::sapling::MerklePath,
+        index: usize,
+    }
+
+    /// A V6 PCZT spending one nonzero-valued Sapling note, with an arbitrary key,
+    /// note randomness, tree position, expiry height, and builder randomness. Its
+    /// witness's siblings are empty leaves.
+    fn arb_sapling_spend() -> impl Strategy<Value = SaplingSpend> {
+        (
+            any::<[u8; 32]>(),
+            any::<[u8; 32]>(),
+            1..=MAX_MONEY,
+            any::<[u8; 32]>(),
+            any::<u32>(),
+            0..=MAX_V7_EXPIRY_HEIGHT,
+        )
+            .prop_map(|(seed, key_seed, value, rseed, position, expiry_height)| {
+                let key = ::sapling::zip32::ExtendedSpendingKey::master(&key_seed).unwrap();
+                let dfvk = key.to_diversifiable_full_viewing_key();
+                let note = ::sapling::Note::from_parts(
+                    dfvk.default_address().1,
+                    ::sapling::value::NoteValue::from_raw(value),
+                    ::sapling::Rseed::AfterZip212(rseed),
+                );
+                let path = ::sapling::MerklePath::from_parts(
+                    vec![
+                        ::sapling::Node::empty_leaf();
+                        ::sapling::NOTE_COMMITMENT_TREE_DEPTH.into()
+                    ],
+                    u64::from(position).into(),
+                )
+                .unwrap();
+                let anchor = path.root(::sapling::Node::from_cmu(&note.cmu())).into();
+                let mut builder = ::sapling::builder::Builder::new(
+                    ::sapling::note_encryption::Zip212Enforcement::On,
+                    ::sapling::builder::BundleType::DEFAULT,
+                    anchor,
+                );
+                builder
+                    .add_spend(dfvk.fvk().clone(), note, path.clone())
+                    .unwrap();
+                let (bundle, metadata) = builder
+                    .build_for_pczt(ChaCha20Rng::from_seed(seed))
+                    .unwrap();
+                let consensus_branch_id = BranchId::Nu6_3.into();
+                let coin_type = mainnet::COIN_TYPE;
+                let sapling_anchor = None;
+                let orchard_anchor = None;
+                let mut pczt = Creator::new(
+                    consensus_branch_id,
+                    expiry_height,
+                    coin_type,
+                    sapling_anchor,
+                    orchard_anchor,
+                )
+                .unwrap()
+                .build()
+                .unwrap();
+                pczt.sapling = crate::sapling::Bundle::serialize_from(bundle);
+                SaplingSpend {
+                    pczt,
+                    anchor,
+                    path,
+                    index: metadata.spend_index(0).unwrap(),
+                }
+            })
+    }
+
+    impl core::fmt::Debug for SaplingSpend {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("SaplingSpend")
+                .field("anchor", &self.anchor.to_bytes())
+                .field("index", &self.index)
+                .finish_non_exhaustive()
+        }
+    }
+
+    proptest! {
+        /// On a V6 or V7 PCZT, setting the current anchor again keeps the spend
+        /// proofs, replacing the anchor clears them, both keep the signatures, and an
+        /// anchor that a present witness does not root to is refused.
+        #[test]
+        fn anchor_updates_clear_proofs_only_when_they_replace_the_anchor(
+            spend in arb_sapling_spend(),
+            exp_signature in prop::array::uniform::<_, 64>(any::<u8>()),
+            exp_proof in prop::array::uniform::<_, SPEND_PROOF_BYTES>(any::<u8>()),
+        ) {
+            let SaplingSpend { pczt, anchor, index, .. } = spend;
+            let unrelated_anchor = ::sapling::Anchor::empty_tree();
+            prop_assume!(anchor != unrelated_anchor);
+            prop_assert_eq!(pczt.sapling.anchor, Some(anchor.to_bytes()));
+            for (version, group) in [
+                (V6_TX_VERSION, V6_VERSION_GROUP_ID),
+                (V7_TX_VERSION, V7_VERSION_GROUP_ID),
+            ] {
+                let mut pczt = pczt.clone();
+                pczt.global.tx_version = version;
+                pczt.global.version_group_id = group;
+                pczt.sapling.spends[index].zkproof = Some(exp_proof);
+                pczt.sapling.spends[index].spend_auth_sig = Some(exp_signature);
+                let unchanged = Updater::new(pczt.clone())
+                    .unwrap()
+                    .set_sapling_anchor(anchor)
+                    .unwrap()
+                    .finish();
+                prop_assert_eq!(unchanged.sapling.anchor, Some(anchor.to_bytes()));
+                prop_assert_eq!(unchanged.sapling.spends[index].zkproof, Some(exp_proof));
+                prop_assert_eq!(unchanged.sapling.spends[index].spend_auth_sig, Some(exp_signature));
+                prop_assert!(matches!(
+                    Updater::new(pczt.clone())
+                        .unwrap()
+                        .set_sapling_anchor(unrelated_anchor),
+                    Err(AnchorUpdateError::Witness(
+                        WitnessUpdateError::InconsistentWitness
+                    ))
+                ));
+                for spend in &mut pczt.sapling.spends {
+                    spend.witness = None;
+                }
+                let updated = Updater::new(pczt)
+                    .unwrap()
+                    .set_sapling_anchor(unrelated_anchor)
+                    .unwrap()
+                    .finish();
+                prop_assert_eq!(updated.sapling.anchor, Some(unrelated_anchor.to_bytes()));
+                prop_assert!(updated.sapling.spends[index].zkproof.is_none());
+                prop_assert_eq!(updated.sapling.spends[index].spend_auth_sig, Some(exp_signature));
+            }
+        }
+
+        #[test]
+        fn witness_updates_check_the_anchor_in_both_update_apis(spend in arb_sapling_spend()) {
+            let SaplingSpend { mut pczt, anchor, path, index } = spend;
+            let unrelated_anchor = ::sapling::Anchor::empty_tree();
+            prop_assume!(anchor != unrelated_anchor);
+            pczt.sapling.anchor = Some(unrelated_anchor.to_bytes());
+            pczt.sapling.spends[index].witness = None;
+            prop_assert!(matches!(
+                Updater::new(pczt.clone())
+                    .unwrap()
+                    .set_sapling_spend_witnesses([(index, path.clone())]),
+                Err(SpendWitnessUpdateError::Witness(
+                    WitnessUpdateError::InconsistentWitness
+                ))
+            ));
+            prop_assert!(matches!(
+                Updater::new(pczt)
+                    .unwrap()
+                    .update_sapling_with(|mut updater| updater
+                        .update_spend_with(index, |mut spend| spend.set_witness(path))),
+                Err(super::SaplingError::Witness(
+                    WitnessUpdateError::InconsistentWitness
+                ))
+            ));
+        }
+
+        #[test]
+        fn present_witnesses_require_note_data_to_verify(spend in arb_sapling_spend()) {
+            let SaplingSpend { mut pczt, anchor, index, .. } = spend;
+            pczt.sapling.spends[index].value = None;
+            prop_assert!(matches!(
+                Updater::new(pczt).unwrap().set_sapling_anchor(anchor),
+                Err(AnchorUpdateError::Witness(
+                    WitnessUpdateError::InconsistentWitness
+                ))
+            ));
         }
     }
 }

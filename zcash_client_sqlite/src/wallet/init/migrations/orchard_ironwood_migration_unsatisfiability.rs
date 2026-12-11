@@ -714,7 +714,7 @@ mod tests {
             });
             (index, MerklePath::from_parts(0, auth_path))
         });
-        pczt::roles::updater::Updater::new(parsed)
+        pczt::roles::updater::Updater::new(parsed).expect("valid PCZT")
             .set_orchard_spend_witnesses(witnesses)
             .expect("the witnesses install on the deferred spends")
             .finish()

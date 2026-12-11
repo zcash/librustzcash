@@ -53,7 +53,7 @@ impl super::Prover {
 /// Errors that can occur while creating Sapling proofs for a PCZT.
 #[derive(Debug)]
 pub enum SaplingError {
-    /// A non-zero-valued spend's `witness` does not root to the bundle's anchor.
+    /// A spend's present witness cannot be verified against the bundle's anchor.
     InconsistentWitness(crate::sapling::AnchorConsistencyError),
     Parser(crate::sapling::ParseError),
     Prover(sapling::pczt::ProverError),
@@ -99,7 +99,9 @@ mod tests {
 
         let prover = LocalTxProver::bundled();
         assert!(matches!(
-            Prover::new(pczt).create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover),
+            Prover::new(pczt)
+                .expect("valid PCZT")
+                .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover),
             Err(SaplingError::Parser(
                 crate::sapling::ParseError::MissingAnchor
             ))
@@ -120,6 +122,7 @@ mod tests {
 
         let prover = LocalTxProver::bundled();
         let pczt = Prover::new(pczt)
+            .expect("valid PCZT")
             .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover)
             .unwrap()
             .finish();

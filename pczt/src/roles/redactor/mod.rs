@@ -17,8 +17,11 @@ pub struct Redactor {
 
 impl Redactor {
     /// Instantiates the Redactor role with the given PCZT.
-    pub fn new(pczt: Pczt) -> Self {
-        Self { pczt }
+    ///
+    /// Returns an error for repeated transparent outpoints or invalid modification flags.
+    pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
+        pczt.validate()?;
+        Ok(Self { pczt })
     }
 
     /// Redacts the global transaction details with the given closure.

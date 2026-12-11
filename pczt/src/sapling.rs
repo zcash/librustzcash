@@ -512,13 +512,51 @@ pub(crate) mod v1 {
 
 /// Types and operations for the v2 Sapling PCZT encoding.
 pub(crate) mod v2 {
+    use alloc::vec::Vec;
+
+    use serde::{Deserialize, Serialize};
+
+    /// The frozen v2 Sapling bundle layout.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(crate) struct Bundle {
+        spends: Vec<super::Spend>,
+        outputs: Vec<super::Output>,
+        value_sum: i128,
+        anchor: Option<[u8; 32]>,
+        bsk: Option<crate::common::SecretKeyBytes>,
+    }
+
+    impl From<super::Bundle> for Bundle {
+        fn from(bundle: super::Bundle) -> Self {
+            Self {
+                spends: bundle.spends,
+                outputs: bundle.outputs,
+                value_sum: bundle.value_sum,
+                anchor: bundle.anchor,
+                bsk: bundle.bsk,
+            }
+        }
+    }
+
+    impl From<Bundle> for super::Bundle {
+        fn from(bundle: Bundle) -> Self {
+            Self {
+                spends: bundle.spends,
+                outputs: bundle.outputs,
+                value_sum: bundle.value_sum,
+                anchor: bundle.anchor,
+                bsk: bundle.bsk,
+            }
+        }
+    }
+
     /// Encodes a logical Sapling bundle for the v2 PCZT format, owning the
     /// decision of whether the bundle can be omitted. A bundle that is exactly
     /// equal to [`super::EMPTY_BUNDLE`] serializes to `None` and is dropped from
     /// the encoding. An otherwise-empty bundle carrying
     /// [`super::DEFAULT_ANCHOR`] is treated as empty for this purpose.
-    pub(crate) fn encode(bundle: super::Bundle) -> Option<super::Bundle> {
-        (!is_default_empty(&bundle)).then_some(bundle)
+    pub(crate) fn encode(bundle: super::Bundle) -> Option<Bundle> {
+        (!is_default_empty(&bundle)).then(|| bundle.into())
     }
 
     fn is_default_empty(bundle: &super::Bundle) -> bool {
@@ -741,6 +779,19 @@ pub enum ParseError {
 }
 
 #[cfg(feature = "sapling")]
+impl core::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingAnchor => f.write_str("missing Sapling anchor"),
+            Self::Bundle(error) => error.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "sapling")]
+impl core::error::Error for ParseError {}
+
+#[cfg(feature = "sapling")]
 impl From<sapling::pczt::ParseError> for ParseError {
     fn from(e: sapling::pczt::ParseError) -> Self {
         ParseError::Bundle(e)
@@ -749,25 +800,25 @@ impl From<sapling::pczt::ParseError> for ParseError {
 
 /// Errors that can occur while checking that a Sapling bundle's spend witnesses are
 /// consistent with its anchor.
-#[cfg(all(feature = "sapling", feature = "prover"))]
+#[cfg(feature = "sapling")]
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AnchorConsistencyError {
-    /// A non-zero-valued spend has a `witness` but is missing other note data required
+    /// A spend has a `witness` but is missing note data required
     /// to compute its Merkle path root.
     IncompleteSpendData,
     /// A non-zero-valued spend's `witness` does not root to the given anchor.
     WitnessDoesNotRootToAnchor,
 }
 
-/// Checks that every non-zero-valued spend in `bundle` whose `witness` is present has a
+/// Checks that every spend in `bundle` whose `witness` is present has a
 /// Merkle path that roots to `anchor` (\[ZIP 374\] "Anchors and pre-authorization").
 ///
 /// Zero-valued spends are skipped, as their Merkle paths are not checked by the Sapling
 /// circuit.
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
-#[cfg(all(feature = "sapling", feature = "prover"))]
+#[cfg(feature = "sapling")]
 pub(crate) fn verify_witnesses_root_to_anchor(
     bundle: &sapling::pczt::Bundle,
     anchor: sapling::Anchor,
@@ -776,9 +827,9 @@ pub(crate) fn verify_witnesses_root_to_anchor(
         let Some(witness) = spend.witness() else {
             continue;
         };
-        let Some(value) = spend.value() else {
-            continue;
-        };
+        let value = spend
+            .value()
+            .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
         if value.inner() == 0 {
             continue;
         }
@@ -788,7 +839,7 @@ pub(crate) fn verify_witnesses_root_to_anchor(
             .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
         let rseed = (*spend.rseed()).ok_or(AnchorConsistencyError::IncompleteSpendData)?;
 
-        let note = sapling::Note::from_parts(recipient, *value, rseed);
+        let note = sapling::Note::from_parts(recipient, value, rseed);
         let leaf = sapling::Node::from_cmu(&note.cmu());
         let computed_anchor: sapling::Anchor = witness.root(leaf).into();
 
@@ -882,5 +933,29 @@ mod tests {
         let reserialized = parsed.reserialize();
         assert!(reserialized.anchor.is_none());
         assert_eq!(reserialized.outputs.len(), output_count);
+    }
+}
+
+/// Proptest strategies for Sapling PCZT data.
+#[cfg(all(test, feature = "unstable-pczt-v3"))]
+pub(crate) mod testing {
+    use proptest::{option, prelude::*};
+
+    use super::{Bundle, EMPTY_BUNDLE};
+    use crate::common::SecretKeyBytes;
+
+    /// A bundle with no spends or outputs and arbitrary remaining fields.
+    pub(crate) fn arb_actionless_bundle() -> impl Strategy<Value = Bundle> {
+        (
+            any::<i64>(),
+            option::of(prop::array::uniform(any::<u8>())),
+            option::of(prop::array::uniform(any::<u8>()).prop_map(SecretKeyBytes::new)),
+        )
+            .prop_map(|(value_sum, anchor, bsk)| Bundle {
+                value_sum: value_sum.into(),
+                anchor,
+                bsk,
+                ..EMPTY_BUNDLE
+            })
     }
 }

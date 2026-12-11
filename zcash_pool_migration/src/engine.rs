@@ -5977,6 +5977,7 @@ mod commit_tests {
             })
             .collect();
         pczt::roles::updater::Updater::new(pczt)
+            .expect("valid PCZT")
             .set_orchard_spend_witnesses(witnesses)
             .expect("the stand-in witnesses install on the deferred spends")
             .finish()

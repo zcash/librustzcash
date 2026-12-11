@@ -90,7 +90,7 @@ impl super::Prover {
 /// Errors that can occur while creating Orchard proofs for a PCZT.
 #[derive(Debug)]
 pub enum OrchardError {
-    /// A non-zero-valued spend's `witness` does not root to the bundle's anchor.
+    /// A spend's present witness cannot be verified against the bundle's anchor.
     InconsistentWitness(crate::orchard::AnchorConsistencyError),
     Parser(crate::orchard::ParseError),
     Prover(orchard::pczt::ProverError),
@@ -139,7 +139,9 @@ mod tests {
         pczt.orchard.actions.push(dummy_action());
 
         assert!(matches!(
-            Prover::new(pczt).create_orchard_proof(UnwrapErr(SysRng), proving_key()),
+            Prover::new(pczt)
+                .expect("valid PCZT")
+                .create_orchard_proof(UnwrapErr(SysRng), proving_key()),
             Err(OrchardError::Parser(
                 crate::orchard::ParseError::MissingAnchor
             ))
@@ -155,7 +157,9 @@ mod tests {
         pczt.ironwood.actions.push(dummy_action());
 
         assert!(matches!(
-            Prover::new(pczt).create_ironwood_proof(UnwrapErr(SysRng), proving_key()),
+            Prover::new(pczt)
+                .expect("valid PCZT")
+                .create_ironwood_proof(UnwrapErr(SysRng), proving_key()),
             Err(IronwoodError::Parser(
                 crate::orchard::ParseError::MissingAnchor
             ))
@@ -173,6 +177,7 @@ mod tests {
             .unwrap();
 
         let pczt = Prover::new(pczt)
+            .expect("valid PCZT")
             .create_orchard_proof(UnwrapErr(SysRng), proving_key())
             .unwrap()
             .finish();
@@ -195,6 +200,7 @@ mod tests {
             .unwrap();
 
         let pczt = Prover::new(pczt)
+            .expect("valid PCZT")
             .create_ironwood_proof(UnwrapErr(SysRng), proving_key())
             .unwrap()
             .finish();

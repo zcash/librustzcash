@@ -93,6 +93,10 @@ zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features =
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
+## Enables carrying explicit V7 fee and ZIP 233 amounts through PCZT construction.
+## This API accompanies the unstable PCZT v3 encoding.
+unstable-pczt-v3 = []
+
 default = ["multicore", "std", "circuits"]
 std = [
     "document-features",

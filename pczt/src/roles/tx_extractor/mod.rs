@@ -145,9 +145,12 @@ impl<'a> TransactionExtractor<'a> {
             _unused,
         } = self;
 
+        // Checked here but reported after the bundle-independent extraction checks.
+        let sighashes = pczt.validate_v7_sighashes();
         let crate::ParsedPczt { tx_data, .. } = pczt.extract_tx_data::<Unbound, Error>(
             crate::common::AnchorRequirement::Required,
             |t| {
+                sighashes.map_err(Error::InvalidPczt)?;
                 t.extract()
                     .map_err(|e| Error::Transparent(TransparentError::Extract(e)))
             },
@@ -352,7 +355,10 @@ impl Authorization for Unbound {
 
 /// Errors that can occur while extracting a transaction from a PCZT.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
+    /// The PCZT violates a transaction-wide invariant.
+    InvalidPczt(crate::ValidationError),
     Extract(crate::ExtractError),
     Ironwood(IronwoodError),
     Orchard(OrchardError),

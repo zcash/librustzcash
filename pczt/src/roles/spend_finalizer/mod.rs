@@ -46,6 +46,7 @@ impl SpendFinalizer {
     /// that permits it is applied as [`SighashPolicy::ALL_ONLY`]; one that does not is
     /// applied as [`SighashPolicy::EMPTY`], so every input is refused.
     pub fn finalize_spends(self) -> Result<Pczt, Error> {
+        self.pczt.validate().map_err(Error::InvalidPczt)?;
         let Self {
             pczt,
             sighash_policy,
@@ -60,7 +61,7 @@ impl SpendFinalizer {
         } = pczt;
 
         // version 7 signs only `SIGHASH_ALL`.
-        let sighash_policy = if crate::is_v7_version(global.tx_version) {
+        let sighash_policy = if global.is_v7() {
             crate::roles::v7_sighash_policy(sighash_policy)
         } else {
             sighash_policy
@@ -84,7 +85,10 @@ impl SpendFinalizer {
 
 /// Errors that can occur while finalizing the spends of a PCZT.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
+    /// The PCZT violates a transaction-wide invariant.
+    InvalidPczt(crate::ValidationError),
     TransparentFinalize(transparent::pczt::SpendFinalizerError),
     TransparentParse(transparent::pczt::ParseError),
 }
@@ -197,6 +201,23 @@ mod v7_policy_tests {
             assert!(pczt.transparent.inputs[0].script_sig.is_some());
         }
     }
+
+    #[test]
+    fn v7_spend_finalizer_reports_invalid_flags_as_invalid_pczt() {
+        for flags in 0..=u8::MAX {
+            let mut pczt = pczt_with_input(SighashType::ALL);
+            pczt.global.tx_modifiable = flags;
+            let result = SpendFinalizer::new(pczt).finalize_spends();
+            if flags & !crate::common::MODIFIABLE_FLAGS == 0 {
+                assert!(result.is_ok());
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Error::InvalidPczt(crate::ValidationError::InvalidFlags))
+                ));
+            }
+        }
+    }
 }
 
 /// Finalizing spends sets only authorizing data, so it must not change the lock time of
@@ -208,13 +229,16 @@ mod lock_time_tests {
     use ::transparent::sighash::SighashType;
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
     use super::SpendFinalizer;
     use crate::{Pczt, roles::creator::Creator, transparent};
 
     /// A block height that the input requires as the transaction's lock time.
     const REQUIRED_HEIGHT: u32 = 1_000;
+    /// The values of the input and output in the lock-time fixture.
+    const INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000);
+    const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(500);
 
     /// Adds to `pczt` one P2PKH input that carries a partial signature and requires the
     /// lock time `REQUIRED_HEIGHT`, and one output.
@@ -238,7 +262,7 @@ mod lock_time_tests {
             required_time_lock_time: None,
             required_height_lock_time: Some(REQUIRED_HEIGHT),
             script_sig: None,
-            value: 1_000,
+            value: INPUT_VALUE.into_u64(),
             script_pubkey,
             redeem_script: None,
             partial_signatures: BTreeMap::from([(pubkey, signature)]),
@@ -251,13 +275,17 @@ mod lock_time_tests {
             proprietary: BTreeMap::new(),
         });
         pczt.transparent.outputs.push(transparent::Output {
-            value: 500,
+            value: OUTPUT_VALUE.into_u64(),
             script_pubkey: vec![0x51],
             redeem_script: None,
             bip32_derivation: BTreeMap::new(),
             user_address: None,
             proprietary: BTreeMap::new(),
         });
+        #[cfg(feature = "unstable-pczt-v3")]
+        if pczt.global.is_v7() {
+            pczt.global.fee = Some((INPUT_VALUE - OUTPUT_VALUE).unwrap());
+        }
         pczt
     }
 

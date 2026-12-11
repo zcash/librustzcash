@@ -26,8 +26,11 @@ pub struct Verifier {
 
 impl Verifier {
     /// Instantiates the Verifier role with the given PCZT.
-    pub fn new(pczt: Pczt) -> Self {
-        Self { pczt }
+    ///
+    /// Returns an error for repeated transparent outpoints or invalid modification flags.
+    pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
+        pczt.validate()?;
+        Ok(Self { pczt })
     }
 
     /// Finishes the Verifier role, returning the updated PCZT.

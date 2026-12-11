@@ -17,7 +17,7 @@ use crate::{
 use {
     crate::common::FLAG_HAS_SIGHASH_SINGLE,
     ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_SINGLE},
-    zcash_protocol::{consensus::NetworkConstants, constants::V4_TX_VERSION},
+    zcash_protocol::consensus::NetworkConstants,
 };
 
 #[cfg(feature = "orchard")]
@@ -30,6 +30,9 @@ use zcash_protocol::{
     },
 };
 
+#[cfg(feature = "unstable-pczt-v3")]
+use zcash_protocol::value::Zatoshis;
+
 #[cfg(any(test, zcash_unstable = "nutachyon"))]
 use zcash_protocol::constants::V7_VERSION_GROUP_ID;
 
@@ -38,9 +41,24 @@ const INITIAL_TX_MODIFIABLE: u8 = FLAG_TRANSPARENT_INPUTS_MODIFIABLE
     | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
     | FLAG_SHIELDED_MODIFIABLE;
 
+/// The global fee field: stated for a V7 transaction, absent for earlier versions.
+#[cfg(feature = "unstable-pczt-v3")]
+fn explicit_fee(tx_version: u32, fee: Zatoshis) -> Option<Zatoshis> {
+    (tx_version == V7_TX_VERSION).then_some(fee)
+}
+
 /// Errors that can occur when creating a PCZT.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
+    /// The builder's PCZT violates a transaction-wide invariant.
+    InvalidPczt(crate::ValidationError),
+    /// The transaction version cannot be represented by a PCZT.
+    UnsupportedTxVersion,
+    /// Explicit amounts would be lost in the selected PCZT format.
+    UnrepresentableAmounts,
+    /// A V7 transparent input requests a non-ALL sighash type.
+    UnsupportedSighashType,
     /// A v5 transaction's shielded bundle anchors must be set by the Creator,
     /// because they are transaction effecting data and cannot subsequently
     /// change.
@@ -50,6 +68,9 @@ pub enum Error {
     IronwoodNotSupported,
     /// The v7 expiry height exceeds the maximum permitted by ZIP 248.
     InvalidExpiryHeight,
+    /// Explicit fee and ZIP 233 amounts require a V7 transaction.
+    #[cfg(feature = "unstable-pczt-v3")]
+    V7Required,
     /// The consensus branch ID does not correspond to any known network upgrade.
     UnknownConsensusBranchId,
     /// The network upgrade for the consensus branch ID predates the v5
@@ -90,6 +111,10 @@ pub struct Creator {
     consensus_branch_id: BranchId,
     fallback_lock_time: Option<u32>,
     expiry_height: u32,
+    #[cfg(feature = "unstable-pczt-v3")]
+    fee: Zatoshis,
+    #[cfg(feature = "unstable-pczt-v3")]
+    zip233_amount: Zatoshis,
     coin_type: u32,
     orchard_flags: u8,
     ironwood_flags: u8,
@@ -148,6 +173,10 @@ impl Creator {
             consensus_branch_id: branch_id,
             fallback_lock_time: None,
             expiry_height,
+            #[cfg(feature = "unstable-pczt-v3")]
+            fee: Zatoshis::ZERO,
+            #[cfg(feature = "unstable-pczt-v3")]
+            zip233_amount: Zatoshis::ZERO,
             coin_type,
             orchard_flags: ORCHARD_SPENDS_AND_OUTPUTS_ENABLED,
             ironwood_flags: crate::orchard::IRONWOOD_SPENDS_OUTPUTS_AND_CROSS_ADDRESS_ENABLED,
@@ -194,6 +223,25 @@ impl Creator {
     pub fn with_fallback_lock_time(mut self, fallback: u32) -> Self {
         self.fallback_lock_time = Some(fallback);
         self
+    }
+
+    /// Sets the explicit transaction fee and ZIP 233 amount.
+    ///
+    /// Returns [`Error::V7Required`] unless this Creator creates a V7 transaction.
+    /// The amounts default to zero. The IO Finalizer checks their balance against
+    /// the completed bundles.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn with_v7_amounts(
+        mut self,
+        fee: Zatoshis,
+        zip233_amount: Zatoshis,
+    ) -> Result<Self, Error> {
+        if self.tx_version != V7_TX_VERSION {
+            return Err(Error::V7Required);
+        }
+        self.fee = fee;
+        self.zip233_amount = zip233_amount;
+        Ok(self)
     }
 
     /// Sets the Orchard flags for the PCZT.
@@ -306,6 +354,10 @@ impl Creator {
                 consensus_branch_id: self.consensus_branch_id.into(),
                 fallback_lock_time: self.fallback_lock_time,
                 expiry_height: self.expiry_height,
+                #[cfg(feature = "unstable-pczt-v3")]
+                fee: explicit_fee(self.tx_version, self.fee),
+                #[cfg(feature = "unstable-pczt-v3")]
+                zip233_amount: self.zip233_amount,
                 coin_type: self.coin_type,
                 tx_modifiable: INITIAL_TX_MODIFIABLE,
                 proprietary: BTreeMap::new(),
@@ -326,21 +378,32 @@ impl Creator {
 
     /// Builds a PCZT from the output of a [`Builder`].
     ///
-    /// Returns `None` if the `TxVersion` is incompatible with PCZTs.
+    /// Returns an error for a transaction version a PCZT cannot carry, explicit
+    /// amounts the PCZT would lose, a V7 transparent input requesting a non-ALL
+    /// sighash, or a PCZT violating a transaction-wide invariant.
     ///
     /// [`Builder`]: zcash_primitives::transaction::builder::Builder
     #[cfg(feature = "zcp-builder")]
     pub fn build_from_parts<P: zcash_protocol::consensus::Parameters>(
         parts: zcash_primitives::transaction::builder::PcztParts<P>,
-    ) -> Option<Pczt> {
+    ) -> Result<Pczt, Error> {
+        // Only the v3 encoding of a V7 transaction carries explicit amounts.
+        if parts.has_nonzero_explicit_amounts()
+            && (cfg!(not(feature = "unstable-pczt-v3"))
+                || parts.version != zcash_primitives::transaction::TxVersion::V7)
+        {
+            return Err(Error::UnrepresentableAmounts);
+        }
         let tx_version = match parts.version {
             zcash_primitives::transaction::TxVersion::Sprout(_)
-            | zcash_primitives::transaction::TxVersion::V3 => None,
-            zcash_primitives::transaction::TxVersion::V4 => Some(V4_TX_VERSION),
-            zcash_primitives::transaction::TxVersion::V5 => Some(V5_TX_VERSION),
-            zcash_primitives::transaction::TxVersion::V6 => Some(V6_TX_VERSION),
-            zcash_primitives::transaction::TxVersion::V7 => Some(V7_TX_VERSION),
-        }?;
+            | zcash_primitives::transaction::TxVersion::V3
+            | zcash_primitives::transaction::TxVersion::V4 => {
+                return Err(Error::UnsupportedTxVersion);
+            }
+            zcash_primitives::transaction::TxVersion::V5 => V5_TX_VERSION,
+            zcash_primitives::transaction::TxVersion::V6 => V6_TX_VERSION,
+            zcash_primitives::transaction::TxVersion::V7 => V7_TX_VERSION,
+        };
 
         // Spends and outputs not modifiable.
         let mut tx_modifiable = 0b0000_0000;
@@ -352,14 +415,19 @@ impl Creator {
         }) {
             tx_modifiable |= FLAG_HAS_SIGHASH_SINGLE;
         }
-
-        Some(Pczt {
+        #[cfg(feature = "unstable-pczt-v3")]
+        let (fee, zip233_amount) = (parts.fee(), parts.zip233_amount());
+        let pczt = Pczt {
             global: crate::common::Global {
                 tx_version,
                 version_group_id: parts.version.version_group_id(),
                 consensus_branch_id: parts.consensus_branch_id.into(),
                 fallback_lock_time: Some(parts.lock_time),
                 expiry_height: parts.expiry_height.into(),
+                #[cfg(feature = "unstable-pczt-v3")]
+                fee: explicit_fee(tx_version, fee),
+                #[cfg(feature = "unstable-pczt-v3")]
+                zip233_amount,
                 coin_type: parts.params.network_type().coin_type(),
                 tx_modifiable,
                 proprietary: BTreeMap::new(),
@@ -380,7 +448,11 @@ impl Creator {
                 .ironwood
                 .map(OrchardBundle::serialize_from)
                 .unwrap_or(crate::orchard::EMPTY_IRONWOOD),
-        })
+        };
+        pczt.validate_v7_sighashes()
+            .map_err(|_| Error::UnsupportedSighashType)?;
+        pczt.validate().map_err(Error::InvalidPczt)?;
+        Ok(pczt)
     }
 }
 
@@ -393,6 +465,39 @@ mod tests {
     };
 
     use super::{Creator, Error};
+
+    #[cfg(all(feature = "zcp-builder", not(feature = "unstable-pczt-v3")))]
+    use {
+        crate::testing::arb_funding,
+        proptest::prelude::*,
+        zcash_primitives::transaction::{builder::Error as BuilderError, fees::zip317},
+    };
+
+    #[cfg(all(feature = "zcp-builder", not(feature = "unstable-pczt-v3")))]
+    proptest! {
+        /// With only the primitives-side feature, nonzero explicit amounts either never
+        /// reach the Creator or are refused by it; they are never dropped.
+        #[test]
+        fn independent_primitives_feature_cannot_drop_explicit_amounts(
+            funding in arb_funding(),
+        ) {
+            match funding
+                .builder(false)
+                .build_for_pczt(funding.rng(), &zip317::FeeRule::standard())
+            {
+                // The primitives-side feature can be enabled independently of this crate.
+                Ok(result) => {
+                    prop_assert!(result.pczt_parts.has_nonzero_explicit_amounts());
+                    prop_assert!(matches!(
+                        Creator::build_from_parts(result.pczt_parts),
+                        Err(Error::UnrepresentableAmounts)
+                    ));
+                }
+                Err(BuilderError::Zip233UnsupportedByPczt) => {}
+                result => prop_assert!(false, "unexpected builder result: {result:?}"),
+            }
+        }
+    }
 
     #[test]
     fn tx_version_follows_branch() {

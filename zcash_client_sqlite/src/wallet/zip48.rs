@@ -1592,6 +1592,7 @@ pub(crate) mod tests {
     ) -> TxId {
         let prover = LocalTxProver::bundled();
         let proven = Prover::new(pczt)
+            .expect("valid PCZT")
             .create_sapling_proofs(test_rng(), &prover, &prover)
             .unwrap()
             .finish();
@@ -1648,6 +1649,7 @@ pub(crate) mod tests {
         let mut input_paths = vec![];
         let mut change_indices = vec![];
         Verifier::new(pczt.clone())
+            .expect("valid PCZT")
             .with_transparent::<Infallible, _>(|bundle| {
                 for input in bundle.inputs() {
                     let (scope, index) = address_path(fvk, &input.script_pubkey().to_bytes());
@@ -1851,6 +1853,7 @@ pub(crate) mod tests {
         };
         let mut paths = (vec![], vec![]);
         Verifier::new(pczt.clone())
+            .expect("valid PCZT")
             .with_transparent::<Infallible, _>(|bundle| {
                 paths.0 = bundle
                     .inputs()
@@ -2082,6 +2085,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             Updater::new(pczt.clone())
+                .expect("valid PCZT")
                 .update_transparent_with(|mut updater| {
                     updater.update_output_with(foreign_index, |mut output| {
                         output.set_bip32_derivation(PLANTED_PUBKEY, derivation);

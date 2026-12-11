@@ -931,6 +931,10 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 consensus_branch_id: self.consensus_branch_id,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
+                #[cfg(feature = "unstable-pczt-v3")]
+                fee: pczt_fee(self.tx_version, fee),
+                #[cfg(feature = "unstable-pczt-v3")]
+                zip233_amount: Zatoshis::ZERO,
                 transparent: None,
                 sapling: None,
                 orchard: orchard_bundle,
@@ -992,8 +996,22 @@ pub struct PcztResult<P: Parameters> {
     pub ironwood_meta: orchard::builder::BundleMetadata,
 }
 
+/// The explicit fee carried into a PCZT: only V7 transactions state their fee.
+#[cfg(feature = "unstable-pczt-v3")]
+fn pczt_fee(version: TxVersion, fee: Zatoshis) -> Zatoshis {
+    if version == TxVersion::V7 {
+        fee
+    } else {
+        Zatoshis::ZERO
+    }
+}
+
 /// The components of a PCZT.
+///
+/// Construct these with [`Self::from_parts`]. With `unstable-pczt-v3`, use
+/// `Self::with_v7_amounts` to set the explicit V7 amounts.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct PcztParts<P: Parameters> {
     pub params: P,
     pub version: TxVersion,
@@ -1004,6 +1022,85 @@ pub struct PcztParts<P: Parameters> {
     pub sapling: Option<sapling::pczt::Bundle>,
     pub orchard: Option<orchard::pczt::Bundle>,
     pub ironwood: Option<orchard::pczt::Bundle>,
+    #[cfg(feature = "unstable-pczt-v3")]
+    fee: Zatoshis,
+    #[cfg(feature = "unstable-pczt-v3")]
+    zip233_amount: Zatoshis,
+}
+
+impl<P: Parameters> PcztParts<P> {
+    /// Returns whether these parts contain a nonzero explicit fee or ZIP 233 amount.
+    ///
+    /// Consumers without PCZT v3 support must reject such parts rather than discard
+    /// these values. This check is available independently of the feature that
+    /// populates the amount fields.
+    pub fn has_nonzero_explicit_amounts(&self) -> bool {
+        #[cfg(feature = "unstable-pczt-v3")]
+        {
+            self.fee != Zatoshis::ZERO || self.zip233_amount != Zatoshis::ZERO
+        }
+        #[cfg(not(feature = "unstable-pczt-v3"))]
+        {
+            false
+        }
+    }
+
+    /// Constructs PCZT components with zero explicit fee and ZIP 233 amounts.
+    ///
+    /// These are partial transaction components; this constructor does not validate
+    /// their balance or consensus validity. For V7, set the explicit amounts with
+    /// `Self::with_v7_amounts` when the `unstable-pczt-v3` feature is enabled.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts(
+        params: P,
+        version: TxVersion,
+        consensus_branch_id: BranchId,
+        lock_time: u32,
+        expiry_height: BlockHeight,
+        transparent: Option<transparent::pczt::Bundle<Zatoshis>>,
+        sapling: Option<sapling::pczt::Bundle>,
+        orchard: Option<orchard::pczt::Bundle>,
+        ironwood: Option<orchard::pczt::Bundle>,
+    ) -> Self {
+        Self {
+            params,
+            version,
+            consensus_branch_id,
+            lock_time,
+            expiry_height,
+            transparent,
+            sapling,
+            orchard,
+            ironwood,
+            #[cfg(feature = "unstable-pczt-v3")]
+            fee: Zatoshis::ZERO,
+            #[cfg(feature = "unstable-pczt-v3")]
+            zip233_amount: Zatoshis::ZERO,
+        }
+    }
+
+    /// Sets the explicit V7 fee and ZIP 233 amount.
+    ///
+    /// The PCZT consumer must reject nonzero explicit amounts for legacy versions,
+    /// and check the balance of V7 components before authorization.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn with_v7_amounts(mut self, fee: Zatoshis, zip233_amount: Zatoshis) -> Self {
+        self.fee = fee;
+        self.zip233_amount = zip233_amount;
+        self
+    }
+
+    /// Returns the explicit fee carried for V7 PCZT construction.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn fee(&self) -> Zatoshis {
+        self.fee
+    }
+
+    /// Returns the ZIP 233 amount carried for V7 PCZT construction.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn zip233_amount(&self) -> Zatoshis {
+        self.zip233_amount
+    }
 }
 
 /// Generates a [`Transaction`] from its inputs and outputs.
@@ -1752,7 +1849,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///   [`Error::TargetIncompatible`] if the target transaction version cannot carry the amount
     ///   in the target consensus branch. Only the V7 format can, so select it with
     ///   [`Self::propose_version`].
-    /// - [`Self::build_for_pczt`] returns [`Error::Zip233UnsupportedByPczt`].
+    /// - [`Self::build_for_pczt`] returns [`Error::Zip233UnsupportedByPczt`] unless
+    ///   the transaction uses V7 and the `unstable-pczt-v3` feature is enabled.
     ///
     /// Side effects: the amount counts as a transaction output when the builder balances
     /// the transaction.
@@ -2359,8 +2457,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// [`SaplingMetadata`] and [`orchard::builder::BundleMetadata`] generated during the
     /// build process.
     ///
-    /// Experimental ZIP 233 builds reject nonzero ZIP 233 amounts because PCZT cannot
-    /// preserve them through extraction.
+    /// Nonzero ZIP 233 amounts require V7 and `unstable-pczt-v3`, which preserves
+    /// both the amount and the explicit fee through PCZT extraction.
     /// V7 additionally rejects expiry heights above 499,999,999.
     /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
     /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
@@ -2378,7 +2476,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         if self.build_config.is_coinbase() {
             return Err(Error::CoinbaseUnsupportedByPczt);
         }
-        if self.zip233_amount != Zatoshis::ZERO {
+        if self.zip233_amount != Zatoshis::ZERO
+            && !(cfg!(feature = "unstable-pczt-v3") && self.tx_version == TxVersion::V7)
+        {
             return Err(Error::Zip233UnsupportedByPczt);
         }
         let fee = self.get_fee(fee_rule);
@@ -2460,6 +2560,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 consensus_branch_id: self.consensus_branch_id,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
+                #[cfg(feature = "unstable-pczt-v3")]
+                fee: pczt_fee(self.tx_version, fee),
+                #[cfg(feature = "unstable-pczt-v3")]
+                zip233_amount: self.zip233_amount,
                 transparent: transparent_bundle,
                 sapling: sapling_bundle,
                 orchard: orchard_bundle,
