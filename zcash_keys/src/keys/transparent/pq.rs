@@ -23,7 +23,7 @@ use transparent::{
 use zcash_address::unified::{PqP2shReceiver, PqScheme};
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zip32::{
-    AccountId, ChildIndex,
+    AccountId, ChildIndex, Scope,
     registered::{DerivationError, PathElement, cryptovalue_from_subpath},
 };
 
@@ -37,40 +37,21 @@ const CRYPTOVALUE_BYTES: usize = 64;
 pub const MIN_SEED_BYTES: usize = 32;
 /// The longest wallet seed that ZIP 32 allows.
 pub const MAX_SEED_BYTES: usize = 252;
+/// The child index, before hardening, of the external scope in the ZIP 333 key tree.
+const EXTERNAL_SCOPE_INDEX: u32 = 0;
+/// The child index, before hardening, of the internal scope in the ZIP 333 key tree.
+const INTERNAL_SCOPE_INDEX: u32 = 1;
 
 // The secret `K` and the public seed `S` are a prefix of the cryptovalue.
 const _: () = assert!(SECRET_BYTES + PUBLIC_SEED_BYTES <= CRYPTOVALUE_BYTES);
 
-/// The scope of a post-quantum transparent key, as specified in [ZIP 333].
+/// Returns the child index, before hardening, of `scope` in the key tree of [ZIP 333].
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum PqKeyScope {
-    /// The external scope, encoded as 0, whose receivers a wallet gives out.
-    External = 0,
-    /// The internal scope, encoded as 1, whose receivers take change.
-    Internal = 1,
-}
-
-impl PqKeyScope {
-    /// Returns the scope that `byte` encodes in [ZIP 333], or `None` if ZIP 333 defines no
-    /// scope with that encoding.
-    ///
-    /// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
-    pub const fn from_u8(byte: u8) -> Option<Self> {
-        match byte {
-            0 => Some(Self::External),
-            1 => Some(Self::Internal),
-            _ => None,
-        }
-    }
-
-    /// Returns the encoding of this scope in [ZIP 333].
-    ///
-    /// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
-    pub const fn to_u8(self) -> u8 {
-        self as u8
+const fn scope_index(scope: Scope) -> u32 {
+    match scope {
+        Scope::External => EXTERNAL_SCOPE_INDEX,
+        Scope::Internal => INTERNAL_SCOPE_INDEX,
     }
 }
 
@@ -108,7 +89,7 @@ impl PqKeyIndex {
 pub struct PqKeyOrigin {
     network: NetworkType,
     account: AccountId,
-    scope: PqKeyScope,
+    scope: Scope,
     index: PqKeyIndex,
     scheme: Scheme,
     mode: KeyMode,
@@ -125,7 +106,7 @@ impl PqKeyOrigin {
     pub fn new(
         network: NetworkType,
         account: AccountId,
-        scope: PqKeyScope,
+        scope: Scope,
         index: PqKeyIndex,
         scheme: Scheme,
         mode: KeyMode,
@@ -151,7 +132,7 @@ impl PqKeyOrigin {
     }
 
     /// Returns the scope.
-    pub fn scope(&self) -> PqKeyScope {
+    pub fn scope(&self) -> Scope {
         self.scope
     }
 
@@ -214,7 +195,7 @@ impl core::error::Error for PqDerivationError {}
 fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, PqDerivationError> {
     if origin.network == NetworkType::Main {
         Err(PqDerivationError::ProvisionalMainnet)
-    } else if origin.scope != PqKeyScope::External {
+    } else if origin.scope != Scope::External {
         Err(PqDerivationError::InternalScope)
     } else if origin.scheme != Scheme::BONSAI {
         Err(PqDerivationError::UnsupportedScheme(origin.scheme))
@@ -228,7 +209,7 @@ fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, P
                 &[
                     PathElement::new(ChildIndex::hardened(origin.network.coin_type()), &[]),
                     PathElement::new(ChildIndex::hardened(u32::from(origin.account)), &[]),
-                    PathElement::new(ChildIndex::hardened(u32::from(origin.scope.to_u8())), &[]),
+                    PathElement::new(ChildIndex::hardened(scope_index(origin.scope)), &[]),
                     PathElement::new(ChildIndex::hardened(origin.index.to_u32()), &tag),
                 ],
             )
@@ -400,11 +381,11 @@ mod tests {
     };
     use zcash_protocol::consensus::NetworkType;
     use zcash_script::script;
-    use zip32::{AccountId, ChildIndex, registered::SecretKey};
+    use zip32::{AccountId, ChildIndex, Scope, registered::SecretKey};
 
     use super::{
-        MAX_SEED_BYTES, MIN_SEED_BYTES, PqDerivationError, PqKeyIndex, PqKeyOrigin, PqKeyScope,
-        PqSignError, SeedPqSigner, derive_signing_key, pq_receiver,
+        MAX_SEED_BYTES, MIN_SEED_BYTES, PqDerivationError, PqKeyIndex, PqKeyOrigin, PqSignError,
+        SeedPqSigner, derive_signing_key, pq_receiver, scope_index,
     };
 
     /// A seed of the shortest length ZIP 32 allows.
@@ -416,7 +397,7 @@ mod tests {
         PqKeyOrigin::new(
             NetworkType::Test,
             AccountId::try_from(account).unwrap(),
-            PqKeyScope::External,
+            Scope::External,
             PqKeyIndex::from_u32(index).unwrap(),
             Scheme::BONSAI,
             mode,
@@ -475,7 +456,7 @@ mod tests {
         let regtest = PqKeyOrigin::new(
             NetworkType::Regtest,
             AccountId::ZERO,
-            PqKeyScope::External,
+            Scope::External,
             PqKeyIndex::ZERO,
             Scheme::BONSAI,
             KeyMode::Regular,
@@ -508,23 +489,20 @@ mod tests {
         assert_eq!(
             refuse(
                 &SEED,
-                &with(NetworkType::Main, PqKeyScope::External, Scheme::BONSAI)
+                &with(NetworkType::Main, Scope::External, Scheme::BONSAI)
             ),
             Some(PqDerivationError::ProvisionalMainnet)
         );
         assert_eq!(
             refuse(
                 &SEED,
-                &with(NetworkType::Test, PqKeyScope::Internal, Scheme::BONSAI)
+                &with(NetworkType::Test, Scope::Internal, Scheme::BONSAI)
             ),
             Some(PqDerivationError::InternalScope)
         );
         let unknown = Scheme::from_byte(u8::MAX);
         assert_eq!(
-            refuse(
-                &SEED,
-                &with(NetworkType::Test, PqKeyScope::External, unknown)
-            ),
+            refuse(&SEED, &with(NetworkType::Test, Scope::External, unknown)),
             Some(PqDerivationError::UnsupportedScheme(unknown))
         );
         // The longest seed ZIP 32 allows is accepted.
@@ -633,7 +611,7 @@ mod tests {
         let mainnet = PqKeyOrigin::new(
             NetworkType::Main,
             AccountId::ZERO,
-            PqKeyScope::External,
+            Scope::External,
             PqKeyIndex::ZERO,
             Scheme::BONSAI,
             KeyMode::Regular,
@@ -658,13 +636,13 @@ mod tests {
     }
 
     #[test]
-    fn scopes_and_indices_have_their_zip_333_ranges() {
-        for byte in u8::MIN..=u8::MAX {
-            assert_eq!(
-                PqKeyScope::from_u8(byte).map(PqKeyScope::to_u8),
-                (byte <= 1).then_some(byte)
-            );
-        }
+    fn scopes_have_their_zip_333_child_indices() {
+        assert_eq!(scope_index(Scope::External), 0);
+        assert_eq!(scope_index(Scope::Internal), 1);
+    }
+
+    #[test]
+    fn key_indices_have_their_zip_333_range() {
         assert_eq!(
             PqKeyIndex::from_u32((1 << 31) - 1).map(PqKeyIndex::to_u32),
             Some((1 << 31) - 1)
