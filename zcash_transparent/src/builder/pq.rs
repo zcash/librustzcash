@@ -220,6 +220,28 @@ mod tests {
         );
     }
 
+    proptest! {
+        /// A coin and a body form a record exactly when the coin commits to the body:
+        /// changing any byte of a committed body makes it a commitment mismatch.
+        #[test]
+        fn accepts_a_body_exactly_when_the_coin_commits_to_it(
+            exp_public_key in arb_public_key(),
+            index in 0..SINGLE_KEY_BODY_BYTES,
+            mask in prop_oneof![Just(0), 1..=u8::MAX],
+        ) {
+            let exp_body = script::Code(exp_public_key.single_key_body().to_vec());
+            let mut body = exp_body.clone();
+            body.0[index] ^= mask;
+            let result = PqInputInfo::from_parts(OutPoint::fake(), coin(&exp_body), body);
+            if mask == 0 {
+                let input = result.unwrap();
+                prop_assert_eq!(&input.body().0, &exp_body.0);
+            } else {
+                prop_assert_eq!(result.unwrap_err(), PqInputError::CommitmentMismatch);
+            }
+        }
+    }
+
     #[test]
     fn rejects_commitment_mismatch() {
         let body = single_key_body();
