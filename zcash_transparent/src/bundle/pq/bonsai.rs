@@ -14,6 +14,8 @@ use core::fmt;
 
 use zcash_script::pq::OP_CHECKPQSIG;
 
+use super::MAX_DIRECT_PUSH;
+
 #[cfg(feature = "pq-verification")]
 use super::{SIGNATURE_DIGEST_BYTES, SIGNING_CONTEXT};
 
@@ -35,8 +37,6 @@ pub const SECRET_BYTES: usize = 40;
 /// The size of the public seed `S` from which a key is generated.
 pub const PUBLIC_SEED_BYTES: usize = 20;
 
-/// The largest item that a single opcode byte pushes directly.
-const MAX_DIRECT_PUSH: usize = 0x4b;
 // A direct push's opcode is the length it pushes, and this bound keeps the cast in
 // `PUSH_PUBLIC_KEY` from truncating.
 const _: () = assert!(PUBLIC_KEY_BYTES <= MAX_DIRECT_PUSH);

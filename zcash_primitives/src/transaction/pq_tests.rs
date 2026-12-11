@@ -346,11 +346,11 @@ mod builder_signing {
     use transparent::{
         address::TransparentAddress,
         builder::{
-            Error, PqInputInfo, TransparentBuilder, TransparentSigningSet,
+            Error, NoPqKeys, PqInputInfo, TransparentBuilder, TransparentSigningSet,
             Unauthorized as TransparentUnauthorized,
         },
         bundle::{OutPoint, TxOut, pq},
-        sighash::{SIGHASH_ALL, SignableInput, TransparentSigningContext},
+        sighash::{SIGHASH_ALL, SignableTransparentInput, TransparentSigningContext},
     };
     use zcash_protocol::value::Zatoshis;
     use zcash_script::script;
@@ -418,7 +418,11 @@ mod builder_signing {
         let unsigned = builder.build().unwrap();
         let tx = data_with_authorization::<BuilderAuthorization>(unsigned.clone());
         let prepared = V7SighashData::from_authorizing_context(&tx, &()).unwrap();
-        let calculate_sighash = |input: SignableInput<'_, Zatoshis>| {
+        let calculate_sighash = |input: SignableTransparentInput<'_, Zatoshis>| {
+            let input = match input {
+                SignableTransparentInput::Legacy(input) => input,
+                SignableTransparentInput::Pq(_) => panic!("the bundle has no PQ inputs"),
+            };
             let index = *input.index();
             assert_eq!(input.prevout(), &coins[index].0);
             assert_eq!(*input.value(), coins[index].1.value());
@@ -432,10 +436,14 @@ mod builder_signing {
         for signed in [
             unsigned
                 .clone()
-                .apply_signatures(calculate_sighash, &keys)
+                .apply_signatures(calculate_sighash, &keys, &NoPqKeys)
                 .unwrap(),
             unsigned
-                .try_apply_signatures(|input| Ok::<_, Error>(calculate_sighash(input)), &keys)
+                .try_apply_signatures(
+                    |input| Ok::<_, Error>(calculate_sighash(input)),
+                    &keys,
+                    &NoPqKeys,
+                )
                 .unwrap(),
         ] {
             assert_eq!(signed.pq_outputs(), outputs);
