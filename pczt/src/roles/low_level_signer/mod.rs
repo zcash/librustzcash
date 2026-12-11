@@ -15,8 +15,9 @@ impl Signer {
     ///
     /// Rejects invalid modification flags, repeated outpoints, and dummy spend secret
     /// keys. V7 also requires a supported version group and branch, a valid expiry
-    /// height, representable signature indices, and no value sum on an empty shielded
-    /// bundle; with `unstable-pczt-v3`, the stored fee and ZIP 233 amount must balance.
+    /// height, representable signature indices, and shielded deltas within the
+    /// V7 pool-specific ranges; with `unstable-pczt-v3`, the stored fee and ZIP 233
+    /// amount must balance.
     pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
         pczt.validate_for_signer()?;
         Ok(Self { pczt })
