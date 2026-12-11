@@ -739,6 +739,9 @@ pub trait ChangeStrategy {
     /// balance computations.
     fn fee_rule(&self) -> &Self::FeeRule;
 
+    /// Returns the policy that this change strategy applies to dust outputs.
+    fn dust_output_policy(&self) -> &DustOutputPolicy;
+
     /// Uses the provided metadata source to obtain the wallet metadata required for change
     /// creation determinations, for a transaction on the network `params` expected to be mined
     /// at `target_height`.
