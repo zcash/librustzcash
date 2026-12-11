@@ -3487,7 +3487,8 @@ where
     // `build_proposed_transaction` above, so the PCZT parts already carry it.
     let build_result = build_state.builder.build_for_pczt(&mut *rng, fee_rule)?;
 
-    let created = Creator::build_from_parts(build_result.pczt_parts).ok_or(PcztError::Build)?;
+    let created =
+        Creator::build_from_parts(build_result.pczt_parts).map_err(|_| PcztError::Build)?;
 
     let io_finalized = IoFinalizer::new(created).finalize_io(rng)?;
 

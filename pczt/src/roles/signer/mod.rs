@@ -930,6 +930,11 @@ mod tests {
         let rejected = signer.finish();
         assert!(rejected.sapling.spends[0].spend_auth_sig.is_none());
         assert_eq!(
+            rejected.sapling.spends[1].spend_auth_sig,
+            baseline.sapling.spends[1].spend_auth_sig
+        );
+        #[cfg(feature = "unstable-pczt-v3")]
+        assert_eq!(
             rejected.serialize().unwrap(),
             baseline.clone().serialize().unwrap()
         );
@@ -968,8 +973,12 @@ mod tests {
                     )
                 )
             ));
+            let rejected = signer.finish();
+            assert_eq!(rejected.orchard, baseline.orchard);
+            assert_eq!(rejected.ironwood, baseline.ironwood);
+            #[cfg(feature = "unstable-pczt-v3")]
             assert_eq!(
-                signer.finish().serialize().unwrap(),
+                rejected.serialize().unwrap(),
                 baseline.clone().serialize().unwrap()
             );
             let mut signer = Signer::new(baseline.clone()).unwrap();
@@ -1218,6 +1227,10 @@ mod v7_policy_tests {
             user_address: None,
             proprietary: BTreeMap::new(),
         });
+        #[cfg(feature = "unstable-pczt-v3")]
+        {
+            pczt.global.fee = Some(zcash_protocol::value::Zatoshis::const_from_u64(500));
+        }
         (pczt, sk)
     }
 

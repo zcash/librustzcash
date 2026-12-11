@@ -208,13 +208,16 @@ mod lock_time_tests {
     use ::transparent::sighash::SighashType;
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
     use super::SpendFinalizer;
     use crate::{Pczt, roles::creator::Creator, transparent};
 
     /// A block height that the input requires as the transaction's lock time.
     const REQUIRED_HEIGHT: u32 = 1_000;
+    /// The values of the input and output in the lock-time fixture.
+    const INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000);
+    const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(500);
 
     /// Adds to `pczt` one P2PKH input that carries a partial signature and requires the
     /// lock time `REQUIRED_HEIGHT`, and one output.
@@ -238,7 +241,7 @@ mod lock_time_tests {
             required_time_lock_time: None,
             required_height_lock_time: Some(REQUIRED_HEIGHT),
             script_sig: None,
-            value: 1_000,
+            value: INPUT_VALUE.into_u64(),
             script_pubkey,
             redeem_script: None,
             partial_signatures: BTreeMap::from([(pubkey, signature)]),
@@ -251,13 +254,17 @@ mod lock_time_tests {
             proprietary: BTreeMap::new(),
         });
         pczt.transparent.outputs.push(transparent::Output {
-            value: 500,
+            value: OUTPUT_VALUE.into_u64(),
             script_pubkey: vec![0x51],
             redeem_script: None,
             bip32_derivation: BTreeMap::new(),
             user_address: None,
             proprietary: BTreeMap::new(),
         });
+        #[cfg(feature = "unstable-pczt-v3")]
+        if pczt.global.is_v7() {
+            pczt.global.fee = Some((INPUT_VALUE - OUTPUT_VALUE).unwrap());
+        }
         pczt
     }
 

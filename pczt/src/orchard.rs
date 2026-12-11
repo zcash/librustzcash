@@ -35,6 +35,9 @@ use crate::{
     roles::combiner::{merge_map, merge_optional},
 };
 
+#[cfg(feature = "unstable-pczt-v3")]
+pub(crate) mod v3;
+
 #[cfg(not(feature = "orchard"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteVersion {
@@ -108,6 +111,12 @@ pub(crate) const IRONWOOD_SPENDS_OUTPUTS_AND_CROSS_ADDRESS_ENABLED: u8 = 0b0000_
 pub(crate) const MEMO_SIZE: usize = 512;
 
 pub(crate) const DEFAULT_ANCHOR: [u8; 32] = [0; 32];
+
+/// Decodes a `(magnitude, is_negative)` value sum, reading a negative zero as zero
+/// as ZIP 374 requires of a decoder that accepts it.
+fn decode_value_sum((magnitude, is_negative): (u64, bool)) -> (u64, bool) {
+    (magnitude, is_negative && magnitude != 0)
+}
 
 /// The canonical empty Orchard-pool bundle: the form the Orchard slot of a PCZT takes
 /// when it carries no Orchard-protocol data. The Creator, the v1 decoder, and the v2
@@ -186,10 +195,20 @@ impl Parsed {
     }
 }
 
-/// Shared fixtures for hand-crafting Orchard-protocol PCZT test data.
-#[cfg(all(test, feature = "orchard"))]
+/// Shared fixtures and proptest strategies for Orchard-protocol PCZT test data.
+#[cfg(test)]
 pub(crate) mod testing {
-    #[cfg(any(feature = "io-finalizer", feature = "prover", feature = "signer"))]
+    #[cfg(feature = "unstable-pczt-v3")]
+    use {
+        super::Bundle,
+        crate::common::{SecretKeyBytes, testing::arb_bytes},
+        proptest::{option, prelude::*},
+    };
+
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
     use {
         super::{Action, EncCiphertext, Output, Spend},
         alloc::collections::BTreeMap,
@@ -200,6 +219,7 @@ pub(crate) mod testing {
     /// Derives a valid Orchard value commitment encoding for the given value and
     /// trapdoor, so that hand-crafted `Action`s pass the structural validity check
     /// applied when parsing (regardless of anchor consistency, which is unrelated).
+    #[cfg(feature = "orchard")]
     pub(crate) fn value_commitment(value: u64, rcv: [u8; 32]) -> [u8; 32] {
         let rcv = orchard::value::ValueCommitTrapdoor::from_bytes(rcv)
             .into_option()
@@ -212,7 +232,10 @@ pub(crate) mod testing {
     /// Derives a valid, randomized `rk` encoding (a curve point, unlike an arbitrary
     /// byte string) so that hand-crafted `Spend`s pass the structural validity check
     /// applied when parsing.
-    #[cfg(any(feature = "io-finalizer", feature = "prover", feature = "signer"))]
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
     pub(crate) fn randomized_verification_key() -> [u8; 32] {
         let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
         let ask = orchard::keys::SpendAuthorizingKey::from(&sk);
@@ -225,7 +248,10 @@ pub(crate) mod testing {
 
     /// A structurally valid dummy Orchard action with no witness (so it is exempt
     /// from anchor-consistency checks), for use as a base in hand-crafted test PCZTs.
-    #[cfg(any(feature = "io-finalizer", feature = "prover", feature = "signer"))]
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
     pub(crate) fn dummy_action() -> Action {
         Action {
             cv_net: Some(value_commitment(0, [3; 32])),
@@ -259,6 +285,27 @@ pub(crate) mod testing {
             },
             rcv: None,
         }
+    }
+
+    /// A bundle with no actions whose remaining fields vary around `empty`, the canonical
+    /// empty bundle for its slot. The flags keep only bits that `empty` sets.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub(crate) fn arb_actionless_bundle(empty: Bundle) -> impl Strategy<Value = Bundle> {
+        (
+            any::<u8>(),
+            any::<(u64, bool)>(),
+            option::of(prop::array::uniform(any::<u8>())),
+            option::of(arb_bytes()),
+            option::of(prop::array::uniform(any::<u8>()).prop_map(SecretKeyBytes::new)),
+        )
+            .prop_map(move |(flags, value_sum, anchor, zkproof, bsk)| Bundle {
+                flags: flags & empty.flags,
+                value_sum,
+                anchor,
+                zkproof,
+                bsk,
+                ..empty.clone()
+            })
     }
 }
 
@@ -818,7 +865,7 @@ pub mod v1 {
                     .map(super::Action::from)
                     .collect(),
                 flags: bundle.flags,
-                value_sum: bundle.value_sum,
+                value_sum: super::decode_value_sum(bundle.value_sum),
                 anchor,
                 note_version: NoteVersion::V2,
                 zkproof: bundle.zkproof,
@@ -947,7 +994,7 @@ pub(crate) mod v2 {
 
     /// A serializable representation of Orchard note plaintext versions.
     #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-    enum SerializedNoteVersion {
+    pub(super) enum SerializedNoteVersion {
         V2,
         V3,
     }
@@ -1062,7 +1109,7 @@ pub(crate) mod v2 {
                     .map(Action::into_logical)
                     .collect::<Result<Vec<_>, _>>()?,
                 flags: self.flags,
-                value_sum: self.value_sum,
+                value_sum: super::decode_value_sum(self.value_sum),
                 anchor: self.anchor,
                 note_version: self.note_version.into(),
                 zkproof: self.zkproof,
@@ -1689,6 +1736,54 @@ pub(crate) mod v2 {
                 crate::orchard::v1::Bundle::try_from(bundle),
                 Err(crate::EncodingError::RequiresV2)
             ));
+        }
+
+        #[cfg(feature = "unstable-pczt-v3")]
+        #[test]
+        fn v3_rejects_unresolved_action_fields() {
+            let complete = logical_bundle(Some([5; 32]), Some([6; 32]));
+            let mut missing_cv = complete.clone();
+            missing_cv.actions[0].cv_net = None;
+            let mut missing_cmx = complete.clone();
+            missing_cmx.actions[0].output.cmx = None;
+            let mut missing_ciphertext = complete;
+            missing_ciphertext.actions[0].output.enc_ciphertext =
+                EncCiphertext::MemoPlaintext(MemoPlaintext::from_memo([0; MEMO_SIZE]));
+            for bundle in [missing_cv, missing_cmx, missing_ciphertext] {
+                assert!(matches!(
+                    crate::orchard::v3::Bundle::try_from(bundle),
+                    Err(crate::EncodingError::UnresolvedOrchardFields)
+                ));
+            }
+        }
+
+        #[cfg(all(feature = "unstable-pczt-v3", feature = "orchard"))]
+        #[test]
+        fn v3_expands_compact_action_fields_without_changing_the_encoding() {
+            let mut action = decryptable_action_with_memo([0; MEMO_SIZE]);
+            action.spend.value = Some(200_000);
+            action.rcv = Some([3; 32]);
+            action.cv_net = Some(super::super::testing::value_commitment(100_000, [3; 32]));
+            let complete = LogicalBundle {
+                actions: vec![action],
+                ..EMPTY_ORCHARD
+            };
+            let mut compact = complete.clone();
+            compact.actions[0].compact_resolvable_fields(NoteVersion::V2);
+            assert!(compact.actions[0].cv_net.is_none());
+            assert!(compact.actions[0].output.cmx.is_none());
+            assert!(matches!(
+                compact.actions[0].output.enc_ciphertext,
+                EncCiphertext::MemoPlaintext(_)
+            ));
+
+            let expanded = crate::orchard::v3::Bundle::try_from(compact).unwrap();
+            let expected = crate::orchard::v3::Bundle::try_from(complete.clone()).unwrap();
+            assert_eq!(
+                postcard::to_allocvec(&expanded).unwrap(),
+                postcard::to_allocvec(&expected).unwrap()
+            );
+            assert_eq!(LogicalBundle::from(expanded), complete);
         }
 
         #[test]

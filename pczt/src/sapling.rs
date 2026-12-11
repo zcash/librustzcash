@@ -512,13 +512,51 @@ pub(crate) mod v1 {
 
 /// Types and operations for the v2 Sapling PCZT encoding.
 pub(crate) mod v2 {
+    use alloc::vec::Vec;
+
+    use serde::{Deserialize, Serialize};
+
+    /// The frozen v2 Sapling bundle layout.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(crate) struct Bundle {
+        spends: Vec<super::Spend>,
+        outputs: Vec<super::Output>,
+        value_sum: i128,
+        anchor: Option<[u8; 32]>,
+        bsk: Option<crate::common::SecretKeyBytes>,
+    }
+
+    impl From<super::Bundle> for Bundle {
+        fn from(bundle: super::Bundle) -> Self {
+            Self {
+                spends: bundle.spends,
+                outputs: bundle.outputs,
+                value_sum: bundle.value_sum,
+                anchor: bundle.anchor,
+                bsk: bundle.bsk,
+            }
+        }
+    }
+
+    impl From<Bundle> for super::Bundle {
+        fn from(bundle: Bundle) -> Self {
+            Self {
+                spends: bundle.spends,
+                outputs: bundle.outputs,
+                value_sum: bundle.value_sum,
+                anchor: bundle.anchor,
+                bsk: bundle.bsk,
+            }
+        }
+    }
+
     /// Encodes a logical Sapling bundle for the v2 PCZT format, owning the
     /// decision of whether the bundle can be omitted. A bundle that is exactly
     /// equal to [`super::EMPTY_BUNDLE`] serializes to `None` and is dropped from
     /// the encoding. An otherwise-empty bundle carrying
     /// [`super::DEFAULT_ANCHOR`] is treated as empty for this purpose.
-    pub(crate) fn encode(bundle: super::Bundle) -> Option<super::Bundle> {
-        (!is_default_empty(&bundle)).then_some(bundle)
+    pub(crate) fn encode(bundle: super::Bundle) -> Option<Bundle> {
+        (!is_default_empty(&bundle)).then(|| bundle.into())
     }
 
     fn is_default_empty(bundle: &super::Bundle) -> bool {
@@ -882,5 +920,29 @@ mod tests {
         let reserialized = parsed.reserialize();
         assert!(reserialized.anchor.is_none());
         assert_eq!(reserialized.outputs.len(), output_count);
+    }
+}
+
+/// Proptest strategies for Sapling PCZT data.
+#[cfg(all(test, feature = "unstable-pczt-v3"))]
+pub(crate) mod testing {
+    use proptest::{option, prelude::*};
+
+    use super::{Bundle, EMPTY_BUNDLE};
+    use crate::common::SecretKeyBytes;
+
+    /// A bundle with no spends or outputs and arbitrary remaining fields.
+    pub(crate) fn arb_actionless_bundle() -> impl Strategy<Value = Bundle> {
+        (
+            any::<i64>(),
+            option::of(prop::array::uniform(any::<u8>())),
+            option::of(prop::array::uniform(any::<u8>()).prop_map(SecretKeyBytes::new)),
+        )
+            .prop_map(|(value_sum, anchor, bsk)| Bundle {
+                value_sum: value_sum.into(),
+                anchor,
+                bsk,
+                ..EMPTY_BUNDLE
+            })
     }
 }

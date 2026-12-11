@@ -10,17 +10,17 @@ use orchard::{
     tree::MerkleHashOrchard,
 };
 use pczt::{
-    ExtractError, Pczt,
+    Pczt,
     roles::{
         combiner::Combiner,
         creator::Creator,
-        io_finalizer::{self, IoFinalizer},
+        io_finalizer::IoFinalizer,
         low_level_signer,
         prover::Prover,
         redactor::Redactor,
         signer::{Signer, extract_orchard_spend_auth_signatures},
         spend_finalizer::SpendFinalizer,
-        tx_extractor::{self, TransactionExtractor},
+        tx_extractor::TransactionExtractor,
         updater::{SpendWitnessUpdateError, Updater},
         verifier::Verifier,
     },
@@ -35,10 +35,9 @@ use zcash_keys::keys::transparent::{
 use zcash_note_encryption::try_note_decryption;
 use zcash_primitives::transaction::{
     builder::{BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, PcztResult},
-    fees::zip317,
+    fees::{FeeRule, zip317},
     sighash::{PrecomputedSighashData, SignableInput, V7SighashData},
     txid::to_txid,
-    zip248::{BundleType, V7DigestError},
 };
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
@@ -47,6 +46,22 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 use zcash_script::script::{self, Evaluable};
+
+#[cfg(feature = "unstable-pczt-v3")]
+use {
+    pczt::{
+        ExtractError,
+        roles::{io_finalizer, tx_extractor},
+    },
+    zcash_primitives::transaction::{
+        TxVersion,
+        zip248::{BundleType, V7DigestError},
+    },
+};
+
+/// The PCZT magic followed by the little-endian V3 encoding version.
+#[cfg(feature = "unstable-pczt-v3")]
+const V3_HEADER: &[u8; 8] = b"PCZT\x03\x00\x00\x00";
 
 static ORCHARD_PROVING_KEY: OnceLock<orchard::circuit::ProvingKey> = OnceLock::new();
 static POST_NU6_3_ORCHARD_PROVING_KEY: OnceLock<orchard::circuit::ProvingKey> = OnceLock::new();
@@ -498,6 +513,7 @@ fn transparent_p2sh_multisig_to_orchard() {
 }
 
 #[test]
+#[cfg(feature = "unstable-pczt-v3")]
 fn v7_extractor_rejects_oversized_import() {
     const OUTPUT_COUNT: usize = 60_000;
     /// A P2PKH output has an eight-byte value, one-byte script length, and 25-byte script.
@@ -543,28 +559,30 @@ fn v7_extractor_rejects_oversized_import() {
             .unwrap()
         })
         .collect();
-    let pczt = Creator::build_from_parts(zcash_primitives::transaction::builder::PcztParts {
-        params: nu8_test_network(),
-        version: zcash_primitives::transaction::TxVersion::V7,
-        consensus_branch_id: zcash_protocol::consensus::BranchId::Nu8,
-        lock_time: 0,
-        expiry_height: EXPIRY_HEIGHT,
-        transparent: Some(::transparent::pczt::Bundle::parse(vec![input], outputs).unwrap()),
-        // Supply the empty Sapling bundle's neutral binding key directly so
-        // the oversized import reaches extraction without IO finalization.
-        sapling: Some(
-            sapling::pczt::Bundle::parse(
-                vec![],
-                vec![],
-                0,
-                Some(sapling::Anchor::empty_tree().to_bytes()),
-                Some([0; 32]),
-            )
-            .unwrap(),
+    let pczt = Creator::build_from_parts(
+        zcash_primitives::transaction::builder::PcztParts::from_parts(
+            nu8_test_network(),
+            zcash_primitives::transaction::TxVersion::V7,
+            zcash_protocol::consensus::BranchId::Nu8,
+            0,
+            EXPIRY_HEIGHT,
+            Some(::transparent::pczt::Bundle::parse(vec![input], outputs).unwrap()),
+            // Supply the empty Sapling bundle's neutral binding key directly so
+            // the oversized import reaches extraction without IO finalization.
+            Some(
+                sapling::pczt::Bundle::parse(
+                    vec![],
+                    vec![],
+                    0,
+                    Some(sapling::Anchor::empty_tree().to_bytes()),
+                    Some([0; 32]),
+                )
+                .unwrap(),
+            ),
+            None,
+            None,
         ),
-        orchard: None,
-        ironwood: None,
-    })
+    )
     .unwrap();
     assert!(matches!(
         IoFinalizer::new(pczt.clone()).finalize_io(UnwrapErr(SysRng)),
@@ -573,6 +591,7 @@ fn v7_extractor_rejects_oversized_import() {
         ))) if key.bundle_type() == BundleType::TRANSPARENT
     ));
     let serialized = pczt.serialize().unwrap();
+    assert_eq!(&serialized[..V3_HEADER.len()], V3_HEADER);
     let imported = Pczt::parse(&serialized).expect("oversized PCZT imports remain parseable");
 
     assert!(matches!(
@@ -665,21 +684,24 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
 
     // Create the base PCZT.
     let pczt = Creator::build_from_parts(pczt_parts).unwrap();
-    check_v2_round_trip(&pczt);
+    #[cfg(feature = "unstable-pczt-v3")]
+    check_v3_round_trip(&pczt);
     let txid = pczt.txid().unwrap();
 
     // Finalize the I/O.
     let pczt = IoFinalizer::new(pczt)
         .finalize_io(UnwrapErr(SysRng))
         .unwrap();
-    check_v2_round_trip(&pczt);
+    #[cfg(feature = "unstable-pczt-v3")]
+    check_v3_round_trip(&pczt);
 
     // Create proofs.
     let pczt = Prover::new(pczt)
         .create_orchard_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
         .unwrap()
         .finish();
-    check_v2_round_trip(&pczt);
+    #[cfg(feature = "unstable-pczt-v3")]
+    check_v3_round_trip(&pczt);
 
     // The Orchard bundle has actions (the change outputs pair with fabricated
     // spends), so sign them.
@@ -698,7 +720,8 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
         }
         signer.finish()
     };
-    check_v2_round_trip(&pczt);
+    #[cfg(feature = "unstable-pczt-v3")]
+    check_v3_round_trip(&pczt);
 
     // If we only sign with one of the signers, we can't finalize spends.
     {
@@ -726,7 +749,8 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
         signer.sign_transparent(0, sk).unwrap();
     }
     let pczt = signer.finish();
-    check_v2_round_trip(&pczt);
+    #[cfg(feature = "unstable-pczt-v3")]
+    check_v3_round_trip(&pczt);
 
     // A non-`SIGHASH_ALL` partial signature is refused at finalization even
     // though three signatures are present, so a missing signature cannot mask
@@ -757,7 +781,8 @@ fn v7_transparent_p2sh_multisig_to_orchard() {
 
     // Finalize spends. This will pick 2 of the signatures to use in the P2SH scriptSig.
     let pczt = SpendFinalizer::new(pczt).finalize_spends().unwrap();
-    check_v2_round_trip(&pczt);
+    #[cfg(feature = "unstable-pczt-v3")]
+    check_v3_round_trip(&pczt);
 
     // Grab the transaction's effects here, as it's easier.
     let tx_effects = V7SighashData::from_transaction(
@@ -1415,6 +1440,23 @@ fn check_v2_round_trip(pczt: &Pczt) {
     assert_eq!(encoded, reencoded);
 }
 
+/// Checks the V7-only V3 header and lossless transport.
+#[cfg(feature = "unstable-pczt-v3")]
+fn check_v3_round_trip(pczt: &Pczt) {
+    assert!(v1::Pczt::try_from(pczt.clone()).is_err());
+    assert!(v2::Pczt::try_from(pczt.clone()).is_err());
+    let (version, encoded) = pczt.clone().serialize_with_version().unwrap();
+    assert_eq!(version, pczt::EncodingVersion::V3);
+    assert_eq!(&encoded[..V3_HEADER.len()], V3_HEADER);
+    let imported = Pczt::parse(&encoded).unwrap();
+    assert_eq!(imported.global().fee(), pczt.global().fee());
+    assert_eq!(
+        imported.global().zip233_amount(),
+        pczt.global().zip233_amount()
+    );
+    assert_eq!(imported.serialize().unwrap(), encoded);
+}
+
 #[derive(Clone, Copy)]
 enum ShieldedPool {
     Sapling,
@@ -1944,6 +1986,63 @@ fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
     }
 }
 
+#[cfg(feature = "unstable-pczt-v3")]
+#[test]
+fn v7_zip233_only_output_can_be_finalized_signed_and_extracted() {
+    let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
+    let address = TransparentAddress::from_pubkey(&sk.public_key());
+    let value = Zatoshis::const_from_u64(1_000_000);
+    let mut builder = Builder::new(
+        nu8_test_network(),
+        BlockHeight::from_u32(100),
+        BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: None,
+            ironwood_anchor: None,
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
+    );
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    builder
+        .add_transparent_p2pkh_input(
+            sk.public_key(),
+            transparent::OutPoint::new([1; 32], 0),
+            transparent::TxOut::new(value, address.script().into()),
+        )
+        .unwrap();
+    let fee_rule = zip317::FeeRule::standard();
+    let fee = builder.get_fee(&fee_rule).unwrap();
+    let zip233_amount = (value - fee).unwrap();
+    builder.set_zip233_amount(zip233_amount);
+    let PcztResult { pczt_parts, .. } = builder
+        .build_for_pczt(ChaCha20Rng::from_seed([0; 32]), &fee_rule)
+        .unwrap();
+    let pczt = Creator::build_from_parts(pczt_parts).unwrap();
+    assert!(pczt.transparent().outputs().is_empty());
+    assert!(pczt.sapling().outputs().is_empty());
+    assert!(pczt.orchard().actions().is_empty());
+    assert!(pczt.ironwood().actions().is_empty());
+    assert!(pczt.global().zip233_amount() > Zatoshis::ZERO);
+
+    let pczt = IoFinalizer::new(pczt)
+        .finalize_io(ChaCha20Rng::from_seed([0; 32]))
+        .unwrap();
+    let mut signer = Signer::new(pczt).unwrap();
+    signer.sign_transparent(0, &sk).unwrap();
+    let pczt = SpendFinalizer::new(signer.finish())
+        .finalize_spends()
+        .unwrap();
+    let tx = TransactionExtractor::new(pczt)
+        .extract(ChaCha20Rng::from_seed([0; 32]))
+        .unwrap();
+    assert_eq!(tx.zip233_amount(), zip233_amount);
+    assert_eq!(tx.fee_amount(), Some(fee));
+    tx.check_v7_consensus_rules().unwrap();
+}
+
 /// Builds an I/O-finalized PCZT that spends an Orchard note into an Ironwood
 /// output, with no transparent inputs.
 fn orchard_to_ironwood_pczt(
@@ -2223,7 +2322,8 @@ fn v7_pczt_signs_each_action_and_binding_over_its_own_digest() {
         .unwrap()
         .finish();
     let pczt = SpendFinalizer::new(pczt).finalize_spends().unwrap();
-    check_v2_round_trip(&pczt);
+    #[cfg(feature = "unstable-pczt-v3")]
+    check_v3_round_trip(&pczt);
 
     let tx = TransactionExtractor::new(pczt).extract(rng).unwrap();
 
@@ -2781,15 +2881,18 @@ fn anchor_setters_reject_unsupported_transaction_formats() {
     .unwrap();
 
     assert!(matches!(
-        Updater::new(pczt.clone()).set_sapling_anchor(sapling_anchor),
+        Updater::new(pczt.clone())
+            .set_sapling_anchor(sapling_anchor),
         Err(pczt::roles::updater::AnchorUpdateError::UnsupportedTransactionFormat)
     ));
     assert!(matches!(
-        Updater::new(pczt.clone()).set_orchard_anchor(orchard_anchor),
+        Updater::new(pczt.clone())
+            .set_orchard_anchor(orchard_anchor),
         Err(pczt::roles::updater::AnchorUpdateError::UnsupportedTransactionFormat)
     ));
     assert!(matches!(
-        Updater::new(pczt).set_ironwood_anchor(orchard_anchor),
+        Updater::new(pczt)
+            .set_ironwood_anchor(orchard_anchor),
         Err(pczt::roles::updater::AnchorUpdateError::UnsupportedTransactionFormat)
     ));
 }

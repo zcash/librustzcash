@@ -6,14 +6,7 @@
 use rand_core::{CryptoRng, Rng};
 use zcash_primitives::transaction::sighash::{SignableInput, V7SignatureContext};
 
-use crate::{
-    ExtractError, ParsedPczt, Pczt, PcztSighashData,
-    common::{
-        FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE,
-        FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE,
-    },
-    precompute_sighash_data,
-};
+use crate::{ExtractError, ParsedPczt, Pczt, PcztSighashData, precompute_sighash_data};
 
 pub struct IoFinalizer {
     pczt: Pczt,
@@ -28,6 +21,9 @@ impl IoFinalizer {
     /// Finalizes the IO of the PCZT.
     ///
     /// `rng` provides the randomness for the signatures of any dummy shielded spends.
+    ///
+    /// With `unstable-pczt-v3`, a positive V7 ZIP 233 amount satisfies the output
+    /// requirement even if there are no ordinary outputs.
     pub fn finalize_io<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Pczt, Error> {
         let Self { pczt } = self;
 
@@ -37,13 +33,18 @@ impl IoFinalizer {
         let has_shielded_spends = has_sapling_spends || has_orchard_actions || has_ironwood_actions;
         let has_shielded_outputs =
             !(pczt.sapling.outputs.is_empty() && !has_orchard_actions && !has_ironwood_actions);
+        #[cfg(feature = "unstable-pczt-v3")]
+        let has_zip233_output = pczt.global.is_v7()
+            && pczt.global.zip233_amount > zcash_protocol::value::Zatoshis::ZERO;
+        #[cfg(not(feature = "unstable-pczt-v3"))]
+        let has_zip233_output = false;
 
         // We can't build a transaction that has no spends or outputs.
         // However, we don't attempt to reject an entirely dummy transaction.
         if pczt.transparent.inputs.is_empty() && !has_shielded_spends {
             return Err(Error::NoSpends);
         }
-        if pczt.transparent.outputs.is_empty() && !has_shielded_outputs {
+        if pczt.transparent.outputs.is_empty() && !has_shielded_outputs && !has_zip233_output {
             return Err(Error::NoOutputs);
         }
 
@@ -79,10 +80,8 @@ impl IoFinalizer {
 
         // After shielded IO finalization, the transaction effects cannot be modified
         // because dummy spends will have been signed.
-        if has_shielded_spends || has_shielded_outputs {
-            global.tx_modifiable &= !(FLAG_TRANSPARENT_INPUTS_MODIFIABLE
-                | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
-                | FLAG_SHIELDED_MODIFIABLE);
+        if has_shielded_spends || has_shielded_outputs || global.is_v7() {
+            global.freeze_modifications();
         }
         let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
 

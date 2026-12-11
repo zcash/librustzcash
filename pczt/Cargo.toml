@@ -80,12 +80,17 @@ zcash_primitives = { workspace = true, features = [
     "transparent-inputs",
 ] }
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
-zcash_protocol = { workspace = true, features = ["local-consensus"] }
+zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
 
 [features]
 default = ["std", "orchard", "sapling"]
 std = ["document-features"]
+
+## Enables the draft PCZT v3 encoding for V7 transactions without PQ inputs or outputs.
+## The encoding is unstable and must not be used for durable storage or interoperability
+## with released signers until the specification and PQ field support are complete.
+unstable-pczt-v3 = ["zcash_primitives?/unstable-pczt-v3"]
 
 ## Enables functionality that requires Orchard protocol types.
 orchard = [

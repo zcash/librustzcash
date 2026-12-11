@@ -8,27 +8,43 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+#[cfg(feature = "unstable-pczt-v3")]
+use zcash_protocol::value::Zatoshis;
+
 use crate::roles::combiner::merge_map;
 
 pub(crate) const FLAG_TRANSPARENT_INPUTS_MODIFIABLE: u8 = 0b0000_0001;
 pub(crate) const FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE: u8 = 0b0000_0010;
 pub(crate) const FLAG_HAS_SIGHASH_SINGLE: u8 = 0b0000_0100;
 pub(crate) const FLAG_SHIELDED_MODIFIABLE: u8 = 0b1000_0000;
+/// The flags that permit adding inputs or outputs; the only flags V7 permits.
+pub(crate) const MODIFIABLE_FLAGS: u8 = FLAG_TRANSPARENT_INPUTS_MODIFIABLE
+    | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
+    | FLAG_SHIELDED_MODIFIABLE;
+/// Every flag ZIP 374 defines; the remaining bits are reserved.
+pub(crate) const DEFINED_FLAGS: u8 = MODIFIABLE_FLAGS | FLAG_HAS_SIGHASH_SINGLE;
+
+/// The smallest lock time interpreted as a timestamp rather than a block height.
+pub(crate) const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
 
 /// ZIP 248 expiry heights are below the timestamp interpretation threshold.
-#[cfg(any(
-    test,
-    zcash_unstable = "nutachyon",
-    feature = "io-finalizer",
-    feature = "signer",
-    feature = "tx-extractor"
-))]
-pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = 499_999_999;
+pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = LOCK_TIME_THRESHOLD - 1;
+
+/// An expiry height of zero, which disables expiry.
+#[cfg(test)]
+pub(crate) const EXPIRY_DISABLED: u32 = 0;
+
+/// The lock time of a transaction whose inputs and fallback set none.
+pub(crate) const DEFAULT_LOCK_TIME: u32 = 0;
+
+/// ZIP 248 variant 0 signature indices include every u16 value.
+pub(crate) const MAX_V7_SIGNATURE_COUNT: usize = u16::MAX as usize + 1;
 
 /// A placeholder anchor used internally when parsing a shielded bundle for an
 /// operation that does not read the anchor's value. Zero is always a valid anchor
 /// encoding for the Sapling, Orchard, and Ironwood note commitment trees.
 #[cfg(any(
+    test,
     feature = "io-finalizer",
     feature = "orchard",
     feature = "sapling",
@@ -109,7 +125,11 @@ impl AnchorRequirement {
 }
 
 /// Global fields that are relevant to the transaction as a whole.
-#[derive(Clone, Debug, Serialize, Deserialize, Getters)]
+///
+/// Direct Serde encoding uses the frozen v1/v2 layout and rejects explicit V7
+/// amounts. Use the versioned [`crate::Pczt::serialize`] for a complete PCZT.
+#[derive(Clone, Debug, Getters)]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct Global {
     //
     // Transaction effecting data.
@@ -141,6 +161,12 @@ pub struct Global {
 
     #[getset(get = "pub")]
     pub(crate) expiry_height: u32,
+
+    // Only the v3 wire structure serializes these additional logical fields.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub(crate) fee: Option<Zatoshis>,
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub(crate) zip233_amount: Zatoshis,
 
     /// The [SLIP 44] coin type, indicating the network for which this transaction is
     /// being constructed.
@@ -213,7 +239,118 @@ pub struct Global {
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
 }
 
+// Serialization-critical: the shared, frozen v1/v2 global encoding.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct LegacyGlobal<P = BTreeMap<String, Vec<u8>>> {
+    pub(crate) tx_version: u32,
+    version_group_id: u32,
+    consensus_branch_id: u32,
+    fallback_lock_time: Option<u32>,
+    expiry_height: u32,
+    coin_type: u32,
+    tx_modifiable: u8,
+    proprietary: P,
+}
+
+impl<P> LegacyGlobal<P> {
+    /// The legacy encoding of `global`'s fields with the given proprietary map, if
+    /// `global` carries nothing the legacy encodings would lose.
+    fn new(global: &Global, proprietary: P) -> Result<Self, crate::EncodingError> {
+        if !global.is_legacy_representable() {
+            return Err(crate::EncodingError::RequiresV3);
+        }
+        Ok(Self {
+            tx_version: global.tx_version,
+            version_group_id: global.version_group_id,
+            consensus_branch_id: global.consensus_branch_id,
+            fallback_lock_time: global.fallback_lock_time,
+            expiry_height: global.expiry_height,
+            coin_type: global.coin_type,
+            tx_modifiable: global.tx_modifiable,
+            proprietary,
+        })
+    }
+}
+
+impl TryFrom<Global> for LegacyGlobal {
+    type Error = crate::EncodingError;
+
+    fn try_from(mut global: Global) -> Result<Self, Self::Error> {
+        let proprietary = core::mem::take(&mut global.proprietary);
+        Self::new(&global, proprietary)
+    }
+}
+
+impl From<LegacyGlobal> for Global {
+    fn from(global: LegacyGlobal) -> Self {
+        Self {
+            tx_version: global.tx_version,
+            version_group_id: global.version_group_id,
+            consensus_branch_id: global.consensus_branch_id,
+            fallback_lock_time: global.fallback_lock_time,
+            expiry_height: global.expiry_height,
+            #[cfg(feature = "unstable-pczt-v3")]
+            fee: None,
+            #[cfg(feature = "unstable-pczt-v3")]
+            zip233_amount: Zatoshis::ZERO,
+            coin_type: global.coin_type,
+            tx_modifiable: global.tx_modifiable,
+            proprietary: global.proprietary,
+        }
+    }
+}
+
+impl Serialize for Global {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        LegacyGlobal::new(self, &self.proprietary)
+            .map_err(|_| serde::ser::Error::custom("global fields require PCZT v3"))?
+            .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Global {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let global = LegacyGlobal::<BTreeMap<String, Vec<u8>>>::deserialize(deserializer)?;
+        Ok(global.into())
+    }
+}
+
 impl Global {
+    /// Whether this is a V7 transaction.
+    pub(crate) fn is_v7(&self) -> bool {
+        self.tx_version == zcash_protocol::constants::V7_TX_VERSION
+    }
+
+    /// Forbids any further change to the transaction's inputs and outputs.
+    #[cfg(any(feature = "orchard", feature = "sapling", feature = "transparent"))]
+    pub(crate) fn freeze_modifications(&mut self) {
+        self.tx_modifiable &= !MODIFIABLE_FLAGS;
+    }
+
+    /// Returns the explicit V7 transaction fee, or `None` for a legacy transaction.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn fee(&self) -> Option<Zatoshis> {
+        self.fee
+    }
+
+    /// Returns the amount removed from circulation under ZIP 233.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn zip233_amount(&self) -> Zatoshis {
+        self.zip233_amount
+    }
+
+    /// Whether no v3-only global information would be lost by a legacy encoding.
+    pub(crate) fn is_legacy_representable(&self) -> bool {
+        #[cfg(feature = "unstable-pczt-v3")]
+        {
+            self.fee.is_none() && self.zip233_amount == Zatoshis::ZERO
+        }
+        #[cfg(not(feature = "unstable-pczt-v3"))]
+        {
+            true
+        }
+    }
+
     /// Returns whether transparent inputs can be added to or removed from the
     /// transaction.
     pub fn inputs_modifiable(&self) -> bool {
@@ -245,6 +382,10 @@ impl Global {
             consensus_branch_id,
             fallback_lock_time,
             expiry_height,
+            #[cfg(feature = "unstable-pczt-v3")]
+            fee,
+            #[cfg(feature = "unstable-pczt-v3")]
+            zip233_amount,
             coin_type,
             tx_modifiable,
             proprietary,
@@ -257,6 +398,10 @@ impl Global {
             || self.expiry_height != expiry_height
             || self.coin_type != coin_type
         {
+            return None;
+        }
+        #[cfg(feature = "unstable-pczt-v3")]
+        if self.fee != fee || self.zip233_amount != zip233_amount {
             return None;
         }
 
@@ -320,7 +465,7 @@ pub fn determine_lock_time<L: LockTimeInput>(
     global: &crate::common::Global,
     inputs: &[L],
 ) -> Option<u32> {
-    if global.tx_version == zcash_protocol::constants::V7_TX_VERSION && inputs.is_empty() {
+    if global.is_v7() && inputs.is_empty() {
         return Some(0);
     }
     // The nLockTime field of a transaction is determined by inspecting the
@@ -455,6 +600,94 @@ impl<'de> Deserialize<'de> for SecretKeyBytes {
     }
 }
 
+/// Proptest strategies for the fields shared by every bundle.
+#[cfg(all(test, feature = "unstable-pczt-v3"))]
+pub(crate) mod testing {
+    use alloc::{collections::BTreeMap, string::String, vec::Vec};
+
+    use proptest::{collection, prelude::*};
+    use zcash_protocol::{
+        consensus::{BranchId, NetworkConstants, NetworkType},
+        constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
+        value::testing::arb_zatoshis,
+    };
+
+    use super::{Global, MAX_V7_EXPIRY_HEIGHT, MODIFIABLE_FLAGS, Zip32Derivation};
+
+    /// The largest number of entries drawn for any list or map.
+    pub(crate) const MAX_ENTRIES: usize = 3;
+    /// The largest byte string drawn for a script, signature, preimage, or value.
+    pub(crate) const MAX_BYTES: usize = 8;
+
+    /// A short byte string.
+    pub(crate) fn arb_bytes() -> impl Strategy<Value = Vec<u8>> {
+        collection::vec(any::<u8>(), 0..=MAX_BYTES)
+    }
+
+    /// A proprietary-field map.
+    pub(crate) fn arb_proprietary() -> impl Strategy<Value = BTreeMap<String, Vec<u8>>> {
+        collection::btree_map("[a-z]{0,4}", arb_bytes(), 0..=MAX_ENTRIES)
+    }
+
+    /// A map from public keys to ZIP 32 derivations.
+    pub(crate) fn arb_derivations() -> impl Strategy<Value = BTreeMap<[u8; 33], Zip32Derivation>> {
+        collection::btree_map(
+            prop::array::uniform(any::<u8>()),
+            (
+                prop::array::uniform(any::<u8>()),
+                collection::vec(any::<u32>(), 0..=MAX_ENTRIES),
+            )
+                .prop_map(|(seed_fingerprint, derivation_path)| Zip32Derivation {
+                    seed_fingerprint,
+                    derivation_path,
+                }),
+            0..=MAX_ENTRIES,
+        )
+    }
+
+    /// The modification flags a valid V7 PCZT may carry.
+    pub(crate) fn arb_v7_flags() -> impl Strategy<Value = u8> {
+        any::<u8>().prop_map(|flags| flags & MODIFIABLE_FLAGS)
+    }
+
+    /// A V7 global satisfying every format constraint of PCZT v3, with arbitrary
+    /// explicit amounts. The amounts need not balance any bundle. The fallback lock
+    /// time is drawn as its default value, zero, as often as absent or arbitrary.
+    pub(crate) fn arb_v7_global() -> impl Strategy<Value = Global> {
+        (
+            prop_oneof![Just(None), Just(Some(0)), any::<u32>().prop_map(Some)],
+            0..=MAX_V7_EXPIRY_HEIGHT,
+            arb_zatoshis(),
+            arb_zatoshis(),
+            prop_oneof![Just(NetworkType::Main), Just(NetworkType::Test)],
+            arb_v7_flags(),
+            arb_proprietary(),
+        )
+            .prop_map(
+                |(
+                    fallback_lock_time,
+                    expiry_height,
+                    fee,
+                    zip233_amount,
+                    network,
+                    tx_modifiable,
+                    proprietary,
+                )| Global {
+                    tx_version: V7_TX_VERSION,
+                    version_group_id: V7_VERSION_GROUP_ID,
+                    consensus_branch_id: BranchId::Nu8.into(),
+                    fallback_lock_time,
+                    expiry_height,
+                    fee: Some(fee),
+                    zip233_amount,
+                    coin_type: network.coin_type(),
+                    tx_modifiable,
+                    proprietary,
+                },
+            )
+    }
+}
+
 #[cfg(test)]
 mod secret_key_bytes_tests {
     use alloc::format;
@@ -495,12 +728,21 @@ mod secret_key_bytes_tests {
 mod tests {
     use alloc::collections::BTreeMap;
 
+    #[cfg(feature = "unstable-pczt-v3")]
+    use zcash_protocol::value::Zatoshis;
+
+    use proptest::prelude::*;
     use zcash_protocol::{
         consensus::BranchId,
         constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, mainnet},
     };
 
-    use super::{FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE, Global};
+    use super::{
+        DEFAULT_LOCK_TIME, DEFINED_FLAGS, EXPIRY_DISABLED, FLAG_HAS_SIGHASH_SINGLE,
+        FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE, Global, LOCK_TIME_THRESHOLD,
+        MODIFIABLE_FLAGS,
+    };
+    use crate::roles::creator::Creator;
 
     use zcash_protocol::constants::{V6_TX_VERSION, V7_TX_VERSION};
 
@@ -513,6 +755,10 @@ mod tests {
             consensus_branch_id: BranchId::Nu8.into(),
             fallback_lock_time: Some(FALLBACK_LOCK_TIME),
             expiry_height: 100,
+            #[cfg(feature = "unstable-pczt-v3")]
+            fee: None,
+            #[cfg(feature = "unstable-pczt-v3")]
+            zip233_amount: Zatoshis::ZERO,
             coin_type: mainnet::COIN_TYPE,
             tx_modifiable: 0,
             proprietary: BTreeMap::new(),
@@ -543,6 +789,10 @@ mod tests {
             consensus_branch_id: BranchId::Nu6.into(),
             fallback_lock_time: Some(FALLBACK_LOCK_TIME),
             expiry_height: EXPIRY_HEIGHT,
+            #[cfg(feature = "unstable-pczt-v3")]
+            fee: None,
+            #[cfg(feature = "unstable-pczt-v3")]
+            zip233_amount: Zatoshis::ZERO,
             coin_type: mainnet::COIN_TYPE,
             tx_modifiable: TX_MODIFIABLE,
             proprietary: BTreeMap::new(),
@@ -567,6 +817,10 @@ mod tests {
             consensus_branch_id: 0,
             fallback_lock_time: None,
             expiry_height: 0,
+            #[cfg(feature = "unstable-pczt-v3")]
+            fee: None,
+            #[cfg(feature = "unstable-pczt-v3")]
+            zip233_amount: Zatoshis::ZERO,
             coin_type: 0,
             tx_modifiable: 0b0000_0000,
             proprietary: BTreeMap::new(),

@@ -1,0 +1,723 @@
+//! The unstable PCZT v3 encoding for V7 transactions.
+//!
+//! Only the NU8 transparent, Sapling, Orchard and Ironwood bundle slots are
+//! represented. PQ lists must be empty; nonempty lists are rejected, not retained.
+//! The wire layout follows the [PCZT v3 draft].
+//!
+//! [PCZT v3 draft]: https://github.com/zcash/zips/blob/608f73f03839ffb2f84535aa338de23203226cb8/zips/zip-0374.md
+
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use core::fmt;
+
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, SeqAccess, Visitor},
+    ser::SerializeSeq,
+};
+use zcash_protocol::{
+    constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
+    value::Zatoshis,
+};
+
+use crate::{EncodingError, ParseError, common, orchard, sapling, transparent};
+
+/// The version-specific wire representation of a V7 PCZT.
+///
+/// Construct with [`TryFrom<crate::Pczt>`]. V5/V6 transactions cannot be converted
+/// to v3 without changing their transaction version.
+///
+/// Orchard-protocol action fields are uncompressed. Encoding resolves compact
+/// fields when the `orchard` feature is enabled, or returns
+/// [`EncodingError::UnresolvedOrchardFields`] if the required fields are unavailable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pczt {
+    global: Global,
+    transparent: Option<TransparentBundle>,
+    sapling: Option<sapling::v2::Bundle>,
+    orchard: Option<orchard::v3::Bundle>,
+    ironwood: Option<orchard::v3::Bundle>,
+}
+
+// Serialization-critical: fields occur in the order specified by ZIP 374.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Global {
+    tx_version: u32,
+    version_group_id: u32,
+    consensus_branch_id: u32,
+    fallback_lock_time: Option<u32>,
+    expiry_height: u32,
+    fee: u64,
+    zip233_amount: u64,
+    coin_type: u32,
+    tx_modifiable: u8,
+    proprietary: BTreeMap<String, Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TransparentBundle {
+    inputs: Vec<transparent::Input>,
+    outputs: Vec<transparent::Output>,
+    pq_inputs: EmptyPqList,
+    pq_outputs: EmptyPqList,
+}
+
+/// Encodes an empty Postcard sequence and rejects any nonzero sequence length.
+///
+/// There is deliberately no element type or storage for uninterpreted PQ data.
+#[derive(Clone, Debug)]
+struct EmptyPqList;
+
+impl Serialize for EmptyPqList {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_seq(Some(0))?.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for EmptyPqList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EmptyVisitor;
+
+        impl<'de> Visitor<'de> for EmptyVisitor {
+            type Value = EmptyPqList;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an empty PQ list")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                match seq.size_hint() {
+                    Some(0) => Ok(EmptyPqList),
+                    _ => Err(de::Error::custom("PQ PCZT data is not supported")),
+                }
+            }
+        }
+
+        deserializer.deserialize_seq(EmptyVisitor)
+    }
+}
+
+fn valid_global(version: u32, group: u32, flags: u8) -> bool {
+    version == V7_TX_VERSION
+        && group == V7_VERSION_GROUP_ID
+        && flags & !common::MODIFIABLE_FLAGS == 0
+}
+
+impl TryFrom<crate::Pczt> for Pczt {
+    type Error = EncodingError;
+
+    /// Converts a V7 PCZT, rejecting missing amounts or invalid version/flag fields.
+    fn try_from(pczt: crate::Pczt) -> Result<Self, Self::Error> {
+        if !pczt.global.is_v7() {
+            return Err(EncodingError::UnsupportedTxVersion);
+        }
+        let global = pczt.global;
+        if !valid_global(
+            global.tx_version,
+            global.version_group_id,
+            global.tx_modifiable,
+        ) {
+            return Err(EncodingError::InvalidV3Global);
+        }
+        Ok(Self {
+            global: Global {
+                tx_version: global.tx_version,
+                version_group_id: global.version_group_id,
+                consensus_branch_id: global.consensus_branch_id,
+                fallback_lock_time: global.fallback_lock_time,
+                expiry_height: global.expiry_height,
+                fee: global.fee.ok_or(EncodingError::InvalidV3Global)?.into_u64(),
+                zip233_amount: global.zip233_amount.into_u64(),
+                coin_type: global.coin_type,
+                tx_modifiable: global.tx_modifiable,
+                proprietary: global.proprietary,
+            },
+            transparent: (pczt.transparent != transparent::EMPTY_BUNDLE).then_some(
+                TransparentBundle {
+                    inputs: pczt.transparent.inputs,
+                    outputs: pczt.transparent.outputs,
+                    pq_inputs: EmptyPqList,
+                    pq_outputs: EmptyPqList,
+                },
+            ),
+            sapling: (pczt.sapling != sapling::EMPTY_BUNDLE).then(|| pczt.sapling.into()),
+            orchard: (pczt.orchard != orchard::EMPTY_ORCHARD)
+                .then(|| pczt.orchard.try_into())
+                .transpose()?,
+            ironwood: (pczt.ironwood != orchard::EMPTY_IRONWOOD)
+                .then(|| pczt.ironwood.try_into())
+                .transpose()?,
+        })
+    }
+}
+
+impl Pczt {
+    /// Serializes this PCZT with the v3 header.
+    pub fn serialize(&self) -> Vec<u8> {
+        let bytes = crate::serialize_header(crate::MAGIC_BYTES, crate::PCZT_VERSION_3);
+        postcard::to_extend(self, bytes).expect("can serialize into memory")
+    }
+
+    fn into_logical(self) -> Result<crate::Pczt, ParseError> {
+        let pczt = self.into_unvalidated()?;
+        Ok(pczt)
+    }
+
+    fn into_unvalidated(self) -> Result<crate::Pczt, ParseError> {
+        let global = self.global;
+        if global.tx_version != V7_TX_VERSION {
+            return Err(ParseError::UnsupportedTxVersion(global.tx_version));
+        }
+        if !valid_global(
+            global.tx_version,
+            global.version_group_id,
+            global.tx_modifiable,
+        ) {
+            return Err(ParseError::InvalidV3Global);
+        }
+        Ok(crate::Pczt {
+            global: common::Global {
+                tx_version: global.tx_version,
+                version_group_id: global.version_group_id,
+                consensus_branch_id: global.consensus_branch_id,
+                fallback_lock_time: global.fallback_lock_time,
+                expiry_height: global.expiry_height,
+                fee: Some(Zatoshis::from_u64(global.fee).map_err(|_| ParseError::InvalidV3Global)?),
+                zip233_amount: Zatoshis::from_u64(global.zip233_amount)
+                    .map_err(|_| ParseError::InvalidV3Global)?,
+                coin_type: global.coin_type,
+                tx_modifiable: global.tx_modifiable,
+                proprietary: global.proprietary,
+            },
+            transparent: self
+                .transparent
+                .map(|bundle| transparent::Bundle {
+                    inputs: bundle.inputs,
+                    outputs: bundle.outputs,
+                })
+                .unwrap_or(transparent::EMPTY_BUNDLE),
+            sapling: self
+                .sapling
+                .map(Into::into)
+                .unwrap_or(sapling::EMPTY_BUNDLE),
+            orchard: self
+                .orchard
+                .map(Into::into)
+                .unwrap_or(orchard::EMPTY_ORCHARD),
+            ironwood: self
+                .ironwood
+                .map(Into::into)
+                .unwrap_or(orchard::EMPTY_IRONWOOD),
+        })
+    }
+}
+
+pub(crate) fn parse_body(body: &[u8]) -> Result<crate::Pczt, ParseError> {
+    let (wire, remaining) = postcard::take_from_bytes::<Pczt>(body).map_err(ParseError::Invalid)?;
+    if !remaining.is_empty() {
+        return Err(ParseError::TrailingData);
+    }
+    wire.into_logical()
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use zcash_protocol::{
+        PoolType,
+        consensus::BranchId,
+        constants::{V5_TX_VERSION, mainnet},
+        value::{MAX_MONEY, testing::arb_zatoshis},
+    };
+
+    use super::{Pczt as V3Pczt, *};
+    use crate::{
+        EncodingVersion, PCZT_VERSION_2, Pczt,
+        common::EXPIRY_DISABLED,
+        roles::{combiner::Combiner, creator::Creator, low_level_signer::Signer as LowLevelSigner},
+        v1, v2,
+    };
+
+    /// An independently encoded empty NU8 V7 PCZT, fee 7, ZIP 233 amount 11.
+    const V3_VECTOR: &str = "50435a540300000007a0c69ebc0892e18497040000070b8501830000000000";
+    /// The frozen v2 global layout followed by four absent bundles.
+    const V2_VECTOR: &str = "50435a54020000000698ed92c40d92e184970400008501830000000000";
+
+    fn empty() -> Pczt {
+        let expiry_height = EXPIRY_DISABLED;
+        let coin_type = mainnet::COIN_TYPE;
+        let sapling_anchor = None;
+        let orchard_anchor = None;
+        Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+            .unwrap()
+            .with_v7_amounts(Zatoshis::const_from_u64(7), Zatoshis::const_from_u64(11))
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    fn empty_transparent() -> TransparentBundle {
+        TransparentBundle {
+            inputs: vec![],
+            outputs: vec![],
+            pq_inputs: EmptyPqList,
+            pq_outputs: EmptyPqList,
+        }
+    }
+
+    #[test]
+    fn independent_vectors_and_version_boundaries() {
+        let pczt = empty();
+        let (version, bytes) = pczt.clone().serialize_with_version().unwrap();
+        assert_eq!(version, EncodingVersion::V3);
+        assert_eq!(bytes, hex::decode(V3_VECTOR).unwrap());
+        let decoded = Pczt::parse(&bytes).unwrap();
+        assert_eq!(decoded.global.fee(), Some(Zatoshis::const_from_u64(7)));
+        assert_eq!(decoded.global.zip233_amount(), Zatoshis::const_from_u64(11));
+        assert_eq!(decoded.clone().serialize().unwrap(), bytes);
+        assert_eq!(decoded.transparent, transparent::EMPTY_BUNDLE);
+        assert_eq!(decoded.sapling, sapling::EMPTY_BUNDLE);
+        assert_eq!(decoded.orchard, orchard::EMPTY_ORCHARD);
+        assert_eq!(decoded.ironwood, orchard::EMPTY_IRONWOOD);
+        assert!(matches!(
+            v1::Pczt::try_from(pczt.clone()),
+            Err(EncodingError::UnsupportedTxVersion)
+        ));
+        assert!(matches!(
+            v2::Pczt::try_from(pczt),
+            Err(EncodingError::UnsupportedTxVersion)
+        ));
+
+        let consensus_branch_id = BranchId::Nu8.into();
+        let expiry_height = EXPIRY_DISABLED;
+        let coin_type = mainnet::COIN_TYPE;
+        let sapling_anchor = None;
+        let orchard_anchor = None;
+        let legacy = Creator::new(
+            consensus_branch_id,
+            expiry_height,
+            coin_type,
+            sapling_anchor,
+            orchard_anchor,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(
+            legacy.clone().serialize().unwrap(),
+            hex::decode(V2_VECTOR).unwrap()
+        );
+        assert!(matches!(
+            V3Pczt::try_from(legacy),
+            Err(EncodingError::UnsupportedTxVersion)
+        ));
+        let mut wrong_header = bytes;
+        wrong_header[4..8].copy_from_slice(&PCZT_VERSION_2.to_le_bytes());
+        assert!(Pczt::parse(&wrong_header).is_err());
+    }
+
+    #[test]
+    fn canonical_empty_bundles_and_metadata_are_lossless() {
+        let mut pczt = empty();
+        pczt.transparent.outputs.push(transparent::Output {
+            value: 1,
+            script_pubkey: vec![0x51],
+            redeem_script: None,
+            bip32_derivation: BTreeMap::new(),
+            user_address: Some("recipient".into()),
+            proprietary: BTreeMap::from([("private".into(), vec![2, 3])]),
+        });
+        pczt.sapling.anchor = Some([4; 32]);
+        pczt.orchard.flags = 0;
+        pczt.orchard.anchor = Some([5; 32]);
+        pczt.ironwood.anchor = Some([6; 32]);
+        pczt.global.proprietary.insert("private".into(), vec![7, 8]);
+        let encoded = V3Pczt::try_from(pczt.clone()).unwrap();
+        assert!(encoded.transparent.is_some());
+        assert!(encoded.sapling.is_some());
+        assert!(encoded.orchard.is_some());
+        assert!(encoded.ironwood.is_some());
+        let bytes = encoded.serialize();
+        let decoded = Pczt::parse(&bytes).unwrap();
+        assert_eq!(decoded.transparent, pczt.transparent);
+        assert_eq!(decoded.sapling, pczt.sapling);
+        assert_eq!(decoded.orchard, pczt.orchard);
+        assert_eq!(decoded.ironwood, pczt.ironwood);
+        assert_eq!(decoded.global.proprietary, pczt.global.proprietary);
+        assert_eq!(decoded.serialize().unwrap(), bytes);
+
+        // A present empty bundle parses to the same logical canonical empty value.
+        let mut wire = V3Pczt::try_from(empty()).unwrap();
+        wire.transparent = Some(empty_transparent());
+        assert_eq!(
+            Pczt::parse(&wire.serialize()).unwrap().serialize().unwrap(),
+            hex::decode(V3_VECTOR).unwrap()
+        );
+    }
+
+    #[test]
+    fn review_zero_anchors_on_empty_bundles_are_preserved() {
+        let mut pczt = empty();
+        pczt.sapling.anchor = Some([0; 32]);
+        pczt.orchard.anchor = Some([0; 32]);
+        pczt.ironwood.anchor = Some([0; 32]);
+        let parsed = Pczt::parse(&pczt.serialize().unwrap()).unwrap();
+        assert_eq!(
+            (
+                parsed.sapling.anchor,
+                parsed.orchard.anchor,
+                parsed.ironwood.anchor,
+            ),
+            (Some([0; 32]), Some([0; 32]), Some([0; 32]))
+        );
+    }
+
+    #[test]
+    fn exact_empty_pq_layout_and_nonempty_rejection() {
+        let mut wire = V3Pczt::try_from(empty()).unwrap();
+        wire.transparent = Some(empty_transparent());
+        let bytes = wire.serialize();
+        // Some(transparent), four empty lists, then three absent shielded bundles.
+        assert_eq!(&bytes[bytes.len() - 8..], &[1, 0, 0, 0, 0, 0, 0, 0]);
+        for offset in [5, 4] {
+            let mut nonempty = bytes.clone();
+            let position = nonempty.len() - offset;
+            nonempty[position] = 1;
+            assert!(matches!(
+                Pczt::parse(&nonempty),
+                Err(ParseError::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn malformed_encodings_return_typed_errors() {
+        let bytes = hex::decode(V3_VECTOR).unwrap();
+        for length in 0..bytes.len() {
+            assert!(Pczt::parse(&bytes[..length]).is_err(), "length {length}");
+        }
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(matches!(
+            Pczt::parse(&trailing),
+            Err(ParseError::TrailingData)
+        ));
+        let mut bad_option = bytes;
+        *bad_option.last_mut().unwrap() = 2;
+        assert!(matches!(
+            Pczt::parse(&bad_option),
+            Err(ParseError::Invalid(_))
+        ));
+
+        let wire = V3Pczt::try_from(empty()).unwrap();
+        for invalid in [
+            Global {
+                fee: MAX_MONEY + 1,
+                ..wire.global.clone()
+            },
+            Global {
+                zip233_amount: MAX_MONEY + 1,
+                ..wire.global.clone()
+            },
+            Global {
+                version_group_id: 0,
+                ..wire.global.clone()
+            },
+        ] {
+            let invalid = V3Pczt {
+                global: invalid,
+                ..wire.clone()
+            };
+            assert!(matches!(
+                Pczt::parse(&invalid.serialize()),
+                Err(ParseError::InvalidV3Global)
+            ));
+        }
+        for bit in 2..7 {
+            let mut invalid = wire.clone();
+            invalid.global.tx_modifiable |= 1 << bit;
+            assert!(matches!(
+                Pczt::parse(&invalid.serialize()),
+                Err(ParseError::InvalidV3Global)
+            ));
+        }
+        let mut wrong_version = wire;
+        wrong_version.global.tx_version = 6;
+        assert!(matches!(
+            Pczt::parse(&wrong_version.serialize()),
+            Err(ParseError::UnsupportedTxVersion(6))
+        ));
+    }
+
+    #[test]
+    fn missing_amounts_and_legacy_downgrades_never_drop_information() {
+        let mut pczt = empty();
+        pczt.global.fee = None;
+        assert!(matches!(
+            pczt.serialize(),
+            Err(EncodingError::InvalidV3Global)
+        ));
+        let mut pczt = empty();
+        pczt.global.tx_version = V5_TX_VERSION;
+        assert!(matches!(
+            v1::Pczt::try_from(pczt.clone()),
+            Err(EncodingError::RequiresV3)
+        ));
+        assert!(matches!(
+            v2::Pczt::try_from(pczt.clone()),
+            Err(EncodingError::RequiresV3)
+        ));
+        assert!(postcard::to_allocvec(&pczt.global).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn amounts_round_trip_losslessly(fee in arb_zatoshis(), zip233 in arb_zatoshis()) {
+            let mut pczt = empty();
+            pczt.global.fee = Some(fee);
+            pczt.global.zip233_amount = zip233;
+            let bytes = pczt.serialize().unwrap();
+            let parsed = Pczt::parse(&bytes).unwrap();
+            prop_assert_eq!(parsed.global.fee(), Some(fee));
+            prop_assert_eq!(parsed.global.zip233_amount(), zip233);
+            prop_assert_eq!(parsed.serialize().unwrap(), bytes);
+        }
+    }
+
+    /// A V7 PCZT that every role accepts as well formed, with arbitrary globals and
+    /// transparent data, and shielded bundles that carry no actions.
+    ///
+    /// The fixed v3 vectors cover the uncompressed Orchard-protocol action fields.
+    fn arb_v7_pczt() -> impl Strategy<Value = Pczt> {
+        (
+            common::testing::arb_v7_global(),
+            prop_oneof![
+                Just(transparent::EMPTY_BUNDLE),
+                transparent::testing::arb_bundle()
+            ],
+            prop_oneof![
+                Just(sapling::EMPTY_BUNDLE),
+                sapling::testing::arb_actionless_bundle()
+            ],
+            prop_oneof![
+                Just(orchard::EMPTY_ORCHARD),
+                orchard::testing::arb_actionless_bundle(orchard::EMPTY_ORCHARD)
+            ],
+            prop_oneof![
+                Just(orchard::EMPTY_IRONWOOD),
+                orchard::testing::arb_actionless_bundle(orchard::EMPTY_IRONWOOD)
+            ],
+        )
+            .prop_map(|(global, transparent, sapling, orchard, ironwood)| Pczt {
+                global,
+                transparent,
+                sapling,
+                orchard,
+                ironwood,
+            })
+    }
+
+    proptest! {
+        /// Parsing inverts v3 serialization, and serialization is the unique encoding
+        /// of what it parses to.
+        #[test]
+        fn v3_round_trip_is_lossless(pczt in arb_v7_pczt()) {
+            let (version, bytes) = pczt.clone().serialize_with_version().unwrap();
+            prop_assert_eq!(version, EncodingVersion::V3);
+            let parsed = Pczt::parse(&bytes).unwrap();
+            prop_assert_eq!(&parsed.global, &pczt.global);
+            prop_assert_eq!(&parsed.transparent, &pczt.transparent);
+            prop_assert_eq!(&parsed.sapling, &pczt.sapling);
+            prop_assert_eq!(&parsed.orchard, &pczt.orchard);
+            prop_assert_eq!(&parsed.ironwood, &pczt.ironwood);
+            prop_assert_eq!(parsed.serialize().unwrap(), bytes);
+        }
+
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "zcp-builder",
+    feature = "io-finalizer",
+    feature = "signer",
+    feature = "spend-finalizer",
+    feature = "tx-extractor"
+))]
+mod role_tests {
+    use core::convert::Infallible;
+
+    use ::orchard::Anchor;
+    use ::transparent::sighash::{SIGHASH_ALL, SighashType};
+    use proptest::{collection, prelude::*, sample::select};
+    use zcash_primitives::transaction::{
+        TransactionBalanceError, builder::PcztParts, fees::zip317, zip248::BundleType,
+    };
+    use zcash_protocol::{
+        constants::mainnet,
+        local_consensus::LocalNetwork,
+        value::{MAX_MONEY, Zatoshis, testing::arb_zatoshis},
+    };
+
+    use crate::{
+        EncodingVersion, ExtractError, ParseError, Pczt,
+        common::{DEFAULT_LOCK_TIME, LOCK_TIME_THRESHOLD, MAX_V7_EXPIRY_HEIGHT, MODIFIABLE_FLAGS},
+        orchard::testing::dummy_action,
+        roles::{
+            combiner::Combiner,
+            creator::{self, Creator},
+            io_finalizer::{self, IoFinalizer},
+            low_level_signer::{self, Signer as LowLevelSigner},
+            redactor::Redactor,
+            signer::{self, Signer},
+            spend_finalizer::SpendFinalizer,
+            tx_extractor::{self, TransactionExtractor},
+            updater::Updater,
+            verifier::Verifier,
+        },
+        testing::{Funding, arb_funding, fee},
+        transparent::FINAL_SEQUENCE,
+    };
+
+    #[cfg(feature = "prover")]
+    use crate::roles::prover::Prover;
+    #[cfg(zcash_unstable = "nutachyon")]
+    use zcash_protocol::consensus::BranchId;
+
+    /// The amount by which a tampered fee or ZIP 233 amount may exceed a fixture's,
+    /// which is at most `MAX_MONEY / 2`, while staying within `MAX_MONEY`.
+    const MAX_TAMPER: u64 = MAX_MONEY / 2;
+
+    /// The parts a builder produces for `funding`; see [`Funding::builder`].
+    fn funded_parts(funding: &Funding, duplicate: bool) -> PcztParts<LocalNetwork> {
+        let parts = funding
+            .builder(duplicate)
+            .build_for_pczt(funding.rng(), &zip317::FeeRule::standard())
+            .unwrap()
+            .pczt_parts;
+        assert_eq!(parts.fee(), fee());
+        assert_eq!(parts.zip233_amount(), funding.zip233_amount);
+        parts
+    }
+
+    /// The PCZT the Creator builds for `funding`.
+    fn funded(funding: &Funding) -> Pczt {
+        Creator::build_from_parts(funded_parts(funding, false)).unwrap()
+    }
+
+    /// Serializes `pczt` as v3 and parses it back.
+    fn transport(pczt: Pczt) -> Pczt {
+        let (version, bytes) = pczt.serialize_with_version().unwrap();
+        assert_eq!(version, EncodingVersion::V3);
+        Pczt::parse(&bytes).unwrap()
+    }
+
+    /// `funding`'s PCZT after IO finalization, transparent signing, and spend
+    /// finalization.
+    fn complete(funding: &Funding) -> Pczt {
+        let finalized = IoFinalizer::new(funded(funding))
+            .finalize_io(funding.rng())
+            .unwrap();
+        let mut signer = Signer::new(finalized).unwrap();
+        signer.sign_transparent(0, &funding.sk).unwrap();
+        SpendFinalizer::new(signer.finish())
+            .finalize_spends()
+            .unwrap()
+    }
+
+    proptest! {
+
+        #[test]
+        fn explicit_amounts_survive_the_complete_transparent_workflow(funding in arb_funding()) {
+            let mut pczt = funded(&funding);
+            // Finalize a constructor's still-modifiable transparent-only PCZT.
+            pczt.global.tx_modifiable = MODIFIABLE_FLAGS;
+            let finalized = IoFinalizer::new(transport(pczt))
+                .finalize_io(funding.rng())
+                .unwrap();
+            prop_assert_eq!(finalized.global.tx_modifiable, 0);
+            prop_assert_eq!(finalized.global.fee(), Some(fee()));
+            prop_assert_eq!(finalized.global.zip233_amount(), funding.zip233_amount);
+            #[cfg(zcash_unstable = "nutachyon")]
+            prop_assert_eq!(
+                *finalized.global.consensus_branch_id(),
+                u32::from(BranchId::NuTachyon)
+            );
+            let exp_txid = finalized.txid().unwrap();
+            let mut signer = Signer::new(transport(finalized)).unwrap();
+            signer.sign_transparent(0, &funding.sk).unwrap();
+            let signed = signer.finish();
+            prop_assert_eq!(signed.global.tx_modifiable, 0);
+            let final_spends = SpendFinalizer::new(transport(signed))
+                .finalize_spends()
+                .unwrap();
+            let tx = TransactionExtractor::new(transport(final_spends))
+                .extract(funding.rng())
+                .unwrap();
+            prop_assert_eq!(tx.txid(), exp_txid);
+            prop_assert_eq!(tx.fee_amount(), Some(fee()));
+            prop_assert_eq!(tx.zip233_amount(), funding.zip233_amount);
+        }
+
+        /// Raising the stored fee or ZIP 233 amount by any positive amount unbalances
+        /// the transaction for every role that authorizes it.
+        #[test]
+        fn every_authorizing_role_checks_the_stored_fee_and_zip233_balance(
+            funding in arb_funding(),
+            excess_amount in 1..=MAX_TAMPER,
+        ) {
+            let pczt = funded(&funding);
+            let complete = complete(&funding);
+            let excess = Zatoshis::from_u64(excess_amount).unwrap();
+            let tamperings: [&dyn Fn(&mut Pczt); 2] = [
+                &|pczt| pczt.global.fee = Some((pczt.global.fee.unwrap() + excess).unwrap()),
+                &|pczt| {
+                    pczt.global.zip233_amount = (pczt.global.zip233_amount + excess).unwrap()
+                },
+            ];
+            for tamper in tamperings {
+                let tampered = |mut pczt: Pczt| {
+                    tamper(&mut pczt);
+                    transport(pczt)
+                };
+                prop_assert!(matches!(
+                    IoFinalizer::new(tampered(pczt.clone())).finalize_io(funding.rng()),
+                    Err(io_finalizer::Error::Extract(
+                        ExtractError::TransactionBalance(TransactionBalanceError::ValueImbalance)
+                    ))
+                ));
+                prop_assert!(matches!(
+                    Signer::new(tampered(pczt.clone())),
+                    Err(signer::Error::Extract(ExtractError::TransactionBalance(
+                        TransactionBalanceError::ValueImbalance
+                    )))
+                ));
+                prop_assert!(matches!(
+                    TransactionExtractor::new(tampered(complete.clone())).extract(funding.rng()),
+                    Err(tx_extractor::Error::Extract(
+                        ExtractError::TransactionBalance(TransactionBalanceError::ValueImbalance)
+                    ))
+                ));
+            }
+        }
+
+        #[test]
+        fn zero_amounts_omit_their_deltas(expiry_height in 0..=MAX_V7_EXPIRY_HEIGHT) {
+            let coin_type = mainnet::COIN_TYPE;
+            let sapling_anchor = None;
+            let orchard_anchor = None;
+            let empty = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+                .unwrap()
+                .build()
+                .unwrap();
+            let effects = empty.into_effects().unwrap();
+            prop_assert_eq!(effects.value_pool_deltas().value_delta(BundleType::FEE), None);
+            prop_assert_eq!(
+                effects
+                    .value_pool_deltas()
+                    .value_delta(BundleType::ZIP233_NSM),
+                None
+            );
+        }
+
+    }
+}

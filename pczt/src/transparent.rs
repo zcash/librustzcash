@@ -17,6 +17,14 @@ use serde_with::serde_as;
 #[cfg(feature = "transparent")]
 use zcash_script::script::Evaluable;
 
+#[cfg(any(
+    feature = "unstable-pczt-v3",
+    feature = "io-finalizer",
+    feature = "signer",
+    feature = "tx-extractor"
+))]
+use zcash_protocol::value::{BalanceError, ZatBalance, Zatoshis};
+
 /// PCZT fields that are specific to producing the transaction's transparent bundle (if
 /// any).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Getters)]
@@ -33,6 +41,41 @@ pub(crate) const EMPTY_BUNDLE: Bundle = Bundle {
     inputs: Vec::new(),
     outputs: Vec::new(),
 };
+
+/// Frozen v1/v2 bundle layout. Input and output fields are serialization-critical
+/// and shared by the legacy encodings.
+/// The sequence number of an input whose `sequence` field is absent.
+pub(crate) const FINAL_SEQUENCE: u32 = u32::MAX;
+
+pub(crate) mod legacy {
+    use alloc::vec::Vec;
+
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(crate) struct Bundle {
+        inputs: Vec<super::Input>,
+        outputs: Vec<super::Output>,
+    }
+
+    impl From<super::Bundle> for Bundle {
+        fn from(bundle: super::Bundle) -> Self {
+            Self {
+                inputs: bundle.inputs,
+                outputs: bundle.outputs,
+            }
+        }
+    }
+
+    impl From<Bundle> for super::Bundle {
+        fn from(bundle: Bundle) -> Self {
+            Self {
+                inputs: bundle.inputs,
+                outputs: bundle.outputs,
+            }
+        }
+    }
+}
 
 /// Information about a transparent input within a transaction.
 #[serde_as]
@@ -190,6 +233,27 @@ pub struct Output {
 }
 
 impl Bundle {
+    /// The net value the inputs and outputs move through the transparent pool, as a
+    /// ZIP 248 value pool delta. Fails if a coin or a total is outside the valid
+    /// monetary range.
+    #[cfg(any(
+        feature = "unstable-pczt-v3",
+        feature = "io-finalizer",
+        feature = "signer",
+        feature = "tx-extractor"
+    ))]
+    pub(crate) fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
+        fn total(mut values: impl Iterator<Item = u64>) -> Result<ZatBalance, BalanceError> {
+            // `Iterator::try_reduce` is still unstable, so fold explicitly.
+            values.try_fold(ZatBalance::zero(), |acc, value| {
+                (acc + ZatBalance::from(Zatoshis::from_u64(value)?)).ok_or(BalanceError::Overflow)
+            })
+        }
+        let inputs = total(self.inputs.iter().map(|input| input.value))?;
+        let outputs = total(self.outputs.iter().map(|output| output.value))?;
+        (inputs - outputs).ok_or(BalanceError::Underflow)
+    }
+
     /// Merges this bundle with another.
     ///
     /// Returns `None` if the bundles have conflicting data.
@@ -470,5 +534,167 @@ impl Bundle {
             .collect();
 
         Self { inputs, outputs }
+    }
+}
+
+/// Proptest strategies for transparent PCZT data.
+#[cfg(all(test, feature = "unstable-pczt-v3"))]
+pub(crate) mod testing {
+    use alloc::{collections::BTreeSet, vec::Vec};
+
+    use ::transparent::bundle::testing::arb_outpoint;
+    use proptest::{collection, option, prelude::*};
+
+    use super::{Bundle, FINAL_SEQUENCE, Input, Output};
+    use crate::common::testing::{
+        MAX_BYTES, MAX_ENTRIES, arb_bytes, arb_derivations, arb_proprietary,
+    };
+
+    /// The output length of RIPEMD-160 and of HASH160.
+    const HASH160_LEN: usize = 20;
+    /// The output length of SHA-256 and of HASH256.
+    const HASH256_LEN: usize = 32;
+
+    /// A preimage map keyed by an `N`-byte hash.
+    fn arb_preimages<const N: usize>()
+    -> impl Strategy<Value = alloc::collections::BTreeMap<[u8; N], Vec<u8>>> {
+        collection::btree_map(
+            prop::array::uniform(any::<u8>()),
+            arb_bytes(),
+            0..=MAX_ENTRIES,
+        )
+    }
+
+    /// A sequence number, drawing the final sequence number (which an absent field
+    /// means) as often as absence or any other value.
+    fn arb_sequence() -> impl Strategy<Value = Option<u32>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(FINAL_SEQUENCE)),
+            any::<u32>().prop_map(Some)
+        ]
+    }
+
+    /// An input spending `outpoint`, with every other field arbitrary.
+    pub(crate) fn arb_input(outpoint: ([u8; 32], u32)) -> impl Strategy<Value = Input> {
+        (
+            (
+                arb_sequence(),
+                option::of(any::<u32>()),
+                option::of(any::<u32>()),
+                option::of(arb_bytes()),
+                any::<u64>(),
+                arb_bytes(),
+                option::of(arb_bytes()),
+            ),
+            (
+                collection::btree_map(
+                    prop::array::uniform(any::<u8>()),
+                    arb_bytes(),
+                    0..=MAX_ENTRIES,
+                ),
+                any::<u8>(),
+                arb_derivations(),
+                arb_preimages::<HASH160_LEN>(),
+                arb_preimages::<HASH256_LEN>(),
+                arb_preimages::<HASH160_LEN>(),
+                arb_preimages::<HASH256_LEN>(),
+                arb_proprietary(),
+            ),
+        )
+            .prop_map(
+                move |(
+                    (
+                        sequence,
+                        required_time_lock_time,
+                        required_height_lock_time,
+                        script_sig,
+                        value,
+                        script_pubkey,
+                        redeem_script,
+                    ),
+                    (
+                        partial_signatures,
+                        sighash_type,
+                        bip32_derivation,
+                        ripemd160_preimages,
+                        sha256_preimages,
+                        hash160_preimages,
+                        hash256_preimages,
+                        proprietary,
+                    ),
+                )| Input {
+                    prevout_txid: outpoint.0,
+                    prevout_index: outpoint.1,
+                    sequence,
+                    required_time_lock_time,
+                    required_height_lock_time,
+                    script_sig,
+                    value,
+                    script_pubkey,
+                    redeem_script,
+                    partial_signatures,
+                    sighash_type,
+                    bip32_derivation,
+                    ripemd160_preimages,
+                    sha256_preimages,
+                    hash160_preimages,
+                    hash256_preimages,
+                    proprietary,
+                },
+            )
+    }
+
+    /// An output with every field arbitrary.
+    pub(crate) fn arb_output() -> impl Strategy<Value = Output> {
+        (
+            any::<u64>(),
+            arb_bytes(),
+            option::of(arb_bytes()),
+            arb_derivations(),
+            option::of(collection::vec(any::<char>(), 0..=MAX_BYTES)),
+            arb_proprietary(),
+        )
+            .prop_map(
+                |(
+                    value,
+                    script_pubkey,
+                    redeem_script,
+                    bip32_derivation,
+                    user_address,
+                    proprietary,
+                )| {
+                    Output {
+                        value,
+                        script_pubkey,
+                        redeem_script,
+                        bip32_derivation,
+                        user_address: user_address.map(|chars| chars.into_iter().collect()),
+                        proprietary,
+                    }
+                },
+            )
+    }
+
+    /// A bundle whose inputs spend pairwise distinct outpoints, as every role requires.
+    pub(crate) fn arb_bundle() -> impl Strategy<Value = Bundle> {
+        (
+            collection::btree_set(
+                arb_outpoint().prop_map(|outpoint| (*outpoint.hash(), outpoint.n())),
+                0..=MAX_ENTRIES,
+            ),
+            collection::vec(arb_output(), 0..=MAX_ENTRIES),
+        )
+            .prop_flat_map(|(outpoints, outputs): (BTreeSet<_>, _)| {
+                (
+                    outpoints
+                        .into_iter()
+                        .map(arb_input)
+                        .collect::<Vec<_>>()
+                        .prop_shuffle(),
+                    Just(outputs),
+                )
+            })
+            .prop_map(|(inputs, outputs)| Bundle { inputs, outputs })
     }
 }
