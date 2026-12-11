@@ -386,22 +386,21 @@ pub mod testing {
 mod tests {
     use alloc::format;
 
+    use proptest::prelude::*;
     use zcash_script::pq::{OP_CHECKPQSIG, OP_CHECKPQSIGVERIFY};
 
     use super::{
         KeyMode, LengthError, PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES, SINGLE_KEY_BODY_BYTES,
-        Signature, parse_single_key_body,
+        Signature, parse_single_key_body, testing::arb_public_key,
     };
     use crate::bundle::pq::Commitment;
 
-    #[test]
-    fn parse_single_key_body_inverts_single_key_body() {
-        for byte in u8::MIN..=u8::MAX {
-            let public_key = PublicKey::from_array([byte; PUBLIC_KEY_BYTES]);
-            let body = public_key.single_key_body();
-            let parsed = parse_single_key_body(&body).unwrap();
-            assert_eq!(parsed, public_key.as_bytes());
-            assert_eq!(PublicKey::from_array(*parsed).single_key_body(), body);
+    proptest! {
+        /// Parsing undoes encoding: `parse . encode = id`.
+        #[test]
+        fn parse_single_key_body_inverts_single_key_body(exp_public_key in arb_public_key()) {
+            let body = exp_public_key.single_key_body();
+            prop_assert_eq!(parse_single_key_body(&body), Some(exp_public_key.as_bytes()));
         }
     }
 
