@@ -30,12 +30,6 @@ use getset::Getters;
 
 use zcash_protocol::PoolType;
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID};
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-use zcash_protocol::value::ZatBalance;
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use {
     common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
@@ -44,8 +38,11 @@ use {
     },
     zcash_protocol::{
         consensus::{BranchId, OrchardProtocolRevision},
-        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID},
-        value::BalanceError,
+        constants::{
+            V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
+            V7_VERSION_GROUP_ID,
+        },
+        value::{BalanceError, ZatBalance},
     },
 };
 
@@ -792,11 +789,6 @@ impl Pczt {
         }
         let consensus_branch_id = BranchId::try_from(global.consensus_branch_id)
             .map_err(|_| ExtractError::UnknownConsensusBranchId)?;
-        let orchard_protocol_revision = consensus_branch_id
-            .orchard_protocol_revision()
-            // The supported transaction formats do not exist prior to NU5, so no
-            // transaction could be extracted under such a branch in any case.
-            .ok_or(ExtractError::UnsupportedConsensusBranchId)?;
 
         let version = match (global.tx_version, global.version_group_id) {
             (V5_TX_VERSION, V5_VERSION_GROUP_ID) => Ok(TxVersion::V5),
@@ -807,6 +799,19 @@ impl Pczt {
                 version_group_id,
             }),
         }?;
+
+        // The V7 header rules include the branch rule, so a V7 PCZT on any branch
+        // that does not permit V7 transactions fails with the V7 header error.
+        if matches!(version, TxVersion::V7) {
+            self.check_v7_header(consensus_branch_id)
+                .map_err(ExtractError::from)?;
+        }
+
+        let orchard_protocol_revision = consensus_branch_id
+            .orchard_protocol_revision()
+            // The supported transaction formats do not exist prior to NU5, so no
+            // transaction could be extracted under such a branch in any case.
+            .ok_or(ExtractError::UnsupportedConsensusBranchId)?;
 
         match version {
             // Only V6 and later transaction formats carry an Ironwood bundle.
@@ -822,9 +827,8 @@ impl Pczt {
                     return Err(ExtractError::UnsupportedConsensusBranchId.into());
                 }
             }
-            TxVersion::V7 => self
-                .check_v7_header(consensus_branch_id)
-                .map_err(ExtractError::from)?,
+            // The V7 header rules were checked above.
+            TxVersion::V7 => {}
         }
 
         self.validate().map_err(ExtractError::InvalidPczt)?;
@@ -1344,7 +1348,13 @@ pub enum ExtractError {
     /// known network upgrade.
     UnknownConsensusBranchId,
     /// The PCZT's consensus branch ID does not support its transaction version.
+    ///
+    /// A V7 PCZT on a branch that does not permit V7 transactions fails with
+    /// [`ExtractError::V7NotActivated`] instead.
     UnsupportedConsensusBranchId,
+    /// The PCZT is a V7 PCZT, and its consensus branch does not permit V7
+    /// transactions.
+    V7NotActivated,
     /// The PCZT specifies an unsupported transaction version.
     UnsupportedTxVersion { version: u32, version_group_id: u32 },
 }
@@ -1407,6 +1417,9 @@ impl core::fmt::Display for ExtractError {
                 f,
                 "the consensus branch ID does not support the transaction version"
             ),
+            ExtractError::V7NotActivated => {
+                write!(f, "the consensus branch does not permit V7 transactions")
+            }
             ExtractError::UnsupportedTxVersion {
                 version,
                 version_group_id,
@@ -1422,9 +1435,7 @@ impl core::fmt::Display for ExtractError {
 impl From<validation::V7HeaderError> for ExtractError {
     fn from(error: validation::V7HeaderError) -> Self {
         match error {
-            validation::V7HeaderError::UnsupportedBranch => {
-                ExtractError::UnsupportedConsensusBranchId
-            }
+            validation::V7HeaderError::UnsupportedBranch => ExtractError::V7NotActivated,
             validation::V7HeaderError::InvalidExpiryHeight => ExtractError::InvalidExpiryHeight,
             validation::V7HeaderError::TooManySignatures { pool, count } => {
                 ExtractError::TooManySignatureIndices { pool, count }
@@ -1495,7 +1506,7 @@ mod extraction_tests {
         sighash::{PrecomputedSighashData, SignableInput},
         txid::{TxIdDigester, to_txid},
     };
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
     use crate::{ExtractError, roles::creator::Creator};
 
@@ -1617,7 +1628,7 @@ mod extraction_tests {
 
     #[test]
     fn nu8_pczt_extracts_as_v7() {
-        let pczt = Creator::new_v7(10_000_000, 133, Some([0; 32]), Some([0; 32]))
+        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(10_000_000), 133)
             .unwrap()
             .build()
             .unwrap();
@@ -1630,25 +1641,32 @@ mod extraction_tests {
     mod v7 {
         use alloc::collections::BTreeMap;
 
-        #[cfg(feature = "tx-extractor")]
-        use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
         use zcash_primitives::transaction::{TxVersion, zip248::BundleType};
         use zcash_protocol::{
             PoolType,
-            consensus::{BlockHeight, BranchId},
+            consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT},
             value::{BalanceError, MAX_MONEY, ZatBalance, Zatoshis},
         };
 
         use crate::{
             ExtractError, Pczt,
-            common::{MAX_V7_EXPIRY_HEIGHT, MAX_V7_SIGNATURE_COUNT},
+            common::MAX_V7_SIGNATURE_COUNT,
             roles::creator::{Creator, Error as CreatorError},
             transparent::{Input, Output},
-            validation::{V7HeaderError, check_v7_signature_counts, v7_valid_in_branch},
+            validation::{V7HeaderError, check_v7_signature_counts},
+        };
+
+        #[cfg(feature = "tx-extractor")]
+        use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
+
+        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        use proptest::{
+            strategy::{Strategy, ValueTree},
+            test_runner::TestRunner,
         };
 
         /// A non-expiring transaction with no keys or addresses.
-        const EXPIRY_DISABLED: u32 = 0;
+        const EXPIRY_DISABLED: BlockHeight = BlockHeight::from_u32(0);
         /// Mainnet's registered coin type.
         const COIN_TYPE: u32 = 133;
         /// A deterministic seed; rejection happens before randomness is consumed.
@@ -1656,7 +1674,7 @@ mod extraction_tests {
         const RNG_SEED: [u8; 32] = [0; 32];
 
         fn empty() -> Pczt {
-            Creator::new_v7(EXPIRY_DISABLED, COIN_TYPE, None, None)
+            Creator::new_v7(BranchId::Nu8, EXPIRY_DISABLED, COIN_TYPE)
                 .unwrap()
                 .build()
                 .unwrap()
@@ -1667,7 +1685,10 @@ mod extraction_tests {
             {
                 let (version, bytes) = pczt.serialize_with_version().unwrap();
                 assert_eq!(version, crate::EncodingVersion::V3);
-                Pczt::parse(&bytes).unwrap()
+                assert_eq!(&bytes[..8], b"PCZT\x03\x00\x00\x00");
+                let imported = Pczt::parse(&bytes).unwrap();
+                assert_eq!(imported.clone().serialize().unwrap(), bytes);
+                imported
             }
             #[cfg(not(feature = "unstable-pczt-v3"))]
             {
@@ -1710,51 +1731,258 @@ mod extraction_tests {
 
         #[test]
         fn v7_import_rejects_inactive_branches_in_every_role() {
-            for branch in [BranchId::Nu6_3, BranchId::Nu7] {
+            for branch in [
+                BranchId::Canopy,
+                BranchId::Nu5,
+                BranchId::Nu6_3,
+                BranchId::Nu7,
+            ] {
                 let mut pczt = empty();
                 pczt.global.consensus_branch_id = branch.into();
                 let imported = imported(pczt);
                 assert!(matches!(
                     imported.clone().into_effects(),
-                    Err(ExtractError::UnsupportedConsensusBranchId)
+                    Err(ExtractError::V7NotActivated)
                 ));
                 #[cfg(feature = "signer")]
                 assert!(matches!(
                     crate::roles::signer::Signer::new(imported.clone()),
                     Err(crate::roles::signer::Error::Extract(
-                        ExtractError::UnsupportedConsensusBranchId
+                        ExtractError::V7NotActivated
                     ))
                 ));
                 #[cfg(feature = "tx-extractor")]
-                assert!(matches!(
-                    crate::roles::tx_extractor::TransactionExtractor::new(imported)
-                        .extract(ChaCha20Rng::from_seed(RNG_SEED)),
-                    Err(crate::roles::tx_extractor::Error::Extract(
-                        ExtractError::UnsupportedConsensusBranchId
-                    ))
-                ));
+                {
+                    let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                        .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                        .unwrap_err();
+                    assert!(
+                        matches!(
+                            error,
+                            crate::roles::tx_extractor::Error::Extract(
+                                ExtractError::V7NotActivated
+                            )
+                        ),
+                        "{error:?}"
+                    );
+                    assert!(error.is_v7_consensus_violation());
+                }
             }
+        }
+
+        /// Without `unstable-pczt-v3`, extraction derives the fee from the value
+        /// balances, so outputs worth more than the inputs give a negative fee.
+        #[cfg(all(feature = "tx-extractor", not(feature = "unstable-pczt-v3")))]
+        #[test]
+        fn v7_extraction_classifies_a_negative_derived_fee_as_a_consensus_violation() {
+            let mut pczt = empty();
+            pczt.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let mut funding = input(Zatoshis::const_from_u64(7));
+            funding.script_sig = Some(vec![]);
+            pczt.transparent.inputs.push(funding);
+            pczt.transparent
+                .outputs
+                .push(output(Zatoshis::const_from_u64(10)));
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported(pczt))
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Extract(ExtractError::TransactionBalance(
+                        zcash_primitives::transaction::TransactionBalanceError::FeeOutOfRange(_)
+                    ))
+                ),
+                "{error:?}"
+            );
+            assert!(error.is_v7_consensus_violation());
+        }
+
+        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[test]
+        fn v7_extraction_rejects_imported_negative_sapling_balance() {
+            const VALUE: Zatoshis = Zatoshis::const_from_u64(7);
+            let mut pczt = empty();
+            let mut funding = input(VALUE);
+            funding.script_sig = Some(vec![]);
+            pczt.transparent.inputs.push(funding);
+            let output = ::sapling::bundle::testing::arb_output_description(1)
+                .new_tree(&mut TestRunner::deterministic())
+                .unwrap()
+                .current();
+            // The generated proof bytes and binding key are structurally present
+            // but never verified: the negative balance must be rejected first.
+            pczt.sapling.outputs.push(crate::sapling::Output {
+                cv: output.cv().to_bytes(),
+                cmu: output.cmu().to_bytes(),
+                ephemeral_key: output.ephemeral_key().0,
+                enc_ciphertext: output.enc_ciphertext().to_vec(),
+                out_ciphertext: output.out_ciphertext().to_vec(),
+                zkproof: Some(*output.zkproof()),
+                recipient: None,
+                value: None,
+                rseed: None,
+                rcv: None,
+                ock: None,
+                zip32_derivation: None,
+                user_address: None,
+                proprietary: BTreeMap::new(),
+            });
+            pczt.sapling.anchor = Some(::sapling::Anchor::empty_tree().to_bytes());
+            pczt.sapling.value_sum = -i128::from(VALUE.into_u64());
+            pczt.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let imported = imported(pczt);
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::V7Consensus(
+                        zcash_primitives::transaction::V7ConsensusError::SaplingPoolBalanceNegative {
+                            value
+                        }
+                    ) if value == -VALUE
+                ),
+                "{error:?}"
+            );
+            assert!(error.is_v7_consensus_violation());
+        }
+
+        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[test]
+        fn v7_extraction_distinguishes_negative_orchard_balance_from_invalid_signature() {
+            const VALUE: Zatoshis = Zatoshis::const_from_u64(7);
+            let mut pczt = empty();
+            pczt.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let mut funding = input(VALUE);
+            funding.script_sig = Some(vec![]);
+            pczt.transparent.inputs.push(funding);
+            let mut action = crate::orchard::testing::dummy_action();
+            action.output.ephemeral_key = action.spend.rk;
+            // Authorizing fields are structurally present but never verified:
+            // the transaction-local balance violation must be rejected first.
+            action.spend.spend_auth_sig = Some([0; 64]);
+            pczt.orchard.actions.push(action);
+            pczt.orchard.anchor = Some([0; 32]);
+            pczt.orchard.value_sum = (VALUE.into_u64(), true);
+            pczt.orchard.zkproof = Some(vec![0; ::orchard::Proof::expected_proof_size(1)]);
+            pczt.orchard.bsk = Some(crate::common::SecretKeyBytes::new([1; 32]));
+            let transported = imported(pczt.clone());
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(transported)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::V7Consensus(
+                        zcash_primitives::transaction::V7ConsensusError::OrchardPoolBalanceNegative {
+                            value
+                        }
+                    ) if value == -VALUE
+                ),
+                "{error:?}"
+            );
+            assert!(error.is_v7_consensus_violation());
+
+            pczt.transparent.inputs[0].value = 0;
+            pczt.orchard.value_sum = (0, false);
+            let transported = imported(pczt);
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(transported)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Orchard(
+                        crate::roles::tx_extractor::OrchardError::Extract(
+                            ::orchard::pczt::TxExtractorError::InvalidSpendAuthSig
+                        )
+                    )
+                ),
+                "{error:?}"
+            );
+            assert!(!error.is_v7_consensus_violation());
+        }
+
+        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[test]
+        fn v7_extraction_does_not_classify_missing_authorization_as_a_consensus_violation() {
+            let mut pczt = empty();
+            pczt.transparent.inputs.push(input(Zatoshis::ZERO));
+            pczt.transparent.outputs.push(output(Zatoshis::ZERO));
+            let imported = imported(pczt);
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Transparent(
+                        crate::roles::tx_extractor::TransparentError::Extract(
+                            ::transparent::pczt::TxExtractorError::MissingScriptSig
+                        )
+                    )
+                ),
+                "{error:?}"
+            );
+            assert!(!error.is_v7_consensus_violation());
+        }
+
+        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[test]
+        fn v7_extraction_rejects_imported_missing_sides() {
+            let mut output_only = empty();
+            output_only.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            output_only.transparent.outputs.push(output(Zatoshis::ZERO));
+            let error =
+                crate::roles::tx_extractor::TransactionExtractor::new(imported(output_only))
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::V7Consensus(
+                        zcash_primitives::transaction::V7ConsensusError::MissingInputSideCondition
+                    )
+                ),
+                "{error:?}"
+            );
+            let mut input_only = empty();
+            input_only.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let mut funding = input(Zatoshis::ZERO);
+            funding.script_sig = Some(vec![]);
+            input_only.transparent.inputs.push(funding);
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported(input_only))
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::V7Consensus(
+                        zcash_primitives::transaction::V7ConsensusError::MissingOutputSideCondition
+                    )
+                ),
+                "{error:?}"
+            );
         }
 
         #[test]
         fn v7_expiry_height_is_checked_at_creation_and_import() {
-            for expiry in [EXPIRY_DISABLED, MAX_V7_EXPIRY_HEIGHT] {
-                let pczt = Creator::new_v7(expiry, COIN_TYPE, None, None)
+            for expiry in [EXPIRY_DISABLED, MAX_TX_EXPIRY_HEIGHT] {
+                let pczt = Creator::new_v7(BranchId::Nu8, expiry, COIN_TYPE)
                     .unwrap()
                     .build()
                     .unwrap();
-                assert_eq!(
-                    pczt.into_effects().unwrap().expiry_height(),
-                    BlockHeight::from_u32(expiry)
-                );
+                assert_eq!(pczt.into_effects().unwrap().expiry_height(), expiry);
             }
-            let invalid = MAX_V7_EXPIRY_HEIGHT + 1;
+            let invalid = MAX_TX_EXPIRY_HEIGHT + 1;
             assert!(matches!(
-                Creator::new_v7(invalid, COIN_TYPE, None, None),
+                Creator::new_v7(BranchId::Nu8, invalid, COIN_TYPE),
                 Err(CreatorError::InvalidExpiryHeight)
             ));
             let mut pczt = empty();
-            pczt.global.expiry_height = invalid;
+            pczt.global.expiry_height = invalid.into();
             let imported = imported(pczt);
             assert!(matches!(
                 imported.clone().into_effects(),
@@ -1768,13 +1996,16 @@ mod extraction_tests {
                 ))
             ));
             #[cfg(feature = "tx-extractor")]
-            assert!(matches!(
-                crate::roles::tx_extractor::TransactionExtractor::new(imported)
-                    .extract(ChaCha20Rng::from_seed(RNG_SEED)),
-                Err(crate::roles::tx_extractor::Error::Extract(
-                    ExtractError::InvalidExpiryHeight
-                ))
-            ));
+            {
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(imported)
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Extract(ExtractError::InvalidExpiryHeight)
+                ));
+                assert!(error.is_v7_consensus_violation());
+            }
         }
 
         #[test]
@@ -1820,15 +2051,15 @@ mod extraction_tests {
                 BranchId::NuTachyon,
             ] {
                 assert_eq!(
-                    v7_valid_in_branch(branch),
+                    branch.supports_v7_transactions(),
                     TxVersion::V7.valid_in_branch(branch),
                     "{branch:?}"
                 );
             }
-            // Every rejection maps to the extraction error it replaced.
+            // Every V7 header rejection maps to its extraction error.
             assert!(matches!(
                 ExtractError::from(V7HeaderError::UnsupportedBranch),
-                ExtractError::UnsupportedConsensusBranchId
+                ExtractError::V7NotActivated
             ));
             assert!(matches!(
                 ExtractError::from(V7HeaderError::InvalidExpiryHeight),
@@ -1860,13 +2091,21 @@ mod extraction_tests {
                 ))
             ));
             #[cfg(feature = "tx-extractor")]
-            assert!(matches!(
-                crate::roles::tx_extractor::TransactionExtractor::new(pczt)
-                    .extract(ChaCha20Rng::from_seed(RNG_SEED)),
-                Err(crate::roles::tx_extractor::Error::Extract(
-                    ExtractError::TooManySignatureIndices { .. }
-                ))
-            ));
+            {
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(pczt)
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        error,
+                        crate::roles::tx_extractor::Error::Extract(
+                            ExtractError::TooManySignatureIndices { .. }
+                        )
+                    ),
+                    "{error:?}"
+                );
+                assert!(error.is_v7_consensus_violation());
+            }
         }
 
         #[test]
@@ -2002,7 +2241,10 @@ mod extraction_tests {
 
 #[cfg(test)]
 mod serialize_tests {
-    use zcash_protocol::{consensus::BranchId, constants::mainnet};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
 
     use crate::{
         EncodingVersion, VERSIONED_HEADER_LEN,
@@ -2043,10 +2285,10 @@ mod serialize_tests {
 
         #[cfg(feature = "unstable-pczt-v3")]
         {
-            let sapling_anchor = None;
-            let orchard_anchor = None;
+            let consensus_branch_id = BranchId::Nu8;
+            let expiry_height = BlockHeight::from_u32(expiry_height);
             assert_negative_zero_decodes_as_zero(
-                Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+                Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
                     .unwrap()
                     .build()
                     .unwrap(),
@@ -2071,11 +2313,10 @@ mod serialize_tests {
 
     #[test]
     fn legacy_encodings_reject_v7_and_unknown_transaction_versions() {
-        let expiry_height = EXPIRY_DISABLED;
+        let consensus_branch_id = BranchId::Nu8;
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
         let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        let pczt = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+        let pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
             .unwrap()
             .build()
             .unwrap();

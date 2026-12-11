@@ -343,7 +343,10 @@ mod error_tests {
         super::Signer,
         crate::{common::EXPIRY_DISABLED, roles::creator::Creator},
         core::num::ParseIntError,
-        zcash_protocol::constants::mainnet,
+        zcash_protocol::{
+            consensus::{BlockHeight, BranchId},
+            constants::mainnet,
+        },
     };
 
     #[cfg(feature = "transparent")]
@@ -367,10 +370,14 @@ mod error_tests {
     #[cfg(feature = "transparent")]
     #[test]
     fn callback_error_preserves_its_source_chain() {
-        let pczt = Creator::new_v7(EXPIRY_DISABLED, mainnet::COIN_TYPE, None, None)
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = Creator::new_v7(
+            BranchId::Nu8,
+            BlockHeight::from_u32(EXPIRY_DISABLED),
+            mainnet::COIN_TYPE,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
         let error = Signer::new(pczt)
             .unwrap()
             .sign_transparent_with::<CallbackError, _>(|_, _, _| {
@@ -580,7 +587,10 @@ mod v7_flag_tests {
     use core::convert::Infallible;
 
     use proptest::prelude::*;
-    use zcash_protocol::constants::mainnet;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
 
     use super::{Error, Signer};
     use crate::{
@@ -594,11 +604,10 @@ mod v7_flag_tests {
         /// invalid flags or leaves every modification bit cleared.
         #[test]
         fn v7_signing_freezes_modification_flags(written in any::<u8>()) {
-            let expiry_height = EXPIRY_DISABLED;
+            let consensus_branch_id = BranchId::Nu8;
+            let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
             let coin_type = mainnet::COIN_TYPE;
-            let sapling_anchor = None;
-            let orchard_anchor = None;
-            let pczt = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor).unwrap().build().unwrap();
+            let pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type).unwrap().build().unwrap();
             let result = Signer::new(pczt)
                 .unwrap()
                 .sign_transparent_with::<Infallible, _>(|_, _, flags| {
@@ -621,7 +630,10 @@ mod v7_flag_tests {
 
 #[cfg(all(test, not(feature = "unstable-pczt-v3")))]
 mod v7_without_explicit_amounts_tests {
-    use zcash_protocol::constants::mainnet;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
 
     use super::Signer;
     use crate::{ValidationError, common::EXPIRY_DISABLED, roles::creator::Creator};
@@ -631,11 +643,10 @@ mod v7_without_explicit_amounts_tests {
     /// need no stored fee.
     #[test]
     fn v7_without_explicit_amounts_is_signable() {
-        let expiry_height = EXPIRY_DISABLED;
+        let consensus_branch_id = BranchId::Nu8;
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
         let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        let pczt = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+        let pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
             .unwrap()
             .build()
             .unwrap();

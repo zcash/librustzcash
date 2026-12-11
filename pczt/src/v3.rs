@@ -226,7 +226,7 @@ mod tests {
     use proptest::prelude::*;
     use zcash_protocol::{
         PoolType,
-        consensus::BranchId,
+        consensus::{BlockHeight, BranchId},
         constants::{V5_TX_VERSION, mainnet},
         value::{MAX_MONEY, testing::arb_zatoshis},
     };
@@ -245,11 +245,10 @@ mod tests {
     const V2_VECTOR: &str = "50435a54020000000698ed92c40d92e184970400008501830000000000";
 
     fn empty() -> Pczt {
-        let expiry_height = EXPIRY_DISABLED;
+        let consensus_branch_id = BranchId::Nu8;
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
         let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+        Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
             .unwrap()
             .with_v7_amounts(Zatoshis::const_from_u64(7), Zatoshis::const_from_u64(11))
             .unwrap()
@@ -268,11 +267,10 @@ mod tests {
 
     #[test]
     fn dependency_constrained_signer_checks_stored_v7_accounting() {
-        let expiry_height = EXPIRY_DISABLED;
+        let consensus_branch_id = BranchId::Nu8;
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
         let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        let balanced = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+        let balanced = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
             .unwrap()
             .build()
             .unwrap();
@@ -664,6 +662,7 @@ mod role_tests {
         TransactionBalanceError, builder::PcztParts, fees::zip317, zip248::BundleType,
     };
     use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
         constants::mainnet,
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, Zatoshis, testing::arb_zatoshis},
@@ -691,8 +690,6 @@ mod role_tests {
 
     #[cfg(feature = "prover")]
     use crate::roles::prover::Prover;
-    #[cfg(zcash_unstable = "nutachyon")]
-    use zcash_protocol::consensus::BranchId;
 
     /// The largest proof drawn for an Orchard-protocol bundle.
     const MAX_PROOF_BYTES: usize = 64;
@@ -701,9 +698,9 @@ mod role_tests {
     const MAX_TAMPER: u64 = MAX_MONEY / 2;
 
     /// The parts a builder produces for `funding`; see [`Funding::builder`].
-    fn funded_parts(funding: &Funding, duplicate: bool) -> PcztParts<LocalNetwork> {
+    fn funded_parts(funding: &Funding) -> PcztParts<LocalNetwork> {
         let parts = funding
-            .builder(duplicate)
+            .builder(false)
             .build_for_pczt(funding.rng(), &zip317::FeeRule::standard())
             .unwrap()
             .pczt_parts;
@@ -714,7 +711,7 @@ mod role_tests {
 
     /// The PCZT the Creator builds for `funding`.
     fn funded(funding: &Funding) -> Pczt {
-        Creator::build_from_parts(funded_parts(funding, false)).unwrap()
+        Creator::build_from_parts(funded_parts(funding)).unwrap()
     }
 
     /// Serializes `pczt` as v3 and parses it back.
@@ -783,8 +780,14 @@ mod role_tests {
     proptest! {
         #[test]
         fn creator_rejects_repeated_outpoints_with_a_typed_error(funding in arb_funding()) {
+            let mut parts = funded_parts(&funding);
+            let mut transparent = crate::transparent::Bundle::serialize_from(
+                parts.transparent.take().unwrap(),
+            );
+            transparent.inputs.push(transparent.inputs[0].clone());
+            parts.transparent = Some(transparent.into_parsed().unwrap());
             prop_assert!(matches!(
-                Creator::build_from_parts(funded_parts(&funding, true)),
+                Creator::build_from_parts(parts),
                 Err(creator::Error::InvalidPczt(
                     ValidationError::RepeatedOutpoint
                 ))
@@ -1012,10 +1015,10 @@ mod role_tests {
             stale_proof in collection::vec(any::<u8>(), 1..=MAX_PROOF_BYTES),
             exp_proof in collection::vec(any::<u8>(), 1..=MAX_PROOF_BYTES),
         ) {
+            let consensus_branch_id = BranchId::Nu8;
+            let expiry_height = BlockHeight::from_u32(expiry_height);
             let coin_type = mainnet::COIN_TYPE;
-            let sapling_anchor = None;
-            let orchard_anchor = None;
-            let mut pczt = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+            let mut pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
                 .unwrap()
                 .build()
                 .unwrap();
@@ -1188,21 +1191,25 @@ mod role_tests {
                         TransactionBalanceError::ValueImbalance
                     )))
                 ));
+                let error = TransactionExtractor::new(tampered(complete.clone()))
+                    .extract(funding.rng())
+                    .unwrap_err();
                 prop_assert!(matches!(
-                    TransactionExtractor::new(tampered(complete.clone())).extract(funding.rng()),
-                    Err(tx_extractor::Error::Extract(
-                        ExtractError::TransactionBalance(TransactionBalanceError::ValueImbalance)
+                    error,
+                    tx_extractor::Error::Extract(ExtractError::TransactionBalance(
+                        TransactionBalanceError::ValueImbalance
                     ))
                 ));
+                prop_assert!(error.is_v7_consensus_violation());
             }
         }
 
         #[test]
         fn zero_amounts_omit_their_deltas(expiry_height in 0..=MAX_V7_EXPIRY_HEIGHT) {
+            let consensus_branch_id = BranchId::Nu8;
+            let expiry_height = BlockHeight::from_u32(expiry_height);
             let coin_type = mainnet::COIN_TYPE;
-            let sapling_anchor = None;
-            let orchard_anchor = None;
-            let empty = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+            let empty = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
                 .unwrap()
                 .build()
                 .unwrap();

@@ -25,9 +25,11 @@ pub(crate) const MODIFIABLE_FLAGS: u8 = FLAG_TRANSPARENT_INPUTS_MODIFIABLE
 pub(crate) const DEFINED_FLAGS: u8 = MODIFIABLE_FLAGS | FLAG_HAS_SIGHASH_SINGLE;
 
 /// The smallest lock time interpreted as a timestamp rather than a block height.
+#[cfg(test)]
 pub(crate) const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
 
 /// ZIP 248 expiry heights are below the timestamp interpretation threshold.
+#[cfg(all(test, any(feature = "sapling", feature = "unstable-pczt-v3")))]
 pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = LOCK_TIME_THRESHOLD - 1;
 
 /// An expiry height of zero, which disables expiry.

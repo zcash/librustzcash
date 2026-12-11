@@ -4,6 +4,14 @@
 
 use alloc::collections::BTreeMap;
 
+use zcash_protocol::{
+    consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT, NetworkConstants, Parameters},
+    constants::{
+        V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
+        V7_VERSION_GROUP_ID,
+    },
+};
+
 use crate::{
     Pczt,
     common::{
@@ -17,24 +25,13 @@ use crate::{
 use {
     crate::common::FLAG_HAS_SIGHASH_SINGLE,
     ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_SINGLE},
-    zcash_protocol::consensus::NetworkConstants,
 };
 
 #[cfg(feature = "orchard")]
 use crate::orchard::bundle_version_for_revision;
 
-use zcash_protocol::{
-    consensus::BranchId,
-    constants::{
-        V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
-    },
-};
-
 #[cfg(feature = "unstable-pczt-v3")]
 use zcash_protocol::value::Zatoshis;
-
-#[cfg(any(test, zcash_unstable = "nutachyon"))]
-use zcash_protocol::constants::V7_VERSION_GROUP_ID;
 
 /// Initial flags allowing any modification.
 const INITIAL_TX_MODIFIABLE: u8 = FLAG_TRANSPARENT_INPUTS_MODIFIABLE
@@ -48,6 +45,19 @@ fn explicit_fee(tx_version: u32, fee: Zatoshis) -> Option<Zatoshis> {
 }
 
 /// Errors that can occur when creating a PCZT.
+///
+/// Match with a fallback arm to handle additional errors:
+///
+/// ```
+/// use pczt::roles::creator::Error;
+///
+/// fn describe(error: &Error) -> &'static str {
+///     match error {
+///         Error::V7NotActivated => "V7 is unavailable",
+///         _ => "PCZT creation failed",
+///     }
+/// }
+/// ```
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -66,6 +76,8 @@ pub enum Error {
     /// The transaction version implied by the consensus branch ID does not carry an
     /// Ironwood bundle.
     IronwoodNotSupported,
+    /// V7 is incompatible with the requested branch or unavailable at the target height.
+    V7NotActivated,
     /// The v7 expiry height exceeds the maximum permitted by ZIP 248.
     InvalidExpiryHeight,
     /// Explicit fee and ZIP 233 amounts require a V7 transaction.
@@ -96,9 +108,8 @@ fn consensus_branch_id_for_pczt(consensus_branch_id: u32) -> Result<BranchId, Er
     }
 }
 
-#[cfg(any(test, zcash_unstable = "nutachyon"))]
-fn validate_v7_expiry_height(expiry_height: u32) -> Result<(), Error> {
-    if expiry_height > crate::common::MAX_V7_EXPIRY_HEIGHT {
+fn validate_v7_expiry_height(expiry_height: BlockHeight) -> Result<(), Error> {
+    if expiry_height > MAX_TX_EXPIRY_HEIGHT {
         Err(Error::InvalidExpiryHeight)
     } else {
         Ok(())
@@ -162,7 +173,7 @@ impl Creator {
             BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => {
-                validate_v7_expiry_height(expiry_height)?;
+                validate_v7_expiry_height(BlockHeight::from_u32(expiry_height))?;
                 (V7_TX_VERSION, V7_VERSION_GROUP_ID)
             }
         };
@@ -186,28 +197,71 @@ impl Creator {
         })
     }
 
-    /// Creates a V7 PCZT for the NU8 branch.
+    /// Creates a V7 PCZT for `consensus_branch_id` with the given expiry height
+    /// and ZIP 44 coin type. Shielded anchors are initially absent.
     ///
-    /// Returns [`Error::InvalidExpiryHeight`] if `expiry_height` exceeds the ZIP 248 limit.
-    #[cfg(test)]
-    pub(crate) fn new_v7(
-        expiry_height: u32,
+    /// Checks no activation height; use [`Self::new_v7_at`] when it is known.
+    /// Serializing the resulting PCZT requires `unstable-pczt-v3`; see
+    /// [`Pczt::serialize`](crate::Pczt::serialize).
+    ///
+    /// Returns [`Error::UnsupportedConsensusBranchId`] for a branch before V5,
+    /// [`Error::V7NotActivated`] for any other incompatible branch, or
+    /// [`Error::InvalidExpiryHeight`] for an expiry height above the ZIP 248 limit.
+    pub fn new_v7(
+        consensus_branch_id: BranchId,
+        expiry_height: BlockHeight,
         coin_type: u32,
-        sapling_anchor: Option<[u8; 32]>,
-        orchard_anchor: Option<[u8; 32]>,
     ) -> Result<Self, Error> {
+        // Both conversions to the legacy constructor's wire-format integers are lossless.
+        let creator = Self::new(
+            consensus_branch_id.into(),
+            expiry_height.into(),
+            coin_type,
+            None,
+            None,
+        )?;
+        if !creator.consensus_branch_id.supports_v7_transactions() {
+            return Err(Error::V7NotActivated);
+        }
         validate_v7_expiry_height(expiry_height)?;
         Ok(Self {
             tx_version: V7_TX_VERSION,
             version_group_id: V7_VERSION_GROUP_ID,
-            ..Self::new(
-                BranchId::Nu8.into(),
-                expiry_height,
-                coin_type,
-                sapling_anchor,
-                orchard_anchor,
-            )?
+            ..creator
         })
+    }
+
+    /// Creates a V7 PCZT for a network and target inclusion height.
+    ///
+    /// Selects the consensus branch at `target_height` and requires V7 activation
+    /// there. The coin type comes from `params`, and shielded anchors are initially absent.
+    /// Serializing the resulting PCZT requires `unstable-pczt-v3`; see
+    /// [`Pczt::serialize`](crate::Pczt::serialize).
+    ///
+    /// Returns [`Error::V7NotActivated`] if V7 is unavailable at `target_height`,
+    /// or [`Error::InvalidExpiryHeight`] if the expiry height exceeds the ZIP 248 limit.
+    pub fn new_v7_at<P: Parameters>(
+        params: &P,
+        target_height: BlockHeight,
+        expiry_height: BlockHeight,
+    ) -> Result<Self, Error> {
+        let branch = BranchId::for_height(params, target_height);
+        if !branch.supports_v7_transactions() {
+            return Err(Error::V7NotActivated);
+        }
+        Self::new_v7(branch, expiry_height, params.coin_type())
+    }
+
+    /// Sets the encoded Sapling anchor for the PCZT.
+    pub fn with_sapling_anchor(mut self, anchor: [u8; 32]) -> Self {
+        self.sapling_anchor = Some(anchor);
+        self
+    }
+
+    /// Sets the encoded Orchard anchor for the PCZT.
+    pub fn with_orchard_anchor(mut self, anchor: [u8; 32]) -> Self {
+        self.orchard_anchor = Some(anchor);
+        self
     }
 
     /// Returns the bundle version in effect for the given Orchard-protocol value pool
@@ -247,7 +301,7 @@ impl Creator {
     /// Sets the Orchard flags for the PCZT.
     ///
     /// The flags are validated against, and encoded under, the Orchard bundle
-    /// version implied by the consensus branch ID passed to [`Creator::new`]
+    /// version implied by the consensus branch ID passed to the constructor ([`Creator::new`] or `Creator::new_v7`)
     /// (which also fixes the note-plaintext version).
     ///
     /// # Errors
@@ -275,7 +329,7 @@ impl Creator {
     /// # Errors
     ///
     /// Returns [`Error::IronwoodNotSupported`] if the transaction version implied by
-    /// the consensus branch ID passed to [`Creator::new`] does not carry an Ironwood
+    /// the consensus branch ID passed to the constructor ([`Creator::new`] or `Creator::new_v7`) does not carry an Ironwood
     /// bundle.
     pub fn with_ironwood_anchor(mut self, ironwood_anchor: [u8; 32]) -> Result<Self, Error> {
         let supports_ironwood = matches!(self.tx_version, V6_TX_VERSION | V7_TX_VERSION);
@@ -291,7 +345,7 @@ impl Creator {
     /// # Errors
     ///
     /// Returns [`Error::IronwoodNotSupported`] if the transaction version implied by
-    /// the consensus branch ID passed to [`Creator::new`] does not carry an Ironwood
+    /// the consensus branch ID passed to the constructor ([`Creator::new`] or `Creator::new_v7`) does not carry an Ironwood
     /// bundle, or [`Error::UnrepresentableOrchardFlags`] if `flags` cannot be encoded
     /// under the Ironwood bundle version.
     #[cfg(feature = "orchard")]
@@ -458,10 +512,14 @@ impl Creator {
 
 #[cfg(test)]
 mod tests {
-    use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
     use zcash_protocol::{
         consensus::BranchId,
         constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    };
+    use zcash_protocol::{
+        consensus::{BlockHeight, NetworkConstants},
+        constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
+        local_consensus::LocalNetwork,
     };
 
     use super::{Creator, Error};
@@ -542,12 +600,128 @@ mod tests {
         assert_eq!(pczt.global.tx_version, V6_TX_VERSION);
         assert_eq!(pczt.global.version_group_id, V6_VERSION_GROUP_ID);
 
-        let pczt = Creator::new_v7(10_000_000, 133, Some([0; 32]), Some([0; 32]))
+        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(10_000_000), 133)
             .unwrap()
             .build()
             .unwrap();
         assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
         assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
+        assert!(pczt.sapling.anchor.is_none());
+        assert!(pczt.orchard.anchor.is_none());
+    }
+
+    #[test]
+    fn v7_creation_sets_sapling_anchor() {
+        let anchor = [0x17; 32];
+        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
+            .unwrap()
+            .with_sapling_anchor(anchor)
+            .build()
+            .unwrap();
+        assert_eq!(pczt.sapling.anchor, Some(anchor));
+        assert!(pczt.orchard.anchor.is_none());
+    }
+
+    #[test]
+    fn v7_creation_sets_orchard_anchor() {
+        let anchor = [0x29; 32];
+        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
+            .unwrap()
+            .with_orchard_anchor(anchor)
+            .build()
+            .unwrap();
+        assert_eq!(pczt.orchard.anchor, Some(anchor));
+        assert!(pczt.sapling.anchor.is_none());
+    }
+
+    #[test]
+    fn v7_creation_rejects_pre_nu8_branches() {
+        let expiry = BlockHeight::from_u32(100);
+        assert!(matches!(
+            Creator::new_v7(BranchId::Canopy, expiry, 133),
+            Err(Error::UnsupportedConsensusBranchId)
+        ));
+        for branch in [
+            BranchId::Nu5,
+            BranchId::Nu6,
+            BranchId::Nu6_1,
+            BranchId::Nu6_2,
+            BranchId::Nu6_3,
+            BranchId::Nu7,
+        ] {
+            assert!(matches!(
+                Creator::new_v7(branch, expiry, 133),
+                Err(Error::V7NotActivated)
+            ));
+        }
+    }
+
+    #[test]
+    fn v7_creation_preserves_branch_and_expiry() {
+        let branches = core::iter::once(BranchId::Nu8);
+        #[cfg(zcash_unstable = "nutachyon")]
+        let branches = branches.chain(core::iter::once(BranchId::NuTachyon));
+        for branch in branches {
+            for expiry in [
+                BlockHeight::from_u32(0),
+                zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT,
+            ] {
+                let pczt = Creator::new_v7(branch, expiry, 133)
+                    .unwrap()
+                    .build()
+                    .unwrap();
+                assert_eq!(pczt.global.consensus_branch_id, u32::from(branch));
+                assert_eq!(pczt.global.expiry_height, u32::from(expiry));
+                assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
+                assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
+            }
+        }
+    }
+
+    #[test]
+    fn v7_creation_uses_target_height_not_expiry() {
+        let canopy = BlockHeight::from_u32(1);
+        let nu5 = Some(canopy + 1);
+        let nu8 = BlockHeight::from_u32(100);
+        #[cfg(zcash_unstable = "nutachyon")]
+        let nu_tachyon = nu8 + 2;
+        let params = LocalNetwork {
+            overwinter: Some(canopy),
+            sapling: Some(canopy),
+            blossom: Some(canopy),
+            heartwood: Some(canopy),
+            canopy: Some(canopy),
+            nu5,
+            nu6: nu5,
+            nu6_1: nu5,
+            nu6_2: nu5,
+            nu6_3: nu5,
+            nu7: nu5,
+            nu8: Some(nu8),
+            #[cfg(zcash_unstable = "nutachyon")]
+            nu_tachyon: Some(nu_tachyon),
+        };
+        let supported_heights = [(nu8, BranchId::Nu8), (nu8 + 1, BranchId::Nu8)].into_iter();
+        #[cfg(zcash_unstable = "nutachyon")]
+        let supported_heights =
+            supported_heights.chain(core::iter::once((nu_tachyon, BranchId::NuTachyon)));
+        for expiry in [0, 10_000].map(BlockHeight::from_u32) {
+            for target in [canopy, nu8 - 1] {
+                assert!(matches!(
+                    Creator::new_v7_at(&params, target, expiry),
+                    Err(Error::V7NotActivated),
+                ));
+            }
+            for (height, branch) in supported_heights.clone() {
+                let pczt = Creator::new_v7_at(&params, height, expiry)
+                    .unwrap()
+                    .build()
+                    .unwrap();
+                assert_eq!(pczt.global.consensus_branch_id, u32::from(branch));
+                assert_eq!(pczt.global.expiry_height, u32::from(expiry));
+                assert_eq!(pczt.global.coin_type, params.coin_type());
+            }
+        }
     }
 
     #[cfg(zcash_unstable = "nutachyon")]
@@ -555,7 +729,7 @@ mod tests {
     fn nutachyon_defaults_to_v7() {
         let pczt = Creator::new(
             BranchId::NuTachyon.into(),
-            crate::common::MAX_V7_EXPIRY_HEIGHT,
+            u32::from(zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT),
             133,
             Some([0; 32]),
             Some([0; 32]),
@@ -569,7 +743,7 @@ mod tests {
         assert!(matches!(
             Creator::new(
                 BranchId::NuTachyon.into(),
-                crate::common::MAX_V7_EXPIRY_HEIGHT + 1,
+                u32::from(zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT) + 1,
                 133,
                 Some([0; 32]),
                 Some([0; 32])
