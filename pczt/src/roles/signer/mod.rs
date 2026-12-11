@@ -67,6 +67,7 @@ use zcash_primitives::transaction::sighash::V7SignatureContext;
 use ::transparent::{
     builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
     bundle::pq::bonsai,
+    sighash::SighashType,
 };
 
 use crate::{
@@ -178,6 +179,11 @@ impl Signer {
     /// commitment is checked before exposing a digest that could be signed.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn pq_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
+        if !self.transparent_sighash_policy().permits(SighashType::ALL) {
+            return Err(Error::TransparentSign(
+                transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL),
+            ));
+        }
         let input = self
             .transparent
             .pq_inputs()
@@ -279,6 +285,9 @@ impl Signer {
     /// Returns [`Error::Extract`] if the transaction version, branch, v7 expiry
     /// height or signature counts are unsupported, or a bundle cannot be extracted.
     pub fn new(pczt: Pczt) -> Result<Self, Error> {
+        #[cfg(feature = "unstable-pczt-v3")]
+        pczt.validate_pq_bodies_for_signer()
+            .map_err(ExtractError::InvalidPczt)?;
         #[cfg(feature = "unstable-pczt-v3")]
         crate::roles::low_level_signer::validate_pq_output_addresses(&pczt)
             .map_err(Error::InvalidPqAddress)?;
@@ -1538,6 +1547,219 @@ mod v7_policy_tests {
         assert!(matches!(
             signer.sign_pq_indices(&[0], &NeverSign),
             Err(super::PqSigningError::Pczt(Error::InvalidIndex))
+        ));
+    }
+}
+
+#[cfg(all(test, feature = "unstable-pczt-v3"))]
+mod pq_security_tests {
+    use alloc::{collections::BTreeMap, vec};
+
+    use ::transparent::{
+        builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
+        bundle::pq::{Commitment, SIGNING_CONTEXT, bonsai},
+        sighash::{SighashPolicy, SighashType},
+    };
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zpq_blake2_160::{KeyMode, SigningKey};
+
+    use super::{Error, Signer};
+    use crate::{
+        ExtractError, ValidationError,
+        roles::creator::Creator,
+        transparent::{PqInput, PqOutput},
+    };
+
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_seed(KeyMode::Regular, [seed; 40], [seed + 1; 20])
+    }
+
+    fn input(index: u32, key: &SigningKey) -> PqInput {
+        let body = bonsai::PublicKey::from_array(key.public_key()).single_key_body();
+        PqInput {
+            prevout_txid: [index as u8 + 1; 32],
+            prevout_index: index,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 1,
+            format: 0,
+            scheme: 1,
+            commitment: *Commitment::from_body(&body).as_bytes(),
+            body: Some(body.to_vec()),
+            partial_signatures: BTreeMap::new(),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    fn pczt() -> (crate::Pczt, SigningKey, SigningKey) {
+        let first = key(3);
+        let second = key(5);
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap();
+        pczt.transparent.pq_inputs = vec![input(0, &first), input(1, &second)];
+        pczt.transparent.pq_outputs.push(PqOutput {
+            value: 2,
+            format: 0,
+            scheme: 1,
+            commitment: [7; 32],
+            body: None,
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        (pczt, first, second)
+    }
+
+    struct OnlySecond(SigningKey);
+
+    impl PqSigner for OnlySecond {
+        type Error = core::convert::Infallible;
+
+        fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+            if let Some(position) = requests
+                .iter()
+                .position(|request| request.public_key().as_bytes() != &self.0.public_key())
+            {
+                return Ok(PqSigningOutcome::MissingKey(position));
+            }
+            Ok(PqSigningOutcome::Signed(
+                requests
+                    .iter()
+                    .map(|request| {
+                        bonsai::Signature::from_bytes(
+                            &self
+                                .0
+                                .sign(request.signature_digest(), SIGNING_CONTEXT)
+                                .unwrap(),
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+            ))
+        }
+    }
+
+    #[test]
+    fn pq_signer_refuses_disallowed_all_before_exposing_digest_or_calling_signer() {
+        struct NeverSign;
+        impl PqSigner for NeverSign {
+            type Error = core::convert::Infallible;
+
+            fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+                panic!("disallowed sighash must not reach the external signer")
+            }
+        }
+
+        let (pczt, _, second) = pczt();
+        for policy in [
+            SighashPolicy::EMPTY,
+            SighashPolicy::EMPTY.permitting(SighashType::NONE),
+        ] {
+            let mut signer = Signer::new(pczt.clone())
+                .unwrap()
+                .with_transparent_sighash_policy(policy);
+            assert!(matches!(
+                signer.pq_sighash(1),
+                Err(Error::TransparentSign(
+                    ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
+                ))
+            ));
+            let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(1).unwrap();
+            let signature =
+                bonsai::Signature::from_bytes(&second.sign(&digest, SIGNING_CONTEXT).unwrap())
+                    .unwrap();
+            assert!(matches!(
+                signer.append_pq_signature(1, signature),
+                Err(Error::TransparentSign(
+                    ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
+                ))
+            ));
+            assert!(matches!(
+                signer.sign_pq_indices(&[1], &NeverSign),
+                Err(super::PqSigningError::Pczt(Error::TransparentSign(
+                    ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
+                )))
+            ));
+            assert_eq!(
+                signer.finish().serialize().unwrap(),
+                pczt.clone().serialize().unwrap()
+            );
+        }
+        assert!(
+            Signer::new(pczt)
+                .unwrap()
+                .with_transparent_sighash_policy(SighashPolicy::ANY)
+                .pq_sighash(1)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn selected_pq_input_can_be_signed_by_partial_key_holder() {
+        let (pczt, _, second) = pczt();
+        let mut signer = Signer::new(pczt).unwrap();
+        let digest = signer.pq_sighash(1).unwrap();
+        let holder = OnlySecond(second);
+        assert!(matches!(
+            signer.sign_pq(&holder),
+            Err(super::PqSigningError::MissingKey(0))
+        ));
+        signer.sign_pq_indices(&[1], &holder).unwrap();
+        let signed = signer.finish();
+        assert!(
+            signed.transparent.pq_inputs[0]
+                .partial_signatures
+                .is_empty()
+        );
+        let signature = &signed.transparent.pq_inputs[1].partial_signatures[&holder.0.public_key()];
+        let signature = bonsai::Signature::from_bytes(signature).unwrap();
+        assert!(bonsai::PublicKey::from_array(holder.0.public_key()).verify(&digest, &signature));
+        assert_eq!(signed.global.tx_modifiable, 0);
+    }
+
+    #[test]
+    fn externally_supplied_output_body_must_match_before_signing() {
+        let (mut pczt, _, _) = pczt();
+        pczt.transparent.pq_outputs[0].body = Some(vec![0x51]);
+        assert!(matches!(
+            Signer::new(pczt.clone()),
+            Err(Error::Extract(ExtractError::InvalidPczt(
+                ValidationError::InvalidPqOutputBody(0)
+            )))
+        ));
+        assert!(matches!(
+            crate::roles::low_level_signer::Signer::new(pczt),
+            Err(ValidationError::InvalidPqOutputBody(0))
+        ));
+
+        let mut metadata_only = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap();
+        metadata_only.transparent.pq_outputs.push(PqOutput {
+            value: 0,
+            format: 0,
+            scheme: 1,
+            commitment: [7; 32],
+            body: Some(vec![0x51]),
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        assert!(matches!(
+            Signer::new(metadata_only.clone()),
+            Err(Error::Extract(ExtractError::InvalidPczt(
+                ValidationError::InvalidPqOutputBody(0)
+            )))
+        ));
+        assert!(matches!(
+            crate::roles::low_level_signer::Signer::new(metadata_only),
+            Err(ValidationError::InvalidPqOutputBody(0))
         ));
     }
 }

@@ -290,6 +290,11 @@ fn validate_pq_bodies(
             input.verify_body()?;
         }
     }
+    for output in bundle.pq_outputs() {
+        if output.body().is_some() {
+            output.verify_body()?;
+        }
+    }
     Ok(())
 }
 
@@ -405,6 +410,13 @@ mod pq_address_tests {
                 crate::roles::signer::Signer::new(pczt.clone()),
                 Err(crate::roles::signer::Error::InvalidPqAddress(e)) if e == expected
             ));
+            if scheme != 1 {
+                assert!(matches!(
+                    Signer::new(pczt),
+                    Err(crate::ValidationError::UnsupportedPqProtocol)
+                ));
+                continue;
+            }
             let result = Signer::new(pczt)
                 .unwrap()
                 .sign_transparent_with::<Infallible, _>(|_, _, _| panic!("callback must not run"));
@@ -462,10 +474,8 @@ mod pq_address_tests {
 
         pczt.transparent.pq_inputs[0].commitment = [0; 32];
         assert!(matches!(
-            Signer::new(pczt)
-                .unwrap()
-                .sign_transparent_with::<Infallible, _>(|_, _, _| panic!("must not be called")),
-            Err(super::Error::InvalidPqBody(_))
+            Signer::new(pczt),
+            Err(crate::ValidationError::InvalidPqInputBody(0))
         ));
     }
 }

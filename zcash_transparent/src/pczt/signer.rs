@@ -856,6 +856,8 @@ mod tests {
         let mut bundle = Bundle {
             inputs: vec![input],
             outputs: vec![],
+            pq_inputs: vec![],
+            pq_outputs: vec![],
         };
         assert!(matches!(
             (status.is_complete(), bundle.finalize_spends()),
@@ -873,6 +875,8 @@ mod tests {
         let mut bundle = Bundle {
             inputs: vec![input],
             outputs: vec![],
+            pq_inputs: vec![],
+            pq_outputs: vec![],
         };
         assert!(matches!(bundle.finalize_spends(), Err(e) if reason(&e)));
     }

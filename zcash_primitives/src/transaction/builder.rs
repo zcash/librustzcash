@@ -1174,14 +1174,17 @@ impl<P: Parameters> PcztParts<P> {
         let (fee, zip233_amount) = (self.fee(), self.zip233_amount());
         #[cfg(not(feature = "unstable-pczt-v3"))]
         let (fee, zip233_amount) = (_legacy_fee, Zatoshis::ZERO);
-        let mut prevouts = self.transparent.iter().flat_map(|b| b.inputs());
-        let transparent_value_balance = transparent_balance_from_values(
-            prevouts.clone().map(|input| *input.value()).chain(
-                self.transparent
+        let mut prevouts =
+            self.transparent.iter().flat_map(|b| {
+                b.inputs()
                     .iter()
-                    .flat_map(|b| b.pq_inputs())
-                    .map(|input| *input.value()),
-            ),
+                    .map(|input| (input.prevout_txid(), *input.prevout_index(), *input.value()))
+                    .chain(b.pq_inputs().iter().map(|input| {
+                        (input.prevout_txid(), *input.prevout_index(), *input.value())
+                    }))
+            });
+        let transparent_value_balance = transparent_balance_from_values(
+            prevouts.clone().map(|(_, _, value)| value),
             self.transparent
                 .iter()
                 .flat_map(|b| b.outputs())
@@ -1199,9 +1202,8 @@ impl<P: Parameters> PcztParts<P> {
             self.expiry_height,
             transparent_value_balance,
             |prevout| {
-                let input = prevouts.next()?;
-                (input.prevout_txid() == prevout.hash() && *input.prevout_index() == prevout.n())
-                    .then_some(*input.value())
+                let (txid, index, value) = prevouts.next()?;
+                (txid == prevout.hash() && index == prevout.n()).then_some(value)
             },
             zip233_amount,
             fee,

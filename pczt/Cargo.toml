@@ -82,6 +82,7 @@ zcash_primitives = { workspace = true, features = [
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
+zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
 
 [features]
 default = ["std", "orchard", "sapling"]

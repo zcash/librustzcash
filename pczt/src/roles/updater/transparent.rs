@@ -22,6 +22,7 @@ impl super::Updater {
             .get_mut(index)
             .ok_or(PqUpdateError::InvalidIndex)?;
         check_body(input.format, input.scheme, input.commitment, &body)?;
+        check_existing_keys(&body, &input.key_origins)?;
         input.body = Some(body);
         Ok(self)
     }
@@ -41,6 +42,7 @@ impl super::Updater {
             .get_mut(index)
             .ok_or(PqUpdateError::InvalidIndex)?;
         check_body(output.format, output.scheme, output.commitment, &body)?;
+        check_existing_keys(&body, &output.key_origins)?;
         output.body = Some(body);
         Ok(self)
     }
@@ -155,34 +157,27 @@ fn check_body(
 /// not prevent attaching metadata; it cannot establish an output as change.
 #[cfg(feature = "unstable-pczt-v3")]
 fn check_key_in_body(body: Option<&[u8]>, pubkey: &[u8; 40]) -> Result<(), PqUpdateError> {
-    match body {
-        None => Ok(()),
-        Some(body)
-            if body
-                .windows(1 + pubkey.len())
-                .any(|push| push[0] == pubkey.len() as u8 && push[1..] == pubkey[..]) =>
-        {
-            Ok(())
-        }
-        _ => Err(PqUpdateError::KeyNotInBody),
+    if crate::validation::pq_key_in_body(body, pubkey) {
+        Ok(())
+    } else {
+        Err(PqUpdateError::KeyNotInBody)
     }
 }
 
 #[cfg(feature = "unstable-pczt-v3")]
+fn check_existing_keys(
+    body: &[u8],
+    origins: &alloc::collections::BTreeMap<[u8; 40], PqKeyOrigin>,
+) -> Result<(), PqUpdateError> {
+    for key in origins.keys() {
+        check_key_in_body(Some(body), key)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "unstable-pczt-v3")]
 fn check_origin(origin: &PqKeyOrigin, coin_type: u32) -> Result<(), PqUpdateError> {
-    // Scope 1 origins can be recorded as metadata. Whether a signer can derive
-    // them or identify change is a separate decision.
-    const HARDENED: u32 = 1 << 31;
-    const ZIP333: u32 = 333;
-    if !matches!(coin_type, 1 | 133)
-        || origin.coin_type != coin_type
-        || origin.account >= HARDENED
-        || origin.branch >= HARDENED
-        || origin.index >= HARDENED
-        || origin.scheme != Scheme::BONSAI.to_byte()
-        || origin.mode > 1
-        || (origin.zip_number == ZIP333 && origin.branch > 1)
-    {
+    if !crate::validation::valid_pq_key_origin(origin, coin_type) {
         return Err(PqUpdateError::InvalidKeyOrigin);
     }
     Ok(())
@@ -370,5 +365,44 @@ mod pq_tests {
             .unwrap()
             .finish();
         assert_eq!(updated.transparent.pq_outputs[0].key_origins.len(), 1);
+    }
+
+    #[test]
+    fn attaching_pq_body_rechecks_all_existing_origins() {
+        let key = bonsai::PublicKey::from_array([4; 40]);
+        let body = key.single_key_body();
+        let mut with_origins = pczt(&body);
+        with_origins.transparent.pq_inputs[0]
+            .key_origins
+            .insert([5; 40], origin());
+        with_origins.transparent.pq_outputs[0]
+            .key_origins
+            .insert([5; 40], origin());
+        assert!(matches!(
+            Updater::new(with_origins.clone())
+                .unwrap()
+                .set_pq_input_body(0, body.to_vec()),
+            Err(PqUpdateError::KeyNotInBody)
+        ));
+        assert!(matches!(
+            Updater::new(with_origins)
+                .unwrap()
+                .set_pq_output_body(0, body.to_vec()),
+            Err(PqUpdateError::KeyNotInBody)
+        ));
+
+        let updated = Updater::new(pczt(&body))
+            .unwrap()
+            .set_pq_input_key_origin(0, *key.as_bytes(), origin())
+            .unwrap()
+            .set_pq_output_key_origin(0, *key.as_bytes(), origin())
+            .unwrap()
+            .set_pq_input_body(0, body.to_vec())
+            .unwrap()
+            .set_pq_output_body(0, body.to_vec())
+            .unwrap()
+            .finish();
+        assert!(updated.transparent.pq_inputs[0].body.is_some());
+        assert!(updated.transparent.pq_outputs[0].body.is_some());
     }
 }

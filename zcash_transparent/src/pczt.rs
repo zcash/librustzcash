@@ -17,9 +17,9 @@ mod verify;
 pub use verify::VerifyError;
 
 mod updater;
-pub use updater::{
-    InputUpdater, OutputUpdater, PqInputUpdater, PqOutputUpdater, Updater, UpdaterError,
-};
+pub use updater::{InputUpdater, OutputUpdater, Updater, UpdaterError};
+#[cfg(feature = "pq-verification")]
+pub use updater::{PqInputUpdater, PqOutputUpdater};
 
 #[cfg(feature = "transparent-inputs")]
 mod signer;

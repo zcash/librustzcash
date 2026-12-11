@@ -11,6 +11,7 @@ use super::{Bip32Derivation, Bundle, Input, Output};
 use {
     super::{PqInput, PqKeyOrigin, PqOutput},
     crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
+    alloc::collections::BTreeMap,
 };
 
 impl<V> Bundle<V> {
@@ -127,12 +128,61 @@ fn validate_origin(
     {
         return Err(UpdaterError::InvalidPqOrigin);
     }
-    if body.is_some_and(|body| {
-        !body
-            .windows(1 + pubkey.len())
-            .any(|push| push[0] == pubkey.len() as u8 && push[1..] == pubkey[..])
-    }) {
+    if body.is_some_and(|body| !pq_key_in_body(body, pubkey)) {
         return Err(UpdaterError::PqKeyNotInBody);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "pq-verification")]
+fn pq_key_in_body(body: &[u8], pubkey: &[u8; bonsai::PUBLIC_KEY_BYTES]) -> bool {
+    let mut remaining = body;
+    while let Some((&opcode, rest)) = remaining.split_first() {
+        let (len, data) = match opcode {
+            1..=0x4b => (usize::from(opcode), rest),
+            0x4c => match rest.split_first() {
+                Some((&len, data)) => (usize::from(len), data),
+                None => return false,
+            },
+            0x4d => match rest.get(..2) {
+                Some(bytes) => (
+                    usize::from(u16::from_le_bytes([bytes[0], bytes[1]])),
+                    &rest[2..],
+                ),
+                None => return false,
+            },
+            0x4e => match rest.get(..4) {
+                Some(bytes) => (
+                    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize,
+                    &rest[4..],
+                ),
+                None => return false,
+            },
+            _ => {
+                remaining = rest;
+                continue;
+            }
+        };
+        let Some((value, tail)) = data.split_at_checked(len) else {
+            return false;
+        };
+        if opcode == pubkey.len() as u8 && value == pubkey {
+            return true;
+        }
+        remaining = tail;
+    }
+    false
+}
+
+#[cfg(feature = "pq-verification")]
+fn validate_existing_keys(
+    body: &[u8],
+    origins: &BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
+) -> Result<(), UpdaterError> {
+    for key in origins.keys() {
+        if !pq_key_in_body(body, key) {
+            return Err(UpdaterError::PqKeyNotInBody);
+        }
     }
     Ok(())
 }
@@ -146,6 +196,7 @@ impl<V> PqInputUpdater<'_, V> {
     /// Sets the body if its commitment matches the spent coin.
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), UpdaterError> {
         validate_body(self.0.format, self.0.scheme, self.0.commitment, &body)?;
+        validate_existing_keys(&body, &self.0.key_origins)?;
         self.0.body = Some(body);
         Ok(())
     }
@@ -178,6 +229,7 @@ impl<V> PqOutputUpdater<'_, V> {
     /// Sets the body if its commitment matches the output.
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), UpdaterError> {
         validate_body(self.0.format, self.0.scheme, self.0.commitment, &body)?;
+        validate_existing_keys(&body, &self.0.key_origins)?;
         self.0.body = Some(body);
         Ok(())
     }
@@ -323,4 +375,87 @@ pub enum UpdaterError {
     PqKeyNotInBody,
     /// The key origin is inconsistent with the network or its registered path.
     InvalidPqOrigin,
+}
+
+#[cfg(all(test, feature = "pq-verification"))]
+mod pq_tests {
+    use alloc::{collections::BTreeMap, vec};
+
+    use crate::{
+        bundle::pq::{Commitment, bonsai},
+        pczt::{Bundle, PqInput, PqKeyOrigin, PqOutput, UpdaterError},
+    };
+
+    #[test]
+    fn supplying_body_rechecks_preexisting_pq_origins() {
+        let key = bonsai::PublicKey::from_array([4; 40]);
+        let body = key.single_key_body();
+        let commitment = *Commitment::from_body(&body).as_bytes();
+        let origin = || PqKeyOrigin::parse([3; 32], 333, 133, 0, 0, 0, 1, 0);
+        let input = PqInput::<u64>::parse(
+            [1; 32],
+            0,
+            None,
+            None,
+            None,
+            None,
+            0,
+            0,
+            1,
+            commitment,
+            None,
+            BTreeMap::new(),
+            BTreeMap::from([([5; 40], origin())]),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let output = PqOutput::<u64>::parse(
+            0,
+            0,
+            1,
+            commitment,
+            None,
+            BTreeMap::from([([5; 40], origin())]),
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let mut bundle: Bundle<u64> =
+            Bundle::parse_with_pq(vec![], vec![], vec![input], vec![output]).unwrap();
+        bundle
+            .update_with(|mut updater: super::Updater<'_, u64>| {
+                updater.update_pq_input_with(0, |mut input: super::PqInputUpdater<'_, u64>| {
+                    assert!(matches!(
+                        input.set_body(body.to_vec()),
+                        Err(UpdaterError::PqKeyNotInBody)
+                    ));
+                    Ok(())
+                })?;
+                updater.update_pq_output_with(
+                    0,
+                    |mut output: super::PqOutputUpdater<'_, u64>| {
+                        assert!(matches!(
+                            output.set_body(body.to_vec()),
+                            Err(UpdaterError::PqKeyNotInBody)
+                        ));
+                        Ok(())
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(bundle.pq_inputs[0].body.is_none());
+        assert!(bundle.pq_outputs[0].body.is_none());
+    }
+
+    #[test]
+    fn pq_key_must_be_a_direct_push_not_embedded_in_another_push() {
+        let key = [4; 40];
+        let mut body = vec![41, 40];
+        body.extend_from_slice(&key);
+        assert!(!super::pq_key_in_body(&body, &key));
+        body.extend_from_slice(&[40]);
+        body.extend_from_slice(&key);
+        assert!(super::pq_key_in_body(&body, &key));
+    }
 }
