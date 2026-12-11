@@ -7,6 +7,11 @@ use zcash_script::script::{self, Evaluable};
 use crate::address::TransparentAddress;
 
 use super::{Bip32Derivation, Bundle, Input, Output};
+#[cfg(feature = "pq-verification")]
+use {
+    super::{PqInput, PqKeyOrigin, PqOutput},
+    crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
+};
 
 impl<V> Bundle<V> {
     /// Updates the bundle with information provided in the given closure.
@@ -22,6 +27,34 @@ impl<V> Bundle<V> {
 pub struct Updater<'a, V>(&'a mut Bundle<V>);
 
 impl<V> Updater<'_, V> {
+    /// Updates a PQ input at `index`, or returns `InvalidIndex`.
+    #[cfg(feature = "pq-verification")]
+    pub fn update_pq_input_with<F>(&mut self, index: usize, f: F) -> Result<(), UpdaterError>
+    where
+        F: FnOnce(PqInputUpdater<'_, V>) -> Result<(), UpdaterError>,
+    {
+        f(PqInputUpdater(
+            self.0
+                .pq_inputs
+                .get_mut(index)
+                .ok_or(UpdaterError::InvalidIndex)?,
+        ))
+    }
+
+    /// Updates a PQ output at `index`, or returns `InvalidIndex`.
+    #[cfg(feature = "pq-verification")]
+    pub fn update_pq_output_with<F>(&mut self, index: usize, f: F) -> Result<(), UpdaterError>
+    where
+        F: FnOnce(PqOutputUpdater<'_, V>) -> Result<(), UpdaterError>,
+    {
+        f(PqOutputUpdater(
+            self.0
+                .pq_outputs
+                .get_mut(index)
+                .ok_or(UpdaterError::InvalidIndex)?,
+        ))
+    }
+
     /// Provides read access to the bundle being updated.
     pub fn bundle(&self) -> &Bundle<V> {
         self.0
@@ -53,6 +86,123 @@ impl<V> Updater<'_, V> {
                 .get_mut(index)
                 .ok_or(UpdaterError::InvalidIndex)?,
         ))
+    }
+}
+
+#[cfg(feature = "pq-verification")]
+fn validate_body(
+    format: Format,
+    scheme: Scheme,
+    commitment: Commitment,
+    body: &[u8],
+) -> Result<(), UpdaterError> {
+    if format != Format::V0 || scheme != Scheme::BONSAI {
+        return Err(UpdaterError::UnsupportedPqCoin);
+    }
+    if Commitment::from_body(body) != commitment {
+        return Err(UpdaterError::WrongPqBody);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "pq-verification")]
+fn validate_origin(
+    body: Option<&[u8]>,
+    pubkey: &[u8; bonsai::PUBLIC_KEY_BYTES],
+    origin: &PqKeyOrigin,
+    coin_type: u32,
+) -> Result<(), UpdaterError> {
+    /// The first hardened ZIP 32 child number.
+    const HARDENED: u32 = 1 << 31;
+    /// ZIP 333 defines the known Bonsai registered key derivation.
+    const ZIP333: u32 = 333;
+    if !matches!(coin_type, 1 | 133)
+        || origin.coin_type != coin_type
+        || origin.account >= HARDENED
+        || origin.branch >= HARDENED
+        || origin.index >= HARDENED
+        || origin.scheme != Scheme::BONSAI.to_byte()
+        || origin.mode > 1
+        || (origin.zip_number == ZIP333 && origin.branch > 1)
+    {
+        return Err(UpdaterError::InvalidPqOrigin);
+    }
+    if body.is_some_and(|body| {
+        !body
+            .windows(1 + pubkey.len())
+            .any(|push| push[0] == pubkey.len() as u8 && push[1..] == pubkey[..])
+    }) {
+        return Err(UpdaterError::PqKeyNotInBody);
+    }
+    Ok(())
+}
+
+/// An updater for a PQ transparent input.
+#[cfg(feature = "pq-verification")]
+pub struct PqInputUpdater<'a, V>(&'a mut PqInput<V>);
+
+#[cfg(feature = "pq-verification")]
+impl<V> PqInputUpdater<'_, V> {
+    /// Sets the body if its commitment matches the spent coin.
+    pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), UpdaterError> {
+        validate_body(self.0.format, self.0.scheme, self.0.commitment, &body)?;
+        self.0.body = Some(body);
+        Ok(())
+    }
+
+    /// Associates a key with its registered derivation origin, after checking
+    /// its path, network and presence in the body when supplied.
+    pub fn set_key_origin(
+        &mut self,
+        pubkey: [u8; bonsai::PUBLIC_KEY_BYTES],
+        origin: PqKeyOrigin,
+        coin_type: u32,
+    ) -> Result<(), UpdaterError> {
+        validate_origin(self.0.body.as_deref(), &pubkey, &origin, coin_type)?;
+        self.0.key_origins.insert(pubkey, origin);
+        Ok(())
+    }
+
+    /// Stores one proprietary value.
+    pub fn set_proprietary(&mut self, key: String, value: Vec<u8>) {
+        self.0.proprietary.insert(key, value);
+    }
+}
+
+/// An updater for a PQ transparent output.
+#[cfg(feature = "pq-verification")]
+pub struct PqOutputUpdater<'a, V>(&'a mut PqOutput<V>);
+
+#[cfg(feature = "pq-verification")]
+impl<V> PqOutputUpdater<'_, V> {
+    /// Sets the body if its commitment matches the output.
+    pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), UpdaterError> {
+        validate_body(self.0.format, self.0.scheme, self.0.commitment, &body)?;
+        self.0.body = Some(body);
+        Ok(())
+    }
+
+    /// Associates a key with its registered derivation origin, after checking
+    /// its path, network and presence in the body when supplied.
+    pub fn set_key_origin(
+        &mut self,
+        pubkey: [u8; bonsai::PUBLIC_KEY_BYTES],
+        origin: PqKeyOrigin,
+        coin_type: u32,
+    ) -> Result<(), UpdaterError> {
+        validate_origin(self.0.body.as_deref(), &pubkey, &origin, coin_type)?;
+        self.0.key_origins.insert(pubkey, origin);
+        Ok(())
+    }
+
+    /// Sets the user-facing address of this output.
+    pub fn set_user_address(&mut self, address: String) {
+        self.0.user_address = Some(address);
+    }
+
+    /// Stores one proprietary value.
+    pub fn set_proprietary(&mut self, key: String, value: Vec<u8>) {
+        self.0.proprietary.insert(key, value);
     }
 }
 
@@ -165,4 +315,12 @@ pub enum UpdaterError {
     NotP2sh,
     /// The provided `redeem_script` does not match the input's `script_pubkey`.
     WrongRedeemScript,
+    /// The PQ coin has an unsupported format or signature scheme.
+    UnsupportedPqCoin,
+    /// The body does not hash to the commitment.
+    WrongPqBody,
+    /// This key is not in a supported single-key body.
+    PqKeyNotInBody,
+    /// The key origin is inconsistent with the network or its registered path.
+    InvalidPqOrigin,
 }

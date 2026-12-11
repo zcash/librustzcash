@@ -20,6 +20,15 @@ impl super::Verifier {
             .into_parsed()
             .map_err(TransparentError::Parser)?;
 
+        #[cfg(feature = "unstable-pczt-v3")]
+        {
+            for input in bundle.pq_inputs() {
+                input.verify_body().map_err(TransparentError::Verifier)?;
+            }
+            for output in bundle.pq_outputs() {
+                output.verify_body().map_err(TransparentError::Verifier)?;
+            }
+        }
         f(&bundle)?;
 
         Ok(Self {

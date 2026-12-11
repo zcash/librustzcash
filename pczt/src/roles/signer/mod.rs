@@ -63,6 +63,12 @@ use rand_core::{CryptoRng, Rng};
 use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
+#[cfg(feature = "unstable-pczt-v3")]
+use ::transparent::{
+    builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
+    bundle::pq::bonsai,
+};
+
 use crate::{
     ExtractError, ParsedPczt, Pczt, PcztSighashData,
     common::{
@@ -168,11 +174,114 @@ pub struct Signer {
 }
 
 impl Signer {
+    /// Computes the variant 0 digest of the PQ input at `index`. The body's
+    /// commitment is checked before exposing a digest that could be signed.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn pq_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
+        let input = self
+            .transparent
+            .pq_inputs()
+            .get(index)
+            .ok_or(Error::InvalidIndex)?;
+        input.single_key().map_err(Error::PqVerify)?;
+        let PcztSighashData::V7(data) = &self.sighash_data else {
+            return Err(Error::UnsupportedPqTransaction);
+        };
+        data.signature_hash(&V7SignatureContext::Pq { index })
+            .map(|digest| *digest.as_ref())
+            .map_err(ExtractError::Sighash)
+            .map_err(Error::from)
+    }
+
+    /// Adds a separately produced Bonsai signature, verifying it under the
+    /// input's single key and its V7 digest before storing it.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn append_pq_signature(
+        &mut self,
+        index: usize,
+        signature: bonsai::Signature,
+    ) -> Result<(), Error> {
+        let digest = self.pq_sighash(index)?;
+        self.transparent
+            .pq_inputs_mut()
+            .get_mut(index)
+            .ok_or(Error::InvalidIndex)?
+            .append_signature(digest, signature)
+            .map_err(Error::TransparentSign)?;
+        self.global.freeze_modifications();
+        Ok(())
+    }
+
+    /// Signs every PQ input in one atomic batch with a [`PqSigner`].
+    ///
+    /// An empty PQ input list is an error, not a successful signing. A missing
+    /// key is an error for this all-input operation. Use
+    /// [`Self::sign_pq_indices`] to sign only inputs for which the signer has keys.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn sign_pq<S: PqSigner>(&mut self, signer: &S) -> Result<(), PqSigningError<S::Error>> {
+        let indices: Vec<_> = (0..self.transparent.pq_inputs().len()).collect();
+        self.sign_pq_indices(&indices, signer)
+    }
+
+    /// Signs the selected PQ input indices in one atomic batch. The indices
+    /// must be distinct and nonempty; other PQ inputs are left untouched.
+    /// All selected bodies and digests are checked before requesting signatures.
+    /// A missing key, incorrect signature count, or invalid signature rejects
+    /// the entire batch without storing any signatures.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn sign_pq_indices<S: PqSigner>(
+        &mut self,
+        indices: &[usize],
+        signer: &S,
+    ) -> Result<(), PqSigningError<S::Error>> {
+        if indices.is_empty() {
+            return Err(PqSigningError::NoInputsSelected);
+        }
+        let mut seen = alloc::collections::BTreeSet::new();
+        let mut requests = Vec::with_capacity(indices.len());
+        for &index in indices {
+            if !seen.insert(index) {
+                return Err(PqSigningError::DuplicateInput(index));
+            }
+            let input = self
+                .transparent
+                .pq_inputs()
+                .get(index)
+                .ok_or(PqSigningError::Pczt(Error::InvalidIndex))?;
+            let key = input.single_key().map_err(PqSigningError::InvalidBody)?;
+            let digest = self.pq_sighash(index).map_err(PqSigningError::Pczt)?;
+            requests.push(PqSigningRequest::new(key, digest));
+        }
+        let signatures = match signer.sign(&requests).map_err(PqSigningError::Signer)? {
+            PqSigningOutcome::Signed(signatures) if signatures.len() == requests.len() => {
+                signatures
+            }
+            PqSigningOutcome::Signed(_) => return Err(PqSigningError::WrongSignatureCount),
+            PqSigningOutcome::MissingKey(index) => return Err(PqSigningError::MissingKey(index)),
+        };
+        for (&index, (request, signature)) in indices.iter().zip(requests.iter().zip(&signatures)) {
+            if !request
+                .public_key()
+                .verify(request.signature_digest(), signature)
+            {
+                return Err(PqSigningError::InvalidSignature(index));
+            }
+        }
+        for (&index, signature) in indices.iter().zip(signatures) {
+            self.append_pq_signature(index, signature)
+                .map_err(PqSigningError::Pczt)?;
+        }
+        Ok(())
+    }
+
     /// Instantiates the Signer role with the given PCZT.
     ///
     /// Returns [`Error::Extract`] if the transaction version, branch, v7 expiry
     /// height or signature counts are unsupported, or a bundle cannot be extracted.
     pub fn new(pczt: Pczt) -> Result<Self, Error> {
+        #[cfg(feature = "unstable-pczt-v3")]
+        crate::roles::low_level_signer::validate_pq_output_addresses(&pczt)
+            .map_err(Error::InvalidPqAddress)?;
         pczt.validate_signer_keys()
             .map_err(ExtractError::InvalidPczt)?;
         let anchor_requirement =
@@ -732,6 +841,38 @@ pub enum Error {
     SaplingSign(sapling::pczt::SignerError),
     SaplingVerify(sapling::pczt::VerifyError),
     TransparentSign(transparent::pczt::SignerError),
+    /// The PQ coin's body is absent, inconsistent, or unsupported.
+    #[cfg(feature = "unstable-pczt-v3")]
+    PqVerify(transparent::pczt::VerifyError),
+    /// A PQ signature cannot be made on a pre-V7 transaction.
+    #[cfg(feature = "unstable-pczt-v3")]
+    UnsupportedPqTransaction,
+    /// A PQ output's supplied address is invalid or names a different receiver.
+    #[cfg(feature = "unstable-pczt-v3")]
+    InvalidPqAddress(crate::roles::low_level_signer::PqAddressError),
+}
+
+/// Errors while asking a Bonsai key holder to sign the PQ input list.
+#[cfg(feature = "unstable-pczt-v3")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PqSigningError<E> {
+    /// No inputs were selected for signing.
+    NoInputsSelected,
+    /// The same input was selected more than once.
+    DuplicateInput(usize),
+    /// The PQ body is absent, inconsistent, or unsupported.
+    InvalidBody(transparent::pczt::VerifyError),
+    /// The PCZT cannot supply a valid signature digest.
+    Pczt(Error),
+    /// The external signer failed.
+    Signer(E),
+    /// The external signer does not hold the key for this request's position in the selected list.
+    MissingKey(usize),
+    /// The signer returned the wrong number of signatures.
+    WrongSignatureCount,
+    /// The signature for this input does not verify.
+    InvalidSignature(usize),
 }
 
 impl From<crate::ExtractError> for Error {
@@ -1367,5 +1508,36 @@ mod v7_policy_tests {
             .finalize_spends()
             .unwrap();
         assert!(pczt.transparent.inputs[0].script_sig.is_some());
+    }
+
+    #[cfg(feature = "unstable-pczt-v3")]
+    #[test]
+    fn pq_subset_rejects_empty_and_invalid_selection_before_signer_call() {
+        struct NeverSign;
+        impl ::transparent::builder::PqSigner for NeverSign {
+            type Error = core::convert::Infallible;
+
+            fn sign(
+                &self,
+                _: &[::transparent::builder::PqSigningRequest],
+            ) -> Result<::transparent::builder::PqSigningOutcome, Self::Error> {
+                panic!("invalid selection must not reach the signer")
+            }
+        }
+
+        let (pczt, _) = pczt_with_p2pkh_input(SighashType::ALL);
+        let mut signer = Signer::new(pczt).unwrap();
+        assert!(matches!(
+            signer.sign_pq(&NeverSign),
+            Err(super::PqSigningError::NoInputsSelected)
+        ));
+        assert!(matches!(
+            signer.sign_pq_indices(&[], &NeverSign),
+            Err(super::PqSigningError::NoInputsSelected)
+        ));
+        assert!(matches!(
+            signer.sign_pq_indices(&[0], &NeverSign),
+            Err(super::PqSigningError::Pczt(Error::InvalidIndex))
+        ));
     }
 }

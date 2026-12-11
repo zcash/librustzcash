@@ -10,6 +10,29 @@ use crate::{
 
 use super::{Input, SpendFinalizerError, VerifyError};
 
+#[cfg(feature = "pq-verification")]
+use crate::bundle::pq::bonsai;
+
+#[cfg(feature = "pq-verification")]
+impl<V> super::PqInput<V> {
+    /// Checks and stores a Bonsai signature of this PQ input's V7 signature
+    /// digest. The body must be present and match the spent coin before any
+    /// signature is accepted.
+    pub fn append_signature(
+        &mut self,
+        digest: [u8; 32],
+        signature: bonsai::Signature,
+    ) -> Result<(), SignerError> {
+        let key = self.single_key().map_err(SignerError::InvalidInput)?;
+        if !key.verify(&digest, &signature) {
+            return Err(SignerError::InvalidExternalSignature);
+        }
+        self.partial_signatures
+            .insert(*key.as_bytes(), *signature.as_bytes());
+        Ok(())
+    }
+}
+
 impl<V: Copy> Input<V> {
     /// Helper to prepare a [`SignableInput`] for this input.
     ///

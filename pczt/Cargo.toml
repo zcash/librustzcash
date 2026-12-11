@@ -176,7 +176,7 @@ signer = [
 ]
 
 ## Enables the Spend Finalizer role.
-spend-finalizer = ["transparent"]
+spend-finalizer = ["transparent", "io-finalizer"]
 
 ## Enables the Transaction Extractor role.
 tx-extractor = [
@@ -189,6 +189,7 @@ tx-extractor = [
     "sapling",
     "sapling/circuit",
     "transparent",
+    "transparent/pq-verification",
 ]
 
 # Undocumented internal feature flag for enabling features needed for tests.

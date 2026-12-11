@@ -28,6 +28,8 @@ pub use sapling::SaplingError;
 
 #[cfg(feature = "transparent")]
 mod transparent;
+#[cfg(all(feature = "transparent", feature = "unstable-pczt-v3"))]
+pub use transparent::PqUpdateError;
 #[cfg(feature = "transparent")]
 pub use transparent::TransparentError;
 
