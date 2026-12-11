@@ -184,6 +184,25 @@ pub enum ParseError {
     InvalidValue,
 }
 
+impl core::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidRedeemScript => "invalid `redeem_script`",
+            Self::InvalidRequiredHeightLocktime => "invalid `required_height_lock_time`",
+            Self::InvalidRequiredTimeLocktime => "invalid `required_time_lock_time`",
+            Self::InvalidScriptPubkey => "invalid `script_pubkey`",
+            Self::InvalidScriptSig => "invalid `script_sig`",
+            Self::InvalidPartialSignature => {
+                "partial signature exceeds the maximum script element size"
+            }
+            Self::InvalidSighashType => "invalid `sighash_type`",
+            Self::InvalidValue => "invalid `value`",
+        })
+    }
+}
+
+impl core::error::Error for ParseError {}
+
 #[cfg(test)]
 mod tests {
     use alloc::collections::BTreeMap;

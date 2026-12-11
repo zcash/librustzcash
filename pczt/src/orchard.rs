@@ -2057,6 +2057,19 @@ pub enum ParseError {
 }
 
 #[cfg(feature = "orchard")]
+impl core::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingAnchor => f.write_str("missing Orchard-protocol anchor"),
+            Self::Bundle(error) => error.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl core::error::Error for ParseError {}
+
+#[cfg(feature = "orchard")]
 impl From<orchard::pczt::ParseError> for ParseError {
     fn from(e: orchard::pczt::ParseError) -> Self {
         ParseError::Bundle(e)

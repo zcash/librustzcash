@@ -170,6 +170,9 @@ impl Signer {
 }
 
 /// Errors from validating a PCZT, parsing a signing bundle, or running a signing callback.
+///
+/// When `E` implements [`core::error::Error`], [`core::error::Error::source`] exposes
+/// the wrapped error, including a callback error's own source chain.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error<E> {
@@ -186,6 +189,40 @@ pub enum Error<E> {
     OrchardParse(OrchardParseError),
     /// The signing callback failed.
     Custom(E),
+}
+
+impl<E: core::fmt::Display> core::fmt::Display for Error<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidPczt(error) => write!(f, "invalid PCZT: {error}"),
+            #[cfg(feature = "transparent")]
+            Self::TransparentParse(error) => {
+                write!(f, "could not parse the transparent bundle: {error}")
+            }
+            #[cfg(feature = "sapling")]
+            Self::SaplingParse(error) => write!(f, "could not parse the Sapling bundle: {error}"),
+            #[cfg(feature = "orchard")]
+            Self::OrchardParse(error) => {
+                write!(f, "could not parse the Orchard-protocol bundle: {error}")
+            }
+            Self::Custom(error) => write!(f, "signing callback failed: {error}"),
+        }
+    }
+}
+
+impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::InvalidPczt(error) => Some(error),
+            #[cfg(feature = "transparent")]
+            Self::TransparentParse(error) => Some(error),
+            #[cfg(feature = "sapling")]
+            Self::SaplingParse(error) => Some(error),
+            #[cfg(feature = "orchard")]
+            Self::OrchardParse(error) => Some(error),
+            Self::Custom(error) => Some(error),
+        }
+    }
 }
 
 #[cfg(any(feature = "orchard", feature = "sapling", feature = "transparent"))]
@@ -262,10 +299,180 @@ pub enum OrchardParseError {
 }
 
 #[cfg(feature = "orchard")]
+impl core::fmt::Display for OrchardParseError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Parse(error) => error.fmt(f),
+            Self::UnsupportedConsensusBranchId => {
+                f.write_str("the consensus branch ID does not support Orchard")
+            }
+            Self::SigningClosureModifiedActions => {
+                f.write_str("the signing callback added, removed, or reordered actions")
+            }
+        }
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl core::error::Error for OrchardParseError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Parse(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(feature = "orchard")]
 impl From<crate::orchard::ParseError> for OrchardParseError {
     fn from(e: crate::orchard::ParseError) -> Self {
         OrchardParseError::Parse(e)
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use alloc::string::ToString;
+    use core::{convert::Infallible, error::Error as _};
+
+    use super::Error;
+    use crate::ValidationError;
+
+    #[cfg(feature = "transparent")]
+    use {
+        super::Signer,
+        crate::{common::EXPIRY_DISABLED, roles::creator::Creator},
+        core::num::ParseIntError,
+        zcash_protocol::constants::mainnet,
+    };
+
+    #[cfg(feature = "transparent")]
+    #[derive(Debug)]
+    struct CallbackError(ParseIntError);
+
+    #[cfg(feature = "transparent")]
+    impl core::fmt::Display for CallbackError {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            write!(f, "invalid signing configuration: {}", self.0)
+        }
+    }
+
+    #[cfg(feature = "transparent")]
+    impl core::error::Error for CallbackError {
+        fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[cfg(feature = "transparent")]
+    #[test]
+    fn callback_error_preserves_its_source_chain() {
+        let pczt = Creator::new_v7(EXPIRY_DISABLED, mainnet::COIN_TYPE, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        let error = Signer::new(pczt)
+            .unwrap()
+            .sign_transparent_with::<CallbackError, _>(|_, _, _| {
+                let _: u64 = "not an integer".parse().map_err(CallbackError)?;
+                Ok(())
+            })
+            .err()
+            .expect("the signing callback fails");
+
+        let callback = error.source().expect("callback error is the source");
+        assert!(callback.is::<CallbackError>());
+        let cause = callback.source().expect("callback cause is preserved");
+        assert!(cause.is::<ParseIntError>());
+        assert!(cause.source().is_none());
+        assert_eq!(
+            error.to_string(),
+            alloc::format!("signing callback failed: {callback}")
+        );
+    }
+
+    #[test]
+    fn invalid_pczt_error_exposes_validation_source() {
+        let error = Error::<Infallible>::InvalidPczt(ValidationError::InvalidFlags);
+        assert!(matches!(
+            error.source().unwrap().downcast_ref::<ValidationError>(),
+            Some(ValidationError::InvalidFlags)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "invalid PCZT: invalid transaction modification flags"
+        );
+    }
+
+    #[cfg(feature = "transparent")]
+    #[test]
+    fn transparent_parse_error_exposes_parse_source() {
+        let error = Error::<Infallible>::TransparentParse(
+            transparent::pczt::ParseError::InvalidSighashType,
+        );
+        assert!(matches!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<transparent::pczt::ParseError>(),
+            Some(transparent::pczt::ParseError::InvalidSighashType)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "could not parse the transparent bundle: invalid `sighash_type`"
+        );
+    }
+
+    #[cfg(feature = "sapling")]
+    #[test]
+    fn sapling_parse_error_exposes_parse_source() {
+        let error = Error::<Infallible>::SaplingParse(crate::sapling::ParseError::MissingAnchor);
+        assert!(matches!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<crate::sapling::ParseError>(),
+            Some(crate::sapling::ParseError::MissingAnchor)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "could not parse the Sapling bundle: missing Sapling anchor"
+        );
+
+        let bundle_error =
+            crate::sapling::ParseError::Bundle(sapling::pczt::ParseError::InvalidAnchor);
+        assert_eq!(bundle_error.to_string(), "invalid anchor");
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn orchard_parse_error_exposes_nested_parse_source() {
+        let error = Error::<Infallible>::OrchardParse(super::OrchardParseError::Parse(
+            crate::orchard::ParseError::MissingAnchor,
+        ));
+        let parse_error = error.source().unwrap();
+        assert!(parse_error.is::<super::OrchardParseError>());
+        assert!(matches!(
+            parse_error
+                .source()
+                .unwrap()
+                .downcast_ref::<crate::orchard::ParseError>(),
+            Some(crate::orchard::ParseError::MissingAnchor)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "could not parse the Orchard-protocol bundle: missing Orchard-protocol anchor"
+        );
+
+        let bundle_error =
+            crate::orchard::ParseError::Bundle(orchard::pczt::ParseError::InvalidAnchor);
+        assert_eq!(bundle_error.to_string(), "invalid anchor");
+        for error in [
+            super::OrchardParseError::UnsupportedConsensusBranchId,
+            super::OrchardParseError::SigningClosureModifiedActions,
+        ] {
+            assert!(error.source().is_none());
+        }
     }
 }
 

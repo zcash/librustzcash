@@ -779,6 +779,19 @@ pub enum ParseError {
 }
 
 #[cfg(feature = "sapling")]
+impl core::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingAnchor => f.write_str("missing Sapling anchor"),
+            Self::Bundle(error) => error.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "sapling")]
+impl core::error::Error for ParseError {}
+
+#[cfg(feature = "sapling")]
 impl From<sapling::pczt::ParseError> for ParseError {
     fn from(e: sapling::pczt::ParseError) -> Self {
         ParseError::Bundle(e)
