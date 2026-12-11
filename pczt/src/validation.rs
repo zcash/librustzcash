@@ -1,4 +1,9 @@
-//! Transaction-wide checks that do not require payment-protocol dependencies.
+//! Checks of the rules for the whole transaction in a PCZT.
+//!
+//! The functions in this module read the global fields and the bundle structs of a PCZT,
+//! and call no protocol crate. A check that needs the types of a protocol crate belongs
+//! in that crate. The "Scope" section of the crate documentation lists which crate
+//! provides each operation.
 
 use alloc::collections::BTreeSet;
 

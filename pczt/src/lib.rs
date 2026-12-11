@@ -8,6 +8,68 @@
 //! [BIP 174: Partially Signed Bitcoin Transaction Format]: https://github.com/bitcoin/bips/blob/master/bip-0174.mediawiki
 //! [BIP 370: PSBT Version 2]: https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki
 //!
+//! ## Scope
+//!
+//! A PCZT holds global fields, which describe the transaction as a whole, and one bundle
+//! for each pool of a Zcash transaction: transparent, Sapling, Orchard, and Ironwood. In
+//! this crate, each bundle is a struct whose fields hold bytes and integers, in the form
+//! that the PCZT encodings carry. The protocol crates define the types that give those
+//! values their meaning:
+//!
+//! - `zcash_transparent`, for the transparent pool;
+//! - `sapling-crypto`, for the Sapling pool;
+//! - `orchard`, for the Orchard and Ironwood pools.
+//!
+//! Each protocol crate also defines a PCZT bundle type of its own, such as
+//! `orchard::pczt::Bundle`.
+//!
+//! This crate provides the operations on a PCZT that need none of the protocol types:
+//!
+//! - the bundle structs and the global fields;
+//! - the encoding and decoding of each PCZT version;
+//! - checks of the rules for the whole transaction. Examples are the transaction
+//!   modification flags in `Global.tx_modifiable`, and the rule that no two transparent
+//!   inputs spend the same outpoint;
+//! - the merging of PCZTs by the [`Combiner`], and the removal of fields by the
+//!   [`Redactor`];
+//! - the roles. Each role applies these operations to a PCZT, and calls the protocol
+//!   crates for every other operation.
+//!
+//! The protocol crates, and `zcash_primitives` for the transaction as a whole, provide
+//! every operation that needs the protocol types:
+//!
+//! - parsing a bundle struct into the protocol crate's PCZT bundle type, and every check
+//!   of the parsed values;
+//! - interpreting scripts, keys, commitments, key derivation paths, and addresses;
+//! - computing signature hashes, signing, proving, and finalizing spends.
+//!
+//! The roles call the protocol crates in three ways:
+//!
+//! - A role parses a bundle struct into the protocol crate's bundle type. The role then
+//!   calls that crate's methods on the parsed bundle.
+//! - The [`Updater`] and the [`Verifier`] each have one method per pool that takes a
+//!   closure from the caller. The method parses the pool's bundle, and passes the parsed
+//!   bundle to the closure. Examples are `Updater::update_transparent_with` and
+//!   `Verifier::with_sapling`.
+//! - An [`Updater`] method that sets one protocol value, such as
+//!   `Updater::set_sapling_anchor`, takes an argument of the protocol crate's type. The
+//!   method calls the protocol crate's code to check that argument.
+//!
+//! The optional `zip48` module checks a [ZIP 48] multisig policy that a PCZT stores in
+//! its proprietary fields. The module uses `zcash_keys` to derive keys and
+//! scripts, and does not implement either itself.
+//!
+//! The `user_address` field of an output holds the address that a wallet shows to its
+//! user for that output. No role compares a `user_address` with the recipient of its
+//! output. An application that shows a `user_address` to a user must make that
+//! comparison first.
+//!
+//! [`Combiner`]: roles::combiner::Combiner
+//! [`Redactor`]: roles::redactor::Redactor
+//! [`Updater`]: roles::updater::Updater
+//! [`Verifier`]: roles::verifier::Verifier
+//! [ZIP 48]: https://zips.z.cash/zip-0048
+//!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
 #![cfg_attr(feature = "std", doc = document_features::document_features!())]
 //!
