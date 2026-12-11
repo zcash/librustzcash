@@ -61,6 +61,25 @@ impl DecimalAmount {
         let padding = 10_u64.checked_pow((decimal_places - fractional_digits).try_into().ok()?)?;
         whole.checked_add(fraction.checked_mul(padding)?)
     }
+
+    /// Returns whether the amount is exactly representable as a `u64` in base units at its
+    /// own precision, i.e. whether `amount * 10^fractional_digits()` fits in a `u64`.
+    ///
+    /// This is the condition for an amount to be encodable as an SPL token transfer, whose
+    /// base-unit amount is a `u64` and whose mint's number of decimal places is not part of
+    /// the URI: it holds exactly when some mint decimals (namely the amount's own number of
+    /// fractional digits) represent the amount without loss.
+    pub(crate) fn fits_u64_base_units(&self) -> bool {
+        let (whole, fraction) = self.0.split_once('.').unwrap_or((&self.0, ""));
+        // Scaling by 10^fractional_digits() concatenates the digit strings, since the
+        // decimal point is removed and every fractional digit becomes a whole digit.
+        // Trailing fractional zeros do not change the amount's value or its precision, so
+        // drop them first: `1.50` is 15 base units at one decimal place, not 150 at two.
+        let mut digits = String::with_capacity(whole.len() + fraction.len());
+        digits.push_str(whole);
+        digits.push_str(fraction.trim_end_matches('0'));
+        digits.parse::<u64>().is_ok()
+    }
 }
 
 impl fmt::Display for DecimalAmount {
