@@ -153,6 +153,51 @@ impl<A: Authorization, V> Bundle<A, V> {
             .flatten()
     }
 
+    /// Returns each output of this bundle with its outpoint index, in index order.
+    ///
+    /// Legacy outputs and PQ outputs share one index space, with the legacy outputs first.
+    /// An [`OutPoint`] that refers to the output at index `i` has [`OutPoint::n`] equal to
+    /// `i`.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: each output with its index. No [`OutPoint`] can refer to an output at
+    /// position `2^32` or above, so the iterator ends before such an output.
+    ///
+    /// Side effects: None.
+    pub fn outputs_with_index(&self) -> impl Iterator<Item = (u32, OutputRef<'_, V>)> {
+        (0..=u32::MAX).zip(
+            self.vout
+                .iter()
+                .map(OutputRef::Legacy)
+                .chain(self.pq_vout.iter().map(OutputRef::Pq)),
+        )
+    }
+
+    /// Returns the output that an [`OutPoint`] with [`OutPoint::n`] equal to `index`
+    /// refers to.
+    ///
+    /// This function is the inverse of [`Bundle::outputs_with_index`].
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `index`: the outpoint index of the output.
+    ///
+    /// Outputs: the output, or `None` if `index` is not less than
+    /// [`Bundle::output_count`].
+    ///
+    /// Side effects: None.
+    pub fn output(&self, index: u32) -> Option<OutputRef<'_, V>> {
+        let index = usize::try_from(index).ok()?;
+        match index.checked_sub(self.vout.len()) {
+            None => self.vout.get(index).map(OutputRef::Legacy),
+            Some(pq_index) => self.pq_vout.get(pq_index).map(OutputRef::Pq),
+        }
+    }
+
     /// Maps both sets of input scripts and the bundle authorization, preserving effects.
     pub fn map_authorization<B: Authorization, F: MapAuth<A, B>>(self, f: F) -> Bundle<B, V> {
         self.map_authorization_with(|s| f.map_script_sig(s), |a| f.map_authorization(a))
@@ -190,6 +235,52 @@ impl<A: Authorization, V: Copy> Bundle<A, V> {
             .iter()
             .map(TxOut::value)
             .chain(self.pq_vout.iter().map(pq::Output::value))
+    }
+}
+
+/// A reference to an output of a transparent bundle: a legacy output or a PQ output.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OutputRef<'a, V> {
+    /// An output in the legacy output list.
+    Legacy(&'a TxOut<V>),
+    /// An output in the PQ output list.
+    Pq(&'a pq::Output<V>),
+}
+
+// A derived implementation would require `V: Clone`, which a reference does not need.
+impl<V> Clone for OutputRef<'_, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for OutputRef<'_, V> {}
+
+impl<'a, V> OutputRef<'a, V> {
+    /// Returns the legacy output, or `None` for a PQ output.
+    pub fn legacy(self) -> Option<&'a TxOut<V>> {
+        match self {
+            OutputRef::Legacy(txout) => Some(txout),
+            OutputRef::Pq(_) => None,
+        }
+    }
+
+    /// Returns the PQ output, or `None` for a legacy output.
+    pub fn pq(self) -> Option<&'a pq::Output<V>> {
+        match self {
+            OutputRef::Legacy(_) => None,
+            OutputRef::Pq(output) => Some(output),
+        }
+    }
+}
+
+impl<V: Copy> OutputRef<'_, V> {
+    /// Returns the value of the output.
+    pub fn value(self) -> V {
+        match self {
+            OutputRef::Legacy(txout) => txout.value(),
+            OutputRef::Pq(output) => output.value(),
+        }
     }
 }
 
@@ -441,8 +532,67 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::OutPoint;
+    use alloc::vec::Vec;
+
+    use proptest::prelude::*;
+
+    use super::{
+        OutPoint, OutputRef,
+        testing::{arb_bundle, arb_v7_bundle},
+    };
     use crate::{address::TransparentAddress, builder::TransparentBuilder};
+
+    proptest! {
+        #[test]
+        fn outputs_with_index_numbers_legacy_outputs_before_pq_outputs(
+            bundle in arb_v7_bundle(any::<u64>)
+        ) {
+            let outputs = bundle.outputs_with_index().collect::<Vec<_>>();
+            let expected = bundle
+                .vout()
+                .iter()
+                .map(OutputRef::Legacy)
+                .chain(bundle.pq_outputs().iter().map(OutputRef::Pq))
+                .collect::<Vec<_>>();
+
+            prop_assert_eq!(outputs.len(), bundle.output_count());
+            for (position, ((index, output), expected)) in
+                outputs.into_iter().zip(expected).enumerate()
+            {
+                prop_assert_eq!(usize::try_from(index).unwrap(), position);
+                prop_assert_eq!(output, expected);
+            }
+            for position in 0..bundle.pq_outputs().len() {
+                let index = bundle.pq_output_index(position).unwrap();
+                prop_assert_eq!(
+                    bundle.output(index),
+                    Some(OutputRef::Pq(&bundle.pq_outputs()[position]))
+                );
+            }
+        }
+
+        #[test]
+        fn output_is_the_inverse_of_outputs_with_index(bundle in arb_v7_bundle(any::<u64>)) {
+            for (index, output) in bundle.outputs_with_index() {
+                prop_assert_eq!(bundle.output(index), Some(output));
+            }
+            let count = u32::try_from(bundle.output_count()).unwrap();
+            prop_assert_eq!(bundle.output(count), None);
+            prop_assert_eq!(bundle.output(u32::MAX), None);
+        }
+
+        #[test]
+        fn a_legacy_bundle_has_only_legacy_outputs(bundle in arb_bundle(any::<u64>())) {
+            if let Some(bundle) = bundle {
+                for (index, output) in bundle.outputs_with_index() {
+                    let position = usize::try_from(index).unwrap();
+                    prop_assert_eq!(output.legacy(), Some(&bundle.vout()[position]));
+                    prop_assert_eq!(output.pq(), None);
+                    prop_assert_eq!(output.value(), bundle.vout()[position].value());
+                }
+            }
+        }
+    }
 
     /// A value type that implements nothing but `Debug`.
     #[derive(Debug)]
