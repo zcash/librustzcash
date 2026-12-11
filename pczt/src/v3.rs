@@ -428,6 +428,7 @@ mod tests {
             mode: 0,
         };
         let key = [0x32; 40];
+        let body = [&[0x28][..], &key, &[0xac]].concat();
         pczt.transparent.pq_inputs.push(transparent::PqInput {
             prevout_txid: [0x11; 32],
             prevout_index: 4,
@@ -439,7 +440,7 @@ mod tests {
             format: 0,
             scheme: 1,
             commitment: [0x40; 32],
-            body: Some([&[0x28][..], &key[..]].concat()),
+            body: Some(body.clone()),
             partial_signatures: BTreeMap::from([(key, [0x7a; 7812])]),
             key_origins: BTreeMap::from([(key, origin.clone())]),
             proprietary: BTreeMap::from([("input".into(), vec![3])]),
@@ -449,7 +450,7 @@ mod tests {
             format: 0,
             scheme: 1,
             commitment: [0x50; 32],
-            body: Some([&[0x28][..], &key[..]].concat()),
+            body: Some(body),
             key_origins: BTreeMap::from([(key, origin)]),
             user_address: Some("recipient".into()),
             proprietary: BTreeMap::from([("output".into(), vec![4])]),
@@ -473,9 +474,9 @@ mod tests {
             30, 0, 1, // Coin value, format and scheme.
         ]);
         expected.extend_from_slice(&[0x40; 32]); // Coin commitment.
-        expected.extend_from_slice(&[1, 41, 0x28]); // Body length and key push.
+        expected.extend_from_slice(&[1, 42, 0x28]); // Body push and length.
         expected.extend_from_slice(&key);
-        expected.push(1); // Signature count.
+        expected.extend_from_slice(&[0xac, 1]); // Body suffix and signature count.
         expected.extend_from_slice(&key);
         expected.extend_from_slice(&[0x7a; 7812]); // Exactly one fixed-size Bonsai signature.
         expected.push(1); // Key-origin count.
@@ -489,9 +490,9 @@ mod tests {
             1, 12, 0, 1, // PQ output count, value, format, scheme.
         ]);
         expected.extend_from_slice(&[0x50; 32]); // Output commitment.
-        expected.extend_from_slice(&[1, 41, 0x28]); // Body length and key push.
+        expected.extend_from_slice(&[1, 42, 0x28]); // Body push and length.
         expected.extend_from_slice(&key);
-        expected.push(1); // Key-origin count.
+        expected.extend_from_slice(&[0xac, 1]); // Body suffix and key-origin count.
         expected.extend_from_slice(&key);
         expected.extend_from_slice(&[0xa5; 32]);
         expected.extend_from_slice(&[
