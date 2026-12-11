@@ -405,12 +405,14 @@ impl Global {
         if self.tx_version != tx_version
             || self.version_group_id != version_group_id
             || self.consensus_branch_id != consensus_branch_id
-            || self.fallback_lock_time != fallback_lock_time
+            || self.fallback_lock_time.unwrap_or(DEFAULT_LOCK_TIME)
+                != fallback_lock_time.unwrap_or(DEFAULT_LOCK_TIME)
             || self.expiry_height != expiry_height
             || self.coin_type != coin_type
         {
             return None;
         }
+        self.fallback_lock_time = self.fallback_lock_time.or(fallback_lock_time);
         #[cfg(feature = "unstable-pczt-v3")]
         if self.fee != fee || self.zip233_amount != zip233_amount {
             return None;
@@ -492,12 +494,12 @@ pub fn determine_lock_time<L: LockTimeInput>(
     // those fields, and choosing the field which is present in all of those inputs.
     // Inputs not specifying a lock time field can take both types of lock times, as can
     // those that specify both.
-    let time_lock_time_unsupported = inputs
-        .iter()
-        .any(|input| input.required_height_lock_time().is_some());
-    let height_lock_time_unsupported = inputs
-        .iter()
-        .any(|input| input.required_time_lock_time().is_some());
+    let time_lock_time_unsupported = inputs.iter().any(|input| {
+        input.required_height_lock_time().is_some() && input.required_time_lock_time().is_none()
+    });
+    let height_lock_time_unsupported = inputs.iter().any(|input| {
+        input.required_time_lock_time().is_some() && input.required_height_lock_time().is_none()
+    });
 
     // The lock time chosen is then the maximum value of the chosen type of lock time.
     match (
@@ -527,7 +529,7 @@ pub fn determine_lock_time<L: LockTimeInput>(
         // If none of the inputs have a `required_time_lock_time` and
         // `required_height_lock_time`, then `Global.fallback_lock_time` must be used. If
         // `Global.fallback_lock_time` is not provided, then it is assumed to be 0.
-        (false, _, _) => Some(global.fallback_lock_time.unwrap_or(0)),
+        (false, _, _) => Some(global.fallback_lock_time.unwrap_or(DEFAULT_LOCK_TIME)),
     }
 }
 
@@ -788,6 +790,62 @@ mod tests {
     }
 
     #[test]
+    fn lock_time_chooses_a_requirement_supported_by_every_input() {
+        const FLEXIBLE_HEIGHT: u32 = 10;
+        const REQUIRED_HEIGHT: u32 = 20;
+        const FLEXIBLE_TIME: u32 = 500_000_000;
+        const REQUIRED_TIME: u32 = 500_000_001;
+        let none = LockTimeRequirement {
+            time: None,
+            height: None,
+        };
+        let either = LockTimeRequirement {
+            time: Some(FLEXIBLE_TIME),
+            height: Some(FLEXIBLE_HEIGHT),
+        };
+        let height = LockTimeRequirement {
+            time: None,
+            height: Some(REQUIRED_HEIGHT),
+        };
+        let time = LockTimeRequirement {
+            time: Some(REQUIRED_TIME),
+            height: None,
+        };
+        let consensus_branch_id = BranchId::Nu6_3.into();
+        let expiry_height = EXPIRY_DISABLED;
+        let coin_type = mainnet::COIN_TYPE;
+        let sapling_anchor = None;
+        let orchard_anchor = None;
+        let mut global = Creator::new(
+            consensus_branch_id,
+            expiry_height,
+            coin_type,
+            sapling_anchor,
+            orchard_anchor,
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .global;
+        for version in [V5_TX_VERSION, V6_TX_VERSION, V7_TX_VERSION] {
+            global.tx_version = version;
+            for (inputs, expected) in [
+                (vec![none], Some(0)),
+                (vec![either], Some(FLEXIBLE_HEIGHT)),
+                (vec![none, either], Some(FLEXIBLE_HEIGHT)),
+                (vec![either, height], Some(REQUIRED_HEIGHT)),
+                (vec![either, time], Some(REQUIRED_TIME)),
+                (vec![none, height, either], Some(REQUIRED_HEIGHT)),
+                (vec![none, time, either], Some(REQUIRED_TIME)),
+                (vec![height, time], None),
+                (vec![either, height, time], None),
+            ] {
+                assert_eq!(super::determine_lock_time(&global, &inputs), expected);
+            }
+        }
+    }
+
+    #[test]
     fn global_getters() {
         // Distinct values, so that a getter reading the wrong field is caught.
         const FALLBACK_LOCK_TIME: u32 = 1;
@@ -868,6 +926,66 @@ mod tests {
             assert_eq!(b.merge(a).map(|global| global.tx_modifiable), expected);
         }
     }
+
+    /// An input's lock-time requirement: a time, a height, both, or neither.
+    #[derive(Clone, Copy, Debug)]
+    struct LockTimeRequirement {
+        time: Option<u32>,
+        height: Option<u32>,
+    }
+
+    impl super::LockTimeInput for LockTimeRequirement {
+        fn required_time_lock_time(&self) -> Option<u32> {
+            self.time
+        }
+        fn required_height_lock_time(&self) -> Option<u32> {
+            self.height
+        }
+    }
+
+    /// The largest number of inputs drawn by the lock-time properties.
+    const MAX_LOCK_TIME_INPUTS: usize = 5;
+
+    fn arb_lock_time_requirement() -> impl Strategy<Value = LockTimeRequirement> {
+        (
+            proptest::option::of(LOCK_TIME_THRESHOLD..),
+            proptest::option::of(0..LOCK_TIME_THRESHOLD),
+        )
+            .prop_map(|(time, height)| LockTimeRequirement { time, height })
+    }
+
+    /// The lock time ZIP 374 specifies, stated over the set of lock-time types each
+    /// input supports: an input supports a type it requires, and both types when it
+    /// requires neither or both.
+    fn specified_lock_time(
+        tx_version: u32,
+        fallback: Option<u32>,
+        inputs: &[LockTimeRequirement],
+    ) -> Option<u32> {
+        if tx_version == V7_TX_VERSION && inputs.is_empty() {
+            return Some(0);
+        }
+        if inputs
+            .iter()
+            .all(|r| r.time.is_none() && r.height.is_none())
+        {
+            return Some(fallback.unwrap_or(DEFAULT_LOCK_TIME));
+        }
+        let every_input_supports_height = inputs
+            .iter()
+            .all(|r| r.height.is_some() || r.time.is_none());
+        let every_input_supports_time = inputs
+            .iter()
+            .all(|r| r.time.is_some() || r.height.is_none());
+        if every_input_supports_height {
+            inputs.iter().filter_map(|r| r.height).max()
+        } else if every_input_supports_time {
+            inputs.iter().filter_map(|r| r.time).max()
+        } else {
+            None
+        }
+    }
+
     /// The specified merge of two flag bytes: the modifiable bits meet, the
     /// SIGHASH_SINGLE bit joins, and reserved bits (or SIGHASH_SINGLE on V7) fail.
     fn specified_flag_merge(tx_version: u32, left: u8, right: u8) -> Option<u8> {
@@ -881,6 +999,7 @@ mod tests {
         }
         Some((left & right & !FLAG_HAS_SIGHASH_SINGLE) | ((left | right) & FLAG_HAS_SIGHASH_SINGLE))
     }
+
     fn global_with_flags(tx_version: u32, tx_modifiable: u8) -> Global {
         let consensus_branch_id = BranchId::Nu6_3.into();
         let expiry_height = EXPIRY_DISABLED;
@@ -902,6 +1021,7 @@ mod tests {
         global.tx_modifiable = tx_modifiable;
         global
     }
+
     /// The flag merge is checked on every pair of flag bytes, for every transaction
     /// version a PCZT carries.
     #[test]
@@ -919,6 +1039,39 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn lock_time_matches_the_specification(
+            tx_version in prop_oneof![
+                Just(V5_TX_VERSION),
+                Just(V6_TX_VERSION),
+                Just(V7_TX_VERSION)
+            ],
+            fallback in proptest::option::of(any::<u32>()),
+            inputs in proptest::collection::vec(arb_lock_time_requirement(), 0..=MAX_LOCK_TIME_INPUTS),
+        ) {
+            let mut global = global_with_flags(tx_version, 0);
+            global.fallback_lock_time = fallback;
+            prop_assert_eq!(
+                super::determine_lock_time(&global, &inputs),
+                specified_lock_time(tx_version, fallback, &inputs)
+            );
+        }
+
+        /// The lock time does not depend on the order of the inputs.
+        #[test]
+        fn lock_time_ignores_input_order(
+            inputs in proptest::collection::vec(arb_lock_time_requirement(), 0..=MAX_LOCK_TIME_INPUTS)
+                .prop_flat_map(|inputs| (Just(inputs.clone()), Just(inputs).prop_shuffle())),
+        ) {
+            let global = global_with_flags(V5_TX_VERSION, 0);
+            prop_assert_eq!(
+                super::determine_lock_time(&global, &inputs.0),
+                super::determine_lock_time(&global, &inputs.1)
+            );
         }
     }
 }

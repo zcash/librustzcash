@@ -566,6 +566,50 @@ mod tests {
             })
     }
 
+    /// Which redactions [`redact`] applies, one bit each.
+    const REDACT_FALLBACK_LOCK_TIME: u8 = 1 << 0;
+    const REDACT_GLOBAL_PROPRIETARY: u8 = 1 << 1;
+    const REDACT_TRANSPARENT_INPUTS: u8 = 1 << 2;
+    const REDACT_TRANSPARENT_OUTPUTS: u8 = 1 << 3;
+
+    /// Removes the information selected by `mask` that a Combiner restores from
+    /// another copy of the same PCZT: optional fields, maps, and a fallback lock
+    /// time or sequence number spelled as its default value.
+    fn redact(pczt: &Pczt, mask: u8) -> Pczt {
+        let mut redacted = pczt.clone();
+        if mask & REDACT_FALLBACK_LOCK_TIME != 0 && redacted.global.fallback_lock_time == Some(0) {
+            redacted.global.fallback_lock_time = None;
+        }
+        if mask & REDACT_GLOBAL_PROPRIETARY != 0 {
+            redacted.global.proprietary.clear();
+        }
+        if mask & REDACT_TRANSPARENT_INPUTS != 0 {
+            for input in &mut redacted.transparent.inputs {
+                if input.sequence == Some(transparent::FINAL_SEQUENCE) {
+                    input.sequence = None;
+                }
+                input.script_sig = None;
+                input.redeem_script = None;
+                input.partial_signatures.clear();
+                input.bip32_derivation.clear();
+                input.ripemd160_preimages.clear();
+                input.sha256_preimages.clear();
+                input.hash160_preimages.clear();
+                input.hash256_preimages.clear();
+                input.proprietary.clear();
+            }
+        }
+        if mask & REDACT_TRANSPARENT_OUTPUTS != 0 {
+            for output in &mut redacted.transparent.outputs {
+                output.redeem_script = None;
+                output.bip32_derivation.clear();
+                output.user_address = None;
+                output.proprietary.clear();
+            }
+        }
+        redacted
+    }
+
     proptest! {
         /// Parsing inverts v3 serialization, and serialization is the unique encoding
         /// of what it parses to.
@@ -582,6 +626,23 @@ mod tests {
             prop_assert_eq!(parsed.serialize().unwrap(), bytes);
         }
 
+        /// A PCZT absorbs any redaction of itself under the Combiner, in either
+        /// order. With an empty redaction this is idempotence.
+        #[test]
+        fn combining_with_a_redaction_is_absorbed(
+            pczt in arb_v7_pczt(),
+            mask in any::<u8>(),
+        ) {
+            let redacted = redact(&pczt, mask);
+            let expected = pczt.clone().serialize().unwrap();
+            for pczts in [
+                vec![pczt.clone(), redacted.clone()],
+                vec![redacted, pczt],
+            ] {
+                let combined = Combiner::new(pczts).combine().unwrap();
+                prop_assert_eq!(combined.serialize().unwrap(), expected.clone());
+            }
+        }
     }
 }
 
@@ -674,6 +735,21 @@ mod role_tests {
             .unwrap()
     }
 
+    /// A sequence number whose meaning differs from the final sequence number.
+    fn arb_nonfinal_sequence() -> impl Strategy<Value = u32> {
+        0..FINAL_SEQUENCE
+    }
+
+    /// A lock time that a transparent input may require as a block height.
+    fn arb_required_height() -> impl Strategy<Value = u32> {
+        1..LOCK_TIME_THRESHOLD
+    }
+
+    /// A lock time that a transparent input may require as a timestamp.
+    fn arb_required_time() -> impl Strategy<Value = u32> {
+        LOCK_TIME_THRESHOLD..=u32::MAX
+    }
+
     /// A modification-flags byte that a V7 PCZT must not carry.
     fn arb_invalid_v7_flags() -> impl Strategy<Value = u8> {
         any::<u8>().prop_filter("only V7 flags", |flags| flags & !MODIFIABLE_FLAGS != 0)
@@ -711,6 +787,89 @@ mod role_tests {
                     ValidationError::RepeatedOutpoint
                 ))
             ));
+        }
+
+        /// Changing any effecting lock-time or sequence field makes two copies of a
+        /// PCZT uncombinable, whichever copy comes first.
+        #[test]
+        fn combiner_rejects_effect_conflicts_in_both_orders(
+            funding in arb_funding(),
+            conflicting_fallback_lock_time in 1..=u32::MAX,
+            conflicting_sequence in arb_nonfinal_sequence(),
+            conflicting_height in arb_required_height(),
+            conflicting_time in arb_required_time(),
+        ) {
+            let pczt = funded(&funding);
+            // The fixture's fallback lock time is zero and its input has no
+            // sequence or required lock time, so each change below is a conflict.
+            prop_assert_eq!(pczt.global.fallback_lock_time.unwrap_or(DEFAULT_LOCK_TIME),
+                DEFAULT_LOCK_TIME
+            );
+            prop_assert_eq!(pczt.transparent.inputs[0].sequence, None);
+            let conflicts: [fn(&mut Pczt, u32); 4] = [
+                |pczt, value| pczt.global.fallback_lock_time = Some(value),
+                |pczt, value| pczt.transparent.inputs[0].sequence = Some(value),
+                |pczt, value| pczt.transparent.inputs[0].required_height_lock_time = Some(value),
+                |pczt, value| pczt.transparent.inputs[0].required_time_lock_time = Some(value),
+            ];
+            let values = [
+                conflicting_fallback_lock_time,
+                conflicting_sequence,
+                conflicting_height,
+                conflicting_time,
+            ];
+            for (conflict, value) in conflicts.into_iter().zip(values) {
+                let mut changed = pczt.clone();
+                conflict(&mut changed, value);
+                for pair in [
+                    vec![pczt.clone(), changed.clone()],
+                    vec![changed, pczt.clone()],
+                ] {
+                    prop_assert!(Combiner::new(pair).combine().is_err());
+                }
+            }
+        }
+
+        /// Copies that spell the fallback lock time and sequence number as absent or as
+        /// their default combine to the explicit spelling, keep the signatures, and
+        /// leave the transaction unchanged.
+        #[test]
+        fn combiner_preserves_equivalent_defaults_and_signatures_in_both_orders(
+            funding in arb_funding(),
+        ) {
+            let pczt = IoFinalizer::new(funded(&funding))
+                .finalize_io(funding.rng())
+                .unwrap();
+            let mut signer = Signer::new(pczt).unwrap();
+            signer.sign_transparent(0, &funding.sk).unwrap();
+            let mut absent = signer.finish();
+            absent.global.fallback_lock_time = None;
+            absent.transparent.inputs[0].sequence = None;
+            let mut present = absent.clone();
+            present.global.fallback_lock_time = Some(0);
+            present.transparent.inputs[0].sequence = Some(FINAL_SEQUENCE);
+            let exp_txid = absent.txid().unwrap();
+            for (left, right) in [
+                (absent.clone(), present.clone()),
+                (present.clone(), absent.clone()),
+            ] {
+                let combined = Combiner::new(vec![left, right]).combine().unwrap();
+                prop_assert_eq!(combined.global.fallback_lock_time, Some(0));
+                prop_assert_eq!(combined.transparent.inputs[0].sequence, Some(FINAL_SEQUENCE));
+                prop_assert_eq!(
+                    &combined.transparent.inputs[0].partial_signatures,
+                    &present.transparent.inputs[0].partial_signatures
+                );
+                prop_assert_eq!(combined.txid().unwrap(), exp_txid);
+                let finalized = SpendFinalizer::new(combined).finalize_spends().unwrap();
+                prop_assert_eq!(
+                    TransactionExtractor::new(finalized)
+                        .extract(funding.rng())
+                        .unwrap()
+                        .txid(),
+                    exp_txid
+                );
+            }
         }
 
         #[test]
@@ -906,6 +1065,36 @@ mod role_tests {
             prop_assert_eq!(tx.txid(), exp_txid);
             prop_assert_eq!(tx.fee_amount(), Some(fee()));
             prop_assert_eq!(tx.zip233_amount(), funding.zip233_amount);
+        }
+
+        #[test]
+        fn spend_finalization_preserves_the_signed_v7_lock_time(
+            funding in arb_funding(),
+            exp_sequence in any::<u32>(),
+            exp_required_height_lock_time in arb_required_height(),
+        ) {
+            let mut pczt = funded(&funding);
+            pczt.transparent.inputs[0].sequence = Some(exp_sequence);
+            pczt.transparent.inputs[0].required_height_lock_time =
+                Some(exp_required_height_lock_time);
+            let finalized = IoFinalizer::new(pczt).finalize_io(funding.rng()).unwrap();
+            let exp_txid = finalized.txid().unwrap();
+            let mut signer = Signer::new(finalized).unwrap();
+            signer.sign_transparent(0, &funding.sk).unwrap();
+            let finalized = SpendFinalizer::new(transport(signer.finish()))
+                .finalize_spends()
+                .unwrap();
+            prop_assert_eq!(finalized.transparent.inputs[0].sequence, Some(exp_sequence));
+            prop_assert_eq!(
+                finalized.transparent.inputs[0].required_height_lock_time,
+                Some(exp_required_height_lock_time)
+            );
+            prop_assert_eq!(finalized.txid().unwrap(), exp_txid);
+            let tx = TransactionExtractor::new(transport(finalized))
+                .extract(funding.rng())
+                .unwrap();
+            prop_assert_eq!(tx.lock_time(), exp_required_height_lock_time);
+            prop_assert_eq!(tx.txid(), exp_txid);
         }
 
         /// Raising the stored fee or ZIP 233 amount by any positive amount unbalances

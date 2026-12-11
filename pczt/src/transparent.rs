@@ -326,17 +326,16 @@ impl Bundle {
                 || lhs.value != value
                 || lhs.script_pubkey != script_pubkey
                 || lhs.sighash_type != sighash_type
+                || lhs.sequence.unwrap_or(FINAL_SEQUENCE) != sequence.unwrap_or(FINAL_SEQUENCE)
+                || lhs.required_time_lock_time != required_time_lock_time
+                || lhs.required_height_lock_time != required_height_lock_time
             {
                 return None;
             }
 
-            if !(merge_optional(&mut lhs.sequence, sequence)
-                && merge_optional(&mut lhs.required_time_lock_time, required_time_lock_time)
-                && merge_optional(
-                    &mut lhs.required_height_lock_time,
-                    required_height_lock_time,
-                )
-                && merge_optional(&mut lhs.script_sig, script_sig)
+            lhs.sequence = lhs.sequence.or(sequence);
+
+            if !(merge_optional(&mut lhs.script_sig, script_sig)
                 && merge_optional(&mut lhs.redeem_script, redeem_script)
                 && merge_map(&mut lhs.partial_signatures, partial_signatures)
                 && merge_map(&mut lhs.bip32_derivation, bip32_derivation)
