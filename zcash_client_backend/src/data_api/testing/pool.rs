@@ -2443,6 +2443,23 @@ pub fn send_max_spendable_proposal_succeeds_when_unconfirmed_funds_present<
     );
 }
 
+/// The ephemeral gap limit of the multi-step transfer tests: small, so that a test fills the
+/// ephemeral window with a few transactions.
+#[cfg(feature = "transparent-inputs")]
+const MULTI_STEP_EPHEMERAL_GAP_LIMIT: NonZeroU32 = NonZeroU32::new(3).unwrap();
+
+/// Returns the gap limits of the multi-step transfer tests: the default external and internal
+/// limits, and [`MULTI_STEP_EPHEMERAL_GAP_LIMIT`].
+#[cfg(feature = "transparent-inputs")]
+fn multi_step_gap_limits() -> GapLimits {
+    let defaults = GapLimits::default();
+    GapLimits::new(
+        defaults.external(),
+        defaults.internal(),
+        MULTI_STEP_EPHEMERAL_GAP_LIMIT,
+    )
+}
+
 /// This test attempts to send the max spendable funds to a TEX address recipient
 /// checks that the transactions were stored and that the amounts involved are correct
 #[cfg(feature = "transparent-inputs")]
@@ -2454,13 +2471,7 @@ pub fn spend_everything_multi_step_single_note_proposed_transfer<T: ShieldedPool
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| {
-            builder.with_gap_limits(GapLimits::new(
-                NonZeroU32::new(10).unwrap(),
-                NonZeroU32::new(5).unwrap(),
-                NonZeroU32::new(3).unwrap(),
-            ))
-        })
+        .map(|builder| builder.with_gap_limits(multi_step_gap_limits()))
         .build::<T>();
 
     let account = st.test_account().cloned().unwrap();
@@ -2609,13 +2620,7 @@ pub fn spend_everything_multi_step_many_notes_proposed_transfer<T: ShieldedPoolT
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| {
-            builder.with_gap_limits(GapLimits::new(
-                NonZeroU32::new(10).unwrap(),
-                NonZeroU32::new(5).unwrap(),
-                NonZeroU32::new(3).unwrap(),
-            ))
-        })
+        .map(|builder| builder.with_gap_limits(multi_step_gap_limits()))
         .build::<T>();
 
     let number_of_notes = 3u64;
@@ -2761,13 +2766,7 @@ pub fn spend_everything_multi_step_with_marginal_notes_proposed_transfer<
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| {
-            builder.with_gap_limits(GapLimits::new(
-                NonZeroU32::new(10).unwrap(),
-                NonZeroU32::new(5).unwrap(),
-                NonZeroU32::new(3).unwrap(),
-            ))
-        })
+        .map(|builder| builder.with_gap_limits(multi_step_gap_limits()))
         .build::<T>();
 
     let number_of_notes = 10u64;
@@ -3149,11 +3148,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
 ) where
     Dsf: DataStoreFactory,
 {
-    let gap_limits = GapLimits::new(
-        NonZeroU32::new(10).unwrap(),
-        NonZeroU32::new(5).unwrap(),
-        NonZeroU32::new(3).unwrap(),
-    );
+    let gap_limits = multi_step_gap_limits();
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
         .map(|builder| builder.with_gap_limits(gap_limits))
         .build::<T>();
@@ -3656,13 +3651,7 @@ pub fn spend_all_funds_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| {
-            builder.with_gap_limits(GapLimits::new(
-                NonZeroU32::new(10).unwrap(),
-                NonZeroU32::new(5).unwrap(),
-                NonZeroU32::new(3).unwrap(),
-            ))
-        })
+        .map(|builder| builder.with_gap_limits(multi_step_gap_limits()))
         .build::<T>();
 
     let account = st.test_account().cloned().unwrap();

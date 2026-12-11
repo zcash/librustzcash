@@ -4272,6 +4272,7 @@ pub(crate) fn queue_transparent_spend_detection<P: consensus::Parameters>(
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::BTreeSet, num::NonZeroU32};
 
     use secrecy::Secret;
     use transparent::{
@@ -4328,9 +4329,12 @@ mod tests {
     };
     use zcash_protocol::{
         TxId,
-        consensus::{self, BlockHeight, H0, testing::arb_block_height},
+        consensus::{
+            self, BlockHeight, H0, NU7_DEFAULT_TX_EXPIRY_DELTA, testing::arb_block_height,
+        },
         local_consensus::LocalNetwork,
-        value::Zatoshis,
+        testing::arb_txid,
+        value::{Zatoshis, testing::arb_zatoshis},
     };
     #[cfg(feature = "zip-48")]
     use {
@@ -5085,42 +5089,64 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reserve_next_n_internal_addresses_gap_limit() {
-        zcash_client_backend::data_api::testing::transparent::reserve_next_n_internal_addresses_gap_limit(
-            TestDbFactory::default(),
-            BlockCache::new(),
-            |e, _, expected_bad_index| {
-                matches!(
-                    e,
-                    SqliteClientError::ReachedGapLimit(scope, bad_index)
-                    if scope == &TransparentKeyScope::INTERNAL && bad_index == &expected_bad_index
-                )
-            },
-        );
+    /// The number of cases of each scenario property. A case builds a wallet and may mine
+    /// [`SETTLEMENT_DEPTH`] blocks or more, so these properties run fewer cases than the default.
+    const SCENARIO_CASES: u32 = 16;
+
+    /// Returns a strategy for the number of blocks from the chain tip to the expiry height of a
+    /// transaction that the wallet creates: from one up to the default expiry delta.
+    fn arb_expiry_delta() -> impl Strategy<Value = NonZeroU32> {
+        (1..=NU7_DEFAULT_TX_EXPIRY_DELTA)
+            .prop_map(|delta| NonZeroU32::new(delta).expect("the range excludes zero"))
     }
 
-    #[test]
-    fn internal_reservation_is_released_after_expiry() {
-        zcash_client_backend::data_api::testing::transparent::internal_reservation_is_released_after_expiry(
-            TestDbFactory::default(),
-            BlockCache::new(),
-            |e, _, expected_bad_index| {
-                matches!(
-                    e,
-                    SqliteClientError::ReachedGapLimit(scope, bad_index)
-                    if scope == &TransparentKeyScope::INTERNAL && bad_index == &expected_bad_index
-                )
-            },
-        );
+    /// Returns `true` if `e` is [`SqliteClientError::ReachedGapLimit`] for the internal scope
+    /// at `expected_index`.
+    fn is_internal_reached_gap_limit<A>(
+        e: &SqliteClientError,
+        _account: A,
+        expected_index: u32,
+    ) -> bool {
+        matches!(
+            e,
+            SqliteClientError::ReachedGapLimit(scope, index)
+            if scope == &TransparentKeyScope::INTERNAL && index == &expected_index
+        )
     }
 
-    #[test]
-    fn ephemeral_reservation_is_released_after_expiry() {
-        zcash_client_backend::data_api::testing::transparent::ephemeral_reservation_is_released_after_expiry(
-            TestDbFactory::default(),
-            BlockCache::new(),
-        );
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(SCENARIO_CASES))]
+
+        #[test]
+        fn reserve_next_n_internal_addresses_gap_limit(
+            first_batch in 1..usize::try_from(GapLimits::default().internal().get()).unwrap(),
+        ) {
+            zcash_client_backend::data_api::testing::transparent::reserve_next_n_internal_addresses_gap_limit(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                is_internal_reached_gap_limit,
+                first_batch,
+            );
+        }
+
+        #[test]
+        fn internal_reservation_is_released_after_expiry(expiry_delta in arb_expiry_delta()) {
+            zcash_client_backend::data_api::testing::transparent::internal_reservation_is_released_after_expiry(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                is_internal_reached_gap_limit,
+                expiry_delta,
+            );
+        }
+
+        #[test]
+        fn ephemeral_reservation_is_released_after_expiry(expiry_delta in arb_expiry_delta()) {
+            zcash_client_backend::data_api::testing::transparent::ephemeral_reservation_is_released_after_expiry(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                expiry_delta,
+            );
+        }
     }
 
     #[test]
@@ -5260,7 +5286,12 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(watched.start(), NonHardenedChildIndex::const_from_index(1));
+            let exp_watched = Window::compute(
+                &BTreeSet::from([NonHardenedChildIndex::ZERO]),
+                gap_limits.external(),
+            )
+            .unwrap();
+            assert_eq!(watched.start(), exp_watched.start());
             assert!(watched.last().index() > external_window_last);
         }
 
@@ -5325,50 +5356,57 @@ mod tests {
         .unwrap()
     }
 
-    /// A reservation inside a transaction that then returns an error stores, exposes and
-    /// records a reservation expiry height for no address.
-    #[test]
-    fn reservation_rolls_back_on_error() {
-        let mut st = TestBuilder::new()
-            .with_data_store_factory(TestDbFactory::default())
-            .with_block_cache(BlockCache::new())
-            .with_account_from_sapling_activation(BlockHash([0; 32]))
-            .build();
-        let account_uuid = st.test_account().unwrap().id();
-        // Reservation records the chain tip height as the exposure height.
-        let tip = st.generate_and_scan_empty_blocks(1);
-        // The expiry height of the transaction that the reserved addresses would pay.
-        let expiry_height = tip + 10;
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(SCENARIO_CASES))]
 
-        // Without stored internal addresses, the reservation must store them before it exposes
-        // any, so that it both inserts and updates rows.
-        st.wallet()
-            .db()
-            .conn
-            .execute(
-                "DELETE FROM addresses WHERE key_scope = :key_scope",
-                named_params![":key_scope": KeyScope::INTERNAL.encode()],
-            )
-            .unwrap();
-        let before = address_row_counts(&st.wallet().db().conn);
+        /// A reservation inside a transaction that then returns an error stores, exposes and
+        /// records a reservation expiry height for no address.
+        #[test]
+        fn reservation_rolls_back_on_error(
+            n in 1..=usize::try_from(GapLimits::default().internal().get()).unwrap(),
+            expiry_delta in arb_expiry_delta(),
+        ) {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .with_block_cache(BlockCache::new())
+                .with_account_from_sapling_activation(BlockHash([0; 32]))
+                .build();
+            let account_uuid = st.test_account().unwrap().id();
+            // Reservation records the chain tip height as the exposure height.
+            let tip = st.generate_and_scan_empty_blocks(1);
+            let expiry_height = tip + expiry_delta.get();
 
-        let result: Result<(), SqliteClientError> =
-            st.wallet_mut().db_mut().transactionally(|wdb| {
-                let reserved = wdb.reserve_next_n_internal_addresses(
-                    account_uuid,
-                    2,
-                    TransactionExpiry::from_expiry_height(expiry_height),
-                )?;
-                assert_eq!(reserved.len(), 2);
-                let (rows, exposed, expiring) = address_row_counts(wdb.conn.0);
-                assert!(rows > before.0);
-                assert_eq!(exposed, before.1 + 2);
-                assert_eq!(expiring, before.2 + 2);
-                Err(SqliteClientError::AccountUnknown)
-            });
-        assert_matches!(result, Err(SqliteClientError::AccountUnknown));
+            // Without stored internal addresses, the reservation must store them before it
+            // exposes any, so that it both inserts and updates rows.
+            st.wallet()
+                .db()
+                .conn
+                .execute(
+                    "DELETE FROM addresses WHERE key_scope = :key_scope",
+                    named_params![":key_scope": KeyScope::INTERNAL.encode()],
+                )
+                .unwrap();
+            let before = address_row_counts(&st.wallet().db().conn);
+            let reserved_rows = i64::try_from(n).unwrap();
 
-        assert_eq!(address_row_counts(&st.wallet().db().conn), before);
+            let result: Result<(), SqliteClientError> =
+                st.wallet_mut().db_mut().transactionally(|wdb| {
+                    let reserved = wdb.reserve_next_n_internal_addresses(
+                        account_uuid,
+                        n,
+                        TransactionExpiry::from_expiry_height(expiry_height),
+                    )?;
+                    assert_eq!(reserved.len(), n);
+                    let (rows, exposed, expiring) = address_row_counts(wdb.conn.0);
+                    assert!(rows > before.0);
+                    assert_eq!(exposed, before.1 + reserved_rows);
+                    assert_eq!(expiring, before.2 + reserved_rows);
+                    Err(SqliteClientError::AccountUnknown)
+                });
+            prop_assert!(matches!(result, Err(SqliteClientError::AccountUnknown)));
+
+            prop_assert_eq!(address_row_counts(&st.wallet().db().conn), before);
+        }
     }
 
     /// Returns the reservation expiry height recorded for the address row of `address`.
@@ -5395,49 +5433,62 @@ mod tests {
         Sapling,
     }
 
-    /// Stores an unmined transaction with expiry height `expiry_height` that pays an output in
-    /// `pool` to the address row of `address`, and returns its txid, which is `id_tx` repeated.
+    /// An unmined payment that [`store_unmined_payment`] stores: its txid, and the value of the
+    /// output that it pays.
+    #[derive(Clone, Debug)]
+    struct UnminedPayment {
+        txid: TxId,
+        value: Zatoshis,
+    }
+
+    fn arb_unmined_payment() -> impl Strategy<Value = UnminedPayment> {
+        (arb_txid(), arb_zatoshis()).prop_map(|(txid, value)| UnminedPayment { txid, value })
+    }
+
+    /// Stores `payment` as an unmined transaction with expiry height `expiry_height` that pays
+    /// an output in `pool` to the address row of `address`.
     fn store_unmined_payment(
         st: &TestState<BlockCache, TestDb, LocalNetwork>,
-        id_tx: u8,
+        payment: &UnminedPayment,
         expiry_height: BlockHeight,
         address: &TransparentAddress,
         pool: PaymentPool,
-    ) -> TxId {
+    ) {
         let conn = &st.wallet().db().conn;
         let tip = chain_tip_height(conn).unwrap().unwrap();
-        let txid = [id_tx; 32];
-        conn.execute(
-            "INSERT INTO transactions (id_tx, txid, expiry_height, min_observed_height)
-             VALUES (:id_tx, :txid, :expiry_height, :tip)",
-            named_params![
-                ":id_tx": id_tx,
-                ":txid": &txid[..],
-                ":expiry_height": u32::from(expiry_height),
-                ":tip": u32::from(tip),
-            ],
-        )
-        .unwrap();
+        let id_tx: i64 = conn
+            .query_row(
+                "INSERT INTO transactions (txid, expiry_height, min_observed_height)
+                 VALUES (:txid, :expiry_height, :tip)
+                 RETURNING id_tx",
+                named_params![
+                    ":txid": payment.txid.as_ref(),
+                    ":expiry_height": u32::from(expiry_height),
+                    ":tip": u32::from(tip),
+                ],
+                |row| row.get(0),
+            )
+            .unwrap();
         let address = address.encode(st.network());
+        let value = u64::from(payment.value);
         match pool {
             PaymentPool::Transparent => conn.execute(
                 "INSERT INTO transparent_received_outputs
                  (transaction_id, output_index, account_id, address, script, value_zat, address_id)
-                 SELECT :id_tx, 0, account_id, :address, X'00', 1000, id
+                 SELECT :id_tx, 0, account_id, :address, X'00', :value, id
                  FROM addresses WHERE cached_transparent_receiver_address = :address",
-                named_params![":id_tx": id_tx, ":address": address],
+                named_params![":id_tx": id_tx, ":address": address, ":value": value],
             ),
             PaymentPool::Sapling => conn.execute(
                 "INSERT INTO sapling_received_notes
                  (transaction_id, output_index, account_id, diversifier, value, rcm, is_change,
                   address_id)
-                 SELECT :id_tx, 0, account_id, zeroblob(11), 1000, zeroblob(32), 1, id
+                 SELECT :id_tx, 0, account_id, zeroblob(11), :value, zeroblob(32), 1, id
                  FROM addresses WHERE cached_transparent_receiver_address = :address",
-                named_params![":id_tx": id_tx, ":address": address],
+                named_params![":id_tx": id_tx, ":address": address, ":value": value],
             ),
         }
         .unwrap();
-        TxId::from_bytes(txid)
     }
 
     /// Mines and scans empty blocks until the chain tip reaches `height`.
@@ -5448,179 +5499,209 @@ mod tests {
         assert_eq!(st.wallet().chain_height().unwrap(), Some(height));
     }
 
-    /// A stored transaction that pays an ephemeral address counts as a reuse of that address
-    /// until the block at its expiry height has `SETTLEMENT_DEPTH` confirmations and the wallet
-    /// has observed the transaction unmined at or above its expiry height, and not after.
-    #[test]
-    fn ephemeral_address_reuse_ignores_transactions_that_cannot_be_mined() {
-        let mut st = TestBuilder::new()
-            .with_data_store_factory(TestDbFactory::default())
-            .with_block_cache(BlockCache::new())
-            .with_account_from_sapling_activation(BlockHash([0; 32]))
-            .build();
-        let account_uuid = st.test_account().unwrap().id();
-        let tip = st.generate_and_scan_empty_blocks(1);
-        let expiry = tip + 2;
-        let (address, _) = st
-            .wallet_mut()
-            .reserve_next_n_ephemeral_addresses(
-                account_uuid,
-                1,
-                TransactionExpiry::from_expiry_height(expiry),
-            )
-            .unwrap()[0];
-        let txid = store_unmined_payment(&st, 1, expiry, &address, PaymentPool::Transparent);
-        let check = |st: &TestState<BlockCache, TestDb, LocalNetwork>| {
-            let tx = st.wallet().db().conn.unchecked_transaction().unwrap();
-            check_ephemeral_address_reuse(&tx, st.network(), &address)
-        };
-
-        // At the release tip, the transaction counts as a use until the wallet observes it
-        // unmined.
-        let release_tip = expiry + (SETTLEMENT_DEPTH - 1);
-        mine_to(&mut st, release_tip);
-        assert_matches!(check(&st), Err(SqliteClientError::AddressReuse(_, _)));
-
-        st.wallet_mut()
-            .set_transaction_status(txid, TransactionStatus::TxidNotRecognized)
-            .unwrap();
-        assert_matches!(check(&st), Ok(()));
+    /// Returns a strategy for two unmined payments with distinct txids.
+    fn arb_two_unmined_payments() -> impl Strategy<Value = (UnminedPayment, UnminedPayment)> {
+        (arb_unmined_payment(), arb_unmined_payment())
+            .prop_filter("the payments are distinct transactions", |(a, b)| {
+                a.txid != b.txid
+            })
     }
 
-    /// The wallet releases a reservation only once it has evidence that every stored transaction
-    /// that pays the address can no longer be mined: the block at the expiry height of that
-    /// transaction has `SETTLEMENT_DEPTH` confirmations, and the wallet observed the transaction
-    /// unmined at a tip at or above that height. A stored paying transaction that never expires
-    /// keeps the reservation.
-    #[test]
-    fn stored_paying_transactions_hold_a_reservation() {
-        let mut st = TestBuilder::new()
-            .with_data_store_factory(TestDbFactory::default())
-            .with_block_cache(BlockCache::new())
-            .with_account_from_sapling_activation(BlockHash([0; 32]))
-            .build();
-        let account_uuid = st.test_account().unwrap().id();
-        let internal = GapLimits::default().internal().get();
-        let tip = st.generate_and_scan_empty_blocks(1);
-        let expiry = tip + 2;
-        let later_expiry = expiry + 5;
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(SCENARIO_CASES))]
 
-        // W - 2 reservations that never expire, then two for transactions expiring at `expiry`.
-        st.wallet_mut()
-            .reserve_next_n_internal_addresses(
-                account_uuid,
-                usize::try_from(internal - 2).unwrap(),
-                TransactionExpiry::NEVER,
-            )
-            .unwrap();
-        let reserved = st
-            .wallet_mut()
-            .reserve_next_n_internal_addresses(
-                account_uuid,
-                2,
-                TransactionExpiry::from_expiry_height(expiry),
-            )
-            .unwrap();
-        let [(later, later_meta), (never, _)] = &reserved[..] else {
-            panic!("two addresses were reserved");
-        };
-
-        // A Sapling note in an unmined transaction that expires at `later_expiry` pays `later`,
-        // and a transparent output in an unmined transaction that never expires pays `never`.
-        let later_txid = store_unmined_payment(&st, 1, later_expiry, later, PaymentPool::Sapling);
-        let never_txid =
-            store_unmined_payment(&st, 2, consensus::H0, never, PaymentPool::Transparent);
-        // The wallet observes `later_txid` unmined below its expiry height.
-        st.wallet_mut()
-            .set_transaction_status(later_txid, TransactionStatus::TxidNotRecognized)
-            .unwrap();
-        let assert_window_full = |st: &mut TestState<BlockCache, TestDb, LocalNetwork>| {
-            assert_matches!(
-                st.wallet_mut().reserve_next_n_internal_addresses(
+        /// A stored transaction that pays an ephemeral address counts as a reuse of that
+        /// address until the block at its expiry height has `SETTLEMENT_DEPTH` confirmations
+        /// and the wallet has observed the transaction unmined at or above its expiry height,
+        /// and not after.
+        #[test]
+        fn ephemeral_address_reuse_ignores_transactions_that_cannot_be_mined(
+            expiry_delta in arb_expiry_delta(),
+            payment in arb_unmined_payment(),
+        ) {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .with_block_cache(BlockCache::new())
+                .with_account_from_sapling_activation(BlockHash([0; 32]))
+                .build();
+            let account_uuid = st.test_account().unwrap().id();
+            let tip = st.generate_and_scan_empty_blocks(1);
+            let expiry = tip + expiry_delta.get();
+            let (address, _) = st
+                .wallet_mut()
+                .reserve_next_n_ephemeral_addresses(
                     account_uuid,
                     1,
-                    TransactionExpiry::NEVER
-                ),
-                Err(SqliteClientError::ReachedGapLimit(TransparentKeyScope::INTERNAL, index))
-                    if index == internal
-            );
-        };
+                    TransactionExpiry::from_expiry_height(expiry),
+                )
+                .unwrap()[0];
+            store_unmined_payment(&st, &payment, expiry, &address, PaymentPool::Transparent);
+            let check = |st: &TestState<BlockCache, TestDb, LocalNetwork>| {
+                let tx = st.wallet().db().conn.unchecked_transaction().unwrap();
+                check_ephemeral_address_reuse(&tx, st.network(), &address)
+            };
 
-        // At the release tip of `expiry`, the stored paying transactions hold both reservations.
-        mine_to(&mut st, expiry + (SETTLEMENT_DEPTH - 1));
-        assert_window_full(&mut st);
+            // At the release tip, the transaction counts as a use until the wallet observes it
+            // unmined.
+            let release_tip = expiry + (SETTLEMENT_DEPTH - 1);
+            mine_to(&mut st, release_tip);
+            prop_assert!(matches!(check(&st), Err(SqliteClientError::AddressReuse(_, _))));
 
-        // At the release tip of `later_expiry`, an observation below that height is no evidence.
-        mine_to(&mut st, later_expiry + (SETTLEMENT_DEPTH - 1));
-        assert_window_full(&mut st);
+            st.wallet_mut()
+                .set_transaction_status(payment.txid, TransactionStatus::TxidNotRecognized)
+                .unwrap();
+            prop_assert!(check(&st).is_ok());
+        }
 
-        // Once the wallet observes `later_txid` unmined at or above its expiry height, it releases
-        // `later`.
-        st.wallet_mut()
-            .set_transaction_status(later_txid, TransactionStatus::TxidNotRecognized)
-            .unwrap();
-        let again = st
-            .wallet_mut()
-            .reserve_next_n_internal_addresses(account_uuid, 1, TransactionExpiry::NEVER)
-            .unwrap();
-        assert_eq!(again[0].1.address_index(), later_meta.address_index());
+        /// The wallet releases a reservation only once it has evidence that every stored
+        /// transaction that pays the address can no longer be mined: the block at the expiry
+        /// height of that transaction has `SETTLEMENT_DEPTH` confirmations, and the wallet
+        /// observed the transaction unmined at a tip at or above that height. A stored paying
+        /// transaction that never expires keeps the reservation.
+        #[test]
+        fn stored_paying_transactions_hold_a_reservation(
+            expiry_delta in arb_expiry_delta(),
+            later_delta in arb_expiry_delta(),
+            (later_payment, never_payment) in arb_two_unmined_payments(),
+        ) {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .with_block_cache(BlockCache::new())
+                .with_account_from_sapling_activation(BlockHash([0; 32]))
+                .build();
+            let account_uuid = st.test_account().unwrap().id();
+            let internal = GapLimits::default().internal().get();
+            let tip = st.generate_and_scan_empty_blocks(1);
+            let expiry = tip + expiry_delta.get();
+            let later_expiry = expiry + later_delta.get();
 
-        // A paying transaction that never expires keeps `never` reserved, even once the wallet
-        // observes it unmined.
-        st.wallet_mut()
-            .set_transaction_status(never_txid, TransactionStatus::TxidNotRecognized)
-            .unwrap();
-        assert_window_full(&mut st);
+            // W - 2 reservations that never expire, then two for transactions expiring at
+            // `expiry`.
+            st.wallet_mut()
+                .reserve_next_n_internal_addresses(
+                    account_uuid,
+                    usize::try_from(internal - 2).unwrap(),
+                    TransactionExpiry::NEVER,
+                )
+                .unwrap();
+            let reserved = st
+                .wallet_mut()
+                .reserve_next_n_internal_addresses(
+                    account_uuid,
+                    2,
+                    TransactionExpiry::from_expiry_height(expiry),
+                )
+                .unwrap();
+            let [(later, later_meta), (never, _)] = &reserved[..] else {
+                panic!("two addresses were reserved");
+            };
+
+            // A Sapling note in an unmined transaction that expires at `later_expiry` pays
+            // `later`, and a transparent output in an unmined transaction that never expires
+            // pays `never`.
+            store_unmined_payment(&st, &later_payment, later_expiry, later, PaymentPool::Sapling);
+            store_unmined_payment(&st, &never_payment, consensus::H0, never, PaymentPool::Transparent);
+            // The wallet observes `later_payment` unmined below its expiry height.
+            st.wallet_mut()
+                .set_transaction_status(later_payment.txid, TransactionStatus::TxidNotRecognized)
+                .unwrap();
+            let window_is_full = |st: &mut TestState<BlockCache, TestDb, LocalNetwork>| {
+                matches!(
+                    st.wallet_mut().reserve_next_n_internal_addresses(
+                        account_uuid,
+                        1,
+                        TransactionExpiry::NEVER
+                    ),
+                    Err(SqliteClientError::ReachedGapLimit(TransparentKeyScope::INTERNAL, index))
+                        if index == internal
+                )
+            };
+
+            // At the release tip of `expiry`, the stored paying transactions hold both
+            // reservations.
+            mine_to(&mut st, expiry + (SETTLEMENT_DEPTH - 1));
+            prop_assert!(window_is_full(&mut st));
+
+            // At the release tip of `later_expiry`, an observation below that height is no
+            // evidence.
+            mine_to(&mut st, later_expiry + (SETTLEMENT_DEPTH - 1));
+            prop_assert!(window_is_full(&mut st));
+
+            // Once the wallet observes `later_payment` unmined at or above its expiry height,
+            // it releases `later`.
+            st.wallet_mut()
+                .set_transaction_status(later_payment.txid, TransactionStatus::TxidNotRecognized)
+                .unwrap();
+            let again = st
+                .wallet_mut()
+                .reserve_next_n_internal_addresses(account_uuid, 1, TransactionExpiry::NEVER)
+                .unwrap();
+            prop_assert_eq!(again[0].1.address_index(), later_meta.address_index());
+
+            // A paying transaction that never expires keeps `never` reserved, even once the
+            // wallet observes it unmined.
+            st.wallet_mut()
+                .set_transaction_status(never_payment.txid, TransactionStatus::TxidNotRecognized)
+                .unwrap();
+            prop_assert!(window_is_full(&mut st));
+        }
     }
 
-    /// An exposure of an address whose reservation the wallet released records the expiry of the
-    /// new transaction.
     #[cfg(feature = "zip-48")]
-    #[test]
-    fn exposure_of_a_released_address_records_the_new_expiry() {
-        let mut st = TestBuilder::new()
-            .with_data_store_factory(TestDbFactory::default())
-            .with_block_cache(BlockCache::new())
-            .with_account_from_sapling_activation(BlockHash([0; 32]))
-            .build();
-        let account_uuid = st.test_account().unwrap().id();
-        let tip = st.generate_and_scan_empty_blocks(1);
-        let expiry = tip + 2;
-        let (address, meta) = st
-            .wallet_mut()
-            .reserve_next_n_internal_addresses(
-                account_uuid,
-                1,
-                TransactionExpiry::from_expiry_height(expiry),
-            )
-            .unwrap()
-            .remove(0);
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(SCENARIO_CASES))]
 
-        // The reservation is released at this tip.
-        let release_tip = expiry + (SETTLEMENT_DEPTH - 1);
-        mine_to(&mut st, release_tip);
-        let new_expiry = release_tip + 10;
-        assert_eq!(
-            st.wallet_mut()
-                .expose_internal_addresses(
+        /// An exposure of an address whose reservation the wallet released records the expiry
+        /// of the new transaction.
+        #[test]
+        fn exposure_of_a_released_address_records_the_new_expiry(
+            expiry_delta in arb_expiry_delta(),
+            new_expiry_delta in arb_expiry_delta(),
+        ) {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .with_block_cache(BlockCache::new())
+                .with_account_from_sapling_activation(BlockHash([0; 32]))
+                .build();
+            let account_uuid = st.test_account().unwrap().id();
+            let tip = st.generate_and_scan_empty_blocks(1);
+            let expiry = tip + expiry_delta.get();
+            let (address, meta) = st
+                .wallet_mut()
+                .reserve_next_n_internal_addresses(
                     account_uuid,
-                    &[address],
-                    TransactionExpiry::from_expiry_height(new_expiry),
+                    1,
+                    TransactionExpiry::from_expiry_height(expiry),
                 )
-                .unwrap(),
-            [meta.address_index()]
-        );
-        assert_eq!(
-            reservation_expiry_height(&st, &address),
-            Some(u32::from(new_expiry))
-        );
+                .unwrap()
+                .remove(0);
 
-        // The address is reserved again, so the next reservation takes another index.
-        let next = st
-            .wallet_mut()
-            .reserve_next_n_internal_addresses(account_uuid, 1, TransactionExpiry::NEVER)
-            .unwrap();
-        assert_ne!(next[0].1.address_index(), meta.address_index());
+            // The reservation is released at this tip.
+            let release_tip = expiry + (SETTLEMENT_DEPTH - 1);
+            mine_to(&mut st, release_tip);
+            let new_expiry = release_tip + new_expiry_delta.get();
+            prop_assert_eq!(
+                st.wallet_mut()
+                    .expose_internal_addresses(
+                        account_uuid,
+                        &[address],
+                        TransactionExpiry::from_expiry_height(new_expiry),
+                    )
+                    .unwrap(),
+                vec![meta.address_index()]
+            );
+            prop_assert_eq!(
+                reservation_expiry_height(&st, &address),
+                Some(u32::from(new_expiry))
+            );
+
+            // The address is reserved again, so the next reservation takes another index.
+            let next = st
+                .wallet_mut()
+                .reserve_next_n_internal_addresses(account_uuid, 1, TransactionExpiry::NEVER)
+                .unwrap();
+            prop_assert_ne!(next[0].1.address_index(), meta.address_index());
+        }
     }
 
     /// An expiry height field of zero means that the transaction never expires, so a reservation

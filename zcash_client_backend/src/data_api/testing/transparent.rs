@@ -35,7 +35,7 @@ use zcash_protocol::{
         NetworkUpgrade, Parameters,
     },
     local_consensus::LocalNetwork,
-    value::Zatoshis,
+    value::{COIN, Zatoshis},
 };
 use zip321::{Payment, TransactionRequest};
 
@@ -1494,6 +1494,13 @@ where
     assert_eq!(query_height, h0);
 }
 
+/// The value with which [`pay_external_index_zero_and_fill_issue_window`] funds the test
+/// account on regtest: enough for the payment and its fee.
+const FILL_ISSUE_WINDOW_FUNDING: Zatoshis = Zatoshis::const_from_u64(COIN / 100);
+
+/// The value that [`pay_external_index_zero_and_fill_issue_window`] pays to external index 0.
+const FILL_ISSUE_WINDOW_PAYMENT: Zatoshis = Zatoshis::const_from_u64(COIN / 5_000);
+
 /// Funds the test account, pays its external transparent address at index 0 in a new block,
 /// and issues every other index of the external issue window while that payment is unsettled.
 ///
@@ -1532,7 +1539,7 @@ where
     let (h0, _, _) = st.generate_next_block(
         &ufvk.sapling().unwrap(),
         AddressType::Internal,
-        Zatoshis::const_from_u64(1_000_000),
+        FILL_ISSUE_WINDOW_FUNDING,
     );
     st.scan_cached_blocks(h0, 1);
     let index_0 = ufvk
@@ -1546,7 +1553,7 @@ where
         .create_standard_transaction(
             &test_account,
             Address::from(index_0).to_zcash_address(st.network()),
-            Zatoshis::const_from_u64(20_000),
+            FILL_ISSUE_WINDOW_PAYMENT,
         )
         .unwrap();
     let (h1, _) = st.generate_next_block_including(txids.head);
@@ -2687,14 +2694,8 @@ pub fn mark_transparent_addresses_exposed_bulk<DSF>(dsf: DSF)
 where
     DSF: DataStoreFactory,
 {
-    let gap_limits = GapLimits::new(
-        NonZeroU32::new(5).unwrap(),
-        NonZeroU32::new(2).unwrap(),
-        NonZeroU32::new(2).unwrap(),
-    );
     let mut st = TestBuilder::new()
         .with_data_store_factory(dsf)
-        .with_gap_limits(gap_limits)
         .with_account_from_sapling_activation(BlockHash([0; 32]))
         .build();
 
@@ -4067,6 +4068,9 @@ where
 /// error equals the provided expected index. It must not match any other error. (A
 /// predicate is used because this test cannot name the backend's concrete error type
 /// without inverting the crate dependency.)
+///
+/// `first_batch` is the number of addresses of the first reservation, in `1..W` where `W` is the
+/// default internal gap limit; the second reservation takes the remaining `W - first_batch`.
 pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
     dsf: DSF,
     cache: impl TestCache,
@@ -4075,6 +4079,7 @@ pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
         DSF::AccountId,
         u32,
     ) -> bool,
+    first_batch: usize,
 ) where
     DSF: DataStoreFactory,
 {
@@ -4097,11 +4102,14 @@ pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
 
     // Reserving internal addresses yields distinct, sequentially-indexed addresses derived
     // under the internal (change) key scope.
+    let internal = GapLimits::default().internal().get();
+    let window_len = usize::try_from(internal).unwrap();
+    assert!((1..window_len).contains(&first_batch));
     let reserved = st
         .wallet_mut()
-        .reserve_next_n_internal_addresses(account_id, 3, TransactionExpiry::NEVER)
+        .reserve_next_n_internal_addresses(account_id, first_batch, TransactionExpiry::NEVER)
         .unwrap();
-    assert_eq!(reserved.len(), 3);
+    assert_eq!(reserved.len(), first_batch);
     for (i, (_, meta)) in reserved.iter().enumerate() {
         assert_eq!(meta.scope(), Some(TransparentKeyScope::INTERNAL));
         assert_eq!(
@@ -4111,15 +4119,16 @@ pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
             )),
         );
     }
-    // None of the reserved addresses have received funds, so the gap cannot advance: with
-    // the default internal-scope gap limit of 5, only two more addresses may be reserved.
-    // Reservation continues at the next sequential indices, so the returned addresses are
-    // distinct from those of the first batch.
+    // None of the reserved addresses have received funds, so the gap cannot advance: only the
+    // rest of the internal window may be reserved. Reservation continues at the next
+    // sequential indices, so the returned addresses are distinct from those of the first
+    // batch.
+    let second_batch = window_len - first_batch;
     let more = st
         .wallet_mut()
-        .reserve_next_n_internal_addresses(account_id, 2, TransactionExpiry::NEVER)
+        .reserve_next_n_internal_addresses(account_id, second_batch, TransactionExpiry::NEVER)
         .unwrap();
-    assert_eq!(more.len(), 2);
+    assert_eq!(more.len(), second_batch);
     for (i, (_, meta)) in more.iter().enumerate() {
         assert_eq!(meta.scope(), Some(TransparentKeyScope::INTERNAL));
         assert_eq!(
@@ -4138,7 +4147,7 @@ pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
 
     assert_matches!(
         st.wallet_mut().reserve_next_n_internal_addresses(account_id, 1, TransactionExpiry::NEVER),
-        Err(e) if is_reached_gap_limit(&e, account_id, 5)
+        Err(e) if is_reached_gap_limit(&e, account_id, internal)
     );
 
     // Internal-scope reservations must not consume ephemeral-scope gap space.
@@ -4158,11 +4167,14 @@ pub fn reserve_next_n_internal_addresses_gap_limit<DSF>(
 /// that a reservation without an expiry height is never released.
 ///
 /// `is_reached_gap_limit` must hold exactly when the error is the backend's "reached gap
-/// limit" error for [`TransparentKeyScope::INTERNAL`] at the given address index.
+/// limit" error for [`TransparentKeyScope::INTERNAL`] at the given address index. The
+/// expiring reservation is for a transaction whose expiry height lies `expiry_delta` blocks
+/// above the chain tip.
 pub fn internal_reservation_is_released_after_expiry<DSF>(
     dsf: DSF,
     cache: impl TestCache,
     is_reached_gap_limit: impl Fn(&<DSF::DataStore as WalletRead>::Error, DSF::AccountId, u32) -> bool,
+    expiry_delta: NonZeroU32,
 ) where
     DSF: DataStoreFactory,
 {
@@ -4176,7 +4188,8 @@ pub fn internal_reservation_is_released_after_expiry<DSF>(
     let (h0, _) = st.generate_empty_block();
     st.scan_cached_blocks(h0, 1);
 
-    // W - 1 reservations that never expire, then one for a transaction expiring at h0 + 2.
+    // W - 1 reservations that never expire, then one for a transaction that expires
+    // `expiry_delta` blocks above the tip.
     let held = st
         .wallet_mut()
         .reserve_next_n_internal_addresses(
@@ -4186,7 +4199,7 @@ pub fn internal_reservation_is_released_after_expiry<DSF>(
         )
         .unwrap();
     assert_eq!(u32::try_from(held.len()).unwrap(), internal - 1);
-    let expiry = h0 + 2;
+    let expiry = h0 + expiry_delta.get();
     let released = st
         .wallet_mut()
         .reserve_next_n_internal_addresses(
@@ -4227,9 +4240,13 @@ pub fn internal_reservation_is_released_after_expiry<DSF>(
 
 /// Tests that a reserved ephemeral address is released once the block at the expiry height of
 /// its reserving transaction gets [`SETTLEMENT_DEPTH`] confirmations, and not before, so that
-/// the wallet then reserves the same index again.
-pub fn ephemeral_reservation_is_released_after_expiry<DSF>(dsf: DSF, cache: impl TestCache)
-where
+/// the wallet then reserves the same index again. The reserving transaction expires
+/// `expiry_delta` blocks above the chain tip.
+pub fn ephemeral_reservation_is_released_after_expiry<DSF>(
+    dsf: DSF,
+    cache: impl TestCache,
+    expiry_delta: NonZeroU32,
+) where
     DSF: DataStoreFactory,
 {
     let mut st = TestBuilder::new()
@@ -4241,7 +4258,7 @@ where
     let (h0, _) = st.generate_empty_block();
     st.scan_cached_blocks(h0, 1);
 
-    let expiry = h0 + 2;
+    let expiry = h0 + expiry_delta.get();
     let first = st
         .wallet_mut()
         .reserve_next_n_ephemeral_addresses(
