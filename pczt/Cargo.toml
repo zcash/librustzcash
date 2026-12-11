@@ -80,6 +80,7 @@ zcash_primitives = { workspace = true, features = [
     "test-dependencies",
     "transparent-inputs",
 ] }
+zcash_keys = { workspace = true, features = ["pq-transparent"] }
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
