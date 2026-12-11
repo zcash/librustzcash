@@ -87,10 +87,14 @@ zip32.workspace = true
 default = ["std", "orchard", "sapling"]
 std = ["document-features"]
 
-## Enables the draft PCZT v3 encoding for V7 transactions without PQ inputs or outputs.
+## Enables the draft PCZT v3 encoding for V7 transactions, including PQ transparent coins.
 ## The encoding is unstable and must not be used for durable storage or interoperability
-## with released signers until the specification and PQ field support are complete.
-unstable-pczt-v3 = ["zcash_primitives?/unstable-pczt-v3"]
+## with released signers until the specification is finalized.
+unstable-pczt-v3 = [
+    "zcash_primitives?/unstable-pczt-v3",
+    "transparent?/pq-verification",
+    "dep:zcash_keys",
+]
 
 ## Enables functionality that requires Orchard protocol types.
 orchard = [

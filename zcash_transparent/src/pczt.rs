@@ -17,7 +17,9 @@ mod verify;
 pub use verify::VerifyError;
 
 mod updater;
-pub use updater::{InputUpdater, OutputUpdater, Updater, UpdaterError};
+pub use updater::{
+    InputUpdater, OutputUpdater, PqInputUpdater, PqOutputUpdater, Updater, UpdaterError,
+};
 
 #[cfg(feature = "transparent-inputs")]
 mod signer;
@@ -51,6 +53,10 @@ pub struct Bundle<V> {
     /// Entries are added by the Constructor, and modified by an Updater, IO Finalizer,
     /// Signer, Combiner, or Spend Finalizer.
     pub(crate) outputs: Vec<Output<V>>,
+    /// Post-quantum transparent inputs in transaction order.
+    pub(crate) pq_inputs: Vec<PqInput<V>>,
+    /// Post-quantum transparent outputs in transaction order.
+    pub(crate) pq_outputs: Vec<PqOutput<V>>,
 }
 
 impl<V> Bundle<V> {
@@ -60,6 +66,64 @@ impl<V> Bundle<V> {
     pub fn inputs_mut(&mut self) -> &mut [Input<V>] {
         &mut self.inputs
     }
+
+    /// Returns mutable post-quantum inputs for signing or finalization.
+    pub fn pq_inputs_mut(&mut self) -> &mut [PqInput<V>] {
+        &mut self.pq_inputs
+    }
+
+    /// Returns mutable post-quantum outputs for updating.
+    pub fn pq_outputs_mut(&mut self) -> &mut [PqOutput<V>] {
+        &mut self.pq_outputs
+    }
+}
+
+/// PCZT information for an input spending a post-quantum transparent coin.
+#[derive(Debug, Getters)]
+#[getset(get = "pub")]
+pub struct PqInput<V> {
+    pub(crate) prevout_txid: [u8; 32],
+    pub(crate) prevout_index: u32,
+    pub(crate) sequence: Option<u32>,
+    pub(crate) required_time_lock_time: Option<u32>,
+    pub(crate) required_height_lock_time: Option<u32>,
+    pub(crate) input_script: Option<Vec<u8>>,
+    pub(crate) value: V,
+    pub(crate) format: crate::bundle::pq::Format,
+    pub(crate) scheme: crate::bundle::pq::Scheme,
+    pub(crate) commitment: crate::bundle::pq::Commitment,
+    pub(crate) body: Option<Vec<u8>>,
+    pub(crate) partial_signatures: BTreeMap<[u8; 40], [u8; 7812]>,
+    pub(crate) key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+    pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
+}
+
+/// PCZT information for a post-quantum transparent output.
+#[derive(Debug, Getters)]
+#[getset(get = "pub")]
+pub struct PqOutput<V> {
+    pub(crate) value: V,
+    pub(crate) format: crate::bundle::pq::Format,
+    pub(crate) scheme: crate::bundle::pq::Scheme,
+    pub(crate) commitment: crate::bundle::pq::Commitment,
+    pub(crate) body: Option<Vec<u8>>,
+    pub(crate) key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+    pub(crate) user_address: Option<String>,
+    pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
+}
+
+/// The registered ZIP 32 derivation path and seed fingerprint of a Bonsai key.
+#[derive(Debug, Getters, PartialEq, Eq)]
+#[getset(get = "pub")]
+pub struct PqKeyOrigin {
+    pub(crate) seed_fingerprint: [u8; 32],
+    pub(crate) zip_number: u32,
+    pub(crate) coin_type: u32,
+    pub(crate) account: u32,
+    pub(crate) branch: u32,
+    pub(crate) index: u32,
+    pub(crate) scheme: u8,
+    pub(crate) mode: u8,
 }
 
 /// Information about a transparent spend within a transaction.
