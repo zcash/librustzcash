@@ -38,6 +38,18 @@ pub struct Updater {
 }
 
 impl Updater {
+    /// Adds origins to the canonical global ZIP 333 key request.
+    ///
+    /// Invalid origins, malformed existing data, or too many origins leave
+    /// the PCZT unchanged.
+    #[cfg(feature = "transparent")]
+    pub fn request_pq_keys(
+        &mut self,
+        origins: impl IntoIterator<Item = crate::pq_key_request::RequestedPqKey>,
+    ) -> Result<(), crate::pq_key_request::Error> {
+        crate::pq_key_request::add_requests(&mut self.pczt.global, origins)
+    }
+
     /// Instantiates the Updater role with the given PCZT.
     ///
     /// Returns an error for repeated transparent outpoints or invalid modification flags.
