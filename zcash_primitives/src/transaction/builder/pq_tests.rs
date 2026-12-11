@@ -15,6 +15,17 @@ use super::{
 };
 use crate::transaction::{TxVersion, fees::zip317};
 
+#[cfg(feature = "transparent-inputs")]
+use {
+    secp256k1::{PublicKey, SecretKey},
+    transparent::{
+        address::TransparentAddress,
+        builder::PqInputInfo,
+        bundle::{OutPoint, TxOut},
+    },
+    zcash_script::script,
+};
+
 /// The NU8 activation height in the pinned test network.
 const NU8_HEIGHT: BlockHeight = BlockHeight::from_u32(11);
 
@@ -73,7 +84,7 @@ fn pq_output_requires_explicit_v7_and_nu8() {
 }
 
 #[test]
-fn pq_pczt_propagates_unsupported_before_balance_checks() {
+fn pq_pczt_output_reaches_balance_checks() {
     let mut builder = builder();
     builder
         .propose_version::<Infallible>(TxVersion::V7)
@@ -84,15 +95,13 @@ fn pq_pczt_propagates_unsupported_before_balance_checks() {
     ));
     assert!(matches!(
         builder.build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard()),
-        Err(Error::TransparentBuild(
-            transparent::builder::Error::UnsupportedPq
-        ))
+        Err(Error::InsufficientFunds(_))
     ));
 }
 
 #[test]
 #[cfg(feature = "transparent-inputs")]
-fn pq_pczt_propagates_unsupported_before_unknown_fee_size() {
+fn pq_pczt_propagates_unknown_fee_size() {
     let mut builder = builder();
     builder
         .propose_version::<Infallible>(TxVersion::V7)
@@ -114,10 +123,101 @@ fn pq_pczt_propagates_unsupported_before_unknown_fee_size() {
     assert!(builder.get_fee(&zip317::FeeRule::standard()).is_err());
     assert!(matches!(
         builder.build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard()),
-        Err(Error::TransparentBuild(
-            transparent::builder::Error::UnsupportedPq
-        ))
+        Err(Error::Fee(_))
     ));
+}
+
+#[test]
+#[cfg(feature = "transparent-inputs")]
+fn pq_pczt_preserves_input_output_and_spent_coin() {
+    let key = pq::bonsai::PublicKey::from_array([0; pq::bonsai::PUBLIC_KEY_BYTES]);
+    let body = script::Code(key.single_key_body().to_vec());
+    let spent_value = Zatoshis::const_from_u64(1_000_000);
+    let spent_coin = output(spent_value, key);
+    let outpoint = OutPoint::new([3; 32], 7);
+    let record =
+        PqInputInfo::from_parts(outpoint.clone(), spent_coin.clone(), body.clone()).unwrap();
+    let recipient = output(Zatoshis::ZERO, key);
+    let mut fee_builder = builder();
+    fee_builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    fee_builder.add_transparent_pq_input(record.clone());
+    fee_builder.add_transparent_pq_output(recipient);
+    let fee = fee_builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+
+    let mut builder = builder();
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    builder.add_transparent_pq_input(record);
+    let sent = output((spent_value - fee).unwrap(), key);
+    builder.add_transparent_pq_output(sent.clone());
+    let parts = builder
+        .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.version, TxVersion::V7);
+    let transparent = parts.transparent.unwrap();
+    assert!(transparent.inputs().is_empty());
+    assert!(transparent.outputs().is_empty());
+    assert_eq!(transparent.pq_inputs().len(), 1);
+    assert_eq!(transparent.pq_outputs().len(), 1);
+    let input = &transparent.pq_inputs()[0];
+    assert_eq!(input.prevout_txid(), outpoint.hash());
+    assert_eq!(*input.prevout_index(), outpoint.n());
+    assert_eq!(*input.value(), spent_value);
+    assert_eq!(*input.commitment(), *spent_coin.commitment());
+    assert_eq!(input.body().as_ref().unwrap().0, body.0);
+    assert_eq!(*transparent.pq_outputs()[0].value(), sent.value());
+}
+
+#[test]
+#[cfg(feature = "transparent-inputs")]
+fn pq_pczt_keeps_legacy_and_pq_outputs_separate() {
+    let key = PublicKey::from_secret_key(&SecretKey::from_secret_bytes([1; 32]).unwrap());
+    let address = TransparentAddress::from_pubkey(&key);
+    let spent_value = Zatoshis::const_from_u64(1_000_000);
+    let outpoint = OutPoint::new([7; 32], 0);
+    let coin = TxOut::new(spent_value, address.script().into());
+    let pq_key = pq::bonsai::PublicKey::from_array([0; pq::bonsai::PUBLIC_KEY_BYTES]);
+    let mut fee_builder = builder();
+    fee_builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    fee_builder
+        .add_transparent_p2pkh_input(key, outpoint.clone(), coin.clone())
+        .unwrap();
+    fee_builder
+        .add_transparent_output(&address, Zatoshis::ZERO)
+        .unwrap();
+    fee_builder.add_transparent_pq_output(output(Zatoshis::ZERO, pq_key));
+    let fee = fee_builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+
+    let mut builder = builder();
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    builder
+        .add_transparent_p2pkh_input(key, outpoint.clone(), coin)
+        .unwrap();
+    builder
+        .add_transparent_output(&address, Zatoshis::const_from_u64(123))
+        .unwrap();
+    let sent = (spent_value - fee - Zatoshis::const_from_u64(123)).unwrap();
+    builder.add_transparent_pq_output(output(sent, pq_key));
+    let parts = builder
+        .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+        .unwrap()
+        .pczt_parts;
+    let bundle = parts.transparent.unwrap();
+    assert_eq!(bundle.inputs().len(), 1);
+    assert_eq!(bundle.inputs()[0].prevout_txid(), outpoint.hash());
+    assert_eq!(bundle.outputs().len(), 1);
+    assert_eq!(*bundle.outputs()[0].value(), Zatoshis::const_from_u64(123));
+    assert!(bundle.pq_inputs().is_empty());
+    assert_eq!(bundle.pq_outputs().len(), 1);
+    assert_eq!(*bundle.pq_outputs()[0].value(), sent);
 }
 
 #[test]

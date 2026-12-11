@@ -10,6 +10,11 @@ use zcash_protocol::{
 
 use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
 
+/// The only PQ commitment format represented by this PCZT version.
+const PQ_FORMAT_V0: u8 = 0;
+/// The Bonsai signature scheme within PQ commitment format 0.
+const PQ_SCHEME_BONSAI: u8 = 1;
+
 /// Errors in the transaction-wide invariants of a PCZT.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -18,6 +23,10 @@ pub enum ValidationError {
     InvalidFlags,
     /// Two transparent inputs spend the same outpoint.
     RepeatedOutpoint,
+    /// PQ inputs or outputs require a V7 transaction.
+    PqRequiresV7,
+    /// The PQ output format or signature scheme is unsupported.
+    UnsupportedPqProtocol,
     /// An empty shielded bundle carries a nonzero value sum.
     NonzeroEmptyBundle(PoolType),
     /// A transparent coin or value-pool delta is outside its permitted range.
@@ -39,6 +48,8 @@ pub enum ValidationError {
         /// The number of entries.
         count: usize,
     },
+    /// The PQ input sequence has more entries than V7 signature indices can address.
+    TooManyPqSignatures { count: usize },
 }
 
 impl core::fmt::Display for ValidationError {
@@ -46,6 +57,8 @@ impl core::fmt::Display for ValidationError {
         match self {
             Self::InvalidFlags => f.write_str("invalid transaction modification flags"),
             Self::RepeatedOutpoint => f.write_str("repeated transparent outpoint"),
+            Self::PqRequiresV7 => f.write_str("PQ transparent data requires V7"),
+            Self::UnsupportedPqProtocol => f.write_str("unsupported PQ output format or scheme"),
             Self::NonzeroEmptyBundle(pool) => {
                 write!(f, "empty {pool} bundle has a nonzero value sum")
             }
@@ -57,6 +70,12 @@ impl core::fmt::Display for ValidationError {
             Self::InvalidV7Header => f.write_str("invalid V7 transaction header"),
             Self::TooManySignatures { pool, count } => {
                 write!(f, "{pool} has too many V7 signature indices: {count}")
+            }
+            Self::TooManyPqSignatures { count } => {
+                write!(
+                    f,
+                    "PQ transparent has too many V7 signature indices: {count}"
+                )
             }
         }
     }
@@ -73,6 +92,8 @@ pub(crate) enum V7HeaderError {
     InvalidExpiryHeight,
     /// A sequence has more entries than its signature indices can address.
     TooManySignatures { pool: PoolType, count: usize },
+    /// The PQ input sequence has more entries than its signature indices can address.
+    TooManyPqSignatures { count: usize },
 }
 
 /// Checks that every V7 signature sequence is addressable by a `u16` index.
@@ -87,6 +108,15 @@ pub(crate) fn check_v7_signature_counts(
     Ok(())
 }
 
+/// Checks the independent PQ input signature index space.
+pub(crate) fn check_v7_pq_signature_count(count: usize) -> Result<(), V7HeaderError> {
+    if count > MAX_V7_SIGNATURE_COUNT {
+        Err(V7HeaderError::TooManyPqSignatures { count })
+    } else {
+        Ok(())
+    }
+}
+
 impl Pczt {
     /// Checks invariants required by every role, including on incomplete transactions.
     pub(crate) fn validate(&self) -> Result<(), ValidationError> {
@@ -98,6 +128,33 @@ impl Pczt {
             if !outpoints.insert((input.prevout_txid, input.prevout_index)) {
                 return Err(ValidationError::RepeatedOutpoint);
             }
+        }
+        if !self.global.is_v7()
+            && (!self.transparent.pq_inputs.is_empty() || !self.transparent.pq_outputs.is_empty())
+        {
+            return Err(ValidationError::PqRequiresV7);
+        }
+        for input in &self.transparent.pq_inputs {
+            if !outpoints.insert((input.prevout_txid, input.prevout_index)) {
+                return Err(ValidationError::RepeatedOutpoint);
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_pq_protocol(&self) -> Result<(), ValidationError> {
+        if self
+            .transparent
+            .pq_inputs
+            .iter()
+            .any(|input| input.format != PQ_FORMAT_V0 || input.scheme != PQ_SCHEME_BONSAI)
+            || self
+                .transparent
+                .pq_outputs
+                .iter()
+                .any(|output| output.format != PQ_FORMAT_V0 || output.scheme != PQ_SCHEME_BONSAI)
+        {
+            return Err(ValidationError::UnsupportedPqProtocol);
         }
         Ok(())
     }
@@ -192,6 +249,7 @@ impl Pczt {
 
     pub(crate) fn validate_for_signer(&self) -> Result<(), ValidationError> {
         self.validate()?;
+        self.validate_pq_protocol()?;
         self.validate_signer_keys()?;
         if self.global.is_v7() {
             let branch = BranchId::try_from(self.global.consensus_branch_id)
@@ -202,6 +260,9 @@ impl Pczt {
             self.check_v7_header(branch).map_err(|error| match error {
                 V7HeaderError::TooManySignatures { pool, count } => {
                     ValidationError::TooManySignatures { pool, count }
+                }
+                V7HeaderError::TooManyPqSignatures { count } => {
+                    ValidationError::TooManyPqSignatures { count }
                 }
                 V7HeaderError::UnsupportedBranch | V7HeaderError::InvalidExpiryHeight => {
                     ValidationError::InvalidV7Header
@@ -248,6 +309,23 @@ impl Pczt {
             (PoolType::SAPLING, self.sapling.spends.len()),
             (PoolType::ORCHARD, self.orchard.actions.len()),
             (PoolType::IRONWOOD, self.ironwood.actions.len()),
-        ])
+        ])?;
+        check_v7_pq_signature_count(self.transparent.pq_inputs.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{V7HeaderError, check_v7_pq_signature_count};
+    use crate::common::MAX_V7_SIGNATURE_COUNT;
+
+    #[test]
+    fn pq_signature_indices_have_an_independent_limit() {
+        check_v7_pq_signature_count(MAX_V7_SIGNATURE_COUNT).unwrap();
+        assert!(matches!(
+            check_v7_pq_signature_count(MAX_V7_SIGNATURE_COUNT + 1),
+            Err(V7HeaderError::TooManyPqSignatures { count })
+                if count == MAX_V7_SIGNATURE_COUNT + 1
+        ));
     }
 }

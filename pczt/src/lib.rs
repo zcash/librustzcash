@@ -31,7 +31,7 @@ use getset::Getters;
 use zcash_protocol::PoolType;
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use {
-    common::{Global, determine_lock_time},
+    common::{Global, determine_lock_time_with_pq},
     zcash_primitives::transaction::{
         Authorization, TransactionBalanceError, TransactionData, TxVersion, sighash::SighashError,
         zip248::V7DigestError,
@@ -881,14 +881,31 @@ impl Pczt {
             .into_ironwood_parsed(anchor_requirement)
             .map_err(ExtractError::IronwoodParse)?;
 
-        let lock_time = determine_lock_time(&global, transparent.inputs())
-            .ok_or(ExtractError::IncompatibleLockTimes)?;
+        let lock_time =
+            determine_lock_time_with_pq(&global, transparent.inputs(), transparent.pq_inputs())
+                .ok_or(ExtractError::IncompatibleLockTimes)?;
 
         let transparent_bundle = extract_transparent(&transparent)?;
         let sapling_bundle = extract_sapling(&sapling.bundle)?;
         let orchard_bundle = extract_orchard(&orchard.bundle)?;
         let ironwood_bundle = extract_ironwood(&ironwood.bundle)?;
-        let mut prevouts = transparent.inputs().iter();
+        let mut prevouts = transparent
+            .inputs()
+            .iter()
+            .map(|input| {
+                (
+                    *input.prevout_txid(),
+                    *input.prevout_index(),
+                    *input.value(),
+                )
+            })
+            .chain(transparent.pq_inputs().iter().map(|input| {
+                (
+                    *input.prevout_txid(),
+                    *input.prevout_index(),
+                    *input.value(),
+                )
+            }));
 
         let tx_data = match version {
             TxVersion::V6 => TransactionData::from_parts_v6(
@@ -907,10 +924,8 @@ impl Pczt {
                 global.expiry_height.into(),
                 transparent_delta,
                 |prevout| {
-                    let input = prevouts.next()?;
-                    (input.prevout_txid() == prevout.hash()
-                        && *input.prevout_index() == prevout.n())
-                    .then_some(*input.value())
+                    let (txid, index, value) = prevouts.next()?;
+                    (txid == *prevout.hash() && index == prevout.n()).then_some(value)
                 },
                 zcash_protocol::value::Zatoshis::ZERO,
                 transparent_bundle,
@@ -926,10 +941,8 @@ impl Pczt {
                 global.expiry_height.into(),
                 transparent_delta,
                 |prevout| {
-                    let input = prevouts.next()?;
-                    (input.prevout_txid() == prevout.hash()
-                        && *input.prevout_index() == prevout.n())
-                    .then_some(*input.value())
+                    let (txid, index, value) = prevouts.next()?;
+                    (txid == *prevout.hash() && index == prevout.n()).then_some(value)
                 },
                 global.zip233_amount,
                 global.fee.ok_or(ExtractError::MissingExplicitFee)?,
@@ -1329,6 +1342,8 @@ pub enum ExtractError {
     InvalidExpiryHeight,
     /// A v7 per-signature sequence has more entries than its `u16` indices can address.
     TooManySignatureIndices { pool: PoolType, count: usize },
+    /// The V7 PQ input sequence exceeds the range of its signature indices.
+    TooManyPqSignatureIndices { count: usize },
     /// The PCZT's transparent inputs have incompatible lock time requirements.
     IncompatibleLockTimes,
     /// The value that the PCZT's transparent inputs and outputs move through the
@@ -1388,6 +1403,12 @@ impl core::fmt::Display for ExtractError {
                 write!(
                     f,
                     "{pool} has {count} entries, exceeding the v7 signature index range"
+                )
+            }
+            ExtractError::TooManyPqSignatureIndices { count } => {
+                write!(
+                    f,
+                    "PQ transparent has {count} entries, exceeding the v7 signature index range"
                 )
             }
             ExtractError::IncompatibleLockTimes => {
@@ -1451,6 +1472,9 @@ impl From<validation::V7HeaderError> for ExtractError {
             validation::V7HeaderError::InvalidExpiryHeight => ExtractError::InvalidExpiryHeight,
             validation::V7HeaderError::TooManySignatures { pool, count } => {
                 ExtractError::TooManySignatureIndices { pool, count }
+            }
+            validation::V7HeaderError::TooManyPqSignatures { count } => {
+                ExtractError::TooManyPqSignatureIndices { count }
             }
         }
     }
@@ -1656,7 +1680,12 @@ mod extraction_tests {
     mod v7 {
         use alloc::collections::BTreeMap;
 
-        use zcash_primitives::transaction::{TxVersion, zip248::BundleType};
+        use ::transparent::sighash::TransparentAuthorizingContext;
+        use zcash_primitives::transaction::{
+            TxVersion,
+            sighash::{V7SighashData, V7SignatureContext},
+            zip248::BundleType,
+        };
         use zcash_protocol::{
             PoolType,
             consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT},
@@ -1667,7 +1696,7 @@ mod extraction_tests {
             ExtractError, Pczt,
             common::MAX_V7_SIGNATURE_COUNT,
             roles::creator::{Creator, Error as CreatorError},
-            transparent::{Input, Output},
+            transparent::{Input, Output, PqInput, PqOutput},
             validation::{V7HeaderError, check_v7_signature_counts},
         };
 
@@ -1742,6 +1771,209 @@ mod extraction_tests {
                 user_address: None,
                 proprietary: BTreeMap::new(),
             }
+        }
+
+        fn pq_input(value: Zatoshis, prevout_index: u32) -> PqInput {
+            PqInput {
+                prevout_txid: [1; 32],
+                prevout_index,
+                sequence: None,
+                required_time_lock_time: None,
+                required_height_lock_time: None,
+                input_script: None,
+                value: value.into_u64(),
+                format: 0,
+                scheme: 1,
+                commitment: [2; 32],
+                body: None,
+                partial_signatures: BTreeMap::new(),
+                key_origins: BTreeMap::new(),
+                proprietary: BTreeMap::new(),
+            }
+        }
+
+        fn pq_output(value: Zatoshis) -> PqOutput {
+            PqOutput {
+                value: value.into_u64(),
+                format: 0,
+                scheme: 1,
+                commitment: [2; 32],
+                body: None,
+                key_origins: BTreeMap::new(),
+                user_address: None,
+                proprietary: BTreeMap::new(),
+            }
+        }
+
+        #[test]
+        fn pq_and_legacy_outpoints_share_one_uniqueness_check() {
+            let mut pczt = empty();
+            pczt.transparent.inputs.push(input(Zatoshis::ZERO));
+            pczt.transparent.pq_inputs.push(pq_input(Zatoshis::ZERO, 0));
+            pczt.transparent.pq_inputs[0].prevout_txid = [0; 32];
+            assert!(matches!(
+                pczt.validate(),
+                Err(crate::ValidationError::RepeatedOutpoint)
+            ));
+            pczt.transparent.pq_inputs[0].prevout_txid = [1; 32];
+            pczt.transparent.pq_inputs.push(pq_input(Zatoshis::ZERO, 0));
+            assert!(matches!(
+                pczt.validate(),
+                Err(crate::ValidationError::RepeatedOutpoint)
+            ));
+        }
+
+        #[test]
+        fn pq_data_cannot_be_interpreted_as_a_legacy_transaction() {
+            let mut pczt = empty();
+            pczt.transparent.pq_outputs.push(pq_output(Zatoshis::ZERO));
+            pczt.global.tx_version = zcash_protocol::constants::V6_TX_VERSION;
+            pczt.global.version_group_id = zcash_protocol::constants::V6_VERSION_GROUP_ID;
+            assert!(matches!(
+                pczt.into_effects(),
+                Err(ExtractError::InvalidPczt(
+                    crate::ValidationError::PqRequiresV7
+                ))
+            ));
+        }
+
+        #[test]
+        fn pq_input_count_uses_an_independent_v7_index_space() {
+            let mut pczt = empty();
+            pczt.transparent
+                .pq_inputs
+                .resize(MAX_V7_SIGNATURE_COUNT + 1, pq_input(Zatoshis::ZERO, 0));
+            assert!(matches!(
+                pczt.clone().into_effects(),
+                Err(ExtractError::TooManyPqSignatureIndices { count })
+                    if count == MAX_V7_SIGNATURE_COUNT + 1
+            ));
+            #[cfg(feature = "tx-extractor")]
+            {
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(pczt)
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Extract(
+                        ExtractError::TooManyPqSignatureIndices { count }
+                    ) if count == MAX_V7_SIGNATURE_COUNT + 1
+                ));
+                assert!(error.is_v7_consensus_violation());
+            }
+        }
+
+        #[test]
+        fn pq_pool_presence_and_mixed_value_delta() {
+            let mut pczt = empty();
+            assert!(!pczt.has_data_in_pool(PoolType::TRANSPARENT));
+            pczt.transparent
+                .pq_inputs
+                .push(pq_input(Zatoshis::const_from_u64(11), 0));
+            pczt.transparent
+                .inputs
+                .push(input(Zatoshis::const_from_u64(7)));
+            pczt.transparent
+                .pq_outputs
+                .push(pq_output(Zatoshis::const_from_u64(13)));
+            pczt.transparent
+                .outputs
+                .push(output(Zatoshis::const_from_u64(3)));
+            assert!(pczt.has_data_in_pool(PoolType::TRANSPARENT));
+            #[cfg(feature = "unstable-pczt-v3")]
+            {
+                pczt.global.fee = Some(Zatoshis::const_from_u64(2));
+            }
+            let effects = pczt.into_effects().unwrap();
+            let bundle = effects.transparent_bundle().unwrap();
+            assert_eq!(bundle.vin().len(), 1);
+            assert_eq!(bundle.pq_inputs().len(), 1);
+            assert_eq!(bundle.vout().len(), 1);
+            assert_eq!(bundle.pq_outputs().len(), 1);
+            assert_eq!(
+                effects
+                    .value_pool_deltas()
+                    .value_delta(BundleType::TRANSPARENT),
+                Some(ZatBalance::const_from_i64(2))
+            );
+        }
+
+        #[test]
+        fn legacy_signature_digest_commits_to_spent_pq_coin() {
+            let mut pczt = empty();
+            pczt.transparent
+                .inputs
+                .push(input(Zatoshis::const_from_u64(2)));
+            pczt.transparent
+                .pq_inputs
+                .push(pq_input(Zatoshis::const_from_u64(3), 0));
+            pczt.transparent
+                .outputs
+                .push(output(Zatoshis::const_from_u64(4)));
+            #[cfg(feature = "unstable-pczt-v3")]
+            {
+                pczt.global.fee = Some(Zatoshis::const_from_u64(1));
+            }
+            let original = pczt.transparent_signing_context().unwrap();
+            assert_eq!(original.spent_outputs().len(), 1);
+            assert_eq!(original.spent_pq_outputs().len(), 1);
+            let effects = pczt.clone().into_effects().unwrap();
+            let original_digest = V7SighashData::from_transaction(&effects, &(), &original)
+                .unwrap()
+                .signature_hash(&V7SignatureContext::Transparent { index: 0 })
+                .unwrap();
+            pczt.transparent.pq_inputs[0].value += 1;
+            let altered = pczt.transparent_signing_context().unwrap();
+            let altered_digest = V7SighashData::from_transaction(&effects, &(), &altered)
+                .unwrap()
+                .signature_hash(&V7SignatureContext::Transparent { index: 0 })
+                .unwrap();
+            let original_bytes: &[u8; 32] = original_digest.as_ref();
+            let altered_bytes: &[u8; 32] = altered_digest.as_ref();
+            assert_ne!(original_bytes, altered_bytes);
+        }
+
+        #[test]
+        fn pq_only_input_sets_v7_lock_time() {
+            let mut pczt = empty();
+            let mut spending = pq_input(Zatoshis::const_from_u64(2), 0);
+            spending.required_height_lock_time = Some(19);
+            pczt.transparent.pq_inputs.push(spending);
+            pczt.transparent
+                .pq_outputs
+                .push(pq_output(Zatoshis::const_from_u64(1)));
+            #[cfg(feature = "unstable-pczt-v3")]
+            {
+                pczt.global.fee = Some(Zatoshis::const_from_u64(1));
+            }
+            assert_eq!(pczt.into_effects().unwrap().lock_time(), 19);
+        }
+
+        #[cfg(feature = "tx-extractor")]
+        #[test]
+        fn extraction_rejects_a_pq_script_that_does_not_spend_its_coin() {
+            let mut pczt = empty();
+            pczt.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
+            let mut spending = pq_input(Zatoshis::const_from_u64(2), 0);
+            spending.input_script = Some(vec![]);
+            pczt.transparent.pq_inputs.push(spending);
+            pczt.transparent
+                .pq_outputs
+                .push(pq_output(Zatoshis::const_from_u64(1)));
+            #[cfg(feature = "unstable-pczt-v3")]
+            {
+                pczt.global.fee = Some(Zatoshis::const_from_u64(1));
+            }
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(pczt)
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::PqSpend { index: 0, .. }
+                ),
+                "{error:?}"
+            );
         }
 
         #[test]
