@@ -6,73 +6,118 @@
 use std::convert::Infallible;
 
 use assert_matches::assert_matches;
-use nonempty::NonEmpty;
+use transparent::{address::TransparentAddress, bundle::pq};
 use zcash_address::{
     ZcashAddress,
     unified::{self, Encoding as _, PqP2shReceiver, PqScheme, Receiver, Revision, Uitem},
 };
+use zcash_keys::address::Address;
+use zcash_primitives::{block::BlockHash, transaction::TxVersion};
 use zcash_protocol::{
-    PoolType,
-    consensus::{BlockHeight, NetworkUpgrade, Parameters},
-    value::Zatoshis,
+    ShieldedPool, consensus::Parameters, local_consensus::LocalNetwork, value::Zatoshis,
 };
 use zip321::{Payment, TransactionRequest};
 
-use super::{ShieldedPoolTester, dsl::TestDsl};
+use super::{
+    ShieldedPoolTester,
+    dsl::{TestDsl, TestScenario},
+};
 use crate::{
     data_api::{
-        Account as _,
+        Account as _, InputSource, MaxSpendMode, WalletRead as _, WalletTest as _,
         error::Error,
-        testing::{DataStoreFactory, TestCache, orchard::OrchardPoolTester},
+        testing::{
+            DataStoreFactory, TestBuilder, TestCache, orchard::OrchardPoolTester,
+            sapling::SaplingPoolTester,
+        },
         wallet::{
             ConfirmationsPolicy,
             input_selection::{GreedyInputSelector, GreedyInputSelectorError},
         },
     },
     fees::{DustOutputPolicy, StandardFeeRule, standard},
-    proposal::{Proposal, Step},
+    proposal::Proposal,
     wallet::OvkPolicy,
 };
 
-/// Checks that the wallet returns an error, and does not panic, when it creates a
-/// transaction for a proposal that pays a post-quantum P2SH receiver in the transparent
-/// pool.
-///
-/// A post-quantum P2SH receiver is a transparent receiver, so `Step::from_parts` accepts
-/// such a proposal. The wallet cannot yet build an output to the receiver.
-pub fn transparent_payment_to_pq_p2sh_receiver_is_an_error(
-    dsf: impl DataStoreFactory,
-    cache: impl TestCache,
-) {
-    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<OrchardPoolTester>();
-    st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(60000));
+#[cfg(feature = "pczt")]
+use crate::data_api::error::PcztError;
 
-    let orchard_receiver = OrchardPoolTester::sk_to_fvk(&OrchardPoolTester::sk(&[0xf5; 32]))
-        .address_at(0u32, zip32::Scope::External)
-        .to_raw_address_bytes();
+/// The value that these tests pay to the post-quantum P2SH receiver.
+const PAYMENT: Zatoshis = Zatoshis::const_from_u64(10000);
+
+/// The post-quantum P2SH receiver that these tests pay.
+fn pq_receiver() -> PqP2shReceiver {
+    PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5A; 32])
+}
+
+/// Returns the Unified Address whose only receiver is [`pq_receiver`].
+fn pq_only_address<P: Parameters>(params: &P) -> ZcashAddress {
     let recipient = unified::Address::try_from_items(
         Revision::R2,
-        vec![
-            Uitem::Data(Receiver::Orchard(orchard_receiver)),
-            Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
-                PqScheme::BONSAI,
-                [0x5A; 32],
-            ))),
-        ],
+        vec![Uitem::Data(Receiver::PqP2sh(pq_receiver()))],
     )
     .unwrap();
-    let recipient =
-        ZcashAddress::try_from_encoded(&recipient.encode(&st.network().network_type())).unwrap();
+    ZcashAddress::try_from_encoded(&recipient.encode(&params.network_type())).unwrap()
+}
+
+/// A network on which every network upgrade through NU8 activates the block after Sapling,
+/// so that a wallet with a Sapling note can pay a post-quantum P2SH receiver in a version 7
+/// transaction.
+fn nu8_network() -> LocalNetwork {
+    let after_sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap() + 1;
+    LocalNetwork {
+        blossom: Some(after_sapling),
+        heartwood: Some(after_sapling),
+        canopy: Some(after_sapling),
+        nu5: Some(after_sapling),
+        nu6: Some(after_sapling),
+        nu6_1: Some(after_sapling),
+        nu6_2: Some(after_sapling),
+        nu6_3: Some(after_sapling),
+        nu7: Some(after_sapling),
+        nu8: Some(after_sapling),
+        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+    }
+}
+
+type PqTestState<Dsf, C> = TestDsl<TestScenario<SaplingPoolTester, C, Dsf>>;
+type PqProposal<Dsf> =
+    Proposal<StandardFeeRule, <<Dsf as DataStoreFactory>::DataStore as InputSource>::NoteRef>;
+
+/// The value of the Sapling note that funds the wallets of these tests.
+const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(60000);
+
+/// Returns a wallet on [`nu8_network`] with a Sapling note of [`NOTE_VALUE`].
+fn nu8_wallet<Dsf: DataStoreFactory, C: TestCache>(dsf: Dsf, cache: C) -> PqTestState<Dsf, C> {
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_data_store_factory(dsf)
+            .with_block_cache(cache)
+            .with_network(nu8_network())
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<SaplingPoolTester>();
+    st.add_a_single_note_checking_balance(NOTE_VALUE);
+    st
+}
+
+/// Returns a wallet from [`nu8_wallet`], and its proposal to pay [`PAYMENT`] to
+/// [`pq_only_address`].
+fn wallet_paying_pq_receiver<Dsf: DataStoreFactory, C: TestCache>(
+    dsf: Dsf,
+    cache: C,
+) -> (PqTestState<Dsf, C>, PqProposal<Dsf>) {
+    let mut st = nu8_wallet(dsf, cache);
     let request = TransactionRequest::new(vec![Payment::without_memo(
-        recipient,
-        Zatoshis::const_from_u64(10000),
+        pq_only_address(st.network()),
+        PAYMENT,
     )])
     .unwrap();
-
     let change_strategy = standard::SingleOutputChangeStrategy::new(
         StandardFeeRule::Zip317,
         None,
-        OrchardPoolTester::SHIELDED_PROTOCOL,
+        ShieldedPool::Sapling,
         DustOutputPolicy::default(),
     );
     let account = st.get_account();
@@ -85,71 +130,198 @@ pub fn transparent_payment_to_pq_p2sh_receiver_is_an_error(
             ConfirmationsPolicy::MIN,
         )
         .unwrap();
+    (st, proposal)
+}
 
-    // The wallet pays the Orchard receiver. A proposal from another source can direct
-    // the same payment to the transparent pool.
-    let step = proposal.steps().first();
-    let ironwood_active = st.network().is_nu_active(
-        NetworkUpgrade::Nu6_3,
-        BlockHeight::from(proposal.min_target_height()),
-    );
-    let transparent_step = Step::from_parts(
-        &[],
-        step.transaction_request().clone(),
-        step.payment_pools()
-            .keys()
-            .map(|payment_index| (*payment_index, PoolType::TRANSPARENT))
-            .collect(),
-        step.transparent_inputs().to_vec(),
-        step.shielded_inputs().cloned(),
-        step.anchor_height(),
-        step.prior_step_inputs().to_vec(),
-        step.balance().clone(),
-        step.is_shielding(),
-        ironwood_active,
-    )
-    .expect("`zcash_address` counts the post-quantum P2SH receiver in the transparent pool");
-    let transparent_proposal = Proposal::multi_step(
-        *proposal.fee_rule(),
-        proposal.min_target_height(),
-        proposal.confirmations_policy(),
-        NonEmpty::singleton(transparent_step),
-    )
-    .unwrap();
+/// Checks that the wallet pays a Unified Address whose only receiver is a post-quantum
+/// P2SH receiver, in a version 7 transaction whose PQ output copies the receiver's scheme
+/// and commitment, and records the payment as sent to that address.
+pub fn pay_pq_p2sh_only_address(dsf: impl DataStoreFactory, cache: impl TestCache) {
+    let (mut st, proposal) = wallet_paying_pq_receiver(dsf, cache);
+    assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
 
-    assert_matches!(
-        st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+    let account = st.get_account();
+    let txid = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
             account.usk(),
             OvkPolicy::Sender,
-            &transparent_proposal,
+            &proposal,
+        )
+        .unwrap()[0];
+    let (h, _) = st.generate_next_block_including(txid);
+    st.scan_cached_blocks(h, 1);
+
+    let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
+    assert_eq!(tx.version(), TxVersion::V7);
+    let bundle = tx.transparent_bundle().unwrap();
+    assert!(bundle.vout().is_empty());
+    let expected = pq::Output::new(
+        PAYMENT,
+        pq::Scheme::from_byte(pq_receiver().scheme().to_u8()),
+        pq::Commitment::from_bytes(*pq_receiver().commitment()),
+    );
+    assert_eq!(bundle.pq_outputs(), &[expected][..]);
+
+    let recipient = pq_only_address(st.network());
+    let sent = st.wallet().get_sent_outputs(&txid).unwrap();
+    assert!(sent.iter().any(|output| {
+        output.value() == PAYMENT
+            && output
+                .external_recipient()
+                .map(|address| address.to_zcash_address(st.network()))
+                == Some(recipient.clone())
+    }));
+}
+
+/// Checks that a transaction paying both a P2PKH address and a post-quantum P2SH receiver
+/// records the two payments as distinct sent outputs, so that the PQ output's index, which
+/// follows the legacy outputs, does not collide with the legacy output's.
+pub fn pay_p2pkh_and_pq_p2sh_together(dsf: impl DataStoreFactory, cache: impl TestCache) {
+    const LEGACY_PAYMENT: Zatoshis = Zatoshis::const_from_u64(20000);
+
+    let mut st = nu8_wallet(dsf, cache);
+    let legacy = Address::Transparent(TransparentAddress::PublicKeyHash([7; 20]))
+        .to_zcash_address(st.network());
+    let request = TransactionRequest::new(vec![
+        Payment::without_memo(legacy, LEGACY_PAYMENT),
+        Payment::without_memo(pq_only_address(st.network()), PAYMENT),
+    ])
+    .unwrap();
+    let change_strategy = standard::SingleOutputChangeStrategy::new(
+        StandardFeeRule::Zip317,
+        None,
+        ShieldedPool::Sapling,
+        DustOutputPolicy::default(),
+    );
+    let account = st.get_account();
+    let proposal = st
+        .propose_transfer(
+            account.id(),
+            &GreedyInputSelector::new(),
+            &change_strategy,
+            request,
+            ConfirmationsPolicy::MIN,
+        )
+        .unwrap();
+    let txid = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap()[0];
+
+    let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
+    let bundle = tx.transparent_bundle().unwrap();
+    assert_eq!((bundle.vout().len(), bundle.pq_outputs().len()), (1, 1));
+
+    let mut sent_values: Vec<Zatoshis> = st
+        .wallet()
+        .get_sent_outputs(&txid)
+        .unwrap()
+        .iter()
+        .filter(|output| output.external_recipient().is_some())
+        .map(|output| output.value())
+        .collect();
+    sent_values.sort();
+    assert_eq!(sent_values, vec![PAYMENT, LEGACY_PAYMENT]);
+}
+
+/// Checks that sending the whole balance to a Unified Address whose only receiver is a
+/// post-quantum P2SH receiver proposes a fee that the builder accepts, which counts the PQ
+/// output at its own size.
+pub fn send_max_to_pq_p2sh_only_address(dsf: impl DataStoreFactory, cache: impl TestCache) {
+    let mut st = nu8_wallet(dsf, cache);
+    let account = st.get_account();
+    let recipient = pq_only_address(st.network());
+    let proposal = st
+        .propose_send_max_transfer(
+            account.id(),
+            &StandardFeeRule::Zip317,
+            recipient,
+            None,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+        )
+        .unwrap();
+    assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+    let fee = proposal.steps().first().balance().fee_required();
+
+    let txid = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap()[0];
+    let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
+    let outputs = tx.transparent_bundle().unwrap().pq_outputs();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].value() + fee, Some(NOTE_VALUE));
+}
+
+/// Checks that a proposal to pay a post-quantum P2SH receiver keeps its version 7 and its
+/// transparent payment pool through the proposal encoding, and still builds once decoded.
+pub fn proposal_to_pq_p2sh_receiver_survives_encoding(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let (mut st, proposal) = wallet_paying_pq_receiver(dsf, cache);
+    let decoded = crate::proto::proposal::Proposal::from_standard_proposal(&proposal)
+        .try_into_standard_proposal(st.network(), st.wallet())
+        .unwrap();
+    assert_eq!(decoded.proposed_version(), Some(TxVersion::V7));
+    assert_eq!(
+        decoded.steps().first().payment_pools(),
+        proposal.steps().first().payment_pools()
+    );
+
+    let account = st.get_account();
+    let txid = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &decoded,
+        )
+        .unwrap()[0];
+    let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
+    assert_eq!(tx.transparent_bundle().unwrap().pq_outputs().len(), 1);
+}
+
+/// Checks that the wallet refuses to create a PCZT that pays a post-quantum P2SH receiver,
+/// which a PCZT cannot yet carry.
+#[cfg(feature = "pczt")]
+pub fn pczt_paying_pq_p2sh_receiver_is_an_error<Dsf>(dsf: Dsf, cache: impl TestCache)
+where
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: serde::Serialize,
+{
+    let (mut st, proposal) = wallet_paying_pq_receiver(dsf, cache);
+    let account = st.get_account();
+    assert_matches!(
+        st.create_pczt_from_proposal::<Infallible, _, Infallible>(
+            account.id(),
+            OvkPolicy::Sender,
+            &proposal,
+            None,
         ),
-        Err(Error::ProposalNotSupported)
+        Err(Error::Pczt(PcztError::PqReceiverNotSupported))
     );
 }
 
 /// Checks that the wallet does not propose a payment to a Unified Address whose only
-/// receiver is a post-quantum P2SH receiver, because the wallet cannot yet build an output
-/// to that receiver.
+/// receiver is a post-quantum P2SH receiver before NU8, when no version 7 transaction can
+/// pay it.
 pub fn proposal_to_pq_p2sh_only_address_is_unsupported(
     dsf: impl DataStoreFactory,
     cache: impl TestCache,
 ) {
     let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<OrchardPoolTester>();
-    st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(60000));
+    st.add_a_single_note_checking_balance(NOTE_VALUE);
 
-    let recipient = unified::Address::try_from_items(
-        Revision::R2,
-        vec![Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
-            PqScheme::BONSAI,
-            [0x5A; 32],
-        )))],
-    )
-    .unwrap();
-    let recipient =
-        ZcashAddress::try_from_encoded(&recipient.encode(&st.network().network_type())).unwrap();
     let request = TransactionRequest::new(vec![Payment::without_memo(
-        recipient,
-        Zatoshis::const_from_u64(10000),
+        pq_only_address(st.network()),
+        PAYMENT,
     )])
     .unwrap();
 

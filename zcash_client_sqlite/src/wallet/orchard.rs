@@ -793,8 +793,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn transparent_payment_to_pq_p2sh_receiver_is_an_error() {
-        testing::pool::transparent_payment_to_pq_p2sh_receiver_is_an_error()
+    fn send_max_to_pq_p2sh_only_address() {
+        testing::pool::send_max_to_pq_p2sh_only_address()
+    }
+
+    #[test]
+    fn proposal_to_pq_p2sh_receiver_survives_encoding() {
+        testing::pool::proposal_to_pq_p2sh_receiver_survives_encoding()
+    }
+
+    #[test]
+    fn pay_p2pkh_and_pq_p2sh_together() {
+        testing::pool::pay_p2pkh_and_pq_p2sh_together()
+    }
+
+    #[test]
+    fn pay_pq_p2sh_only_address() {
+        testing::pool::pay_pq_p2sh_only_address()
+    }
+
+    #[cfg(feature = "pczt-tests")]
+    #[test]
+    fn pczt_paying_pq_p2sh_receiver_is_an_error() {
+        testing::pool::pczt_paying_pq_p2sh_receiver_is_an_error()
     }
 
     #[test]

@@ -3537,6 +3537,9 @@ impl<AccountId> SentTransactionOutput<AccountId> {
     ///   outputs of the transaction.
     /// - If `recipient_address` is a transparent address, this is an index into the
     ///   transparent outputs of the transaction.
+    /// - If the output pays a post-quantum P2SH receiver, this is its index in the transaction's
+    ///   transparent outpoint numbering, which counts the legacy transparent outputs first and
+    ///   then the post-quantum outputs.
     pub fn output_index(&self) -> usize {
         self.output_index
     }
