@@ -787,25 +787,25 @@ impl From<sapling::pczt::ParseError> for ParseError {
 
 /// Errors that can occur while checking that a Sapling bundle's spend witnesses are
 /// consistent with its anchor.
-#[cfg(all(feature = "sapling", feature = "prover"))]
+#[cfg(feature = "sapling")]
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AnchorConsistencyError {
-    /// A non-zero-valued spend has a `witness` but is missing other note data required
+    /// A spend has a `witness` but is missing note data required
     /// to compute its Merkle path root.
     IncompleteSpendData,
     /// A non-zero-valued spend's `witness` does not root to the given anchor.
     WitnessDoesNotRootToAnchor,
 }
 
-/// Checks that every non-zero-valued spend in `bundle` whose `witness` is present has a
+/// Checks that every spend in `bundle` whose `witness` is present has a
 /// Merkle path that roots to `anchor` (\[ZIP 374\] "Anchors and pre-authorization").
 ///
 /// Zero-valued spends are skipped, as their Merkle paths are not checked by the Sapling
 /// circuit.
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
-#[cfg(all(feature = "sapling", feature = "prover"))]
+#[cfg(feature = "sapling")]
 pub(crate) fn verify_witnesses_root_to_anchor(
     bundle: &sapling::pczt::Bundle,
     anchor: sapling::Anchor,
@@ -814,9 +814,9 @@ pub(crate) fn verify_witnesses_root_to_anchor(
         let Some(witness) = spend.witness() else {
             continue;
         };
-        let Some(value) = spend.value() else {
-            continue;
-        };
+        let value = spend
+            .value()
+            .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
         if value.inner() == 0 {
             continue;
         }
@@ -826,7 +826,7 @@ pub(crate) fn verify_witnesses_root_to_anchor(
             .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
         let rseed = (*spend.rseed()).ok_or(AnchorConsistencyError::IncompleteSpendData)?;
 
-        let note = sapling::Note::from_parts(recipient, *value, rseed);
+        let note = sapling::Note::from_parts(recipient, value, rseed);
         let leaf = sapling::Node::from_cmu(&note.cmu());
         let computed_anchor: sapling::Anchor = witness.root(leaf).into();
 

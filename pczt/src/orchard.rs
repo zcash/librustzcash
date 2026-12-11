@@ -2065,25 +2065,25 @@ impl From<orchard::pczt::ParseError> for ParseError {
 
 /// Errors that can occur while checking that an Orchard-protocol bundle's spend
 /// witnesses are consistent with its anchor.
-#[cfg(all(feature = "orchard", feature = "prover"))]
+#[cfg(feature = "orchard")]
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AnchorConsistencyError {
-    /// A non-zero-valued spend has a `witness` but is missing other note data required
+    /// A spend has a `witness` but is missing note data required
     /// to compute its Merkle path root.
     IncompleteSpendData,
     /// A non-zero-valued spend's `witness` does not root to the given anchor.
     WitnessDoesNotRootToAnchor,
 }
 
-/// Checks that every non-zero-valued spend in `bundle` whose `witness` is present has a
+/// Checks that every spend in `bundle` whose `witness` is present has a
 /// Merkle path that roots to `anchor` (\[ZIP 374\] "Anchors and pre-authorization").
 ///
 /// Zero-valued spends are skipped, as their Merkle paths are not checked by the Orchard
 /// circuit.
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
-#[cfg(all(feature = "orchard", feature = "prover"))]
+#[cfg(feature = "orchard")]
 pub(crate) fn verify_witnesses_root_to_anchor(
     bundle: &orchard::pczt::Bundle,
     anchor: orchard::Anchor,
@@ -2094,9 +2094,9 @@ pub(crate) fn verify_witnesses_root_to_anchor(
         let Some(witness) = spend.witness() else {
             continue;
         };
-        let Some(value) = spend.value() else {
-            continue;
-        };
+        let value = spend
+            .value()
+            .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
         if value.inner() == 0 {
             continue;
         }
@@ -2111,7 +2111,7 @@ pub(crate) fn verify_witnesses_root_to_anchor(
             .rseed()
             .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
 
-        let note = orchard::Note::from_parts(recipient, *value, rho, rseed, *spend.note_version())
+        let note = orchard::Note::from_parts(recipient, value, rho, rseed, *spend.note_version())
             .into_option()
             .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
         let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());

@@ -1712,8 +1712,12 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
     check_v2_round_trip(&pczt);
 
     assert!(matches!(
-        Updater::new(pczt.clone()).expect("valid PCZT").set_sapling_anchor(sapling::Anchor::empty_tree()),
-        Err(pczt::roles::updater::AnchorUpdateError::ConflictingAnchor)
+        Updater::new(pczt.clone())
+            .expect("valid PCZT")
+            .set_sapling_anchor(sapling::Anchor::empty_tree()),
+        Err(pczt::roles::updater::AnchorUpdateError::Witness(
+            pczt::roles::updater::WitnessUpdateError::InconsistentWitness
+        ))
     ));
 
     let mut signer = Signer::new(pczt).unwrap();
@@ -1759,10 +1763,14 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
         .create_sapling_proofs(UnwrapErr(SysRng), &sapling_prover, &sapling_prover)
         .unwrap()
         .finish();
-    assert!(matches!(
-        Updater::new(proved.clone()).expect("valid PCZT").set_sapling_anchor(anchor),
-        Err(pczt::roles::updater::AnchorUpdateError::ProofAlreadyPresent)
-    ));
+    let reanchored = Updater::new(proved.clone())
+        .expect("valid PCZT")
+        .set_sapling_anchor(anchor)
+        .unwrap()
+        .finish();
+    // Setting the anchor the proofs were made against does not replace it, so the
+    // proofs stay valid and are kept.
+    assert!(!Prover::new(reanchored).unwrap().requires_sapling_proofs());
 
     let (spend_vk, output_vk) = sapling_prover.verifying_keys();
     let tx = TransactionExtractor::new(proved)
@@ -2493,8 +2501,12 @@ fn redacted_orchard_anchor_can_be_restored_after_signing() {
         .set_orchard_anchor(anchor)
         .unwrap();
     assert!(matches!(
-        Updater::new(pczt.clone()).expect("valid PCZT").set_orchard_anchor(orchard::Anchor::empty_tree()),
-        Err(pczt::roles::updater::AnchorUpdateError::ConflictingAnchor)
+        Updater::new(pczt.clone())
+            .expect("valid PCZT")
+            .set_orchard_anchor(orchard::Anchor::empty_tree()),
+        Err(pczt::roles::updater::AnchorUpdateError::Witness(
+            pczt::roles::updater::WitnessUpdateError::InconsistentWitness
+        ))
     ));
 
     let redacted = Redactor::new(pczt)
@@ -2548,10 +2560,14 @@ fn redacted_orchard_anchor_can_be_restored_after_signing() {
         .finish();
     check_v2_round_trip(&proved);
 
-    assert!(matches!(
-        Updater::new(proved.clone()).expect("valid PCZT").set_orchard_anchor(anchor),
-        Err(pczt::roles::updater::AnchorUpdateError::ProofAlreadyPresent)
-    ));
+    let reanchored = Updater::new(proved.clone())
+        .expect("valid PCZT")
+        .set_orchard_anchor(anchor)
+        .unwrap()
+        .finish();
+    // Setting the anchor the proof was made against does not replace it, so the
+    // proof stays valid and is kept.
+    assert!(!Prover::new(reanchored).unwrap().requires_orchard_proof());
 
     let tx = TransactionExtractor::new(proved)
         .extract(UnwrapErr(SysRng))
@@ -3246,6 +3262,35 @@ fn redacted_anchor_is_not_resolved() {
 
 #[test]
 fn builder_can_defer_anchors_until_proving() {
+    check_deferred_anchor_workflow(nu6_3_test_network());
+}
+
+#[test]
+#[cfg(all(feature = "unstable-pczt-v3", zcash_unstable = "nutachyon"))]
+fn v7_builder_preserves_explicit_fee_with_deferred_anchors() {
+    let tx = check_deferred_anchor_workflow(zcash_protocol::local_consensus::LocalNetwork {
+        nu_tachyon: Some(BlockHeight::from_u32(1)),
+        ..nu8_test_network()
+    });
+    assert_eq!(tx.version(), zcash_primitives::transaction::TxVersion::V7);
+    assert_eq!(
+        tx.consensus_branch_id(),
+        zcash_protocol::consensus::BranchId::NuTachyon
+    );
+}
+
+fn check_deferred_anchor_workflow(
+    params: zcash_protocol::local_consensus::LocalNetwork,
+) -> zcash_primitives::transaction::Transaction {
+    let transport = |pczt: Pczt| {
+        #[cfg(feature = "unstable-pczt-v3")]
+        if *pczt.global().tx_version() == zcash_protocol::constants::V7_TX_VERSION {
+            check_v3_round_trip(&pczt);
+            return Pczt::parse(&pczt.serialize().unwrap()).unwrap();
+        }
+        check_v2_round_trip(&pczt);
+        Pczt::parse(&v2::Pczt::try_from(pczt).unwrap().serialize()).unwrap()
+    };
     let mut rng = UnwrapErr(SysRng);
 
     let orchard_sk = orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap();
@@ -3256,7 +3301,8 @@ fn builder_can_defer_anchors_until_proving() {
     let recipient = orchard_fvk.address_at(0u32, orchard::keys::Scope::External);
 
     // Pretend we already received an Orchard note.
-    let value = orchard::value::NoteValue::from_raw(1_000_000);
+    let funding = Zatoshis::const_from_u64(1_000_000);
+    let value = orchard::value::NoteValue::from_raw(funding.into_u64());
     let note = {
         let orchard_bundle_version = orchard::bundle::BundleVersion::orchard_v2();
         let mut orchard_builder = orchard::builder::Builder::new(
@@ -3300,9 +3346,24 @@ fn builder_can_defer_anchors_until_proving() {
 
     // Build the transaction with BOTH shielded anchors deferred to proving time (ZIP 374):
     // no anchor and no witness is supplied at build time.
+    let target_height = BlockHeight::from_u32(10_000_000);
+    /// Each bundle contains one real entry padded to two actions.
+    const ACTIONS_PER_POOL: usize = 2;
+    let expected_fee = zip317::FeeRule::standard()
+        .fee_required(
+            &params,
+            target_height,
+            [],
+            [],
+            0,
+            0,
+            ACTIONS_PER_POOL,
+            ACTIONS_PER_POOL,
+        )
+        .unwrap();
     let mut builder = DeferredPcztBuilder::new::<zip317::FeeRule>(
-        nu6_3_test_network(),
-        10_000_000.into(),
+        params,
+        target_height,
         BundlePadding::DEFAULT,
         BundlePadding::DEFAULT,
     )
@@ -3314,10 +3375,14 @@ fn builder_can_defer_anchors_until_proving() {
         .add_ironwood_output::<zip317::FeeRule>(
             Some(orchard_ovk),
             recipient,
-            Zatoshis::const_from_u64(980_000),
+            (funding - expected_fee).unwrap(),
             MemoBytes::empty(),
         )
         .unwrap();
+    assert_eq!(
+        builder.get_fee(&zip317::FeeRule::standard()).unwrap(),
+        expected_fee
+    );
     let PcztResult {
         pczt_parts,
         orchard_meta,
@@ -3325,11 +3390,17 @@ fn builder_can_defer_anchors_until_proving() {
     } = builder
         .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
         .unwrap();
+    #[cfg(feature = "unstable-pczt-v3")]
+    if pczt_parts.version == zcash_primitives::transaction::TxVersion::V7 {
+        assert_eq!(pczt_parts.fee(), expected_fee);
+        assert_eq!(pczt_parts.zip233_amount(), Zatoshis::ZERO);
+    }
+    let expected_expiry_height = pczt_parts.expiry_height;
     // The Creator strips the builder's internal placeholders: both anchors and the real
     // spend's witness are ABSENT. The fabricated dummy spends keep their (dummy) witnesses:
     // the prover needs a path for every spend, and any path is valid for a zero-valued
     // note.
-    let pczt = Creator::build_from_parts(pczt_parts).unwrap();
+    let pczt = transport(Creator::build_from_parts(pczt_parts).unwrap());
     assert!(pczt.orchard().anchor().is_none());
     assert!(pczt.ironwood().anchor().is_none());
     let index = orchard_meta.spend_action_index(0).unwrap();
@@ -3340,18 +3411,16 @@ fn builder_can_defer_anchors_until_proving() {
             assert!(action.spend().witness().is_some());
         }
     }
-    check_v2_round_trip(&pczt);
-
-    // I/O finalization and signing need neither anchors nor witnesses under V6.
+    // I/O finalization and signing need neither anchors nor witnesses under V6 or V7.
     let pczt = IoFinalizer::new(pczt)
         .finalize_io(UnwrapErr(SysRng))
         .unwrap();
     let mut signer = Signer::new(pczt).unwrap();
-    let sighash = signer.shielded_sighash().unwrap();
+    let sighash = signer.orchard_sighash(index).unwrap();
     signer
         .sign_orchard(UnwrapErr(SysRng), index, &orchard_ask)
         .unwrap();
-    let signed = signer.finish();
+    let signed = transport(signer.finish());
 
     // Proving without the real anchor fails: the deferral cannot be silently ignored.
     assert!(
@@ -3362,7 +3431,7 @@ fn builder_can_defer_anchors_until_proving() {
     );
 
     // At proving time, install the real anchor and witness. The sighash is unchanged and
-    // the pre-made signature still verifies, because V6 signatures commit to neither
+    // the pre-made signature still verifies, because V6 and V7 signatures commit to neither
     // shielded anchors nor witnesses.
     let updated = Updater::new(signed)
         .expect("valid PCZT")
@@ -3377,7 +3446,7 @@ fn builder_can_defer_anchors_until_proving() {
     assert_eq!(
         Signer::new(updated.clone())
             .unwrap()
-            .shielded_sighash()
+            .orchard_sighash(index)
             .unwrap(),
         sighash
     );
@@ -3398,12 +3467,16 @@ fn builder_can_defer_anchors_until_proving() {
         .create_ironwood_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
         .unwrap()
         .finish();
-    check_v2_round_trip(&proved);
-
-    let tx = TransactionExtractor::new(proved)
+    let tx = TransactionExtractor::new(transport(proved))
         .extract(UnwrapErr(SysRng))
         .unwrap();
-    assert_eq!(u32::from(tx.expiry_height()), 10_000_040);
+    assert_eq!(tx.expiry_height(), expected_expiry_height);
+    #[cfg(feature = "unstable-pczt-v3")]
+    if tx.version() == zcash_primitives::transaction::TxVersion::V7 {
+        assert_eq!(tx.fee_amount(), Some(expected_fee));
+        assert_eq!(tx.zip233_amount(), Zatoshis::ZERO);
+    }
+    tx
 }
 
 #[test]

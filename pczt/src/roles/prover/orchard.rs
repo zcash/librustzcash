@@ -90,7 +90,7 @@ impl super::Prover {
 /// Errors that can occur while creating Orchard proofs for a PCZT.
 #[derive(Debug)]
 pub enum OrchardError {
-    /// A non-zero-valued spend's `witness` does not root to the bundle's anchor.
+    /// A spend's present witness cannot be verified against the bundle's anchor.
     InconsistentWitness(crate::orchard::AnchorConsistencyError),
     Parser(crate::orchard::ParseError),
     Prover(orchard::pczt::ProverError),

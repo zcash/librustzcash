@@ -694,6 +694,8 @@ mod role_tests {
     #[cfg(zcash_unstable = "nutachyon")]
     use zcash_protocol::consensus::BranchId;
 
+    /// The largest proof drawn for an Orchard-protocol bundle.
+    const MAX_PROOF_BYTES: usize = 64;
     /// The amount by which a tampered fee or ZIP 233 amount may exceed a fixture's,
     /// which is at most `MAX_MONEY / 2`, while staying within `MAX_MONEY`.
     const MAX_TAMPER: u64 = MAX_MONEY / 2;
@@ -998,6 +1000,62 @@ mod role_tests {
                     ValidationError::NonAllSighash
                 ))
             ));
+        }
+
+        /// Replacing an Orchard-protocol bundle's anchor clears its proof and keeps its
+        /// signatures; setting the same anchor again keeps the proof.
+        #[test]
+        fn reanchoring_orchard_protocol_pools_clears_only_proofs_and_preserves_signatures(
+            expiry_height in 0..=MAX_V7_EXPIRY_HEIGHT,
+            exp_signature in prop::array::uniform::<_, 64>(any::<u8>()),
+            stale_anchor in any::<[u8; 32]>(),
+            stale_proof in collection::vec(any::<u8>(), 1..=MAX_PROOF_BYTES),
+            exp_proof in collection::vec(any::<u8>(), 1..=MAX_PROOF_BYTES),
+        ) {
+            let coin_type = mainnet::COIN_TYPE;
+            let sapling_anchor = None;
+            let orchard_anchor = None;
+            let mut pczt = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+                .unwrap()
+                .build()
+                .unwrap();
+            let exp_anchor = Anchor::empty_tree();
+            prop_assume!(stale_anchor != exp_anchor.to_bytes());
+            for bundle in [&mut pczt.orchard, &mut pczt.ironwood] {
+                let mut action = dummy_action();
+                action.spend.spend_auth_sig = Some(exp_signature);
+                bundle.actions.push(action);
+                bundle.anchor = Some(stale_anchor);
+                bundle.zkproof = Some(stale_proof.clone());
+            }
+            let updated = Updater::new(pczt)
+                .unwrap()
+                .set_orchard_anchor(exp_anchor)
+                .unwrap()
+                .set_ironwood_anchor(exp_anchor)
+                .unwrap()
+                .finish();
+            for bundle in [&updated.orchard, &updated.ironwood] {
+                prop_assert_eq!(bundle.anchor, Some(exp_anchor.to_bytes()));
+                prop_assert!(bundle.zkproof.is_none());
+                prop_assert_eq!(bundle.actions[0].spend.spend_auth_sig, Some(exp_signature));
+            }
+
+            let mut proven = updated;
+            proven.orchard.zkproof = Some(exp_proof.clone());
+            proven.ironwood.zkproof = Some(exp_proof.clone());
+            let reanchored = Updater::new(proven)
+                .unwrap()
+                .set_orchard_anchor(exp_anchor)
+                .unwrap()
+                .set_ironwood_anchor(exp_anchor)
+                .unwrap()
+                .finish();
+            for bundle in [&reanchored.orchard, &reanchored.ironwood] {
+                prop_assert_eq!(bundle.anchor, Some(exp_anchor.to_bytes()));
+                prop_assert_eq!(bundle.zkproof.as_ref(), Some(&exp_proof));
+                prop_assert_eq!(bundle.actions[0].spend.spend_auth_sig, Some(exp_signature));
+            }
         }
 
         #[test]
