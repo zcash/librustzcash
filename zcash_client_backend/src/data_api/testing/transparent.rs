@@ -7,6 +7,7 @@ use std::{
 use assert_matches::assert_matches;
 
 use nonempty::NonEmpty;
+use proptest::prelude::*;
 use sapling::zip32::ExtendedSpendingKey;
 use subtle::ConditionallySelectable;
 use transparent::{
@@ -85,6 +86,20 @@ use crate::{
 };
 
 pub use super::pool::locking::transparent_note_locking;
+
+/// Returns a strategy for a [`TransactionExpiry`], built from [`super::arb_expiry_height_field`].
+///
+/// Preconditions: None.
+///
+/// Inputs: None.
+///
+/// Outputs: the strategy, which generates [`TransactionExpiry::NEVER`] with non-negligible
+/// weight.
+///
+/// Side effects: None.
+pub fn arb_transaction_expiry() -> impl Strategy<Value = TransactionExpiry> {
+    super::arb_expiry_height_field().prop_map(TransactionExpiry::from_expiry_height)
+}
 
 /// Mines and scans empty blocks until a payment mined at `paid_at` has [`SETTLEMENT_DEPTH`]
 /// confirmations.

@@ -17,6 +17,7 @@ use assert_matches::assert_matches;
 use group::ff::Field;
 use incrementalmerkletree::{Marking, Position, Retention};
 use nonempty::NonEmpty;
+use proptest::prelude::*;
 use rand::{CryptoRng, Rng, RngExt, SeedableRng};
 use rand_chacha::ChaChaRng;
 use secrecy::{ExposeSecret, Secret, SecretVec};
@@ -66,7 +67,9 @@ use zcash_primitives::{
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
     ShieldedPool,
-    consensus::{self, BlockHeight, Network, NetworkUpgrade, Parameters as _},
+    consensus::{
+        self, BlockHeight, H0, Network, NetworkUpgrade, Parameters as _, testing::arb_block_height,
+    },
     local_consensus::LocalNetwork,
     memo::{Memo, MemoBytes},
     value::{ZatBalance, Zatoshis},
@@ -148,6 +151,27 @@ pub mod sapling;
 pub mod orchard;
 #[cfg(feature = "transparent-inputs")]
 pub mod transparent;
+
+/// Returns a strategy for the expiry height field of a transaction.
+///
+/// Preconditions: None.
+///
+/// Inputs: None.
+///
+/// Outputs: the strategy. It generates zero, which [ZIP 203] specifies as a transaction that
+/// never expires, and the greatest height, each with a weight comparable to that of an
+/// arbitrary height.
+///
+/// Side effects: None.
+///
+/// [ZIP 203]: https://zips.z.cash/zip-0203
+pub fn arb_expiry_height_field() -> impl Strategy<Value = BlockHeight> {
+    prop_oneof![
+        Just(H0),
+        arb_block_height(),
+        Just(BlockHeight::from(u32::MAX)),
+    ]
+}
 
 /// Information about a transaction that the wallet is interested in.
 #[derive(Debug)]

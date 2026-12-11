@@ -1784,26 +1784,22 @@ impl TransactionExpiry {
 
 #[cfg(all(test, feature = "transparent-inputs"))]
 mod transaction_expiry_tests {
-    use zcash_protocol::consensus::{BlockHeight, H0};
+    use proptest::prelude::*;
+    use zcash_protocol::consensus::H0;
 
-    use super::TransactionExpiry;
+    use super::{TransactionExpiry, testing::arb_expiry_height_field};
 
-    #[test]
-    fn transaction_expiry_zero_never_expires() {
-        assert_eq!(
-            TransactionExpiry::from_expiry_height(H0),
-            TransactionExpiry::NEVER
-        );
-        assert_eq!(TransactionExpiry::NEVER.last_minable_height(), None);
-    }
-
-    #[test]
-    fn transaction_expiry_round_trips_a_non_zero_height() {
-        for height in [1, 500_000, u32::MAX].map(BlockHeight::from) {
-            assert_eq!(
-                TransactionExpiry::from_expiry_height(height).last_minable_height(),
-                Some(height)
-            );
+    proptest! {
+        /// An expiry height field of zero means that the transaction never expires; any other
+        /// field is the last height at which the transaction can be mined.
+        #[test]
+        fn transaction_expiry_is_never_exactly_for_a_zero_field(
+            expiry_height in arb_expiry_height_field(),
+        ) {
+            let exp_last_minable_height = (expiry_height != H0).then_some(expiry_height);
+            let expiry = TransactionExpiry::from_expiry_height(expiry_height);
+            prop_assert_eq!(expiry.last_minable_height(), exp_last_minable_height);
+            prop_assert_eq!(expiry == TransactionExpiry::NEVER, expiry_height == H0);
         }
     }
 }
