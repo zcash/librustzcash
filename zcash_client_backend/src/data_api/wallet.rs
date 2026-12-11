@@ -970,8 +970,10 @@ where
     }
 
     // Record the requested version on the proposal so that it is carried through to transaction
-    // building; when `None`, building falls back to the version implied by the target height.
-    Ok(proposal.with_proposed_version(proposed_version))
+    // building, keeping a version that input selection chose when none was requested. When the
+    // proposal has none, building falls back to the version implied by the target height.
+    let version = proposed_version.or(proposal.proposed_version());
+    Ok(proposal.with_proposed_version(version))
 }
 
 /// Returns whether `request` is worth attempting as a canonical ZIP 318 crossing: a single

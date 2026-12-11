@@ -8,6 +8,7 @@ use std::{
 use nonempty::NonEmpty;
 #[cfg(feature = "transparent-inputs")]
 use transparent::address::TransparentAddress;
+use transparent::bundle::pq;
 #[cfg(feature = "orchard")]
 use zcash_primitives::transaction::components::orchard::{
     ACTION_SIZE as ORCHARD_ACTION_SIZE, BUNDLE_OVERHEAD as ORCHARD_BUNDLE_OVERHEAD,
@@ -139,6 +140,19 @@ pub enum ProposalError {
     /// consensus rule after NU6.3: no payment may add value to the Orchard pool, so such a payment
     /// cannot be delivered as a plain Orchard output either.)
     OrchardReceiverRequiresIronwood(TxVersion),
+    /// A payment to a post-quantum P2SH receiver requires a version 7 transaction, and the
+    /// explicitly-requested transaction version is a different one.
+    PqReceiverRequiresV7(TxVersion),
+    /// A payment to a post-quantum P2SH receiver is below the relay dust threshold of
+    /// [ZIP 273], and the change strategy's dust output policy rejects dust.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273#relay-policy
+    PqPaymentBelowDustThreshold {
+        /// The index of the payment in the transaction request.
+        payment_index: usize,
+        /// The value of the payment.
+        value: Zatoshis,
+    },
     /// After Ironwood activation, a proposal step would create value in the Orchard pool.
     /// The turnstile only permits value to leave the pool: a step may return change to it
     /// only when strictly less value returns than the step's Orchard inputs remove.
@@ -328,6 +342,18 @@ impl Display for ProposalError {
                 f,
                 "After NU6.3 activation, a payment to an Orchard receiver requires a version 6 (Ironwood) transaction, but version {version:?} was requested."
             ),
+            ProposalError::PqReceiverRequiresV7(version) => write!(
+                f,
+                "A payment to a post-quantum P2SH receiver requires a version 7 transaction, but version {version:?} was requested."
+            ),
+            ProposalError::PqPaymentBelowDustThreshold {
+                payment_index,
+                value,
+            } => write!(
+                f,
+                "Payment {payment_index} to a post-quantum P2SH receiver, of {} zatoshis, is below the relay dust threshold.",
+                u64::from(*value)
+            ),
             ProposalError::TransactionTooLarge {
                 estimated_size,
                 limit,
@@ -393,9 +419,9 @@ pub struct Proposal<FeeRuleT, NoteRef> {
     /// see [`Step::anchor_height`]).
     confirmations_policy: ConfirmationsPolicy,
     steps: NonEmpty<Step<NoteRef>>,
-    /// The transaction version explicitly requested when the proposal was constructed, if any.
-    /// When `None`, the transaction is built at the version implied by the target height (version 6
-    /// from NU6.3 onward).
+    /// The transaction version to build, if one was requested or chosen during proposal
+    /// construction. When `None`, the transaction is built at the version implied by the target
+    /// height (version 6 from NU6.3 onward).
     proposed_version: Option<TxVersion>,
 }
 
@@ -550,17 +576,16 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         self.confirmations_policy
     }
 
-    /// Returns the transaction version explicitly requested when the proposal was constructed, if
-    /// any. When `None`, the transaction is built at the version implied by the target height
+    /// Returns the transaction version to build, if one was requested or chosen during proposal
+    /// construction. When `None`, the transaction is built at the version implied by the target height
     /// (version 6 from NU6.3 onward).
     pub fn proposed_version(&self) -> Option<TxVersion> {
         self.proposed_version
     }
 
-    /// Returns this proposal with its requested transaction version set to the given value.
+    /// Returns this proposal with the transaction version to build set to the given value.
     ///
-    /// This records the version passed to proposal construction so that it is carried through to
-    /// transaction building; it does not re-validate the proposal against the version.
+    /// This does not re-validate the proposal against the version.
     pub fn with_proposed_version(mut self, proposed_version: Option<TxVersion>) -> Self {
         self.proposed_version = proposed_version;
         self
@@ -1396,9 +1421,16 @@ impl<NoteRef> Step<NoteRef> {
             )
             .sum::<usize>();
 
-        // Transparent outputs.
+        // Transparent outputs. A transparent payment may be to a legacy address or to a
+        // post-quantum P2SH receiver, so charge each one the larger of the two sizes.
+        const TRANSPARENT_PAYMENT_OUTPUT_SIZE: usize =
+            if pq::OUTPUT_BYTES > P2PKH_STANDARD_OUTPUT_SIZE {
+                pq::OUTPUT_BYTES
+            } else {
+                P2PKH_STANDARD_OUTPUT_SIZE
+            };
         let transparent_payment_outputs =
-            self.output_count_in_pool(PoolType::Transparent) * P2PKH_STANDARD_OUTPUT_SIZE;
+            self.output_count_in_pool(PoolType::Transparent) * TRANSPARENT_PAYMENT_OUTPUT_SIZE;
         let transparent_change_outputs =
             self.change_count_in_pool(PoolType::Transparent) * P2PKH_STANDARD_OUTPUT_SIZE;
         let transparent_present = !self.transparent_inputs().is_empty()
