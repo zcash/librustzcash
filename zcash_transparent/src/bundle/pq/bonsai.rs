@@ -367,6 +367,21 @@ impl fmt::Debug for SigningKey {
     }
 }
 
+/// Strategies for Bonsai keys.
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing {
+    use proptest::prelude::*;
+
+    use super::{PUBLIC_KEY_BYTES, PublicKey};
+
+    /// Generates a public key with arbitrary encoding bytes.
+    ///
+    /// The bytes are not checked to be the output of key generation.
+    pub fn arb_public_key() -> impl Strategy<Value = PublicKey> {
+        any::<[u8; PUBLIC_KEY_BYTES]>().prop_map(PublicKey::from_array)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::format;
