@@ -5,7 +5,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::Pczt;
+use crate::{Pczt, common::determine_lock_time_with_pq};
 
 pub struct Combiner {
     pczts: Vec<Pczt>,
@@ -34,6 +34,16 @@ impl Combiner {
         // Merging never removes an input or a flag violation, so an invalid
         // intermediate result leaves the final one invalid.
         combined.validate().map_err(Error::InvalidPczt)?;
+        if combined.global.is_v7()
+            && determine_lock_time_with_pq(
+                &combined.global,
+                &combined.transparent.inputs,
+                &combined.transparent.pq_inputs,
+            )
+            .is_none()
+        {
+            return Err(Error::IncompatibleLockTimes);
+        }
         Ok(combined)
     }
 }
@@ -123,4 +133,6 @@ pub enum Error {
     /// The PCZTs set the same field to conflicting values, or one adds inputs or
     /// outputs that the other's modification flags forbid.
     DataMismatch,
+    /// The merged V7 legacy and PQ inputs have no common lock-time type.
+    IncompatibleLockTimes,
 }
