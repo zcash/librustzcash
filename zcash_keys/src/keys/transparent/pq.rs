@@ -41,6 +41,9 @@ pub const MAX_SEED_BYTES: usize = 252;
 const EXTERNAL_SCOPE_INDEX: u32 = 0;
 /// The child index, before hardening, of the internal scope in the ZIP 333 key tree.
 const INTERNAL_SCOPE_INDEX: u32 = 1;
+/// The number of key indices in a scope: 2<sup>31</sup>, the number of hardened child
+/// indices in ZIP 32.
+const KEY_INDEX_COUNT: u32 = 1 << 31;
 
 // The secret `K` and the public seed `S` are a prefix of the cryptovalue.
 const _: () = assert!(SECRET_BYTES + PUBLIC_SEED_BYTES <= CRYPTOVALUE_BYTES);
@@ -69,7 +72,7 @@ impl PqKeyIndex {
 
     /// Returns the key index `index`, or `None` if it is 2<sup>31</sup> or more.
     pub const fn from_u32(index: u32) -> Option<Self> {
-        if index < (1 << 31) {
+        if index < KEY_INDEX_COUNT {
             Some(Self(index))
         } else {
             None
@@ -201,7 +204,7 @@ fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, P
         Err(PqDerivationError::UnsupportedScheme(origin.scheme))
     } else {
         let tag = [origin.scheme.to_byte(), origin.mode.to_byte()];
-        let cryptovalue = Zeroizing::new(
+        let cryptovalue: Zeroizing<[u8; CRYPTOVALUE_BYTES]> = Zeroizing::new(
             cryptovalue_from_subpath(
                 CONTEXT_STRING,
                 seed,
@@ -221,11 +224,15 @@ fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, P
                 }
             })?,
         );
-        // `K` is the first 40 bytes of the cryptovalue and `S` the next 20; the rest is
-        // discarded.
-        let (secret, rest) = cryptovalue.split_at(SECRET_BYTES);
-        let secret = SigningSecret::from_bytes(secret.try_into().expect("40 bytes"));
-        let public_seed = rest[..PUBLIC_SEED_BYTES].try_into().expect("20 bytes");
+        // `K` is the first `SECRET_BYTES` bytes of the cryptovalue and `S` the next
+        // `PUBLIC_SEED_BYTES`; the rest is discarded.
+        let (secret, rest) = cryptovalue
+            .split_first_chunk::<SECRET_BYTES>()
+            .expect("the cryptovalue has at least `SECRET_BYTES + PUBLIC_SEED_BYTES` bytes");
+        let (public_seed, _) = rest
+            .split_first_chunk::<PUBLIC_SEED_BYTES>()
+            .expect("the cryptovalue has at least `SECRET_BYTES + PUBLIC_SEED_BYTES` bytes");
+        let secret = SigningSecret::from_bytes(*secret);
         Ok(SigningKey::from_seed(origin.mode, &secret, public_seed))
     }
 }
@@ -643,11 +650,13 @@ mod tests {
 
     #[test]
     fn key_indices_have_their_zip_333_range() {
+        // ZIP 32 has 2^31 hardened child indices.
+        const HARDENED_INDEX_COUNT: u32 = 1 << 31;
         assert_eq!(
-            PqKeyIndex::from_u32((1 << 31) - 1).map(PqKeyIndex::to_u32),
-            Some((1 << 31) - 1)
+            PqKeyIndex::from_u32(HARDENED_INDEX_COUNT - 1).map(PqKeyIndex::to_u32),
+            Some(HARDENED_INDEX_COUNT - 1)
         );
-        assert_eq!(PqKeyIndex::from_u32(1 << 31), None);
+        assert_eq!(PqKeyIndex::from_u32(HARDENED_INDEX_COUNT), None);
     }
 
     #[test]

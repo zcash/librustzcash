@@ -86,7 +86,7 @@ rand_chacha.workspace = true
 rand_core.workspace = true
 sapling = { workspace = true, features = ["test-dependencies"] }
 secp256k1.workspace = true
-transparent = { workspace = true, features = ["test-dependencies", "pq-verification"] }
+transparent = { workspace = true, features = ["test-dependencies"] }
 zeroize.workspace = true
 zcash_address = { workspace = true, features = ["test-dependencies"] }
 zcash_script.workspace = true
