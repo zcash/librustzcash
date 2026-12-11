@@ -139,7 +139,9 @@ mod tests {
         pczt.orchard.actions.push(dummy_action());
 
         assert!(matches!(
-            Prover::new(pczt).create_orchard_proof(UnwrapErr(SysRng), proving_key()),
+            Prover::new(pczt)
+                .expect("valid PCZT")
+                .create_orchard_proof(UnwrapErr(SysRng), proving_key()),
             Err(OrchardError::Parser(
                 crate::orchard::ParseError::MissingAnchor
             ))
@@ -155,7 +157,9 @@ mod tests {
         pczt.ironwood.actions.push(dummy_action());
 
         assert!(matches!(
-            Prover::new(pczt).create_ironwood_proof(UnwrapErr(SysRng), proving_key()),
+            Prover::new(pczt)
+                .expect("valid PCZT")
+                .create_ironwood_proof(UnwrapErr(SysRng), proving_key()),
             Err(IronwoodError::Parser(
                 crate::orchard::ParseError::MissingAnchor
             ))
@@ -173,6 +177,7 @@ mod tests {
             .unwrap();
 
         let pczt = Prover::new(pczt)
+            .expect("valid PCZT")
             .create_orchard_proof(UnwrapErr(SysRng), proving_key())
             .unwrap()
             .finish();
@@ -195,6 +200,7 @@ mod tests {
             .unwrap();
 
         let pczt = Prover::new(pczt)
+            .expect("valid PCZT")
             .create_ironwood_proof(UnwrapErr(SysRng), proving_key())
             .unwrap()
             .finish();

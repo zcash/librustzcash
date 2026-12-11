@@ -99,7 +99,9 @@ mod tests {
 
         let prover = LocalTxProver::bundled();
         assert!(matches!(
-            Prover::new(pczt).create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover),
+            Prover::new(pczt)
+                .expect("valid PCZT")
+                .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover),
             Err(SaplingError::Parser(
                 crate::sapling::ParseError::MissingAnchor
             ))
@@ -120,6 +122,7 @@ mod tests {
 
         let prover = LocalTxProver::bundled();
         let pczt = Prover::new(pczt)
+            .expect("valid PCZT")
             .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover)
             .unwrap()
             .finish();

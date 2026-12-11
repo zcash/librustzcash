@@ -200,6 +200,7 @@ impl ShieldedPoolTester for SaplingPoolTester {
         let extsk = Self::usk_to_sk(usk);
 
         Ok(pczt::roles::updater::Updater::new(pczt)
+            .expect("valid PCZT")
             .update_sapling_with(|mut updater| {
                 let non_dummy_spends = updater
                     .bundle()

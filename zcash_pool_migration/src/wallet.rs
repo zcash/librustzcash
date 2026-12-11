@@ -831,6 +831,7 @@ where
         // Install the deferred data through the Updater role: the Orchard source anchor and every
         // spend's witness, plus (for a transfer) the Ironwood destination anchor.
         let mut updater = Updater::new(pczt)
+            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?
             .set_orchard_anchor(anchor)
             .map_err(WalletProveError::Anchor)?
             .set_orchard_spend_witnesses(witnesses)
@@ -846,6 +847,7 @@ where
         // post-NU6.3 Orchard proving key.
         let pk = cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3);
         let orchard_proven = Prover::new(updated)
+            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?
             .create_orchard_proof(&mut self.rng, pk)
             .map_err(|e| WalletProveError::Prove(alloc::format!("orchard proof: {e:?}")))?;
         let proven = if has_ironwood {

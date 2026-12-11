@@ -3546,6 +3546,7 @@ where
         .collect::<HashMap<_, _>>();
 
     let pczt = Updater::new(io_finalized)
+        .expect("PCZT was IO-finalized")
         .update_global_with(|mut updater| {
             updater.set_proprietary(
                 PROPRIETARY_PROPOSAL_INFO.into(),
@@ -3974,26 +3975,27 @@ where
     let mut output_addresses = vec![];
     // The indices of the outputs that carry a derivation from the seed of the cosigner.
     let mut outputs_derived_from_seed = vec![];
-    let updater = Updater::new(pczt).update_transparent_with(|updater| {
-        for input in updater.bundle().inputs() {
-            input_addresses.push(TransparentAddress::from_script_from_chain(
-                input.script_pubkey(),
-            ));
-        }
-        for (index, output) in updater.bundle().outputs().iter().enumerate() {
-            output_addresses.push(TransparentAddress::from_script_pubkey(
-                output.script_pubkey(),
-            ));
-            if output
-                .bip32_derivation()
-                .values()
-                .any(|derivation| derivation.seed_fingerprint() == &seed_fingerprint.to_bytes())
-            {
-                outputs_derived_from_seed.push(index);
-            }
-        }
-        Ok(())
-    })?;
+    let updater =
+        Updater::new(pczt)
+            .expect("PCZT invariants checked on creation")
+            .update_transparent_with(|updater| {
+                for input in updater.bundle().inputs() {
+                    input_addresses.push(TransparentAddress::from_script_from_chain(
+                        input.script_pubkey(),
+                    ));
+                }
+                for (index, output) in updater.bundle().outputs().iter().enumerate() {
+                    output_addresses.push(TransparentAddress::from_script_pubkey(
+                        output.script_pubkey(),
+                    ));
+                    if output.bip32_derivation().values().any(|derivation| {
+                        derivation.seed_fingerprint() == &seed_fingerprint.to_bytes()
+                    }) {
+                        outputs_derived_from_seed.push(index);
+                    }
+                }
+                Ok(())
+            })?;
 
     if input_addresses.is_empty() {
         return Err(PcztError::NoTransparentInputs.into());
@@ -4165,14 +4167,16 @@ where
     DbT: WalletWrite,
 {
     let mut output_addresses = vec![];
-    Updater::new(pczt.clone()).update_transparent_with(|updater| {
-        for output in updater.bundle().outputs() {
-            output_addresses.extend(TransparentAddress::from_script_pubkey(
-                output.script_pubkey(),
-            ));
-        }
-        Ok(())
-    })?;
+    Updater::new(pczt.clone())
+        .expect("PCZT invariants checked on creation")
+        .update_transparent_with(|updater| {
+            for output in updater.bundle().outputs() {
+                output_addresses.extend(TransparentAddress::from_script_pubkey(
+                    output.script_pubkey(),
+                ));
+            }
+            Ok(())
+        })?;
 
     Ok(wallet_db
         .expose_internal_addresses(account_id, &output_addresses)
@@ -4276,6 +4280,7 @@ fn full_signer_view(pczt: &pczt::Pczt) -> pczt::Pczt {
     }
 
     Redactor::new(pczt.clone())
+        .expect("PCZT invariants checked on creation")
         .redact_global_with(|mut redactor| {
             redactor.redact_proprietary(PROPRIETARY_PROPOSAL_INFO);
         })
@@ -4322,6 +4327,7 @@ fn compact_signer_view(pczt: &pczt::Pczt) -> pczt::Pczt {
     }
 
     Redactor::new(pczt.clone())
+        .expect("PCZT invariants checked on creation")
         .redact_global_with(|mut redactor| {
             redactor.redact_proprietary(PROPRIETARY_PROPOSAL_INFO);
         })
@@ -4405,6 +4411,7 @@ pub fn redact_pczt_for_batch_signer(pczt: &pczt::Pczt) -> pczt::Pczt {
 
     // Apply the policy shared by every external Signer first.
     Redactor::new(redact_pczt_for_signer(pczt, SignerView::Compact))
+        .expect("PCZT invariants checked on creation")
         .redact_orchard_with(|redactor| {
             redact_orchard_bundle(redactor, &orchard_preauthorized);
         })

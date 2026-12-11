@@ -107,6 +107,7 @@ impl TryFrom<crate::Pczt> for Pczt {
 
     /// Converts a V7 PCZT, rejecting missing amounts or invalid version/flag fields.
     fn try_from(pczt: crate::Pczt) -> Result<Self, Self::Error> {
+        pczt.validate().map_err(EncodingError::InvalidPczt)?;
         if !pczt.global.is_v7() {
             return Err(EncodingError::UnsupportedTxVersion);
         }
@@ -159,6 +160,7 @@ impl Pczt {
 
     fn into_logical(self) -> Result<crate::Pczt, ParseError> {
         let pczt = self.into_unvalidated()?;
+        pczt.validate().map_err(ParseError::InvalidPczt)?;
         Ok(pczt)
     }
 
@@ -231,7 +233,7 @@ mod tests {
 
     use super::{Pczt as V3Pczt, *};
     use crate::{
-        EncodingVersion, PCZT_VERSION_2, Pczt,
+        EncodingVersion, PCZT_VERSION_2, Pczt, ValidationError,
         common::EXPIRY_DISABLED,
         roles::{combiner::Combiner, creator::Creator, low_level_signer::Signer as LowLevelSigner},
         v1, v2,
@@ -261,6 +263,36 @@ mod tests {
             outputs: vec![],
             pq_inputs: EmptyPqList,
             pq_outputs: EmptyPqList,
+        }
+    }
+
+    #[test]
+    fn dependency_constrained_signer_checks_stored_v7_accounting() {
+        let expiry_height = EXPIRY_DISABLED;
+        let coin_type = mainnet::COIN_TYPE;
+        let sapling_anchor = None;
+        let orchard_anchor = None;
+        let balanced = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(LowLevelSigner::new(balanced.clone()).is_ok());
+        assert!(matches!(
+            LowLevelSigner::new(empty()),
+            Err(ValidationError::ValueImbalance)
+        ));
+        for pool in [PoolType::SAPLING, PoolType::ORCHARD, PoolType::IRONWOOD] {
+            let mut invalid = balanced.clone();
+            match pool {
+                PoolType::SAPLING => invalid.sapling.value_sum = 1,
+                PoolType::ORCHARD => invalid.orchard.value_sum = (1, false),
+                PoolType::IRONWOOD => invalid.ironwood.value_sum = (1, true),
+                _ => unreachable!(),
+            }
+            assert!(matches!(
+                LowLevelSigner::new(invalid),
+                Err(ValidationError::NonzeroEmptyBundle(p)) if p == pool
+            ));
         }
     }
 
@@ -469,6 +501,24 @@ mod tests {
         assert!(postcard::to_allocvec(&pczt.global).is_err());
     }
 
+    #[test]
+    fn combiner_checks_amounts_and_flags_even_for_a_single_pczt() {
+        let pczt = empty();
+        let mut other = pczt.clone();
+        other.global.fee = Some(Zatoshis::const_from_u64(8));
+        assert!(Combiner::new(vec![pczt.clone(), other]).combine().is_err());
+        let mut other = pczt.clone();
+        other.global.zip233_amount = Zatoshis::const_from_u64(12);
+        assert!(Combiner::new(vec![pczt.clone(), other]).combine().is_err());
+        let mut invalid = pczt.clone();
+        invalid.global.tx_modifiable |= common::FLAG_HAS_SIGHASH_SINGLE;
+        assert!(Combiner::new(vec![invalid]).combine().is_err());
+        let combined = Combiner::new(vec![pczt.clone(), pczt.clone()])
+            .combine()
+            .unwrap();
+        assert_eq!(combined.serialize().unwrap(), pczt.serialize().unwrap());
+    }
+
     proptest! {
         #[test]
         fn amounts_round_trip_losslessly(fee in arb_zatoshis(), zip233 in arb_zatoshis()) {
@@ -559,7 +609,7 @@ mod role_tests {
     };
 
     use crate::{
-        EncodingVersion, ExtractError, ParseError, Pczt,
+        EncodingVersion, ExtractError, ParseError, Pczt, ValidationError,
         common::{DEFAULT_LOCK_TIME, LOCK_TIME_THRESHOLD, MAX_V7_EXPIRY_HEIGHT, MODIFIABLE_FLAGS},
         orchard::testing::dummy_action,
         roles::{
@@ -624,7 +674,207 @@ mod role_tests {
             .unwrap()
     }
 
+    /// A modification-flags byte that a V7 PCZT must not carry.
+    fn arb_invalid_v7_flags() -> impl Strategy<Value = u8> {
+        any::<u8>().prop_filter("only V7 flags", |flags| flags & !MODIFIABLE_FLAGS != 0)
+    }
+
+    /// Every valid transparent sighash type other than ALL, the only one V7 signs.
+    fn arb_non_all_sighash_type() -> impl Strategy<Value = SighashType> {
+        select(vec![
+            SighashType::NONE,
+            SighashType::SINGLE,
+            SighashType::ALL_ANYONECANPAY,
+            SighashType::NONE_ANYONECANPAY,
+            SighashType::SINGLE_ANYONECANPAY,
+        ])
+    }
+
+    /// A nonzero Sapling value sum.
+    fn arb_nonzero_sapling_value_sum() -> impl Strategy<Value = i128> {
+        any::<i64>()
+            .prop_filter("nonzero", |value| *value != 0)
+            .prop_map(i128::from)
+    }
+
+    /// A nonzero Orchard-protocol value sum, as magnitude and sign.
+    fn arb_nonzero_orchard_value_sum() -> impl Strategy<Value = (u64, bool)> {
+        (1..=u64::MAX, any::<bool>())
+    }
+
     proptest! {
+        #[test]
+        fn creator_rejects_repeated_outpoints_with_a_typed_error(funding in arb_funding()) {
+            prop_assert!(matches!(
+                Creator::build_from_parts(funded_parts(&funding, true)),
+                Err(creator::Error::InvalidPczt(
+                    ValidationError::RepeatedOutpoint
+                ))
+            ));
+        }
+
+        #[test]
+        fn roles_reject_repeated_outpoints(funding in arb_funding()) {
+            let mut pczt = funded(&funding);
+            let mut wire = super::Pczt::try_from(pczt.clone()).unwrap();
+            pczt.transparent
+                .inputs
+                .push(pczt.transparent.inputs[0].clone());
+            // Keep the duplicated input's value balanced, so only the repetition is wrong.
+            pczt.transparent.outputs[0].value += funding.value.into_u64();
+            let bundle = wire.transparent.as_mut().unwrap();
+            bundle.inputs = pczt.transparent.inputs.clone();
+            bundle.outputs = pczt.transparent.outputs.clone();
+            prop_assert!(matches!(
+                Pczt::parse(&wire.serialize()),
+                Err(ParseError::InvalidPczt(
+                    ValidationError::RepeatedOutpoint
+                ))
+            ));
+            let rejections = [
+                Combiner::new(vec![pczt.clone()]).combine().is_err(),
+                IoFinalizer::new(pczt.clone()).finalize_io(funding.rng()).is_err(),
+                Signer::new(pczt.clone()).is_err(),
+                LowLevelSigner::new(pczt.clone()).is_err(),
+                Updater::new(pczt.clone()).is_err(),
+                Verifier::new(pczt.clone()).is_err(),
+                Redactor::new(pczt.clone()).is_err(),
+                #[cfg(feature = "prover")]
+                Prover::new(pczt.clone()).is_err(),
+                SpendFinalizer::new(pczt.clone()).finalize_spends().is_err(),
+                TransactionExtractor::new(pczt).extract(funding.rng()).is_err(),
+            ];
+            prop_assert!(rejections.into_iter().all(|rejected| rejected));
+        }
+
+        #[test]
+        fn every_role_rejects_invalid_flags_in_memory(
+            funding in arb_funding(),
+            invalid_flags in arb_invalid_v7_flags(),
+        ) {
+            let mut invalid = funded(&funding);
+            invalid.global.tx_modifiable = invalid_flags;
+            prop_assert!(Combiner::new(vec![invalid.clone()]).combine().is_err());
+            prop_assert!(
+                IoFinalizer::new(invalid.clone())
+                    .finalize_io(funding.rng())
+                    .is_err()
+            );
+            prop_assert!(Signer::new(invalid.clone()).is_err());
+            prop_assert!(LowLevelSigner::new(invalid.clone()).is_err());
+            prop_assert!(Updater::new(invalid.clone()).is_err());
+            prop_assert!(Verifier::new(invalid.clone()).is_err());
+            prop_assert!(Redactor::new(invalid.clone()).is_err());
+            #[cfg(feature = "prover")]
+            prop_assert!(Prover::new(invalid.clone()).is_err());
+            prop_assert!(
+                SpendFinalizer::new(invalid.clone())
+                    .finalize_spends()
+                    .is_err()
+            );
+            prop_assert!(
+                TransactionExtractor::new(invalid)
+                    .extract(funding.rng())
+                    .is_err()
+            );
+        }
+
+        /// The low-level Signer refuses stored accounting that does not balance.
+        #[test]
+        fn low_level_signer_checks_stored_accounting(
+            funding in arb_funding(),
+            wrong_fee in arb_zatoshis(),
+            wrong_zip233_amount in arb_zatoshis(),
+            nonzero_sapling_value_sum in arb_nonzero_sapling_value_sum(),
+            nonzero_orchard_value_sum in arb_nonzero_orchard_value_sum(),
+            nonzero_ironwood_value_sum in arb_nonzero_orchard_value_sum(),
+        ) {
+            prop_assume!(wrong_fee != fee());
+            prop_assume!(wrong_zip233_amount != funding.zip233_amount);
+            let pczt = funded(&funding);
+            let tamperings: [&dyn Fn(&mut Pczt); 5] = [
+                &|pczt| pczt.global.fee = Some(wrong_fee),
+                &|pczt| pczt.global.zip233_amount = wrong_zip233_amount,
+                &|pczt| pczt.sapling.value_sum = nonzero_sapling_value_sum,
+                &|pczt| pczt.orchard.value_sum = nonzero_orchard_value_sum,
+                &|pczt| pczt.ironwood.value_sum = nonzero_ironwood_value_sum,
+            ];
+            for tamper in tamperings {
+                let mut invalid = pczt.clone();
+                tamper(&mut invalid);
+                prop_assert!(LowLevelSigner::new(invalid).is_err());
+            }
+        }
+
+        #[test]
+        fn low_level_signer_rejects_callback_outpoints_and_sighash_changes(
+            funding in arb_funding(),
+            rejected_sighash in arb_non_all_sighash_type(),
+        ) {
+            let pczt = funded(&funding);
+            let mut duplicate = pczt.transparent.clone();
+            duplicate.inputs.push(duplicate.inputs[0].clone());
+            let duplicate = duplicate.into_parsed().unwrap();
+            let repeated = LowLevelSigner::new(pczt.clone())
+                .unwrap()
+                .sign_transparent_with::<Infallible, _>(|_, bundle, _| {
+                    *bundle = duplicate;
+                    Ok(())
+                });
+            prop_assert!(matches!(
+                repeated,
+                Err(low_level_signer::Error::InvalidPczt(
+                    ValidationError::RepeatedOutpoint
+                ))
+            ));
+            let resighed = LowLevelSigner::new(pczt)
+                .unwrap()
+                .sign_transparent_with::<Infallible, _>(|_, bundle, _| {
+                    bundle.inputs_mut()[0].set_sighash_type(rejected_sighash);
+                    Ok(())
+                });
+            prop_assert!(matches!(
+                resighed,
+                Err(low_level_signer::Error::InvalidPczt(
+                    ValidationError::NonAllSighash
+                ))
+            ));
+        }
+
+        #[test]
+        fn roles_reject_nonzero_empty_shielded_deltas(
+            funding in arb_funding(),
+            nonzero_sapling_value_sum in arb_nonzero_sapling_value_sum(),
+            nonzero_orchard_value_sum in arb_nonzero_orchard_value_sum(),
+            nonzero_ironwood_value_sum in arb_nonzero_orchard_value_sum(),
+        ) {
+            let pczt = funded(&funding);
+            let tamperings: [&dyn Fn(&mut Pczt); 3] = [
+                &|pczt| pczt.sapling.value_sum = nonzero_sapling_value_sum,
+                &|pczt| pczt.orchard.value_sum = nonzero_orchard_value_sum,
+                &|pczt| pczt.ironwood.value_sum = nonzero_ironwood_value_sum,
+            ];
+            for tamper in tamperings {
+                let mut invalid = pczt.clone();
+                tamper(&mut invalid);
+                prop_assert!(Signer::new(transport(invalid)).is_err());
+            }
+        }
+
+        #[test]
+        fn extractor_rejects_non_all_sighash_metadata(
+            funding in arb_funding(),
+            rejected_sighash in arb_non_all_sighash_type(),
+        ) {
+            let mut complete = complete(&funding);
+            complete.transparent.inputs[0].sighash_type = rejected_sighash.encode();
+            prop_assert_ne!(complete.transparent.inputs[0].sighash_type, SIGHASH_ALL);
+            prop_assert!(
+                TransactionExtractor::new(transport(complete))
+                    .extract(funding.rng())
+                    .is_err()
+            );
+        }
 
         #[test]
         fn explicit_amounts_survive_the_complete_transparent_workflow(funding in arb_funding()) {
@@ -719,5 +969,19 @@ mod role_tests {
             );
         }
 
+        #[test]
+        fn signer_rejects_coins_above_max_money(
+            funding in arb_funding(),
+            oversized_value in MAX_MONEY + 1..=u64::MAX,
+        ) {
+            let mut pczt = funded(&funding);
+            pczt.transparent.inputs[0].value = oversized_value;
+            prop_assert!(matches!(
+                Signer::new(transport(pczt)),
+                Err(signer::Error::Extract(
+                    ExtractError::TransparentValueBalance(_)
+                ))
+            ));
+        }
     }
 }

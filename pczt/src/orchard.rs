@@ -1595,6 +1595,7 @@ pub(crate) mod v2 {
                 .serialize()
                 .len();
             let redacted = Redactor::new(pczt)
+                .expect("valid PCZT")
                 .redact_orchard_with(|mut orchard| {
                     orchard.redact_actions(|mut action| {
                         action

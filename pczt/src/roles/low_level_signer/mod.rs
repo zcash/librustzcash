@@ -1,4 +1,8 @@
 //! A low-level variant of the Signer role, for dependency-constrained environments.
+//!
+//! Transaction-wide invariants and stored V7 accounting are checked before signing.
+//! Signing callbacks remain responsible for validating signature digests and the
+//! correspondence between private note data, commitments, and displayed recipients.
 
 use crate::Pczt;
 
@@ -8,8 +12,14 @@ pub struct Signer {
 
 impl Signer {
     /// Instantiates the low-level Signer role with the given PCZT.
-    pub fn new(pczt: Pczt) -> Self {
-        Self { pczt }
+    ///
+    /// Rejects invalid modification flags, repeated outpoints, and dummy spend secret
+    /// keys. V7 also requires a supported version group and branch, a valid expiry
+    /// height, representable signature indices, and no value sum on an empty shielded
+    /// bundle; with `unstable-pczt-v3`, the stored fee and ZIP 233 amount must balance.
+    pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
+        pczt.validate_for_signer()?;
+        Ok(Self { pczt })
     }
 
     /// Exposes the capability to sign the Ironwood spends.
@@ -25,9 +35,8 @@ impl Signer {
     /// is detected and returns [`OrchardParseError::SigningClosureModifiedActions`],
     /// leaving the PCZT unmodified.
     #[cfg(feature = "orchard")]
-    pub fn sign_ironwood_with<E, F>(self, f: F) -> Result<Self, E>
+    pub fn sign_ironwood_with<E, F>(self, f: F) -> Result<Self, Error<E>>
     where
-        E: From<OrchardParseError>,
         F: FnOnce(&Pczt, &mut orchard::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
         let mut pczt = self.pczt;
@@ -41,13 +50,14 @@ impl Signer {
             .ironwood
             .clone()
             .into_ironwood_parsed_preverified_for_signing(anchor_requirement)
-            .map_err(OrchardParseError::Parse)?;
+            .map_err(|e| Error::OrchardParse(OrchardParseError::Parse(e)))?;
 
-        f(&pczt, &mut parsed.bundle, &mut tx_modifiable)?;
+        f(&pczt, &mut parsed.bundle, &mut tx_modifiable).map_err(Error::Custom)?;
 
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.ironwood = parsed.reserialize();
-        restore_spend_fvks(&mut pczt.ironwood, &fvk_snapshot).map_err(E::from)?;
+        restore_spend_fvks(&mut pczt.ironwood, &fvk_snapshot).map_err(Error::OrchardParse)?;
+        validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
 
         Ok(Self { pczt })
     }
@@ -65,9 +75,8 @@ impl Signer {
     /// is detected and returns [`OrchardParseError::SigningClosureModifiedActions`],
     /// leaving the PCZT unmodified.
     #[cfg(feature = "orchard")]
-    pub fn sign_orchard_with<E, F>(self, f: F) -> Result<Self, E>
+    pub fn sign_orchard_with<E, F>(self, f: F) -> Result<Self, Error<E>>
     where
-        E: From<OrchardParseError>,
         F: FnOnce(&Pczt, &mut orchard::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
         let mut pczt = self.pczt;
@@ -76,29 +85,30 @@ impl Signer {
         let anchor_requirement =
             crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);
 
-        let bundle_version = crate::orchard::orchard_bundle_version(&pczt.global)
-            .ok_or(OrchardParseError::UnsupportedConsensusBranchId)?;
+        let bundle_version = crate::orchard::orchard_bundle_version(&pczt.global).ok_or(
+            Error::OrchardParse(OrchardParseError::UnsupportedConsensusBranchId),
+        )?;
         let fvk_snapshot = snapshot_spend_fvks(&pczt.orchard);
         let mut parsed = pczt
             .orchard
             .clone()
             .into_parsed_with_version_preverified_for_signing(bundle_version, anchor_requirement)
-            .map_err(OrchardParseError::Parse)?;
+            .map_err(|e| Error::OrchardParse(OrchardParseError::Parse(e)))?;
 
-        f(&pczt, &mut parsed.bundle, &mut tx_modifiable)?;
+        f(&pczt, &mut parsed.bundle, &mut tx_modifiable).map_err(Error::Custom)?;
 
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.orchard = parsed.reserialize();
-        restore_spend_fvks(&mut pczt.orchard, &fvk_snapshot).map_err(E::from)?;
+        restore_spend_fvks(&mut pczt.orchard, &fvk_snapshot).map_err(Error::OrchardParse)?;
+        validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
 
         Ok(Self { pczt })
     }
 
     /// Exposes the capability to sign the Sapling spends.
     #[cfg(feature = "sapling")]
-    pub fn sign_sapling_with<E, F>(self, f: F) -> Result<Self, E>
+    pub fn sign_sapling_with<E, F>(self, f: F) -> Result<Self, Error<E>>
     where
-        E: From<crate::sapling::ParseError>,
         F: FnOnce(&Pczt, &mut sapling::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
         let mut pczt = self.pczt;
@@ -107,21 +117,27 @@ impl Signer {
         let anchor_requirement =
             crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);
 
-        let mut parsed = pczt.sapling.clone().into_parsed(anchor_requirement)?;
+        let mut parsed = pczt
+            .sapling
+            .clone()
+            .into_parsed(anchor_requirement)
+            .map_err(Error::SaplingParse)?;
 
-        f(&pczt, &mut parsed.bundle, &mut tx_modifiable)?;
+        f(&pczt, &mut parsed.bundle, &mut tx_modifiable).map_err(Error::Custom)?;
 
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.sapling = parsed.reserialize();
+        validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
 
         Ok(Self { pczt })
     }
 
     /// Exposes the capability to sign the transparent spends.
+    ///
+    /// Rejects non-ALL V7 sighash metadata before invoking the callback and after it returns.
     #[cfg(feature = "transparent")]
-    pub fn sign_transparent_with<E, F>(self, f: F) -> Result<Self, E>
+    pub fn sign_transparent_with<E, F>(self, f: F) -> Result<Self, Error<E>>
     where
-        E: From<transparent::pczt::ParseError>,
         F: FnOnce(
             &Pczt,
             &mut transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
@@ -132,12 +148,17 @@ impl Signer {
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
 
-        let mut bundle = pczt.transparent.clone().into_parsed()?;
+        let mut bundle = pczt
+            .transparent
+            .clone()
+            .into_parsed()
+            .map_err(Error::TransparentParse)?;
 
-        f(&pczt, &mut bundle, &mut tx_modifiable)?;
+        f(&pczt, &mut bundle, &mut tx_modifiable).map_err(Error::Custom)?;
 
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.transparent = crate::transparent::Bundle::serialize_from(bundle);
+        validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
 
         Ok(Self { pczt })
     }
@@ -146,6 +167,34 @@ impl Signer {
     pub fn finish(self) -> Pczt {
         self.pczt
     }
+}
+
+/// Errors from validating a PCZT, parsing a signing bundle, or running a signing callback.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error<E> {
+    /// A transaction-wide invariant or stored V7 balance is invalid.
+    InvalidPczt(crate::ValidationError),
+    /// The transparent bundle cannot be parsed.
+    #[cfg(feature = "transparent")]
+    TransparentParse(transparent::pczt::ParseError),
+    /// The Sapling bundle cannot be parsed.
+    #[cfg(feature = "sapling")]
+    SaplingParse(crate::sapling::ParseError),
+    /// An Orchard-protocol bundle cannot be parsed or its actions were changed.
+    #[cfg(feature = "orchard")]
+    OrchardParse(OrchardParseError),
+    /// The signing callback failed.
+    Custom(E),
+}
+
+#[cfg(any(feature = "orchard", feature = "sapling", feature = "transparent"))]
+fn validate_and_freeze(pczt: &mut Pczt) -> Result<(), crate::ValidationError> {
+    pczt.validate_for_signer()?;
+    if pczt.global.is_v7() {
+        pczt.global.freeze_modifications();
+    }
+    Ok(())
 }
 
 /// A by-position snapshot of each spend's wire `(rk, fvk)` bytes: the `fvk` that the
@@ -199,6 +248,7 @@ fn restore_spend_fvks(
 /// signing.
 #[cfg(feature = "orchard")]
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum OrchardParseError {
     /// The bundle data was structurally invalid.
     Parse(crate::orchard::ParseError),
@@ -211,6 +261,7 @@ pub enum OrchardParseError {
     SigningClosureModifiedActions,
 }
 
+#[cfg(feature = "orchard")]
 #[cfg(feature = "orchard")]
 impl From<crate::orchard::ParseError> for OrchardParseError {
     fn from(e: crate::orchard::ParseError) -> Self {
@@ -314,5 +365,80 @@ mod tests {
             zkproof: None,
             bsk: None,
         }
+    }
+}
+
+#[cfg(all(test, feature = "transparent", feature = "unstable-pczt-v3"))]
+mod v7_flag_tests {
+    use core::convert::Infallible;
+
+    use proptest::prelude::*;
+    use zcash_protocol::constants::mainnet;
+
+    use super::{Error, Signer};
+    use crate::{
+        ValidationError,
+        common::{EXPIRY_DISABLED, MODIFIABLE_FLAGS},
+        roles::creator::Creator,
+    };
+
+    proptest! {
+        /// Whatever flags a signing callback writes, signing a V7 PCZT either fails on
+        /// invalid flags or leaves every modification bit cleared.
+        #[test]
+        fn v7_signing_freezes_modification_flags(written in any::<u8>()) {
+            let expiry_height = EXPIRY_DISABLED;
+            let coin_type = mainnet::COIN_TYPE;
+            let sapling_anchor = None;
+            let orchard_anchor = None;
+            let pczt = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor).unwrap().build().unwrap();
+            let result = Signer::new(pczt)
+                .unwrap()
+                .sign_transparent_with::<Infallible, _>(|_, _, flags| {
+                    *flags = written;
+                    Ok(())
+                });
+            match result {
+                Ok(signer) => {
+                    prop_assert_eq!(written & !MODIFIABLE_FLAGS, 0);
+                    prop_assert_eq!(signer.finish().global.tx_modifiable, 0);
+                }
+                Err(Error::InvalidPczt(ValidationError::InvalidFlags)) => {
+                    prop_assert_ne!(written & !MODIFIABLE_FLAGS, 0);
+                }
+                Err(error) => prop_assert!(false, "unexpected error: {error:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(feature = "unstable-pczt-v3")))]
+mod v7_without_explicit_amounts_tests {
+    use zcash_protocol::constants::mainnet;
+
+    use super::Signer;
+    use crate::{ValidationError, common::EXPIRY_DISABLED, roles::creator::Creator};
+
+    /// Without `unstable-pczt-v3` a V7 PCZT stores no fee; the low-level Signer
+    /// accepts it, as the high-level Signer does, and still checks the rules that
+    /// need no stored fee.
+    #[test]
+    fn v7_without_explicit_amounts_is_signable() {
+        let expiry_height = EXPIRY_DISABLED;
+        let coin_type = mainnet::COIN_TYPE;
+        let sapling_anchor = None;
+        let orchard_anchor = None;
+        let pczt = Creator::new_v7(expiry_height, coin_type, sapling_anchor, orchard_anchor)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(Signer::new(pczt.clone()).is_ok());
+
+        let mut nonzero_empty = pczt;
+        nonzero_empty.sapling.value_sum = 1;
+        assert!(matches!(
+            Signer::new(nonzero_empty),
+            Err(ValidationError::NonzeroEmptyBundle(_))
+        ));
     }
 }

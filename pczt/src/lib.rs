@@ -75,6 +75,9 @@ pub mod orchard;
 pub mod sapling;
 pub mod transparent;
 
+mod validation;
+pub use validation::ValidationError;
+
 /// Fixtures and proptest strategies shared by the tests of several roles. Gated on
 /// the union of its users: the Creator's legacy-feature test and the v3 role tests.
 #[cfg(all(
@@ -331,6 +334,7 @@ pub mod v1 {
                 orchard: self.orchard.into(),
                 ironwood: orchard::EMPTY_IRONWOOD,
             };
+            pczt.validate().map_err(super::ParseError::InvalidPczt)?;
             Ok(pczt)
         }
 
@@ -345,6 +349,7 @@ pub mod v1 {
         type Error = super::EncodingError;
 
         fn try_from(pczt: super::Pczt) -> Result<Self, Self::Error> {
+            pczt.validate().map_err(super::EncodingError::InvalidPczt)?;
             if !encodes(pczt.global.tx_version) {
                 return Err(super::EncodingError::UnsupportedTxVersion);
             }
@@ -465,6 +470,7 @@ pub mod v2 {
         type Error = super::EncodingError;
 
         fn try_from(pczt: super::Pczt) -> Result<Self, Self::Error> {
+            pczt.validate().map_err(super::EncodingError::InvalidPczt)?;
             if !encodes(pczt.global.tx_version) {
                 return Err(super::EncodingError::UnsupportedTxVersion);
             }
@@ -507,6 +513,7 @@ pub mod v2 {
                     .transpose()?
                     .unwrap_or(orchard::EMPTY_IRONWOOD),
             };
+            pczt.validate().map_err(super::ParseError::InvalidPczt)?;
             Ok(pczt)
         }
     }
@@ -609,6 +616,8 @@ pub mod v2 {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum EncodingError {
+    /// The PCZT violates a transaction-wide invariant.
+    InvalidPczt(ValidationError),
     /// The requested transaction version cannot be represented in this PCZT
     /// encoding.
     UnsupportedTxVersion,
@@ -700,6 +709,7 @@ impl Pczt {
     /// Returns an [`EncodingError`] if this PCZT's content cannot be
     /// represented in any encoding version.
     pub fn serialize_with_version(self) -> Result<(EncodingVersion, Vec<u8>), EncodingError> {
+        // Each encoding's conversion validates the PCZT.
         #[cfg(feature = "unstable-pczt-v3")]
         if self.global.is_v7() {
             return Ok((EncodingVersion::V3, v3::Pczt::try_from(self)?.serialize()));
@@ -774,13 +784,12 @@ impl Pczt {
         E: From<ExtractError>,
     {
         let Pczt {
-            global,
-            transparent,
-            sapling,
-            orchard,
-            ironwood,
-        } = self;
+            global, ironwood, ..
+        } = &self;
 
+        if !global.has_valid_v7_flags() {
+            return Err(ExtractError::InvalidV7Flags.into());
+        }
         let consensus_branch_id = BranchId::try_from(global.consensus_branch_id)
             .map_err(|_| ExtractError::UnknownConsensusBranchId)?;
         let orchard_protocol_revision = consensus_branch_id
@@ -802,7 +811,7 @@ impl Pczt {
         match version {
             // Only V6 and later transaction formats carry an Ironwood bundle.
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 | TxVersion::V5 => {
-                if ironwood != crate::orchard::EMPTY_IRONWOOD {
+                if ironwood != &crate::orchard::EMPTY_IRONWOOD {
                     return Err(ExtractError::IronwoodNotSupported.into());
                 }
             }
@@ -813,21 +822,21 @@ impl Pczt {
                     return Err(ExtractError::UnsupportedConsensusBranchId.into());
                 }
             }
-            TxVersion::V7 => {
-                if !version.valid_in_branch(consensus_branch_id) {
-                    return Err(ExtractError::UnsupportedConsensusBranchId.into());
-                }
-                if global.expiry_height > common::MAX_V7_EXPIRY_HEIGHT {
-                    return Err(ExtractError::InvalidExpiryHeight.into());
-                }
-                validate_v7_signature_counts([
-                    (PoolType::TRANSPARENT, transparent.inputs.len()),
-                    (PoolType::SAPLING, sapling.spends.len()),
-                    (PoolType::ORCHARD, orchard.actions.len()),
-                    (PoolType::IRONWOOD, ironwood.actions.len()),
-                ])?;
-            }
+            TxVersion::V7 => self
+                .check_v7_header(consensus_branch_id)
+                .map_err(ExtractError::from)?,
         }
+
+        self.validate().map_err(ExtractError::InvalidPczt)?;
+        self.validate_empty_balances()
+            .map_err(ExtractError::InvalidPczt)?;
+        let Pczt {
+            global,
+            transparent,
+            sapling,
+            orchard,
+            ironwood,
+        } = self;
 
         // The parsed bundle does not expose its input values, so take the
         // transparent pool's delta from the PCZT's own bundle first.
@@ -1155,31 +1164,6 @@ pub(crate) struct ParsedPczt<A: Authorization> {
     pub(crate) tx_data: TransactionData<A>,
 }
 
-/// A ZIP 248 variant 0 signature index is a `u16`, including index 65,535.
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-const MAX_V7_SIGNATURE_COUNT: usize = u16::MAX as usize + 1;
-
-#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
-fn validate_v7_signature_counts(counts: [(PoolType, usize); 4]) -> Result<(), ExtractError> {
-    for (pool, count) in counts {
-        if count > MAX_V7_SIGNATURE_COUNT {
-            return Err(ExtractError::TooManySignatureIndices { pool, count });
-        }
-    }
-    Ok(())
-}
-
-/// Returns whether `tx_version` signs a distinct digest per shielded Spend, action and
-/// binding signature.
-#[cfg(any(
-    feature = "io-finalizer",
-    feature = "signer",
-    feature = "spend-finalizer"
-))]
-pub(crate) fn is_v7_version(tx_version: u32) -> bool {
-    tx_version == zcash_protocol::constants::V7_TX_VERSION
-}
-
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub(crate) enum PcztSighashData {
     PreV7(Box<PrecomputedSighashData<EffectsOnly>>),
@@ -1314,6 +1298,10 @@ pub(crate) fn extract_orchard_effects(
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ExtractError {
+    /// The PCZT violates a transaction-wide invariant.
+    InvalidPczt(ValidationError),
+    /// A V7 PCZT has a reserved flag or the Has SIGHASH_SINGLE flag set.
+    InvalidV7Flags,
     /// The V7 PCZT has no explicit fee.
     #[cfg(feature = "unstable-pczt-v3")]
     MissingExplicitFee,
@@ -1365,6 +1353,8 @@ pub enum ExtractError {
 impl core::fmt::Display for ExtractError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            ExtractError::InvalidPczt(error) => write!(f, "invalid PCZT: {error}"),
+            ExtractError::InvalidV7Flags => write!(f, "invalid V7 transaction modification flags"),
             #[cfg(feature = "unstable-pczt-v3")]
             ExtractError::MissingExplicitFee => write!(f, "V7 PCZT is missing its explicit fee"),
             ExtractError::Digest(error) => {
@@ -1429,6 +1419,21 @@ impl core::fmt::Display for ExtractError {
 }
 
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
+impl From<validation::V7HeaderError> for ExtractError {
+    fn from(error: validation::V7HeaderError) -> Self {
+        match error {
+            validation::V7HeaderError::UnsupportedBranch => {
+                ExtractError::UnsupportedConsensusBranchId
+            }
+            validation::V7HeaderError::InvalidExpiryHeight => ExtractError::InvalidExpiryHeight,
+            validation::V7HeaderError::TooManySignatures { pool, count } => {
+                ExtractError::TooManySignatureIndices { pool, count }
+            }
+        }
+    }
+}
+
+#[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 impl core::error::Error for ExtractError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
@@ -1442,6 +1447,8 @@ impl core::error::Error for ExtractError {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ParseError {
+    /// The PCZT violates a transaction-wide invariant.
+    InvalidPczt(ValidationError),
     /// The transaction version is unsupported by the selected PCZT encoding.
     UnsupportedTxVersion(u32),
     /// The v3 global fields violate their format constraints.
@@ -1464,6 +1471,7 @@ pub enum ParseError {
 impl core::fmt::Display for ParseError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            ParseError::InvalidPczt(error) => write!(f, "invalid PCZT: {error}"),
             ParseError::UnsupportedTxVersion(v) => write!(f, "unsupported transaction version {v}"),
             ParseError::InvalidV3Global => write!(f, "invalid v3 global fields"),
             ParseError::TrailingData => write!(f, "trailing PCZT data"),
@@ -1632,11 +1640,11 @@ mod extraction_tests {
         };
 
         use crate::{
-            ExtractError, MAX_V7_SIGNATURE_COUNT, Pczt,
-            common::MAX_V7_EXPIRY_HEIGHT,
+            ExtractError, Pczt,
+            common::{MAX_V7_EXPIRY_HEIGHT, MAX_V7_SIGNATURE_COUNT},
             roles::creator::{Creator, Error as CreatorError},
             transparent::{Input, Output},
-            validate_v7_signature_counts,
+            validation::{V7HeaderError, check_v7_signature_counts, v7_valid_in_branch},
         };
 
         /// A non-expiring transaction with no keys or addresses.
@@ -1779,16 +1787,53 @@ mod extraction_tests {
             ];
             // Check lengths directly: no elliptic-curve operations or large fixtures.
             let boundary = pools.map(|pool| (pool, MAX_V7_SIGNATURE_COUNT));
-            validate_v7_signature_counts(boundary).unwrap();
+            check_v7_signature_counts(boundary).unwrap();
             for index in 0..pools.len() {
                 let mut counts = boundary;
                 counts[index].1 += 1;
                 assert!(matches!(
-                    validate_v7_signature_counts(counts),
+                    check_v7_signature_counts(counts).map_err(ExtractError::from),
                     Err(ExtractError::TooManySignatureIndices { pool, count })
                         if pool == pools[index] && count == MAX_V7_SIGNATURE_COUNT + 1
                 ));
             }
+        }
+
+        /// The dependency-free V7 branch rule agrees with the transaction format's.
+        #[test]
+        fn v7_branch_rule_matches_the_transaction_format() {
+            for branch in [
+                BranchId::Sprout,
+                BranchId::Overwinter,
+                BranchId::Sapling,
+                BranchId::Blossom,
+                BranchId::Heartwood,
+                BranchId::Canopy,
+                BranchId::Nu5,
+                BranchId::Nu6,
+                BranchId::Nu6_1,
+                BranchId::Nu6_2,
+                BranchId::Nu6_3,
+                BranchId::Nu7,
+                BranchId::Nu8,
+                #[cfg(zcash_unstable = "nutachyon")]
+                BranchId::NuTachyon,
+            ] {
+                assert_eq!(
+                    v7_valid_in_branch(branch),
+                    TxVersion::V7.valid_in_branch(branch),
+                    "{branch:?}"
+                );
+            }
+            // Every rejection maps to the extraction error it replaced.
+            assert!(matches!(
+                ExtractError::from(V7HeaderError::UnsupportedBranch),
+                ExtractError::UnsupportedConsensusBranchId
+            ));
+            assert!(matches!(
+                ExtractError::from(V7HeaderError::InvalidExpiryHeight),
+                ExtractError::InvalidExpiryHeight
+            ));
         }
 
         #[test]
@@ -1931,6 +1976,7 @@ mod extraction_tests {
         fn transparent_delta_overflow_is_v7_only() {
             let mut pczt = empty();
             pczt.transparent.inputs = vec![input(Zatoshis::const_from_u64(MAX_MONEY)); 2];
+            pczt.transparent.inputs[1].prevout_index = 1;
             assert!(matches!(
                 pczt.clone().into_effects(),
                 Err(ExtractError::TransparentValueBalance(

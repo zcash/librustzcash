@@ -321,6 +321,14 @@ impl Global {
         self.tx_version == zcash_protocol::constants::V7_TX_VERSION
     }
 
+    pub(crate) fn has_valid_flags(&self) -> bool {
+        self.tx_modifiable & !DEFINED_FLAGS == 0 && self.has_valid_v7_flags()
+    }
+
+    pub(crate) fn has_valid_v7_flags(&self) -> bool {
+        !self.is_v7() || self.tx_modifiable & !MODIFIABLE_FLAGS == 0
+    }
+
     /// Forbids any further change to the transaction's inputs and outputs.
     #[cfg(any(feature = "orchard", feature = "sapling", feature = "transparent"))]
     pub(crate) fn freeze_modifications(&mut self) {
@@ -376,6 +384,9 @@ impl Global {
     }
 
     pub(crate) fn merge(mut self, other: Self) -> Option<Self> {
+        if !self.has_valid_v7_flags() || !other.has_valid_v7_flags() {
+            return None;
+        }
         let Self {
             tx_version,
             version_group_id,
@@ -855,6 +866,59 @@ mod tests {
                 expected
             );
             assert_eq!(b.merge(a).map(|global| global.tx_modifiable), expected);
+        }
+    }
+    /// The specified merge of two flag bytes: the modifiable bits meet, the
+    /// SIGHASH_SINGLE bit joins, and reserved bits (or SIGHASH_SINGLE on V7) fail.
+    fn specified_flag_merge(tx_version: u32, left: u8, right: u8) -> Option<u8> {
+        let forbidden = if tx_version == V7_TX_VERSION {
+            !MODIFIABLE_FLAGS
+        } else {
+            !DEFINED_FLAGS
+        };
+        if (left | right) & forbidden != 0 {
+            return None;
+        }
+        Some((left & right & !FLAG_HAS_SIGHASH_SINGLE) | ((left | right) & FLAG_HAS_SIGHASH_SINGLE))
+    }
+    fn global_with_flags(tx_version: u32, tx_modifiable: u8) -> Global {
+        let consensus_branch_id = BranchId::Nu6_3.into();
+        let expiry_height = EXPIRY_DISABLED;
+        let coin_type = mainnet::COIN_TYPE;
+        let sapling_anchor = None;
+        let orchard_anchor = None;
+        let mut global = Creator::new(
+            consensus_branch_id,
+            expiry_height,
+            coin_type,
+            sapling_anchor,
+            orchard_anchor,
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .global;
+        global.tx_version = tx_version;
+        global.tx_modifiable = tx_modifiable;
+        global
+    }
+    /// The flag merge is checked on every pair of flag bytes, for every transaction
+    /// version a PCZT carries.
+    #[test]
+    fn flag_merge_matches_the_specified_lattice_on_every_pair() {
+        for tx_version in [V5_TX_VERSION, V6_TX_VERSION, V7_TX_VERSION] {
+            for left in u8::MIN..=u8::MAX {
+                for right in u8::MIN..=u8::MAX {
+                    let merged = global_with_flags(tx_version, left)
+                        .merge(global_with_flags(tx_version, right))
+                        .map(|global| global.tx_modifiable);
+                    assert_eq!(
+                        merged,
+                        specified_flag_merge(tx_version, left, right),
+                        "version {tx_version}, flags {left:#010b} and {right:#010b}"
+                    );
+                }
+            }
         }
     }
 }

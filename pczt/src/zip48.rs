@@ -253,6 +253,7 @@ pub fn attach_zip48_descriptor<P: Parameters>(
     let descriptor = fvk.multipath_descriptor(params);
 
     Ok(Updater::new(pczt)
+        .expect("PCZT invariants checked on creation")
         .update_global_with(|mut updater| {
             updater.set_proprietary(PROPRIETARY_DESCRIPTOR.into(), descriptor.into_bytes());
         })
@@ -878,6 +879,7 @@ mod tests {
 
         let mut unsigned = p2sh_input(&fvk, spend, None);
         let mut signed = p2sh_input(&fvk, other, None);
+        signed.prevout_index = 1;
         // One cosigner's signature, as a Signer would have left it. The bytes are not a
         // real signature; nothing on this path verifies one.
         signed

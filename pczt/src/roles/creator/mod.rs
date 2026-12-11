@@ -51,6 +51,8 @@ fn explicit_fee(tx_version: u32, fee: Zatoshis) -> Option<Zatoshis> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// The builder's PCZT violates a transaction-wide invariant.
+    InvalidPczt(crate::ValidationError),
     /// The transaction version cannot be represented by a PCZT.
     UnsupportedTxVersion,
     /// Explicit amounts would be lost in the selected PCZT format.
@@ -447,6 +449,9 @@ impl Creator {
                 .map(OrchardBundle::serialize_from)
                 .unwrap_or(crate::orchard::EMPTY_IRONWOOD),
         };
+        pczt.validate_v7_sighashes()
+            .map_err(|_| Error::UnsupportedSighashType)?;
+        pczt.validate().map_err(Error::InvalidPczt)?;
         Ok(pczt)
     }
 }

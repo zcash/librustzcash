@@ -46,6 +46,7 @@ impl SpendFinalizer {
     /// that permits it is applied as [`SighashPolicy::ALL_ONLY`]; one that does not is
     /// applied as [`SighashPolicy::EMPTY`], so every input is refused.
     pub fn finalize_spends(self) -> Result<Pczt, Error> {
+        self.pczt.validate().map_err(Error::InvalidPczt)?;
         let Self {
             pczt,
             sighash_policy,
@@ -60,7 +61,7 @@ impl SpendFinalizer {
         } = pczt;
 
         // version 7 signs only `SIGHASH_ALL`.
-        let sighash_policy = if crate::is_v7_version(global.tx_version) {
+        let sighash_policy = if global.is_v7() {
             crate::roles::v7_sighash_policy(sighash_policy)
         } else {
             sighash_policy
@@ -84,7 +85,10 @@ impl SpendFinalizer {
 
 /// Errors that can occur while finalizing the spends of a PCZT.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
+    /// The PCZT violates a transaction-wide invariant.
+    InvalidPczt(crate::ValidationError),
     TransparentFinalize(transparent::pczt::SpendFinalizerError),
     TransparentParse(transparent::pczt::ParseError),
 }
@@ -195,6 +199,23 @@ mod v7_policy_tests {
                 .finalize_spends()
                 .unwrap();
             assert!(pczt.transparent.inputs[0].script_sig.is_some());
+        }
+    }
+
+    #[test]
+    fn v7_spend_finalizer_reports_invalid_flags_as_invalid_pczt() {
+        for flags in 0..=u8::MAX {
+            let mut pczt = pczt_with_input(SighashType::ALL);
+            pczt.global.tx_modifiable = flags;
+            let result = SpendFinalizer::new(pczt).finalize_spends();
+            if flags & !crate::common::MODIFIABLE_FLAGS == 0 {
+                assert!(result.is_ok());
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Error::InvalidPczt(crate::ValidationError::InvalidFlags))
+                ));
+            }
         }
     }
 }
