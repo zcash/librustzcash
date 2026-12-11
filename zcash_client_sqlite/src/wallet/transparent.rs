@@ -4272,7 +4272,6 @@ pub(crate) fn queue_transparent_spend_detection<P: consensus::Parameters>(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, num::NonZeroU32};
 
     use secrecy::Secret;
     use transparent::{
@@ -4305,11 +4304,12 @@ mod tests {
             get_account_ref,
             transparent::{
                 check_ephemeral_address_reuse, ephemeral, gap_metadata_in_window, issue_window,
-                reserve_next_n_addresses, used_child_indices, watch_window,
+                reserve_next_n_addresses, settled_at_or_below, used_child_indices, watch_window,
             },
             upsert_address,
         },
     };
+    use proptest::{option, prelude::*};
     use rusqlite::named_params;
     use zcash_keys::{
         address::{Address, TransparentReceiver, UnifiedAddress},
@@ -4318,19 +4318,22 @@ mod tests {
             ReceiverRequirement, UnifiedAddressRequest,
             transparent::{
                 NonHardenedChildIndex, TransparentKeyScope,
-                window::{SETTLEMENT_DEPTH, Window},
+                testing::arb_non_hardened_child_index,
+                window::{
+                    SETTLEMENT_DEPTH, Window,
+                    testing::{INDEX_BOUND, MAX_WINDOW_SIZE, arb_index_set, arb_window_size},
+                },
             },
         },
     };
     use zcash_protocol::{
         TxId,
-        consensus::{self, BlockHeight},
+        consensus::{self, BlockHeight, H0, testing::arb_block_height},
         local_consensus::LocalNetwork,
         value::Zatoshis,
     };
     #[cfg(feature = "transparent-key-import")]
     use {
-        proptest::prelude::*,
         secp256k1::{PublicKey, SecretKey},
         std::collections::HashSet,
         zcash_client_backend::data_api::{AccountBirthday, chain::ChainState},
@@ -4340,36 +4343,140 @@ mod tests {
     #[cfg(not(feature = "spend-index"))]
     use crate::TxRef;
 
-    #[test]
-    fn gap_metadata_classifies_against_the_window() {
-        const GAP_LIMIT: NonZeroU32 = NonZeroU32::new(5).unwrap();
-        let index = NonHardenedChildIndex::const_from_index;
+    /// The spread around a boundary height within which [`arb_height_near`] draws heights.
+    const BOUNDARY_SPREAD: u32 = 2;
 
-        // Index 3 is used, so the window starts at 4 and its last index is 8.
-        let window = Window::compute(&BTreeSet::from([index(3)]), GAP_LIMIT).unwrap();
-        let gap_limit = GAP_LIMIT.get();
-        assert_eq!(
-            gap_metadata_in_window(&window, index(2)),
-            GapMetadata::GapRecoverable { gap_limit }
-        );
-        assert_eq!(
-            gap_metadata_in_window(&window, index(4)),
-            GapMetadata::InGap {
-                gap_position: 0,
-                gap_limit
-            }
-        );
-        assert_eq!(
-            gap_metadata_in_window(&window, index(8)),
-            GapMetadata::InGap {
-                gap_position: 4,
-                gap_limit
-            }
-        );
-        assert_eq!(
-            gap_metadata_in_window(&window, index(9)),
-            GapMetadata::BeyondGap { gap_limit }
-        );
+    /// Returns a strategy for a height within [`BOUNDARY_SPREAD`] of `boundary`, or an arbitrary
+    /// height.
+    fn arb_height_near(boundary: BlockHeight) -> impl Strategy<Value = BlockHeight> {
+        let boundary = u32::from(boundary);
+        prop_oneof![
+            4 => (boundary.saturating_sub(BOUNDARY_SPREAD)..=boundary.saturating_add(BOUNDARY_SPREAD))
+                .prop_map(BlockHeight::from),
+            1 => arb_block_height(),
+        ]
+    }
+
+    /// The columns of a stored transaction that decide whether it can still be mined.
+    #[derive(Clone, Copy, Debug)]
+    struct TxHeights {
+        mined_height: Option<BlockHeight>,
+        expiry_height: Option<BlockHeight>,
+        confirmed_unmined_at_height: Option<BlockHeight>,
+    }
+
+    /// The probability with which [`arb_tip_and_tx`] draws a value where a `None` is possible
+    /// but is not the case under test: a known chain tip, an unmined transaction, and an
+    /// observation of absence.
+    const MOSTLY_SOME: f64 = 0.8;
+
+    /// Returns a strategy for a chain tip, which may be unknown, and the heights of a stored
+    /// transaction. The expiry height lies mostly near the greatest height that is settled at
+    /// the tip, and is otherwise unknown or zero; the observation of absence lies mostly near the
+    /// expiry height; and the transaction is mostly unmined, so that the boundaries of the
+    /// release rule occur in most runs.
+    fn arb_tip_and_tx() -> impl Strategy<Value = (Option<BlockHeight>, TxHeights)> {
+        option::weighted(MOSTLY_SOME, arb_block_height())
+            .prop_flat_map(|tip| {
+                let release_boundary = tip.and_then(settled_at_or_below).unwrap_or(H0);
+                let expiry_height = prop_oneof![
+                    1 => Just(None),
+                    1 => Just(Some(H0)),
+                    6 => arb_height_near(release_boundary).prop_map(Some),
+                ];
+                let mined_height = option::weighted(1.0 - MOSTLY_SOME, arb_block_height());
+                (Just(tip), mined_height, expiry_height)
+            })
+            .prop_flat_map(|(tip, mined_height, expiry_height)| {
+                let observation =
+                    option::weighted(MOSTLY_SOME, arb_height_near(expiry_height.unwrap_or(H0)));
+                observation.prop_map(move |confirmed_unmined_at_height| {
+                    (
+                        tip,
+                        TxHeights {
+                            mined_height,
+                            expiry_height,
+                            confirmed_unmined_at_height,
+                        },
+                    )
+                })
+            })
+    }
+
+    proptest! {
+        /// Every index lies before the window, in it, or after it, and its gap metadata says
+        /// which, with its position from the window start when it lies in the window.
+        #[test]
+        fn gap_metadata_places_an_index_relative_to_the_window(
+            settled in arb_index_set(),
+            size in arb_window_size(),
+            index in arb_non_hardened_child_index(INDEX_BOUND + 2 * MAX_WINDOW_SIZE),
+        ) {
+            let window = Window::compute(&settled, size)
+                .expect("the generated indices leave the index space open");
+            let gap_limit = size.get();
+            let exp_gap_metadata = match index.index().checked_sub(window.start().index()) {
+                None => GapMetadata::GapRecoverable { gap_limit },
+                Some(gap_position) if gap_position < gap_limit => GapMetadata::InGap {
+                    gap_position,
+                    gap_limit,
+                },
+                Some(_) => GapMetadata::BeyondGap { gap_limit },
+            };
+            prop_assert_eq!(gap_metadata_in_window(&window, index), exp_gap_metadata);
+        }
+
+        /// The SQL condition `tx_mined_or_minable!` fails exactly when the transaction is
+        /// unmined, has a non-zero expiry height `E` that is settled at the tip, and was observed
+        /// absent at a tip at or above `E`.
+        #[test]
+        fn tx_mined_or_minable_matches_the_release_rule(
+            (tip, tx) in arb_tip_and_tx(),
+        ) {
+            let can_no_longer_be_mined = tx.mined_height.is_none()
+                && tx
+                    .expiry_height
+                    .filter(|expiry_height| *expiry_height != H0)
+                    .zip(tip.and_then(settled_at_or_below))
+                    .is_some_and(|(expiry_height, settled)| {
+                        expiry_height <= settled
+                            && tx
+                                .confirmed_unmined_at_height
+                                .is_some_and(|observed| observed >= expiry_height)
+                    });
+            let exp_minable = !can_no_longer_be_mined;
+
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute(
+                "CREATE TABLE transactions (
+                    mined_height INTEGER,
+                    expiry_height INTEGER,
+                    confirmed_unmined_at_height INTEGER
+                )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO transactions VALUES (:mined, :expiry, :observed)",
+                named_params![
+                    ":mined": tx.mined_height.map(u32::from),
+                    ":expiry": tx.expiry_height.map(u32::from),
+                    ":observed": tx.confirmed_unmined_at_height.map(u32::from),
+                ],
+            )
+            .unwrap();
+            let minable: bool = conn
+                .query_row(
+                    concat!("SELECT ", tx_mined_or_minable!(), " FROM transactions t"),
+                    named_params![
+                        ":tip": tip.map(u32::from),
+                        ":settlement_depth": SETTLEMENT_DEPTH,
+                    ],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            prop_assert_eq!(minable, exp_minable);
+        }
     }
 
     #[test]
