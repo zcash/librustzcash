@@ -138,6 +138,8 @@ fn ironwood_v6_domain() -> (ValuePool, OrchardTxVersion) {
 const ZCASH_V7_HEADERS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdHeadersH_v7";
 /// The v7 transparent effects domain, including lock time exactly when inputs exist.
 const ZCASH_V7_TRANSPARENT_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdTranspaH_v7";
+/// The v7 transparent authorizing data domain, distinct from the v5/v6 `scriptSig` digest domain.
+const ZCASH_V7_TRANSPARENT_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTransH_v7";
 pub(crate) const ZCASH_V7_VP_DELTAS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdVPDeltaHash";
 const ZCASH_V7_COINBASE_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdCoinbasHash";
 const ZCASH_V7_SAPLING_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSaplingH_v7";
@@ -766,7 +768,7 @@ fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardAction
 /// ends with `pq_auth_digest` (A.1.0c). That digest is a BLAKE2b-256 hash, with
 /// personalization `ZTxAuthPqTrnHash`, of the same two field encodings for each
 /// PQ input. When there are no transparent inputs, this function returns
-/// `BLAKE2b-256("ZTxAuthTransHash", [])`.
+/// `BLAKE2b-256("ZTxAuthTransH_v7", [])`.
 ///
 /// The `sighashInfo` prefix (`[0x01, 0x00]`) is
 /// prepended to every input's scriptSig so that the auth digest commits to
@@ -778,7 +780,7 @@ fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardAction
 pub(crate) fn hash_v7_transparent_auth(
     transparent_bundle: Option<&transparent::Bundle<transparent::Authorized, Zatoshis>>,
 ) -> Blake2bHash {
-    let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
+    let mut h = hasher(ZCASH_V7_TRANSPARENT_AUTH_HASH_PERSONALIZATION);
     if let Some(bundle) = transparent_bundle {
         for txin in bundle.vin() {
             super::bytes::TransparentInputAuthBytes::write_v0(&mut h, txin.script_sig())
@@ -1105,7 +1107,7 @@ fn orchard_action_parts(action: &OrchardActionBytes) -> OrchardActionDigestParts
 /// [ZIP 248 §A.1.0](https://zips.z.cash/zip-0248#a-1-0-transparent-auth-digest)
 /// over a byte-layer transparent bundle that has passed wire encoding validation.
 pub(crate) fn hash_v7_transparent_auth_bytes(bundle: &TransparentAuthBytes) -> Blake2bHash {
-    let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
+    let mut h = hasher(ZCASH_V7_TRANSPARENT_AUTH_HASH_PERSONALIZATION);
     for input in bundle.inputs() {
         input
             .sighash_info()

@@ -3,7 +3,11 @@
 use alloc::{format, vec::Vec};
 use core::num::NonZeroU8;
 
-use transparent::{address::Script, bundle::TxOut, sighash::TransparentSigningContext};
+use transparent::{
+    address::Script,
+    bundle::{TxOut, pq::SIGNING_CONTEXT},
+    sighash::TransparentSigningContext,
+};
 use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 use zcash_script::script;
 
@@ -16,6 +20,9 @@ use super::{
     sighash::{SighashError, V7SighashData, V7SignatureContext},
     zip248::V7DigestError,
 };
+
+/// The first byte of a pure-mode Bonsai signed message, as specified in ZIP 274.
+const PURE_MODE_PREFIX: u8 = 0x00;
 
 #[path = "tests/data/zip_0248/zakura_pq/zip_0248_pq.rs"]
 mod corpus;
@@ -186,6 +193,25 @@ fn check_signatures(vector: &corpus::TestVector, raw: &TransactionBytes, tx: Tra
         );
     }
     assert_eq!(labels.next(), None, "{name}");
+
+    // ZIP 273's signed message for each PQ input: the pure-mode prefix, the
+    // context length, the context, and then the input's signature digest.
+    assert_eq!(vector.pq_signing_messages.len(), pq_count, "{name}");
+    let context_len = u8::try_from(SIGNING_CONTEXT.len()).unwrap();
+    for (position, (index, message)) in vector.pq_signing_messages.iter().enumerate() {
+        assert_eq!(usize::try_from(*index).unwrap(), position, "{name}");
+        let expected: Vec<u8> = [PURE_MODE_PREFIX, context_len]
+            .iter()
+            .chain(SIGNING_CONTEXT)
+            .chain(&vector.signature_digests[legacy_count + position])
+            .copied()
+            .collect();
+        assert_eq!(
+            *message,
+            &expected[..],
+            "{name} pq {index}: signing message"
+        );
+    }
 
     if name == "MIXED" {
         let body = raw.body().as_v7().unwrap();
