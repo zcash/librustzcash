@@ -1,4 +1,4 @@
-//! Transaction-wide checks that do not require payment-protocol dependencies.
+//! Transaction-wide checks and dispatch to protocol-specific PCZT validation.
 
 use alloc::collections::BTreeSet;
 
@@ -11,10 +11,8 @@ use zcash_protocol::{
 
 use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
 
-/// The only PQ commitment format represented by this PCZT version.
-const PQ_FORMAT_V0: u8 = 0;
-/// The Bonsai signature scheme within PQ commitment format 0.
-const PQ_SCHEME_BONSAI: u8 = 1;
+#[cfg(feature = "unstable-pczt-v3")]
+use ::transparent::pczt::{PqMetadataError, verify_pq_metadata};
 
 /// Errors in the transaction-wide invariants of a PCZT.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +26,14 @@ pub enum ValidationError {
     PqRequiresV7,
     /// A PQ coin's output format or signature scheme is unsupported.
     UnsupportedPqProtocol,
+    /// A PQ input has an invalid key origin.
+    InvalidPqInputKeyOrigin(usize),
+    /// A PQ output has an invalid key origin.
+    InvalidPqOutputKeyOrigin(usize),
+    /// A present PQ input body does not match its commitment.
+    InvalidPqInputBody(usize),
+    /// A present PQ output body does not match its commitment.
+    InvalidPqOutputBody(usize),
     /// An empty shielded bundle carries a nonzero value sum.
     NonzeroEmptyBundle(PoolType),
     /// A transparent coin or value-pool delta is outside its permitted range.
@@ -62,6 +68,18 @@ impl core::fmt::Display for ValidationError {
             Self::RepeatedOutpoint => f.write_str("repeated transparent outpoint"),
             Self::PqRequiresV7 => f.write_str("PQ transparent data requires V7"),
             Self::UnsupportedPqProtocol => f.write_str("unsupported PQ output format or scheme"),
+            Self::InvalidPqInputKeyOrigin(index) => {
+                write!(f, "PQ input {index} has an invalid key origin")
+            }
+            Self::InvalidPqOutputKeyOrigin(index) => {
+                write!(f, "PQ output {index} has an invalid key origin")
+            }
+            Self::InvalidPqInputBody(index) => {
+                write!(f, "PQ input {index} has a mismatched body")
+            }
+            Self::InvalidPqOutputBody(index) => {
+                write!(f, "PQ output {index} has a mismatched body")
+            }
             Self::NonzeroEmptyBundle(pool) => {
                 write!(f, "empty {pool} bundle has a nonzero value sum")
             }
@@ -145,18 +163,54 @@ impl Pczt {
                 return Err(ValidationError::RepeatedOutpoint);
             }
         }
-        if self
-            .transparent
-            .pq_inputs
-            .iter()
-            .any(|input| input.format != PQ_FORMAT_V0 || input.scheme != PQ_SCHEME_BONSAI)
-            || self
-                .transparent
-                .pq_outputs
-                .iter()
-                .any(|output| output.format != PQ_FORMAT_V0 || output.scheme != PQ_SCHEME_BONSAI)
+        #[cfg(feature = "unstable-pczt-v3")]
         {
-            return Err(ValidationError::UnsupportedPqProtocol);
+            for (index, input) in self.transparent.pq_inputs.iter().enumerate() {
+                let origins = input
+                    .key_origins
+                    .iter()
+                    .map(|(key, origin)| (*key, origin.clone().into_parsed()))
+                    .collect();
+                verify_pq_metadata(
+                    input.format,
+                    input.scheme,
+                    &input.commitment,
+                    input.body.as_deref(),
+                    &origins,
+                    self.global.coin_type,
+                )
+                .map_err(|error| match error {
+                    PqMetadataError::UnsupportedCoin => ValidationError::UnsupportedPqProtocol,
+                    PqMetadataError::WrongBody => ValidationError::InvalidPqInputBody(index),
+                    PqMetadataError::InvalidKeyOrigin => {
+                        ValidationError::InvalidPqInputKeyOrigin(index)
+                    }
+                    _ => ValidationError::UnsupportedPqProtocol,
+                })?;
+            }
+            for (index, output) in self.transparent.pq_outputs.iter().enumerate() {
+                let origins = output
+                    .key_origins
+                    .iter()
+                    .map(|(key, origin)| (*key, origin.clone().into_parsed()))
+                    .collect();
+                verify_pq_metadata(
+                    output.format,
+                    output.scheme,
+                    &output.commitment,
+                    output.body.as_deref(),
+                    &origins,
+                    self.global.coin_type,
+                )
+                .map_err(|error| match error {
+                    PqMetadataError::UnsupportedCoin => ValidationError::UnsupportedPqProtocol,
+                    PqMetadataError::WrongBody => ValidationError::InvalidPqOutputBody(index),
+                    PqMetadataError::InvalidKeyOrigin => {
+                        ValidationError::InvalidPqOutputKeyOrigin(index)
+                    }
+                    _ => ValidationError::UnsupportedPqProtocol,
+                })?;
+            }
         }
         Ok(())
     }
@@ -352,6 +406,8 @@ mod tests {
     };
 
     use super::{V7HeaderError, check_v7_pq_signature_count};
+    #[cfg(feature = "unstable-pczt-v3")]
+    use crate::transparent::PqKeyOrigin;
     use crate::{
         Pczt, ValidationError,
         common::MAX_V7_SIGNATURE_COUNT,
@@ -396,6 +452,206 @@ mod tests {
             user_address: None,
             proprietary: BTreeMap::new(),
         }
+    }
+
+    #[cfg(feature = "unstable-pczt-v3")]
+    #[test]
+    fn wire_origin_constraints_cover_both_pq_maps() {
+        let origin = PqKeyOrigin {
+            seed_fingerprint: [3; 32],
+            zip_number: 333,
+            coin_type: 133,
+            account: 0,
+            branch: 0,
+            index: 0,
+            scheme: 1,
+            mode: 0,
+        };
+        let mut pczt = v7();
+        pczt.transparent.pq_inputs.push(pq_input());
+        pczt.transparent.pq_outputs.push(pq_output());
+        pczt.transparent.pq_inputs[0]
+            .key_origins
+            .insert([4; 40], origin.clone());
+        pczt.transparent.pq_outputs[0]
+            .key_origins
+            .insert([4; 40], origin.clone());
+        assert_eq!(pczt.validate(), Ok(()));
+        let wire = pczt.clone().serialize().unwrap();
+        let origin_bytes = postcard::to_allocvec(&origin).unwrap();
+        let positions: alloc::vec::Vec<_> = wire
+            .windows(origin_bytes.len())
+            .enumerate()
+            .filter_map(|(index, bytes)| (bytes == origin_bytes).then_some(index))
+            .collect();
+        assert_eq!(positions.len(), 2);
+        for (position, expected) in positions.into_iter().zip([
+            ValidationError::InvalidPqInputKeyOrigin(0),
+            ValidationError::InvalidPqOutputKeyOrigin(0),
+        ]) {
+            let mut malformed = wire.clone();
+            // The mode is the last field in the key origin's wire encoding.
+            malformed[position + origin_bytes.len() - 1] = 2;
+            assert!(matches!(
+                Pczt::parse(&malformed),
+                Err(crate::ParseError::InvalidPczt(error)) if error == expected
+            ));
+        }
+        let mut other_zip = origin.clone();
+        other_zip.zip_number = 999;
+        other_zip.branch = 2;
+        pczt.transparent.pq_outputs[0]
+            .key_origins
+            .insert([4; 40], other_zip);
+        assert_eq!(pczt.validate(), Ok(()));
+        let encoded = pczt.clone().serialize().unwrap();
+        assert_eq!(
+            Pczt::parse(&encoded).unwrap().transparent.pq_outputs[0].key_origins,
+            pczt.transparent.pq_outputs[0].key_origins
+        );
+        for change in [
+            (|o: &mut PqKeyOrigin| o.coin_type = 1) as fn(&mut PqKeyOrigin),
+            |o| o.account = 1 << 31,
+            |o| o.branch = 1 << 31,
+            |o| o.index = 1 << 31,
+            |o| o.scheme = 2,
+            |o| o.mode = 2,
+            |o| o.branch = 2,
+        ] {
+            let mut invalid = origin.clone();
+            change(&mut invalid);
+            for is_input in [true, false] {
+                let mut pczt = pczt.clone();
+                if is_input {
+                    pczt.transparent.pq_inputs[0]
+                        .key_origins
+                        .insert([4; 40], invalid.clone());
+                    assert_eq!(
+                        pczt.validate(),
+                        Err(ValidationError::InvalidPqInputKeyOrigin(0))
+                    );
+                    assert!(matches!(
+                        pczt.serialize(),
+                        Err(crate::EncodingError::InvalidPczt(
+                            ValidationError::InvalidPqInputKeyOrigin(0)
+                        ))
+                    ));
+                } else {
+                    pczt.transparent.pq_outputs[0]
+                        .key_origins
+                        .insert([4; 40], invalid.clone());
+                    assert_eq!(
+                        pczt.validate(),
+                        Err(ValidationError::InvalidPqOutputKeyOrigin(0))
+                    );
+                    assert!(matches!(
+                        pczt.serialize(),
+                        Err(crate::EncodingError::InvalidPczt(
+                            ValidationError::InvalidPqOutputKeyOrigin(0)
+                        ))
+                    ));
+                }
+            }
+        }
+        let mut unsupported = origin;
+        unsupported.coin_type = 2;
+        pczt.global.coin_type = 2;
+        pczt.transparent.pq_inputs[0]
+            .key_origins
+            .insert([4; 40], unsupported);
+        assert_eq!(
+            pczt.validate(),
+            Err(ValidationError::InvalidPqInputKeyOrigin(0))
+        );
+    }
+
+    #[cfg(feature = "unstable-pczt-v3")]
+    #[test]
+    fn imported_pq_origins_must_name_keys_in_present_bodies() {
+        use ::transparent::bundle::pq::{Commitment, bonsai};
+
+        let key = bonsai::PublicKey::from_array([4; 40]);
+        let body = key.single_key_body();
+        let origin = PqKeyOrigin {
+            seed_fingerprint: [3; 32],
+            zip_number: 333,
+            coin_type: 133,
+            account: 0,
+            branch: 0,
+            index: 0,
+            scheme: 1,
+            mode: 0,
+        };
+        let mut pczt = v7();
+        let commitment = *Commitment::from_body(&body).as_bytes();
+        let mut input = pq_input();
+        input.commitment = commitment;
+        input.body = Some(body.to_vec());
+        input.key_origins.insert(*key.as_bytes(), origin.clone());
+        let mut output = pq_output();
+        output.commitment = commitment;
+        output.body = Some(body.to_vec());
+        output.key_origins.insert(*key.as_bytes(), origin);
+        pczt.transparent.pq_inputs.push(input);
+        pczt.transparent.pq_outputs.push(output);
+        let wire = pczt.clone().serialize().unwrap();
+        assert!(Pczt::parse(&wire).is_ok());
+        for (index, expected) in [
+            ValidationError::InvalidPqInputKeyOrigin(0),
+            ValidationError::InvalidPqOutputKeyOrigin(0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut malformed = wire.clone();
+            let positions: alloc::vec::Vec<_> = malformed
+                .windows(key.as_bytes().len())
+                .enumerate()
+                .filter_map(|(position, bytes)| (bytes == key.as_bytes()).then_some(position))
+                .collect();
+            assert_eq!(positions.len(), 4);
+            malformed[positions[index * 2 + 1]] ^= 1;
+            assert!(matches!(
+                Pczt::parse(&malformed),
+                Err(crate::ParseError::InvalidPczt(error)) if error == expected
+            ));
+            let mut invalid = pczt.clone();
+            if index == 0 {
+                let origin = invalid.transparent.pq_inputs[0].key_origins[&[4; 40]].clone();
+                invalid.transparent.pq_inputs[0]
+                    .key_origins
+                    .insert([5; 40], origin);
+            } else {
+                let origin = invalid.transparent.pq_outputs[0].key_origins[&[4; 40]].clone();
+                invalid.transparent.pq_outputs[0]
+                    .key_origins
+                    .insert([5; 40], origin);
+            }
+            assert_eq!(invalid.validate(), Err(expected));
+        }
+        pczt.transparent.pq_inputs[0].body = None;
+        pczt.transparent.pq_outputs[0].body = None;
+        let input_origin = pczt.transparent.pq_inputs[0].key_origins[&[4; 40]].clone();
+        let output_origin = pczt.transparent.pq_outputs[0].key_origins[&[4; 40]].clone();
+        pczt.transparent.pq_inputs[0]
+            .key_origins
+            .insert([5; 40], input_origin);
+        pczt.transparent.pq_outputs[0]
+            .key_origins
+            .insert([5; 40], output_origin);
+        assert_eq!(pczt.validate(), Ok(()));
+    }
+
+    #[cfg(feature = "unstable-pczt-v3")]
+    #[test]
+    fn pq_origin_key_inside_another_push_is_not_direct() {
+        let key = [4; 40];
+        let mut body = alloc::vec![41, 40];
+        body.extend_from_slice(&key);
+        assert!(!::transparent::pczt::pq_key_in_body(&body, &key));
+        body.extend_from_slice(&[40]);
+        body.extend_from_slice(&key);
+        assert!(::transparent::pczt::pq_key_in_body(&body, &key));
     }
 
     #[test]

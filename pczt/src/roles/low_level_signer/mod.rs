@@ -2,38 +2,9 @@
 //!
 //! Transaction-wide invariants and stored V7 accounting are checked before signing.
 //! Signing callbacks remain responsible for validating signature digests and the
-//! correspondence between private note data, commitments, and displayed recipients
-//! other than the PQ output addresses checked here.
+//! correspondence between private note data, commitments, and displayed recipients.
 
 use crate::Pczt;
-
-#[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-use {
-    zcash_keys::address::UnifiedAddress,
-    zcash_protocol::{
-        consensus::{
-            BlockHeight, MAIN_NETWORK, NetworkType, NetworkUpgrade, Parameters, TEST_NETWORK,
-        },
-        constants::{mainnet, testnet},
-    },
-};
-
-// Coin type 1 is shared by Testnet and Regtest. Only the network type is used
-// when decoding a Unified Address; activation heights are not consulted.
-#[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-#[derive(Clone)]
-struct RegtestAddressNetwork;
-
-#[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-impl Parameters for RegtestAddressNetwork {
-    fn network_type(&self) -> NetworkType {
-        NetworkType::Regtest
-    }
-
-    fn activation_height(&self, _: NetworkUpgrade) -> Option<BlockHeight> {
-        None
-    }
-}
 
 pub struct Signer {
     pczt: Pczt,
@@ -69,8 +40,6 @@ impl Signer {
         F: FnOnce(&Pczt, &mut orchard::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
         let mut pczt = self.pczt;
-        #[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-        validate_pq_output_addresses(&pczt).map_err(Error::InvalidPqAddress)?;
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
         let anchor_requirement =
@@ -111,8 +80,6 @@ impl Signer {
         F: FnOnce(&Pczt, &mut orchard::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
         let mut pczt = self.pczt;
-        #[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-        validate_pq_output_addresses(&pczt).map_err(Error::InvalidPqAddress)?;
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
         let anchor_requirement =
@@ -145,8 +112,6 @@ impl Signer {
         F: FnOnce(&Pczt, &mut sapling::pczt::Bundle, &mut u8) -> Result<(), E>,
     {
         let mut pczt = self.pczt;
-        #[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-        validate_pq_output_addresses(&pczt).map_err(Error::InvalidPqAddress)?;
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
         let anchor_requirement =
@@ -180,8 +145,6 @@ impl Signer {
         ) -> Result<(), E>,
     {
         let mut pczt = self.pczt;
-        #[cfg(feature = "unstable-pczt-v3")]
-        validate_pq_output_addresses(&pczt).map_err(Error::InvalidPqAddress)?;
 
         let mut tx_modifiable = pczt.global.tx_modifiable;
 
@@ -190,16 +153,9 @@ impl Signer {
             .clone()
             .into_parsed()
             .map_err(Error::TransparentParse)?;
-
-        #[cfg(feature = "unstable-pczt-v3")]
-        validate_pq_bodies(&bundle).map_err(Error::InvalidPqBody)?;
         f(&pczt, &mut bundle, &mut tx_modifiable).map_err(Error::Custom)?;
-        #[cfg(feature = "unstable-pczt-v3")]
-        validate_pq_bodies(&bundle).map_err(Error::InvalidPqBody)?;
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.transparent = crate::transparent::Bundle::serialize_from(bundle);
-        #[cfg(feature = "unstable-pczt-v3")]
-        validate_pq_output_addresses(&pczt).map_err(Error::InvalidPqAddress)?;
         validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
 
         Ok(Self { pczt })
@@ -223,12 +179,6 @@ pub enum Error<E> {
     /// The transparent bundle cannot be parsed.
     #[cfg(feature = "transparent")]
     TransparentParse(transparent::pczt::ParseError),
-    /// A PQ body supplied for signing does not match its spent coin.
-    #[cfg(all(feature = "transparent", feature = "unstable-pczt-v3"))]
-    InvalidPqBody(transparent::pczt::VerifyError),
-    /// A PQ output's user-facing address is invalid or names another receiver.
-    #[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-    InvalidPqAddress(PqAddressError),
     /// The Sapling bundle cannot be parsed.
     #[cfg(feature = "sapling")]
     SaplingParse(crate::sapling::ParseError),
@@ -247,10 +197,6 @@ impl<E: core::fmt::Display> core::fmt::Display for Error<E> {
             Self::TransparentParse(error) => {
                 write!(f, "could not parse the transparent bundle: {error}")
             }
-            #[cfg(all(feature = "transparent", feature = "unstable-pczt-v3"))]
-            Self::InvalidPqBody(error) => write!(f, "invalid PQ body for signing: {error:?}"),
-            #[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-            Self::InvalidPqAddress(error) => write!(f, "invalid PQ output address: {error}"),
             #[cfg(feature = "sapling")]
             Self::SaplingParse(error) => write!(f, "could not parse the Sapling bundle: {error}"),
             #[cfg(feature = "orchard")]
@@ -268,205 +214,12 @@ impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
             Self::InvalidPczt(error) => Some(error),
             #[cfg(feature = "transparent")]
             Self::TransparentParse(error) => Some(error),
-            #[cfg(all(feature = "transparent", feature = "unstable-pczt-v3"))]
-            Self::InvalidPqBody(_) => None,
-            #[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-            Self::InvalidPqAddress(error) => Some(error),
             #[cfg(feature = "sapling")]
             Self::SaplingParse(error) => Some(error),
             #[cfg(feature = "orchard")]
             Self::OrchardParse(error) => Some(error),
             Self::Custom(error) => Some(error),
         }
-    }
-}
-
-#[cfg(all(feature = "transparent", feature = "unstable-pczt-v3"))]
-fn validate_pq_bodies(
-    bundle: &transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
-) -> Result<(), transparent::pczt::VerifyError> {
-    for input in bundle.pq_inputs() {
-        if input.body().is_some() {
-            input.verify_body()?;
-        }
-    }
-    Ok(())
-}
-
-/// A PQ output's displayed address cannot be checked against the output.
-#[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PqAddressError {
-    /// The PCZT's coin type is not a recognized Zcash network.
-    UnsupportedCoinType,
-    /// The address is malformed, is not a Unified Address, or belongs to another network.
-    InvalidAddress(usize),
-    /// The PQ receiver does not match the output's scheme and commitment.
-    WrongReceiver(usize),
-}
-
-#[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-impl core::fmt::Display for PqAddressError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::UnsupportedCoinType => f.write_str("unsupported PQ output network"),
-            Self::InvalidAddress(index) => write!(f, "PQ output {index} has an invalid address"),
-            Self::WrongReceiver(index) => write!(f, "PQ output {index} has a mismatched receiver"),
-        }
-    }
-}
-
-#[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-impl core::error::Error for PqAddressError {}
-
-/// Checks every present PQ output address against the encoded receiver and the
-/// PCZT's network, before a signer can see or sign transaction effects.
-#[cfg(all(feature = "unstable-pczt-v3", feature = "transparent"))]
-pub(crate) fn validate_pq_output_addresses(pczt: &Pczt) -> Result<(), PqAddressError> {
-    for (index, output) in pczt.transparent.pq_outputs.iter().enumerate() {
-        let Some(address) = &output.user_address else {
-            continue;
-        };
-        let parsed = match pczt.global.coin_type {
-            mainnet::COIN_TYPE => UnifiedAddress::decode(&MAIN_NETWORK, address),
-            testnet::COIN_TYPE => UnifiedAddress::decode(&TEST_NETWORK, address)
-                .or_else(|_| UnifiedAddress::decode(&RegtestAddressNetwork, address)),
-            _ => return Err(PqAddressError::UnsupportedCoinType),
-        }
-        .map_err(|_| PqAddressError::InvalidAddress(index))?;
-        let receiver = parsed
-            .pq_p2sh()
-            .ok_or(PqAddressError::WrongReceiver(index))?;
-        if receiver.scheme().to_u8() != output.scheme || receiver.commitment() != &output.commitment
-        {
-            return Err(PqAddressError::WrongReceiver(index));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(all(test, feature = "transparent", feature = "unstable-pczt-v3"))]
-mod pq_address_tests {
-    use core::convert::Infallible;
-
-    use zcash_protocol::consensus::{BlockHeight, BranchId, MAIN_NETWORK, NetworkType};
-
-    use super::{PqAddressError, Signer, validate_pq_output_addresses};
-    use crate::{
-        roles::creator::Creator,
-        transparent::{PqInput, PqOutput},
-    };
-    use alloc::{collections::BTreeMap, string::ToString, vec};
-
-    // A Revision 0 Unified Address with an Orchard and a Bonsai PQ receiver.
-    // The receiver commitment is [0x5a; 32].
-    const PQ_ADDRESS: &str = "u136t3z6j7492mxnffjkzs5wsrqwdzkjks4luu7nnzlfc70ztp9lzzuc3e9xvlzas62vrymdnnch3hnghquxwmfvsdu4f4jdkadve57c25kjrg38549nmq7ks30tapnp8ldm480ad0lqkkt3fw8sg95p66lqschwxk";
-
-    fn pczt() -> crate::Pczt {
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
-            .unwrap()
-            .build()
-            .unwrap();
-        pczt.transparent.pq_outputs.push(PqOutput {
-            value: 0,
-            format: 0,
-            scheme: 1,
-            commitment: [0x5a; 32],
-            body: None,
-            key_origins: BTreeMap::new(),
-            user_address: Some(PQ_ADDRESS.to_string()),
-            proprietary: BTreeMap::new(),
-        });
-        pczt
-    }
-
-    #[test]
-    fn every_supplied_pq_address_must_match_before_callback() {
-        let valid = pczt();
-        assert!(validate_pq_output_addresses(&valid).is_ok());
-        for (address, scheme, commitment, expected) in [
-            (
-                "not-an-address",
-                1,
-                [0x5a; 32],
-                PqAddressError::InvalidAddress(0),
-            ),
-            (PQ_ADDRESS, 2, [0x5a; 32], PqAddressError::WrongReceiver(0)),
-            (PQ_ADDRESS, 1, [0x5b; 32], PqAddressError::WrongReceiver(0)),
-        ] {
-            let mut pczt = valid.clone();
-            pczt.transparent.pq_outputs[0].user_address = Some(address.to_string());
-            pczt.transparent.pq_outputs[0].scheme = scheme;
-            pczt.transparent.pq_outputs[0].commitment = commitment;
-            assert_eq!(validate_pq_output_addresses(&pczt), Err(expected));
-            #[cfg(feature = "signer")]
-            assert!(matches!(
-                crate::roles::signer::Signer::new(pczt.clone()),
-                Err(crate::roles::signer::Error::InvalidPqAddress(e)) if e == expected
-            ));
-            let result = Signer::new(pczt)
-                .unwrap()
-                .sign_transparent_with::<Infallible, _>(|_, _, _| panic!("callback must not run"));
-            assert!(matches!(result, Err(super::Error::InvalidPqAddress(e)) if e == expected));
-        }
-        let mut wrong_network = valid;
-        wrong_network.global.coin_type = 1;
-        assert_eq!(
-            validate_pq_output_addresses(&wrong_network),
-            Err(PqAddressError::InvalidAddress(0))
-        );
-        let regtest_address =
-            zcash_keys::address::UnifiedAddress::decode(&MAIN_NETWORK, PQ_ADDRESS)
-                .unwrap()
-                .to_zcash_address(NetworkType::Regtest)
-                .to_string();
-        wrong_network.transparent.pq_outputs[0].user_address = Some(regtest_address);
-        assert!(validate_pq_output_addresses(&wrong_network).is_ok());
-        let mut later_invalid = pczt();
-        let second_output = later_invalid.transparent.pq_outputs[0].clone();
-        later_invalid.transparent.pq_outputs.push(second_output);
-        later_invalid.transparent.pq_outputs[1].user_address = Some("invalid".to_string());
-        assert_eq!(
-            validate_pq_output_addresses(&later_invalid),
-            Err(PqAddressError::InvalidAddress(1))
-        );
-    }
-
-    #[test]
-    fn unrelated_transparent_callback_accepts_non_single_key_body_but_not_wrong_hash() {
-        let mut pczt = pczt();
-        pczt.transparent.pq_outputs[0].user_address = None;
-        let body = vec![0x51]; // This body matches its commitment but is not single-key.
-        let commitment = *::transparent::bundle::pq::Commitment::from_body(&body).as_bytes();
-        pczt.transparent.pq_inputs.push(PqInput {
-            prevout_txid: [1; 32],
-            prevout_index: 0,
-            sequence: None,
-            required_time_lock_time: None,
-            required_height_lock_time: None,
-            input_script: None,
-            value: 0,
-            format: 0,
-            scheme: 1,
-            commitment,
-            body: Some(body),
-            partial_signatures: BTreeMap::new(),
-            key_origins: BTreeMap::new(),
-            proprietary: BTreeMap::new(),
-        });
-        Signer::new(pczt.clone())
-            .unwrap()
-            .sign_transparent_with::<Infallible, _>(|_, _, _| Ok(()))
-            .unwrap();
-
-        pczt.transparent.pq_inputs[0].commitment = [0; 32];
-        assert!(matches!(
-            Signer::new(pczt)
-                .unwrap()
-                .sign_transparent_with::<Infallible, _>(|_, _, _| panic!("must not be called")),
-            Err(super::Error::InvalidPqBody(_))
-        ));
     }
 }
 

@@ -3,6 +3,8 @@
 //! - Combines partial transparent signatures into `script_sig`s.
 
 use ::transparent::sighash::SighashPolicy;
+#[cfg(feature = "unstable-pczt-v3")]
+use ::transparent::sighash::SighashType;
 
 use crate::Pczt;
 #[cfg(feature = "unstable-pczt-v3")]
@@ -58,6 +60,11 @@ impl SpendFinalizer {
 
         #[cfg(feature = "unstable-pczt-v3")]
         if !pczt.transparent.pq_inputs.is_empty() {
+            if !crate::roles::v7_sighash_policy(sighash_policy).permits(SighashType::ALL) {
+                return Err(Error::TransparentFinalize(
+                    transparent::pczt::SpendFinalizerError::DisallowedSighashType(SighashType::ALL),
+                ));
+            }
             let anchor_requirement =
                 crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);
             let ParsedPczt {
@@ -290,6 +297,80 @@ mod v7_policy_tests {
                 ));
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "unstable-pczt-v3", feature = "signer"))]
+mod pq_policy_tests {
+    use alloc::collections::BTreeMap;
+
+    use ::transparent::{
+        bundle::pq::{Commitment, SIGNING_CONTEXT, bonsai},
+        sighash::{SighashPolicy, SighashType},
+    };
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zpq_blake2_160::{KeyMode, SigningKey};
+
+    use super::{Error, SpendFinalizer};
+    use crate::{
+        roles::{creator::Creator, signer::Signer},
+        transparent::PqInput,
+    };
+
+    #[test]
+    fn pq_finalization_respects_sighash_policy() {
+        let key = SigningKey::from_seed(KeyMode::Regular, [3; 40], [4; 20]);
+        let body = bonsai::PublicKey::from_array(key.public_key()).single_key_body();
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap();
+        pczt.transparent.pq_inputs.push(PqInput {
+            prevout_txid: [1; 32],
+            prevout_index: 0,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 0,
+            format: 0,
+            scheme: 1,
+            commitment: *Commitment::from_body(&body).as_bytes(),
+            body: Some(body.to_vec()),
+            partial_signatures: BTreeMap::new(),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        });
+        let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(0).unwrap();
+        let signature = key.sign(&digest, SIGNING_CONTEXT).unwrap();
+        pczt.transparent.pq_inputs[0]
+            .partial_signatures
+            .insert(key.public_key(), signature);
+        for policy in [
+            SighashPolicy::EMPTY,
+            SighashPolicy::EMPTY.permitting(SighashType::NONE),
+        ] {
+            assert!(matches!(
+                SpendFinalizer::new(pczt.clone())
+                    .with_sighash_policy(policy)
+                    .finalize_spends(),
+                Err(Error::TransparentFinalize(
+                    ::transparent::pczt::SpendFinalizerError::DisallowedSighashType(
+                        SighashType::ALL
+                    )
+                ))
+            ));
+        }
+        assert!(
+            SpendFinalizer::new(pczt)
+                .with_sighash_policy(SighashPolicy::ANY)
+                .finalize_spends()
+                .unwrap()
+                .transparent
+                .pq_inputs[0]
+                .input_script
+                .is_some()
+        );
     }
 }
 

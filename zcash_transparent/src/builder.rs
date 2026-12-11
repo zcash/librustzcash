@@ -671,7 +671,7 @@ impl<V: Copy> TransparentBuilder<V> {
                 format: pq_bundle::Format::V0,
                 scheme: i.coin().scheme(),
                 commitment: *i.coin().commitment(),
-                body: Some(i.body().clone()),
+                body: Some(i.body().0.clone()),
                 partial_signatures: BTreeMap::new(),
                 key_origins: BTreeMap::new(),
                 proprietary: BTreeMap::new(),
@@ -1672,7 +1672,7 @@ mod pq_tests {
             assert_eq!(input.format, pq::Format::V0);
             assert_eq!(input.scheme, info.coin().scheme());
             assert_eq!(input.commitment, *info.coin().commitment());
-            assert_eq!(input.body.as_ref().unwrap().0, info.body().0);
+            assert_eq!(input.body.as_ref().unwrap(), &info.body().0);
             assert!(input.input_script.is_none());
         }
     }

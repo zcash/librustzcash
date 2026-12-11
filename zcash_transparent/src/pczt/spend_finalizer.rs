@@ -362,6 +362,8 @@ mod tests {
         let mut bundle = Bundle {
             inputs: vec![input],
             outputs: vec![],
+            pq_inputs: vec![],
+            pq_outputs: vec![],
         };
 
         let result = bundle.finalize_spends();
@@ -412,6 +414,8 @@ mod tests {
         Bundle {
             inputs: vec![input],
             outputs: vec![],
+            pq_inputs: vec![],
+            pq_outputs: vec![],
         }
         .finalize_spends_with_sighash_policy(sighash_policy)
     }
@@ -434,6 +438,8 @@ mod tests {
         let mut bundle = Bundle {
             inputs: vec![input],
             outputs: vec![],
+            pq_inputs: vec![],
+            pq_outputs: vec![],
         };
 
         bundle.finalize_spends().unwrap();

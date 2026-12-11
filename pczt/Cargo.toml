@@ -82,6 +82,7 @@ zcash_primitives = { workspace = true, features = [
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
+zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
 
 [features]
 default = ["std", "orchard", "sapling"]
@@ -92,8 +93,8 @@ std = ["document-features"]
 ## with released signers until the specification is finalized.
 unstable-pczt-v3 = [
     "zcash_primitives?/unstable-pczt-v3",
-    "transparent?/pq-verification",
-    "dep:zcash_keys",
+    "dep:transparent",
+    "transparent/pq-verification",
 ]
 
 ## Enables functionality that requires Orchard protocol types.

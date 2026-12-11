@@ -2323,6 +2323,9 @@ mod extraction_tests {
             pczt.transparent
                 .inputs
                 .resize(MAX_V7_SIGNATURE_COUNT + 1, malformed);
+            for (index, input) in pczt.transparent.inputs.iter_mut().enumerate() {
+                input.prevout_index = index.try_into().unwrap();
+            }
             assert!(matches!(
                 pczt.clone().into_effects(),
                 Err(ExtractError::TooManySignatureIndices {

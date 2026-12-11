@@ -895,7 +895,7 @@ mod tests {
             );
             transparent.add_pq_output(coin.clone());
             PcztParts::from_parts(
-                params.clone(),
+                params,
                 version,
                 branch,
                 0,

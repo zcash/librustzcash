@@ -168,7 +168,7 @@ fn pq_pczt_preserves_input_output_and_spent_coin() {
     assert_eq!(*input.prevout_index(), outpoint.n());
     assert_eq!(*input.value(), spent_value);
     assert_eq!(*input.commitment(), *spent_coin.commitment());
-    assert_eq!(input.body().as_ref().unwrap().0, body.0);
+    assert_eq!(input.body().as_ref().unwrap(), &body.0);
     assert_eq!(*transparent.pq_outputs()[0].value(), sent.value());
 }
 

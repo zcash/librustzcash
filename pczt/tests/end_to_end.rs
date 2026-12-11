@@ -5,6 +5,11 @@ use ::transparent::{
     bundle as transparent,
     sighash::{SighashPolicy, SighashType},
 };
+#[cfg(feature = "unstable-pczt-v3")]
+use ::transparent::{
+    builder::PqInputInfo,
+    bundle::pq::{self, verification::BonsaiSignatureChecker},
+};
 use orchard::{
     primitives::redpallas::{self, SpendAuth},
     tree::MerkleHashOrchard,
@@ -51,12 +56,16 @@ use zcash_script::script::{self, Evaluable};
 use {
     pczt::{
         ExtractError,
+        common::{LockTimeInput, determine_lock_time_with_pq},
         roles::{io_finalizer, tx_extractor},
     },
     zcash_primitives::transaction::{
         TxVersion,
+        sighash::V7SignatureContext,
         zip248::{BundleType, V7DigestError},
     },
+    zcash_protocol::consensus::BranchId,
+    zpq_blake2_160::{KeyMode, SigningKey},
 };
 
 /// The PCZT magic followed by the little-endian V3 encoding version.
@@ -669,13 +678,29 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
             MemoBytes::empty(),
         )
         .unwrap();
+    #[cfg(feature = "unstable-pczt-v3")]
+    let pq_recipient = pq::bonsai::PublicKey::from_array([3; pq::bonsai::PUBLIC_KEY_BYTES]);
+    #[cfg(feature = "unstable-pczt-v3")]
+    builder.add_transparent_pq_output(pq::Output::new(
+        Zatoshis::const_from_u64(50_000),
+        pq::Scheme::BONSAI,
+        pq::Commitment::from_body(&pq_recipient.single_key_body()),
+    ));
     // The second output fits within the two already-padded Ironwood actions.
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
     builder
         .add_ironwood_output::<zip317::FeeRule>(
             Some(ironwood_fvk.to_ovk(zip32::Scope::Internal)),
             recipient,
-            (Zatoshis::const_from_u64(900_000) - fee).unwrap(),
+            (Zatoshis::const_from_u64(
+                900_000
+                    - if cfg!(feature = "unstable-pczt-v3") {
+                        50_000
+                    } else {
+                        0
+                    },
+            ) - fee)
+                .unwrap(),
             MemoBytes::empty(),
         )
         .unwrap();
@@ -686,7 +711,10 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
     // Create the base PCZT.
     let pczt = Creator::build_from_parts(pczt_parts).unwrap();
     #[cfg(feature = "unstable-pczt-v3")]
-    check_v3_round_trip(&pczt);
+    {
+        check_v3_round_trip(&pczt);
+        assert_eq!(pczt.transparent().pq_outputs().len(), 1);
+    }
     let txid = pczt.txid().unwrap();
 
     // Finalize the I/O.
@@ -781,6 +809,14 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
 
     // Validate the transaction.
     let bundle = tx.transparent_bundle().unwrap();
+    #[cfg(feature = "unstable-pczt-v3")]
+    {
+        assert_eq!(bundle.pq_outputs().len(), 1);
+        assert_eq!(
+            *bundle.pq_outputs()[0].commitment(),
+            pq::Commitment::from_body(&pq_recipient.single_key_body())
+        );
+    }
     assert_eq!(bundle.vin().len(), 1);
     let txin = bundle.vin().first().unwrap();
     // The scriptSig is OP_0, the two signatures the Finalizer chose, then the
@@ -822,6 +858,280 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
         .eval(zcash_script::interpreter::Flags::all(), &checker),
         Ok(true)
     );
+}
+
+#[test]
+#[cfg(feature = "unstable-pczt-v3")]
+fn v7_mixed_input_lock_time_uses_both_lists() {
+    struct Requirement {
+        height: Option<u32>,
+        time: Option<u32>,
+    }
+    impl LockTimeInput for Requirement {
+        fn required_time_lock_time(&self) -> Option<u32> {
+            self.time
+        }
+        fn required_height_lock_time(&self) -> Option<u32> {
+            self.height
+        }
+    }
+
+    let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+        .unwrap()
+        .build()
+        .unwrap();
+    let legacy = [Requirement {
+        height: Some(17),
+        time: None,
+    }];
+    let pq = [Requirement {
+        height: None,
+        time: Some(500_000_001),
+    }];
+    assert_eq!(
+        determine_lock_time_with_pq(pczt.global(), &legacy, &pq),
+        None
+    );
+}
+
+#[test]
+#[cfg(feature = "unstable-pczt-v3")]
+fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
+    let params = nu8_test_network();
+    let account_sk =
+        |i| zip48::AccountPrivKey::from_seed(&params, &[i; 32], zip32::AccountId::ZERO).unwrap();
+    let account_sks = [account_sk(1), account_sk(2), account_sk(3)];
+    let fvk = zip48::FullViewingKey::standard(
+        NonZeroU8::new(2).unwrap(),
+        account_sks
+            .iter()
+            .map(|sk| sk.to_account_pubkey())
+            .collect(),
+    )
+    .unwrap();
+    let (p2sh_addr, redeem_script) =
+        fvk.derive_address(zip32::Scope::External, NonHardenedChildIndex::ZERO);
+    let transparent_sks = account_sks
+        .map(|sk| sk.derive_signing_key(zip32::Scope::External, NonHardenedChildIndex::ZERO));
+    let signing_key = SigningKey::from_seed(
+        KeyMode::Regular,
+        [7; pq::bonsai::SECRET_BYTES],
+        [8; pq::bonsai::PUBLIC_SEED_BYTES],
+    );
+    let public_key = pq::bonsai::PublicKey::from_array(signing_key.public_key());
+    let body = zcash_script::script::Code(public_key.single_key_body().to_vec());
+    let funding_coin = pq::Output::new(
+        Zatoshis::const_from_u64(800_000),
+        pq::Scheme::BONSAI,
+        pq::Commitment::from_body(&body.0),
+    );
+    let make_funding = |legacy_value| {
+        let mut funding = Builder::new(
+            params,
+            12.into(),
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+        funding
+            .propose_version::<zip317::FeeRule>(TxVersion::V7)
+            .unwrap();
+        funding
+            .add_transparent_p2sh_input(
+                redeem_script.clone().weaken(),
+                transparent::OutPoint::fake(),
+                transparent::TxOut::new(
+                    Zatoshis::const_from_u64(1_000_000),
+                    p2sh_addr.script().into(),
+                ),
+            )
+            .unwrap();
+        funding.add_transparent_pq_output(funding_coin.clone());
+        // Legacy outputs precede PQ outputs even when added after them.
+        funding
+            .add_transparent_output(&p2sh_addr, legacy_value)
+            .unwrap();
+        funding
+    };
+    let funding_fee = make_funding(Zatoshis::const_from_u64(100_000))
+        .get_fee(&zip317::FeeRule::standard())
+        .unwrap();
+    let funding = make_funding((Zatoshis::const_from_u64(200_000) - funding_fee).unwrap());
+    let PcztResult { pczt_parts, .. } = funding
+        .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+        .unwrap();
+    let funding_pczt = Creator::build_from_parts(pczt_parts).unwrap();
+    check_v3_round_trip(&funding_pczt);
+    let funding_pczt = IoFinalizer::new(funding_pczt)
+        .finalize_io(UnwrapErr(SysRng))
+        .unwrap();
+    let mut funding_signer = Signer::new(funding_pczt).unwrap();
+    for sk in &transparent_sks {
+        funding_signer.sign_transparent(0, sk).unwrap();
+    }
+    let funding_pczt = SpendFinalizer::new(funding_signer.finish())
+        .finalize_spends()
+        .unwrap();
+    let funding_tx = TransactionExtractor::new(funding_pczt)
+        .extract(UnwrapErr(SysRng))
+        .unwrap();
+    funding_tx
+        .check_v7_contextual_rules(&params, BlockHeight::from_u32(12))
+        .unwrap();
+    let funding_bundle = funding_tx.transparent_bundle().unwrap();
+    assert_eq!(funding_bundle.vout().len(), 1);
+    assert_eq!(
+        funding_bundle.pq_outputs(),
+        std::slice::from_ref(&funding_coin)
+    );
+    let pq_outpoint_index = u32::try_from(funding_bundle.vout().len()).unwrap();
+    let outpoint = transparent::OutPoint::new(funding_tx.txid().into(), pq_outpoint_index);
+    let spent_coin = funding_bundle.pq_outputs()[0].clone();
+    let input = PqInputInfo::from_parts(outpoint.clone(), spent_coin.clone(), body).unwrap();
+    let mut builder = Builder::new(
+        params,
+        12.into(),
+        BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: None,
+            ironwood_anchor: None,
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
+    );
+    builder
+        .propose_version::<zip317::FeeRule>(TxVersion::V7)
+        .unwrap();
+    builder.add_transparent_pq_input(input);
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    builder.add_transparent_pq_output(pq::Output::new(
+        (spent_coin.value() - fee).unwrap(),
+        pq::Scheme::BONSAI,
+        *spent_coin.commitment(),
+    ));
+    let PcztResult { pczt_parts, .. } = builder
+        .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+        .unwrap();
+    let pczt = Creator::build_from_parts(pczt_parts).unwrap();
+    check_v3_round_trip(&pczt);
+    assert_eq!(pczt.transparent().pq_inputs().len(), 1);
+    assert_eq!(pczt.transparent().pq_outputs().len(), 1);
+
+    let parsed_origin = ::transparent::pczt::PqKeyOrigin::parse(
+        [9; 32],
+        333,
+        zcash_protocol::constants::regtest::COIN_TYPE,
+        0,
+        0,
+        0,
+        1,
+        0,
+    );
+    let key = signing_key.public_key();
+    let coin_type = zcash_protocol::constants::regtest::COIN_TYPE;
+    let annotated = Updater::new(pczt.clone())
+        .unwrap()
+        .update_transparent_with(|mut bundle| {
+            bundle.update_pq_input_with(0, |mut input| {
+                input.set_key_origin(
+                    key,
+                    ::transparent::pczt::PqKeyOrigin::parse([9; 32], 333, coin_type, 0, 0, 0, 1, 0),
+                    coin_type,
+                )
+            })?;
+            bundle.update_pq_output_with(0, |mut output| {
+                output.set_key_origin(key, parsed_origin, coin_type)
+            })
+        })
+        .unwrap()
+        .finish();
+    let origin = pczt::transparent::PqKeyOrigin::from(::transparent::pczt::PqKeyOrigin::parse(
+        [9; 32], 333, coin_type, 0, 0, 0, 1, 0,
+    ));
+    assert_eq!(
+        annotated.transparent().pq_inputs()[0].key_origins()[&key],
+        origin
+    );
+    assert_eq!(
+        annotated.transparent().pq_outputs()[0].key_origins()[&key],
+        origin
+    );
+    let mismatched_network =
+        Updater::new(pczt.clone())
+            .unwrap()
+            .update_transparent_with(|mut bundle| {
+                bundle.update_pq_output_with(0, |mut output| {
+                    output.set_key_origin(
+                        key,
+                        ::transparent::pczt::PqKeyOrigin::parse([9; 32], 333, 133, 0, 0, 0, 1, 0),
+                        133,
+                    )
+                })
+            });
+    assert!(matches!(
+        mismatched_network,
+        Err(pczt::roles::updater::TransparentError::InvalidPczt(
+            pczt::ValidationError::InvalidPqOutputKeyOrigin(0)
+        ))
+    ));
+
+    let pczt = IoFinalizer::new(pczt)
+        .finalize_io(UnwrapErr(SysRng))
+        .unwrap();
+    check_v3_round_trip(&pczt);
+    let mut signer = Signer::new(pczt).unwrap();
+    let digest = signer.pq_sighash(0).unwrap();
+    let signature =
+        pq::bonsai::Signature::from_bytes(&signing_key.sign(&digest, pq::SIGNING_CONTEXT).unwrap())
+            .unwrap();
+    signer.append_pq_signature(0, signature).unwrap();
+    let pczt = signer.finish();
+    check_v3_round_trip(&pczt);
+    let pczt = SpendFinalizer::new(pczt).finalize_spends().unwrap();
+    check_v3_round_trip(&pczt);
+
+    let sighashes = V7SighashData::from_transaction(
+        &pczt.clone().into_effects().unwrap(),
+        &(),
+        &pczt.transparent_signing_context().unwrap(),
+    )
+    .unwrap();
+    let tx = TransactionExtractor::new(pczt)
+        .extract(UnwrapErr(SysRng))
+        .unwrap();
+    assert_ne!(tx.txid(), funding_tx.txid());
+    tx.check_v7_contextual_rules(&params, BlockHeight::from_u32(12))
+        .unwrap();
+    let bundle = tx.transparent_bundle().unwrap();
+    assert!(bundle.vin().is_empty());
+    assert_eq!(bundle.pq_inputs().len(), 1);
+    assert_eq!(bundle.pq_outputs().len(), 1);
+    assert_eq!(bundle.pq_inputs()[0].prevout(), &outpoint);
+    assert_eq!(
+        bundle.pq_inputs()[0].prevout().hash(),
+        funding_tx.txid().as_ref()
+    );
+    assert_eq!(bundle.pq_inputs()[0].prevout().n(), pq_outpoint_index);
+    assert_eq!(spent_coin.value(), Zatoshis::const_from_u64(800_000));
+    assert_eq!(
+        bundle.pq_outputs()[0].value(),
+        (spent_coin.value() - fee).unwrap()
+    );
+    let sighash = sighashes
+        .signature_hash(&V7SignatureContext::Pq { index: 0 })
+        .unwrap();
+    assert_eq!(digest, *sighash.as_ref());
+    let input = &bundle.pq_inputs()[0];
+    spent_coin
+        .verify_spend(
+            input.script_sig(),
+            &BonsaiSignatureChecker::new(*sighash.as_ref(), tx.lock_time(), input.sequence()),
+        )
+        .unwrap();
 }
 
 #[test]

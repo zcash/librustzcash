@@ -15,11 +15,15 @@ pub use parse::ParseError;
 
 mod verify;
 pub use verify::VerifyError;
+#[cfg(feature = "pq-verification")]
+pub use verify::{PqMetadataError, verify_pq_metadata};
 
 mod updater;
-pub use updater::{
-    InputUpdater, OutputUpdater, PqInputUpdater, PqOutputUpdater, Updater, UpdaterError,
-};
+pub use updater::{InputUpdater, OutputUpdater, Updater, UpdaterError};
+#[cfg(feature = "pq-verification")]
+pub use updater::{PqInputUpdater, PqOutputUpdater};
+#[cfg(feature = "pq-verification")]
+pub use updater::{pq_key_in_body, supported_pq_coin};
 
 #[cfg(feature = "transparent-inputs")]
 mod signer;

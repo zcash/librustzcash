@@ -3,6 +3,8 @@ use zcash_script::script::Evaluable;
 use crate::address::TransparentAddress;
 
 #[cfg(feature = "pq-verification")]
+use super::PqKeyOrigin;
+#[cfg(feature = "pq-verification")]
 use crate::bundle::pq::{Commitment, Format, Scheme, bonsai};
 
 #[cfg(any(test, feature = "test-dependencies"))]
@@ -93,6 +95,44 @@ fn verify_pq_body(
         && Commitment::from_body(body) != *commitment
     {
         return Err(VerifyError::WrongPqBody);
+    }
+    Ok(())
+}
+
+/// Errors in PQ coin metadata carried by a transparent PCZT.
+#[cfg(feature = "pq-verification")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PqMetadataError {
+    /// The format or signature scheme is unsupported.
+    UnsupportedCoin,
+    /// A supplied body does not match the commitment.
+    WrongBody,
+    /// A key origin is invalid or its key is not directly pushed by the body.
+    InvalidKeyOrigin,
+}
+
+/// Checks PQ wire metadata without requiring a complete parsed transaction.
+#[cfg(feature = "pq-verification")]
+pub fn verify_pq_metadata(
+    format: u8,
+    scheme: u8,
+    commitment: &[u8; 32],
+    body: Option<&[u8]>,
+    origins: &alloc::collections::BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
+    coin_type: u32,
+) -> Result<(), PqMetadataError> {
+    if !super::supported_pq_coin(format, scheme) {
+        return Err(PqMetadataError::UnsupportedCoin);
+    }
+    if body.is_some_and(|body| Commitment::from_body(body).as_bytes() != commitment) {
+        return Err(PqMetadataError::WrongBody);
+    }
+    if origins.iter().any(|(key, origin)| {
+        !origin.check(coin_type)
+            || body.is_some_and(|body| !super::updater::pq_key_in_body(body, key))
+    }) {
+        return Err(PqMetadataError::InvalidKeyOrigin);
     }
     Ok(())
 }
