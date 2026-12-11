@@ -4332,6 +4332,15 @@ mod tests {
         local_consensus::LocalNetwork,
         value::Zatoshis,
     };
+    #[cfg(feature = "zip-48")]
+    use {
+        super::{
+            expose_internal_addresses, mark_transparent_addresses_exposed as mark_addresses_exposed,
+        },
+        proptest::{collection::vec, test_runner::TestRunner},
+        zcash_client_backend::data_api::testing::transparent::arb_transaction_expiry,
+        zcash_keys::keys::transparent::IncomingViewingKey as _,
+    };
     #[cfg(feature = "transparent-key-import")]
     use {
         secp256k1::{PublicKey, SecretKey},
@@ -5653,81 +5662,103 @@ mod tests {
         );
     }
 
-    /// An explicit exposure makes a reservation permanent, and an exposure of an address that is
-    /// already reserved never lets the wallet release that address earlier.
+    /// The largest number of operations on one address that
+    /// [`reservation_expiry_is_the_join_of_the_exposures`] draws.
+    #[cfg(feature = "zip-48")]
+    const MAX_RESERVATION_OPS: usize = 6;
+
+    /// An operation that records an exposure of an internal address.
+    #[cfg(feature = "zip-48")]
+    #[derive(Clone, Copy, Debug)]
+    enum ReservationOp {
+        /// [`expose_internal_addresses`] for a transaction with this expiry.
+        Expose(TransactionExpiry),
+        /// [`mark_addresses_exposed`], an exposure to an external party.
+        MarkExposed,
+    }
+
+    #[cfg(feature = "zip-48")]
+    fn arb_reservation_op() -> impl Strategy<Value = ReservationOp> {
+        prop_oneof![
+            4 => arb_transaction_expiry().prop_map(ReservationOp::Expose),
+            1 => Just(ReservationOp::MarkExposed),
+        ]
+    }
+
+    /// The reservation expiry height of an exposed internal address is the join of the last
+    /// minable heights of its exposures in the order where "never released" is the top: the
+    /// greatest height, or none if any exposure never expires or was to an external party. So
+    /// the result does not depend on the order of the exposures, and no exposure ever moves a
+    /// release earlier.
     #[cfg(feature = "zip-48")]
     #[test]
-    fn exposure_never_shortens_a_reservation() {
+    fn reservation_expiry_is_the_join_of_the_exposures() {
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
             .with_block_cache(BlockCache::new())
             .with_account_from_sapling_activation(BlockHash([0; 32]))
             .build();
-        let account_uuid = st.test_account().unwrap().id();
         let tip = st.generate_and_scan_empty_blocks(1);
-        let expiry = tip + 2;
-        let later_expiry = expiry + 5;
-        let reserved = st
-            .wallet_mut()
-            .reserve_next_n_internal_addresses(
-                account_uuid,
-                3,
-                TransactionExpiry::from_expiry_height(expiry),
-            )
-            .unwrap();
-        let [(marked, _), (re_exposed, _), (held, _)] = reserved[..] else {
-            panic!("three addresses were reserved");
-        };
+        let account = st.test_account().unwrap().clone();
+        let internal_ivk = account
+            .usk()
+            .to_unified_full_viewing_key()
+            .p2pkh()
+            .expect("the test account has a transparent key")
+            .derive_internal_ivk()
+            .expect("the internal scope is derivable");
+        let gap_limits = GapLimits::default();
+        let st = st;
 
-        // An address marked as exposed to an external party is never released.
-        assert_eq!(
-            reservation_expiry_height(&st, &marked),
-            Some(u32::from(expiry))
+        let strategy = (
+            arb_non_hardened_child_index(gap_limits.internal().get()),
+            vec(arb_reservation_op(), 1..=MAX_RESERVATION_OPS),
         );
-        st.wallet_mut()
-            .mark_transparent_addresses_exposed(&[(marked, tip)])
-            .unwrap();
-        assert_eq!(reservation_expiry_height(&st, &marked), None);
+        TestRunner::default()
+            .run(&strategy, |(index, ops)| {
+                let address = internal_ivk.derive_address(index).unwrap();
+                let exp_expiry_height = ops
+                    .iter()
+                    .map(|op| match op {
+                        ReservationOp::Expose(expiry) => expiry.last_minable_height(),
+                        ReservationOp::MarkExposed => None,
+                    })
+                    .try_fold(H0, |joined, height| height.map(|h| joined.max(h)))
+                    .map(u32::from);
 
-        // A second reservation of an address keeps the later expiry height.
-        for expiry_height in [later_expiry, expiry] {
-            st.wallet_mut()
-                .expose_internal_addresses(
-                    account_uuid,
-                    &[re_exposed],
-                    TransactionExpiry::from_expiry_height(expiry_height),
-                )
-                .unwrap();
-            assert_eq!(
-                reservation_expiry_height(&st, &re_exposed),
-                Some(u32::from(later_expiry))
-            );
-        }
-
-        // An exposure with expiry height zero, which means that the transaction does not
-        // expire, makes a reservation with a finite expiry height permanent.
-        st.wallet_mut()
-            .expose_internal_addresses(
-                account_uuid,
-                &[re_exposed],
-                TransactionExpiry::from_expiry_height(consensus::H0),
-            )
+                // Each case runs in a transaction that is dropped, and so rolled back.
+                let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
+                let account_ref = get_account_ref(&conn, account.id()).unwrap();
+                for op in &ops {
+                    match op {
+                        ReservationOp::Expose(expiry) => {
+                            expose_internal_addresses(
+                                &conn,
+                                st.network(),
+                                &gap_limits,
+                                account_ref,
+                                &[address],
+                                *expiry,
+                            )
+                            .unwrap();
+                        }
+                        ReservationOp::MarkExposed => {
+                            mark_addresses_exposed(&conn, st.network(), &[(address, tip)]).unwrap();
+                        }
+                    }
+                }
+                let expiry_height: Option<u32> = conn
+                    .query_row(
+                        "SELECT reservation_expiry_height FROM addresses
+                         WHERE cached_transparent_receiver_address = :address",
+                        named_params![":address": address.encode(st.network())],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                prop_assert_eq!(expiry_height, exp_expiry_height);
+                Ok(())
+            })
             .unwrap();
-        assert_eq!(reservation_expiry_height(&st, &re_exposed), None);
-
-        // An exposure for a transaction that does not expire makes the reservation permanent,
-        // and a later exposure with an expiry height does not change that.
-        st.wallet_mut()
-            .expose_internal_addresses(account_uuid, &[held], TransactionExpiry::NEVER)
-            .unwrap();
-        st.wallet_mut()
-            .expose_internal_addresses(
-                account_uuid,
-                &[held],
-                TransactionExpiry::from_expiry_height(later_expiry),
-            )
-            .unwrap();
-        assert_eq!(reservation_expiry_height(&st, &held), None);
     }
 
     /// Every unified address that gap-limit generation stores keeps the transparent receiver
