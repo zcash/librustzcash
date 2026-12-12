@@ -444,6 +444,8 @@ impl Error {
     ///     the consensus branch does not permit V7 transactions;
     ///   - [`ExtractError::InvalidExpiryHeight`](crate::ExtractError::InvalidExpiryHeight):
     ///     the expiry height is above the V7 bound;
+    ///   - [`ExtractError::TransparentOutputTotalOutOfRange`](crate::ExtractError::TransparentOutputTotalOutOfRange):
+    ///     a transparent output or the combined output total exceeds MAX_MONEY;
     ///   - [`ExtractError::TooManySignatureIndices`](crate::ExtractError::TooManySignatureIndices):
     ///     a pool has more signatures than V7 signature indices can address;
     ///   - [`ExtractError::TooManyPqSignatureIndices`](crate::ExtractError::TooManyPqSignatureIndices):
@@ -453,8 +455,8 @@ impl Error {
     ///     give a fee in the monetary range, or do not match the stored fee.
     ///
     ///   `false` for every other error, including PCZT format and completeness
-    ///   errors and failed proof or signature verification. A `false` result does
-    ///   not show that the transaction is valid.
+    ///   errors, invalid spent-coin value metadata, and failed proof or signature
+    ///   verification. A `false` result does not show that the transaction is valid.
     /// - **Side effects:** None.
     pub fn is_v7_consensus_violation(&self) -> bool {
         matches!(
@@ -463,6 +465,7 @@ impl Error {
                 | Self::Extract(
                     crate::ExtractError::V7NotActivated
                         | crate::ExtractError::InvalidExpiryHeight
+                        | crate::ExtractError::TransparentOutputTotalOutOfRange
                         | crate::ExtractError::TooManySignatureIndices { .. }
                         | crate::ExtractError::TooManyPqSignatureIndices { .. }
                         | crate::ExtractError::TransactionBalance(
