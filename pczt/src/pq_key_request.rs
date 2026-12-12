@@ -39,7 +39,7 @@
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use core::fmt::{self, Write};
 
-use transparent::bundle::pq::{Scheme, bonsai};
+use transparent::bundle::pq::{PqKeyIndex, Scheme, bonsai};
 use zcash_protocol::constants::testnet;
 use zip32::{AccountId, fingerprint::SeedFingerprint};
 
@@ -89,27 +89,28 @@ impl RequestedPqKey {
     ///
     /// - Preconditions: none.
     /// - Inputs: `seed_fingerprint` is the ZIP 32 fingerprint of the wallet's seed.
-    ///   `account` is the ZIP 32 account. `index` is the key index, without the
-    ///   hardening bit. `mode` is the Bonsai key mode.
-    /// - Outputs: the origin, or [`Error::InvalidOrigin`] if `index` is 2<sup>31</sup>
-    ///   or more.
+    ///   `account` is the ZIP 32 account. `index` is the key index. `mode` is the
+    ///   Bonsai key mode.
+    /// - Outputs: the origin. Every combination of inputs gives a supported origin.
     /// - Side effects: none.
     pub fn zip333_external(
         seed_fingerprint: SeedFingerprint,
         account: AccountId,
-        index: u32,
+        index: PqKeyIndex,
         mode: bonsai::KeyMode,
-    ) -> Result<Self, Error> {
-        Self::new(PqKeyOrigin {
-            seed_fingerprint: seed_fingerprint.to_bytes(),
-            zip_number: ZIP333,
-            coin_type: testnet::COIN_TYPE,
-            account: u32::from(account),
-            branch: EXTERNAL_BRANCH,
-            index,
-            scheme: BONSAI_SCHEME,
-            mode: mode.to_byte(),
-        })
+    ) -> Self {
+        Self {
+            origin: PqKeyOrigin {
+                seed_fingerprint: seed_fingerprint.to_bytes(),
+                zip_number: ZIP333,
+                coin_type: testnet::COIN_TYPE,
+                account: u32::from(account),
+                branch: EXTERNAL_BRANCH,
+                index: index.to_u32(),
+                scheme: BONSAI_SCHEME,
+                mode: mode.to_byte(),
+            },
+        }
     }
 
     /// Checks that this extension supports a key origin of a PCZT.
@@ -443,7 +444,7 @@ mod tests {
     use alloc::{format, string::String, vec, vec::Vec};
 
     use transparent::bundle::pq::{
-        Commitment,
+        Commitment, PqKeyIndex,
         bonsai::{KeyMode, PublicKey},
     };
     use zcash_protocol::{consensus::BranchId, constants::mainnet};
@@ -471,10 +472,9 @@ mod tests {
         RequestedPqKey::zip333_external(
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::ZERO,
-            index,
+            PqKeyIndex::from_u32(index).unwrap(),
             KeyMode::Regular,
         )
-        .unwrap()
     }
 
     fn request_field(origin: &RequestedPqKey) -> String {
@@ -527,7 +527,9 @@ mod tests {
             );
         }
 
+        // The constructor gives an origin that the check of a PCZT origin accepts.
         let valid = first.origin().clone();
+        assert_eq!(RequestedPqKey::new(valid.clone()), Ok(first.clone()));
         for invalid in [
             PqKeyOrigin {
                 branch: 1,
