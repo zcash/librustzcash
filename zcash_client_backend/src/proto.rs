@@ -1145,13 +1145,10 @@ impl proposal::Proposal {
                 let proposed_version = self
                     .proposed_version
                     .map(|header| {
-                        if header == TxVersion::V5.header() {
-                            Ok(TxVersion::V5)
-                        } else if header == TxVersion::V6.header() {
-                            Ok(TxVersion::V6)
-                        } else {
-                            Err(ProposalDecodingError::ProposedVersionInvalid(header))
-                        }
+                        [TxVersion::V5, TxVersion::V6, TxVersion::V7]
+                            .into_iter()
+                            .find(|version| version.header() == header)
+                            .ok_or(ProposalDecodingError::ProposedVersionInvalid(header))
                     })
                     .transpose()?;
 

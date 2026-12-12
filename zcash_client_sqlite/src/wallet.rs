@@ -5902,6 +5902,9 @@ pub(crate) fn insert_sent_output<P: consensus::Parameters>(
 ///   the transaction.
 /// - If `recipient` is a transparent address, `output_index` is an index into the transparent
 ///   outputs of the transaction.
+/// - If the output pays a post-quantum P2SH receiver, `output_index` is its index in the
+///   transaction's transparent outpoint numbering, which counts the legacy transparent outputs
+///   first and then the post-quantum outputs.
 /// - If `recipient` is an internal account, `output_index` is an index into the outputs of
 ///   the transaction in the transaction bundle corresponding to the recipient pool.
 #[allow(clippy::too_many_arguments)]

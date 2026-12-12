@@ -54,8 +54,40 @@ pub(crate) fn send_single_step_proposed_transfer<T: ShieldedPoolTester>() {
 }
 
 #[cfg(feature = "orchard")]
-pub(crate) fn transparent_payment_to_pq_p2sh_receiver_is_an_error() {
-    zcash_client_backend::data_api::testing::pool::pq_p2sh::transparent_payment_to_pq_p2sh_receiver_is_an_error(
+pub(crate) fn send_max_to_pq_p2sh_only_address() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::send_max_to_pq_p2sh_only_address(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn proposal_to_pq_p2sh_receiver_survives_encoding() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::proposal_to_pq_p2sh_receiver_survives_encoding(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn pay_p2pkh_and_pq_p2sh_together() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::pay_p2pkh_and_pq_p2sh_together(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn pay_pq_p2sh_only_address() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::pay_pq_p2sh_only_address(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(all(feature = "orchard", feature = "pczt-tests"))]
+pub(crate) fn pczt_paying_pq_p2sh_receiver_is_an_error() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::pczt_paying_pq_p2sh_receiver_is_an_error(
         TestDbFactory::default(),
         BlockCache::new(),
     )

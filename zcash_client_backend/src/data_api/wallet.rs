@@ -65,8 +65,12 @@ use sapling::{
     note_encryption::{PreparedIncomingViewingKey, try_sapling_note_decryption},
     prover::{OutputProver, SpendProver},
 };
-use transparent::{address::TransparentAddress, builder::TransparentSigningSet, bundle::OutPoint};
-use zcash_address::ZcashAddress;
+use transparent::{
+    address::TransparentAddress,
+    builder::TransparentSigningSet,
+    bundle::{OutPoint, pq},
+};
+use zcash_address::{ZcashAddress, unified::PqP2shReceiver};
 use zcash_keys::{
     address::{Address, TransparentReceiver, UnifiedAddress},
     keys::{UnifiedFullViewingKey, UnifiedSpendingKey},
@@ -149,6 +153,18 @@ pub mod input_selection;
 use input_selection::{
     GreedyInputSelector, GreedyInputSelectorError, InputSelector, InputSelectorError,
 };
+
+/// Returns the PQ output that pays `value` to `receiver`.
+///
+/// The output copies the receiver's scheme and commitment unchanged, whether or not the
+/// scheme is one that this crate knows.
+fn pq_output(receiver: &PqP2shReceiver, value: Zatoshis) -> pq::Output<Zatoshis> {
+    pq::Output::new(
+        value,
+        pq::Scheme::from_byte(receiver.scheme().to_u8()),
+        pq::Commitment::from_bytes(*receiver.commitment()),
+    )
+}
 
 #[cfg(feature = "pczt")]
 const PROPRIETARY_PROPOSAL_INFO: &str = "zcash_client_backend:proposal_info";
@@ -970,8 +986,10 @@ where
     }
 
     // Record the requested version on the proposal so that it is carried through to transaction
-    // building; when `None`, building falls back to the version implied by the target height.
-    Ok(proposal.with_proposed_version(proposed_version))
+    // building, keeping a version that input selection chose when none was requested. When the
+    // proposal has none, building falls back to the version implied by the target height.
+    let version = proposed_version.or(proposal.proposed_version());
+    Ok(proposal.with_proposed_version(version))
 }
 
 /// Returns whether `request` is worth attempting as a canonical ZIP 318 crossing: a single
@@ -2044,6 +2062,9 @@ struct BuildState<P, AccountId> {
         Zatoshis,
         StepOutputIndex,
     )>,
+    /// The post-quantum outputs that pay post-quantum P2SH receivers, in the order of the
+    /// transaction's PQ output list.
+    pq_output_meta: Vec<(ZcashAddress, Zatoshis)>,
     /// The redeem scripts of the entries of `transparent_output_meta` that pay P2SH addresses
     /// of the account, by index.
     #[cfg(feature = "pczt")]
@@ -2633,6 +2654,7 @@ where
         Zatoshis,
         StepOutputIndex,
     )> = vec![];
+    let mut pq_output_meta: Vec<(ZcashAddress, Zatoshis)> = vec![];
 
     for (&payment_index, output_pool) in proposal_step.payment_pools() {
         let payment = proposal_step
@@ -2788,9 +2810,12 @@ where
                                 *to,
                             )?;
                         }
-                        // The builder cannot yet produce a post-quantum output.
-                        TransparentReceiver::PqP2sh(_) => {
-                            return Err(Error::ProposalNotSupported);
+                        TransparentReceiver::PqP2sh(receiver) => {
+                            if payment.memo().is_some() {
+                                return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
+                            }
+                            builder.add_transparent_pq_output(pq_output(receiver, payment_amount));
+                            pq_output_meta.push((recipient_address.clone(), payment_amount));
                         }
                     }
                 }
@@ -3060,6 +3085,7 @@ where
         ironwood_output_meta,
         sapling_output_meta,
         transparent_output_meta,
+        pq_output_meta,
         #[cfg(feature = "pczt")]
         transparent_output_redeem_scripts,
         #[cfg(feature = "transparent-inputs")]
@@ -3328,12 +3354,10 @@ where
     );
 
     let txid: [u8; 32] = build_result.transaction().txid().into();
+    let transparent_bundle = build_result.transaction().transparent_bundle();
     assert_eq!(
         build_state.transparent_output_meta.len(),
-        build_result
-            .transaction()
-            .transparent_bundle()
-            .map_or(0, |b| b.vout().len()),
+        transparent_bundle.map_or(0, |b| b.vout().len()),
     );
 
     #[allow(unused_variables)]
@@ -3361,6 +3385,29 @@ where
             SentTransactionOutput::from_parts(n, recipient, value, None)
         });
 
+    assert_eq!(
+        build_state.pq_output_meta.len(),
+        transparent_bundle.map_or(0, |b| b.pq_outputs().len()),
+    );
+    // PQ outputs are numbered after the legacy outputs, in the order they were added. None is
+    // spent by a later step, so none enters `unused_transparent_outputs`.
+    let pq_outputs = build_state.pq_output_meta.into_iter().enumerate().map(
+        |(i, (recipient_address, value))| {
+            let n = transparent_bundle
+                .and_then(|b| b.pq_output_index(i))
+                .expect("every PQ output has an index in the outpoint numbering");
+            SentTransactionOutput::from_parts(
+                usize::try_from(n).expect("an outpoint index fits in usize"),
+                Recipient::External {
+                    recipient_address,
+                    output_pool: PoolType::TRANSPARENT,
+                },
+                value,
+                None,
+            )
+        },
+    );
+
     let mut outputs: Vec<SentTransactionOutput<_>> = vec![];
     #[cfg(feature = "orchard")]
     outputs.extend(orchard_outputs);
@@ -3368,6 +3415,7 @@ where
     outputs.extend(ironwood_outputs);
     outputs.extend(sapling_outputs);
     outputs.extend(transparent_outputs);
+    outputs.extend(pq_outputs);
 
     Ok(StepResult {
         build_result,
@@ -3466,6 +3514,30 @@ where
 
     let prior_step_results = &[];
     let proposal_step = proposal.steps().first();
+
+    // PQ outputs cannot be represented in a PCZT. Check the selected delivery pool before
+    // building, since building can reserve transparent change addresses in the wallet.
+    for (index, pool) in proposal_step.payment_pools() {
+        if *pool == PoolType::TRANSPARENT {
+            let payment = proposal_step
+                .transaction_request()
+                .payments()
+                .get(index)
+                .expect("step construction validates payment indices");
+            let recipient: Address = payment
+                .recipient_address()
+                .clone()
+                .convert_if_network(params.network_type())?;
+            if matches!(
+                recipient,
+                Address::Unified(ua)
+                    if matches!(ua.transparent(), Some(TransparentReceiver::PqP2sh(_)))
+            ) {
+                // TODO(#3540): Carry post-quantum outputs in the PCZT.
+                return Err(Error::Pczt(PcztError::PqReceiverNotSupported));
+            }
+        }
+    }
 
     let unused_transparent_outputs = &mut HashMap::new();
     // Build at the version the proposal requested, falling back to the version implied by the
