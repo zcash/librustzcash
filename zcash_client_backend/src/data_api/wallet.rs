@@ -2567,13 +2567,15 @@ where
                 .remove(input_ref)
                 .ok_or(Error::Proposal(ProposalError::ReferenceError(*input_ref)))?;
 
-            let txout = &prior_step_results[input_ref.step_index()]
+            // A later step can spend only a legacy output of an earlier step.
+            let txout = prior_step_results[input_ref.step_index()]
                 .1
                 .build_result
                 .transaction()
                 .transparent_bundle()
-                .ok_or(ProposalError::ReferenceError(*input_ref))?
-                .vout()[outpoint.n() as usize];
+                .and_then(|bundle| bundle.output(outpoint.n()))
+                .and_then(|output| output.legacy())
+                .ok_or(ProposalError::ReferenceError(*input_ref))?;
 
             add_transparent_input(
                 &mut builder,

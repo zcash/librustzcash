@@ -622,10 +622,14 @@ pub fn transparent_address_observations(
         return observations;
     };
 
-    for (output_index, txout) in bundle.vout().iter().enumerate() {
+    // A PQ output names no address, so only the legacy outputs are observed.
+    for (output_index, txout) in bundle
+        .outputs_with_index()
+        .filter_map(|(index, output)| output.legacy().map(|txout| (index, txout)))
+    {
         if let Some(address) = txout.recipient_address() {
             observations.push(TransparentAddressObservation::output(
-                u32::try_from(output_index).expect("a transaction has fewer than 2^32 outputs"),
+                output_index,
                 address,
                 txout.value(),
             ));
