@@ -25,7 +25,6 @@ graph TB
             zcash_address
             zcash_history
             zcash_primitives
-            zcash_transparent
             zcash_proofs
             zcash_protocol
             pczt
@@ -45,9 +44,10 @@ graph TB
         end
     end
 
-    subgraph shielded_protocols
+    subgraph payment_protocols
         sapling-crypto
         orchard
+        zcash_transparent
     end
 
     subgraph protocol_components
@@ -157,8 +157,8 @@ graph TB
 
     main --> standalone_components
 
-    librustzcash --> shielded_protocols
-    shielded_protocols --> protocol_components
+    librustzcash --> payment_protocols
+    payment_protocols --> protocol_components
 
     click equihash "https://docs.rs/equihash/" _blank
     click f4jumble "https://docs.rs/f4jumble/" _blank
