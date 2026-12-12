@@ -93,7 +93,7 @@ use getset::Getters;
 use zcash_protocol::PoolType;
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use {
-    common::{Global, determine_lock_time_with_pq},
+    common::{Global, determine_lock_time},
     zcash_primitives::transaction::{
         Authorization, TransactionBalanceError, TransactionData, TxVersion, sighash::SighashError,
         zip248::V7DigestError,
@@ -943,9 +943,8 @@ impl Pczt {
             .into_ironwood_parsed(anchor_requirement)
             .map_err(ExtractError::IronwoodParse)?;
 
-        let lock_time =
-            determine_lock_time_with_pq(&global, transparent.inputs(), transparent.pq_inputs())
-                .ok_or(ExtractError::IncompatibleLockTimes)?;
+        let lock_time = determine_lock_time(&global, transparent.inputs(), transparent.pq_inputs())
+            .ok_or(ExtractError::IncompatibleLockTimes)?;
 
         let transparent_bundle = extract_transparent(&transparent)?;
         let sapling_bundle = extract_sapling(&sapling.bundle)?;

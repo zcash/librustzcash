@@ -156,8 +156,8 @@ pub struct Global {
     /// - This is set by the Creator.
     /// - If omitted, the fallback locktime is assumed to be 0.
     ///
-    /// The transaction's actual lock time is given by [`determine_lock_time`], which
-    /// takes the inputs' required lock times into account.
+    /// [`determine_lock_time`] computes the transaction's actual lock time from this
+    /// field and the required lock times of the legacy and PQ transparent inputs.
     #[getset(get = "pub")]
     pub(crate) fallback_lock_time: Option<u32>,
 
@@ -473,20 +473,18 @@ pub(crate) struct Zip32Derivation {
 ///
 /// Implemented following the specification in [BIP 370], with the rationale that this
 /// makes integration of PCZTs simpler for codebases that already support PSBTs.
-/// Version 7 has no encoded lock time without transparent inputs and returns zero.
+///
+/// - Preconditions: none.
+/// - Inputs: `global` holds the transaction version and the fallback lock time.
+///   `inputs` holds every legacy transparent input of the PCZT, and `pq_inputs` holds
+///   every PQ transparent input. For a PCZT that has no PQ inputs, pass an empty slice.
+/// - Outputs: the lock time. For a version 7 PCZT with no transparent input in either
+///   list, the lock time is 0. The result is `None` if one input accepts only a lock
+///   time by block height and another input accepts only a lock time by Unix timestamp.
+/// - Side effects: none.
 ///
 /// [BIP 370]: https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki#determining-lock-time
-pub fn determine_lock_time<L: LockTimeInput>(
-    global: &crate::common::Global,
-    inputs: &[L],
-) -> Option<u32> {
-    determine_lock_time_with_pq(global, inputs, &[] as &[L])
-}
-
-/// Determines the lock time from the legacy and PQ transparent input lists together.
-///
-/// Returns `None` when their lock time requirements are incompatible.
-pub fn determine_lock_time_with_pq<L: LockTimeInput, P: LockTimeInput>(
+pub fn determine_lock_time<L: LockTimeInput, P: LockTimeInput>(
     global: &Global,
     inputs: &[L],
     pq_inputs: &[P],
@@ -825,7 +823,11 @@ mod tests {
         for version in [V5_TX_VERSION, V6_TX_VERSION, V7_TX_VERSION] {
             global.tx_version = version;
             assert_eq!(
-                super::determine_lock_time::<crate::transparent::Input>(&global, &[]),
+                super::determine_lock_time::<crate::transparent::Input, crate::transparent::PqInput>(
+                    &global,
+                    &[],
+                    &[]
+                ),
                 Some(if version == V7_TX_VERSION {
                     0
                 } else {
@@ -886,7 +888,10 @@ mod tests {
                 (vec![height, time], None),
                 (vec![either, height, time], None),
             ] {
-                assert_eq!(super::determine_lock_time(&global, &inputs), expected);
+                assert_eq!(
+                    super::determine_lock_time(&global, &inputs, NO_PQ_INPUTS),
+                    expected
+                );
             }
         }
     }
@@ -908,19 +913,19 @@ mod tests {
             height: None,
         };
         assert_eq!(
-            super::determine_lock_time_with_pq(&global, &[] as &[LockTimeRequirement], &[height]),
+            super::determine_lock_time(&global, &[] as &[LockTimeRequirement], &[height]),
             Some(17)
         );
         assert_eq!(
-            super::determine_lock_time_with_pq(&global, &[height], &[later_height]),
+            super::determine_lock_time(&global, &[height], &[later_height]),
             Some(25)
         );
         assert_eq!(
-            super::determine_lock_time_with_pq(&global, &[height], &[time]),
+            super::determine_lock_time(&global, &[height], &[time]),
             None
         );
         assert_eq!(
-            super::determine_lock_time_with_pq(
+            super::determine_lock_time(
                 &global,
                 &[] as &[LockTimeRequirement],
                 &[] as &[LockTimeRequirement]
@@ -1026,6 +1031,9 @@ mod tests {
             self.height
         }
     }
+
+    /// The PQ input list of a PCZT that has no PQ transparent inputs.
+    const NO_PQ_INPUTS: &[LockTimeRequirement] = &[];
 
     /// The largest number of inputs drawn by the lock-time properties.
     const MAX_LOCK_TIME_INPUTS: usize = 5;
@@ -1140,7 +1148,7 @@ mod tests {
             let mut global = global_with_flags(tx_version, 0);
             global.fallback_lock_time = fallback;
             prop_assert_eq!(
-                super::determine_lock_time(&global, &inputs),
+                super::determine_lock_time(&global, &inputs, NO_PQ_INPUTS),
                 specified_lock_time(tx_version, fallback, &inputs)
             );
         }
@@ -1153,8 +1161,8 @@ mod tests {
         ) {
             let global = global_with_flags(V5_TX_VERSION, 0);
             prop_assert_eq!(
-                super::determine_lock_time(&global, &inputs.0),
-                super::determine_lock_time(&global, &inputs.1)
+                super::determine_lock_time(&global, &inputs.0, NO_PQ_INPUTS),
+                super::determine_lock_time(&global, &inputs.1, NO_PQ_INPUTS)
             );
         }
     }

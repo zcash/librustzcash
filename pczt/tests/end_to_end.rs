@@ -56,7 +56,7 @@ use zcash_script::script::{self, Evaluable};
 use {
     pczt::{
         ExtractError,
-        common::{LockTimeInput, determine_lock_time_with_pq},
+        common::{LockTimeInput, determine_lock_time},
         roles::{io_finalizer, tx_extractor},
     },
     zcash_primitives::transaction::{
@@ -888,10 +888,7 @@ fn v7_mixed_input_lock_time_uses_both_lists() {
         height: None,
         time: Some(500_000_001),
     }];
-    assert_eq!(
-        determine_lock_time_with_pq(pczt.global(), &legacy, &pq),
-        None
-    );
+    assert_eq!(determine_lock_time(pczt.global(), &legacy, &pq), None);
 }
 
 #[test]
