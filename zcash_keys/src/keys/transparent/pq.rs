@@ -24,6 +24,8 @@ use zip32::{
     registered::{DerivationError, PathElement, cryptovalue_from_subpath},
 };
 
+pub use transparent::bundle::pq::PqKeyIndex;
+
 /// The context string of the ZIP 333 key tree. It is provisional in ZIP 333.
 const CONTEXT_STRING: &[u8] = b"Zcash PQ transparent keys";
 /// The number of the ZIP that defines the key tree.
@@ -38,10 +40,6 @@ pub const MAX_SEED_BYTES: usize = 252;
 const EXTERNAL_SCOPE_INDEX: u32 = 0;
 /// The child index, before hardening, of the internal scope in the ZIP 333 key tree.
 const INTERNAL_SCOPE_INDEX: u32 = 1;
-/// The number of key indices in a scope: 2<sup>31</sup>, the number of hardened child
-/// indices in ZIP 32.
-const KEY_INDEX_COUNT: u32 = 1 << 31;
-
 // The secret `K` and the public seed `S` are a prefix of the cryptovalue.
 const _: () = assert!(SECRET_BYTES + PUBLIC_SEED_BYTES <= CRYPTOVALUE_BYTES);
 
@@ -52,33 +50,6 @@ const fn scope_index(scope: Scope) -> u32 {
     match scope {
         Scope::External => EXTERNAL_SCOPE_INDEX,
         Scope::Internal => INTERNAL_SCOPE_INDEX,
-    }
-}
-
-/// The index of a post-quantum transparent key within its scope, as specified in
-/// [ZIP 333]: below 2<sup>31</sup>. ZIP 333 derives the key at the hardened child of
-/// this index, so it is a different quantity from a BIP 44 address index.
-///
-/// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PqKeyIndex(u32);
-
-impl PqKeyIndex {
-    /// The first key index.
-    pub const ZERO: Self = Self(0);
-
-    /// Returns the key index `index`, or `None` if it is 2<sup>31</sup> or more.
-    pub const fn from_u32(index: u32) -> Option<Self> {
-        if index < KEY_INDEX_COUNT {
-            Some(Self(index))
-        } else {
-            None
-        }
-    }
-
-    /// Returns the index as an integer.
-    pub const fn to_u32(self) -> u32 {
-        self.0
     }
 }
 

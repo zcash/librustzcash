@@ -110,6 +110,37 @@ impl Scheme {
     }
 }
 
+/// The number of key indices in a scope: 2<sup>31</sup>, the number of hardened child
+/// indices in ZIP 32.
+const KEY_INDEX_COUNT: u32 = 1 << 31;
+
+/// The index of a post-quantum transparent key within its scope, as specified in
+/// [ZIP 333]: below 2<sup>31</sup>. ZIP 333 derives the key at the hardened child of
+/// this index, so it is a different quantity from a BIP 44 address index.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PqKeyIndex(u32);
+
+impl PqKeyIndex {
+    /// The first key index.
+    pub const ZERO: Self = Self(0);
+
+    /// Returns the key index `index`, or `None` if it is 2<sup>31</sup> or more.
+    pub const fn from_u32(index: u32) -> Option<Self> {
+        if index < KEY_INDEX_COUNT {
+            Some(Self(index))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the index as an integer.
+    pub const fn to_u32(self) -> u32 {
+        self.0
+    }
+}
+
 /// An error constructing a PQ transaction component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -468,6 +499,20 @@ mod tests {
     fn reference_push(item: &[u8]) -> Option<Vec<u8>> {
         pv::push_value(item)
             .map(|value| script::Component(vec![Opcode::PushValue(value)]).to_bytes())
+    }
+
+    #[test]
+    fn key_index_is_below_the_hardened_range() {
+        assert_eq!(
+            super::PqKeyIndex::from_u32(0),
+            Some(super::PqKeyIndex::ZERO)
+        );
+        let last = super::KEY_INDEX_COUNT - 1;
+        assert_eq!(
+            super::PqKeyIndex::from_u32(last).map(super::PqKeyIndex::to_u32),
+            Some(last)
+        );
+        assert_eq!(super::PqKeyIndex::from_u32(super::KEY_INDEX_COUNT), None);
     }
 
     proptest! {
