@@ -300,28 +300,36 @@ pub struct Output {
 
 impl Bundle {
     /// The net value the inputs and outputs move through the transparent pool, as a
-    /// ZIP 248 value pool delta. Fails if a coin or a total is outside the valid
-    /// monetary range.
+    /// ZIP 248 value pool delta. Distinguishes invalid input metadata from an
+    /// out-of-range total of transaction outputs.
     #[cfg(any(
         feature = "unstable-pczt-v3",
         feature = "io-finalizer",
         feature = "signer",
         feature = "tx-extractor"
     ))]
-    pub(crate) fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
+    pub(crate) fn value_balance(&self) -> Result<ZatBalance, ValueBalanceError> {
         fn total(mut values: impl Iterator<Item = u64>) -> Result<ZatBalance, BalanceError> {
             // `Iterator::try_reduce` is still unstable, so fold explicitly.
             values.try_fold(ZatBalance::zero(), |acc, value| {
                 (acc + ZatBalance::from(Zatoshis::from_u64(value)?)).ok_or(BalanceError::Overflow)
             })
         }
-        let inputs = total(self.inputs.iter().map(|input| input.value))?;
-        let outputs = total(self.outputs.iter().map(|output| output.value))?;
-        let pq_inputs = total(self.pq_inputs.iter().map(|input| input.value))?;
-        let pq_outputs = total(self.pq_outputs.iter().map(|output| output.value))?;
-        ((inputs + pq_inputs).ok_or(BalanceError::Overflow)?
-            - (outputs + pq_outputs).ok_or(BalanceError::Overflow)?)
-        .ok_or(BalanceError::Underflow)
+        let inputs = total(
+            self.inputs
+                .iter()
+                .map(|input| input.value)
+                .chain(self.pq_inputs.iter().map(|input| input.value)),
+        )
+        .map_err(ValueBalanceError::Input)?;
+        let outputs = total(
+            self.outputs
+                .iter()
+                .map(|output| output.value)
+                .chain(self.pq_outputs.iter().map(|output| output.value)),
+        )
+        .map_err(|_| ValueBalanceError::Output)?;
+        (inputs - outputs).ok_or(ValueBalanceError::Input(BalanceError::Underflow))
     }
 
     /// Merges this bundle with another.
@@ -538,6 +546,22 @@ impl Bundle {
 
         Some(self)
     }
+}
+
+/// The source of an unrepresentable transparent value balance.
+#[cfg(any(
+    feature = "unstable-pczt-v3",
+    feature = "io-finalizer",
+    feature = "signer",
+    feature = "tx-extractor"
+))]
+#[derive(Debug)]
+pub(crate) enum ValueBalanceError {
+    /// Invalid spent-coin metadata or an unrepresentable pool delta.
+    #[cfg_attr(not(feature = "tx-extractor"), allow(dead_code))]
+    Input(BalanceError),
+    /// An out-of-range transaction output or combined output total.
+    Output,
 }
 
 #[cfg(feature = "transparent")]
