@@ -1405,7 +1405,10 @@ pub enum ExtractError {
     /// A v7 per-signature sequence has more entries than its `u16` indices can address.
     TooManySignatureIndices { pool: PoolType, count: usize },
     /// The V7 PQ input sequence exceeds the range of its signature indices.
-    TooManyPqSignatureIndices { count: usize },
+    TooManyPqSignatureIndices {
+        /// The number of PQ inputs.
+        count: usize,
+    },
     /// The PCZT's transparent inputs have incompatible lock time requirements.
     IncompatibleLockTimes,
     /// The value that the PCZT's transparent inputs and outputs move through the

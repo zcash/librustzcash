@@ -1,9 +1,11 @@
 //! Checks of the rules for the whole transaction in a PCZT.
 //!
-//! The functions in this module read the global fields and the bundle structs of a PCZT,
-//! and call no protocol crate. A check that needs the types of a protocol crate belongs
-//! in that crate. The "Scope" section of the crate documentation lists which crate
-//! provides each operation.
+//! The functions in this module read the global fields and the bundle structs of a PCZT.
+//! One function calls a protocol crate: with the `unstable-pczt-v3` feature,
+//! `Pczt::validate` passes the fields of each PQ input and each PQ output to
+//! `zcash_transparent::pczt::verify_pq_metadata`. Every other check that needs the types
+//! of a protocol crate belongs in that crate. The "Scope" section of the crate
+//! documentation lists which crate provides each operation.
 
 use alloc::collections::BTreeSet;
 
@@ -67,7 +69,10 @@ pub enum ValidationError {
         count: usize,
     },
     /// The PQ input sequence has more entries than V7 signature indices can address.
-    TooManyPqSignatures { count: usize },
+    TooManyPqSignatures {
+        /// The number of entries.
+        count: usize,
+    },
 }
 
 impl core::fmt::Display for ValidationError {

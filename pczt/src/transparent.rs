@@ -95,21 +95,95 @@ pub(crate) mod legacy {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Getters)]
 #[getset(get = "pub")]
 pub struct PqInput {
+    /// The ID of the previous transaction containing the PQ coin being spent by this
+    /// input, in internal byte order. That is the reverse of its displayed hex form.
     pub(crate) prevout_txid: [u8; 32],
+
+    /// The outpoint index of the PQ coin being spent by this input.
+    ///
+    /// The legacy outputs and the PQ outputs of a transaction share one sequence of
+    /// outpoint indices, in which the legacy outputs come first. This field holds the
+    /// outpoint index, and not the position of the coin in the list of PQ outputs.
     pub(crate) prevout_index: u32,
+
+    /// The sequence number of this input.
+    ///
+    /// - This is set by the Constructor.
+    /// - If omitted, the sequence number is assumed to be the final sequence number
+    ///   (`0xffffffff`).
     pub(crate) sequence: Option<u32>,
+
+    /// The minimum Unix timestamp that this input requires to be set as the transaction's
+    /// lock time.
+    ///
+    /// - This is set by the Constructor.
+    /// - This must be greater than or equal to 500000000.
     pub(crate) required_time_lock_time: Option<u32>,
+
+    /// The minimum block height that this input requires to be set as the transaction's
+    /// lock time.
+    ///
+    /// - This is set by the Constructor.
+    /// - This must be greater than 0 and less than 500000000.
     pub(crate) required_height_lock_time: Option<u32>,
+
+    /// The input script of this input, as [ZIP 273] defines it: the pushes of the
+    /// arguments of the spend, followed by the push of `body`.
+    ///
+    /// This is set by the Spend Finalizer.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     pub(crate) input_script: Option<Vec<u8>>,
+
+    /// The value of the PQ coin being spent, in zatoshis.
+    ///
+    /// This is set by the Constructor.
     pub(crate) value: u64,
+
+    /// The format of the PQ coin being spent. This must be 0.
+    ///
+    /// This is set by the Constructor.
     pub(crate) format: u8,
+
+    /// The signature scheme of the PQ coin being spent. This must be 1 (Bonsai).
+    ///
+    /// This is set by the Constructor.
     pub(crate) scheme: u8,
+
+    /// The commitment of the PQ coin being spent to its body.
+    ///
+    /// This is set by the Constructor.
     pub(crate) commitment: [u8; 32],
+
+    /// The body of the PQ coin being spent. `commitment` is a hash of the body, as
+    /// [ZIP 273] specifies.
+    ///
+    /// - This is set by the Constructor or by an Updater.
+    /// - A Signer of this input and the Spend Finalizer need this field.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     pub(crate) body: Option<Vec<u8>>,
+
+    /// A map from a Bonsai public key to a Bonsai signature made with the corresponding
+    /// private key.
+    ///
+    /// - Each public key should appear in `body`.
+    /// - Each entry is set by a Signer.
+    /// - The Spend Finalizer needs these signatures to assemble `input_script`.
     #[serde_as(as = "BTreeMap<[_; 40], [_; 7812]>")]
     pub(crate) partial_signatures: BTreeMap<[u8; 40], [u8; 7812]>,
+
+    /// A map from a Bonsai public key to the key origin from which a Signer can derive
+    /// the corresponding private key.
+    ///
+    /// - The public keys should appear in `body`.
+    /// - Each entry is set by an Updater.
+    /// - Individual entries may be required by a Signer.
+    /// - The map does not need an entry for every public key in `body`.
     #[serde_as(as = "BTreeMap<[_; 40], _>")]
     pub(crate) key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+
+    /// Proprietary fields related to the PQ coin being spent.
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
 }
 
@@ -118,28 +192,98 @@ pub struct PqInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Getters)]
 #[getset(get = "pub")]
 pub struct PqOutput {
+    /// The value of the output, in zatoshis.
+    ///
+    /// This is set by the Constructor.
     pub(crate) value: u64,
+
+    /// The format of the output. This must be 0.
+    ///
+    /// This is set by the Constructor.
     pub(crate) format: u8,
+
+    /// The signature scheme of the output. This must be 1 (Bonsai).
+    ///
+    /// This is set by the Constructor.
     pub(crate) scheme: u8,
+
+    /// The commitment of the output to its body.
+    ///
+    /// This is set by the Constructor.
     pub(crate) commitment: [u8; 32],
+
+    /// The body of the output, if an Updater has provided it. `commitment` is a hash of
+    /// the body, as [ZIP 273] specifies.
+    ///
+    /// On the block chain, the body of a PQ output is not public until a transaction
+    /// spends the output.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     pub(crate) body: Option<Vec<u8>>,
+
+    /// A map from a Bonsai public key to the key origin from which a Signer can derive
+    /// the corresponding private key.
+    ///
+    /// - The public keys should appear in `body`.
+    /// - Each entry is set by an Updater.
+    /// - The map does not need an entry for every public key in `body`.
     #[serde_as(as = "BTreeMap<[_; 40], _>")]
     pub(crate) key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+
+    /// The user-facing address to which this output is being sent, if any.
+    ///
+    /// - This is set by an Updater.
+    /// - Signers must parse this address (if present) and confirm that it contains a PQ
+    ///   receiver whose scheme and commitment are equal to `scheme` and `commitment`.
     pub(crate) user_address: Option<String>,
+
+    /// Proprietary fields related to the PQ output being created.
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
 }
 
 /// A ZIP 32 registered derivation path and seed fingerprint for a Bonsai key.
+///
+/// The path has the following form, in which every element is hardened:
+///
+/// ```text
+/// m / zip_number' / coin_type' / account' / branch' / (index', [scheme, mode])
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Getters)]
 #[getset(get = "pub")]
 pub struct PqKeyOrigin {
+    /// The [ZIP 32 seed fingerprint](https://zips.z.cash/zip-0032#seed-fingerprints) of
+    /// the seed from which the key is derived.
     pub(crate) seed_fingerprint: [u8; 32],
+
+    /// The number of the ZIP that specifies the key derivation. This is 333 for a key
+    /// that is derived as [ZIP 333] specifies.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
     pub(crate) zip_number: u32,
+
+    /// The SLIP 44 coin type of the network of the key: 133 on Mainnet, or 1 on Testnet
+    /// and Regtest. This must be equal to the coin type in the global fields of the PCZT.
     pub(crate) coin_type: u32,
+
+    /// The ZIP 32 account. This must be less than 2^31.
     pub(crate) account: u32,
+
+    /// The path element between `account` and `index`. This must be less than 2^31.
+    ///
+    /// If `zip_number` is 333, this element is the scope of [ZIP 333]: 0 for a key in the
+    /// external scope, or 1 for a key in the internal scope, which a wallet uses for
+    /// change.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
     pub(crate) branch: u32,
+
+    /// The index of the key within its account and branch. This must be less than 2^31.
     pub(crate) index: u32,
+
+    /// The signature scheme of the key. This must be 1 (Bonsai).
     pub(crate) scheme: u8,
+
+    /// The Bonsai mode of the key: 0 for the regular mode, or 1 for the high-volume mode.
     pub(crate) mode: u8,
 }
 

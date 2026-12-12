@@ -145,6 +145,10 @@ impl<'a> TransactionExtractor<'a> {
     /// [`TransactionData::check_v7_consensus_rules`](zcash_primitives::transaction::TransactionData::check_v7_consensus_rules).
     /// Earlier PCZT validation,
     /// including expiry-height validation, returns [`Error::Extract`].
+    /// Returns [`Error::PqContextMismatch`] if the outpoint of a PQ input differs from
+    /// the outpoint of its spent coin in the extracted transparent bundle.
+    /// Returns [`Error::PqSpend`] if the input script of a PQ input does not authorize
+    /// the spend of its coin.
     /// Block- and UTXO-context checks remain the caller's responsibility.
     pub fn extract<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Transaction, Error> {
         let Self {
@@ -413,11 +417,14 @@ pub enum Error {
     SaplingRequired,
     /// A PQ input's outpoint does not match the spent-coin context.
     PqContextMismatch {
+        /// The position of the input in the list of PQ inputs.
         index: usize,
     },
     /// A PQ input's final script does not authorize its spent coin.
     PqSpend {
+        /// The position of the input in the list of PQ inputs.
         index: usize,
+        /// The reason that the script does not authorize the spend.
         error: SpendError,
     },
     SighashMismatch,

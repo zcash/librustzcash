@@ -155,6 +155,16 @@ fn validate_origin(
     Ok(())
 }
 
+/// Reports whether the body of a PQ coin pushes a Bonsai public key.
+///
+/// - Preconditions: none.
+/// - Inputs: `body` is the body of a PQ coin, as [ZIP 273] defines it. `pubkey` is the
+///   encoding of a Bonsai public key.
+/// - Outputs: `true` if `body` has a push opcode whose data equals `pubkey`, and the
+///   opcode byte is the data length (a value from `0x01` to `0x4b`). `false` otherwise.
+/// - Side effects: none.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273
 #[cfg(feature = "pq-verification")]
 pub fn pq_key_in_body(body: &[u8], pubkey: &[u8; bonsai::PUBLIC_KEY_BYTES]) -> bool {
     script::Code(body.to_vec()).parse().any(|op| {

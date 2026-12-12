@@ -608,9 +608,8 @@ impl<V: Copy> TransparentBuilder<V> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::UnsupportedPcztPqFormat`] or
-    /// [`Error::UnsupportedPcztPqScheme`] if a PQ coin has a format or scheme
-    /// not supported by PCZT v3.
+    /// Returns [`Error::UnsupportedPcztPqScheme`] if a PQ input or a PQ output has a
+    /// signature scheme other than Bonsai.
     pub fn build_for_pczt(self) -> Result<Option<pczt::Bundle<V>>, Error> {
         #[cfg(feature = "transparent-inputs")]
         for input in &self.pq_inputs {
