@@ -445,7 +445,10 @@ mod tests {
     #[cfg(feature = "unstable-pczt-v3")]
     use {
         crate::transparent::PqKeyOrigin,
-        ::transparent::bundle::pq::{Commitment, bonsai},
+        ::transparent::{
+            bundle::pq::{Commitment, bonsai},
+            pczt::{MAX_PQ_KEY_PATH_ELEMENTS, MIN_PQ_KEY_PATH_ELEMENTS},
+        },
     };
 
     fn v7() -> Pczt {
@@ -493,10 +496,7 @@ mod tests {
         let origin = PqKeyOrigin {
             seed_fingerprint: [3; 32],
             zip_number: 333,
-            coin_type: 133,
-            account: 0,
-            branch: 0,
-            index: 0,
+            path: vec![133, 0, 0, 0],
             scheme: 1,
             mode: 0,
         };
@@ -532,7 +532,7 @@ mod tests {
         }
         let mut other_zip = origin.clone();
         other_zip.zip_number = 999;
-        other_zip.branch = 2;
+        other_zip.path[2] = 2;
         pczt.transparent.pq_outputs[0]
             .key_origins
             .insert([4; 40], other_zip);
@@ -543,13 +543,15 @@ mod tests {
             pczt.transparent.pq_outputs[0].key_origins
         );
         for change in [
-            (|o: &mut PqKeyOrigin| o.coin_type = 1) as fn(&mut PqKeyOrigin),
-            |o| o.account = 1 << 31,
-            |o| o.branch = 1 << 31,
-            |o| o.index = 1 << 31,
+            (|o: &mut PqKeyOrigin| o.path[0] = 1) as fn(&mut PqKeyOrigin),
+            |o| o.path[1] = 1 << 31,
+            |o| o.path[2] = 1 << 31,
+            |o| o.path[3] = 1 << 31,
             |o| o.scheme = 2,
             |o| o.mode = 2,
-            |o| o.branch = 2,
+            |o| o.path.resize(MAX_PQ_KEY_PATH_ELEMENTS + 1, 0),
+            |o| o.path.truncate(MIN_PQ_KEY_PATH_ELEMENTS - 1),
+            |o| o.path.clear(),
         ] {
             let mut invalid = origin.clone();
             change(&mut invalid);
@@ -587,7 +589,7 @@ mod tests {
             }
         }
         let mut unsupported = origin;
-        unsupported.coin_type = 2;
+        unsupported.path[0] = 2;
         pczt.global.coin_type = 2;
         pczt.transparent.pq_inputs[0]
             .key_origins
@@ -606,10 +608,7 @@ mod tests {
         let origin = PqKeyOrigin {
             seed_fingerprint: [3; 32],
             zip_number: 333,
-            coin_type: 133,
-            account: 0,
-            branch: 0,
-            index: 0,
+            path: vec![133, 0, 0, 0],
             scheme: 1,
             mode: 0,
         };

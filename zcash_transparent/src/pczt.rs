@@ -228,13 +228,20 @@ pub struct PqOutput<V> {
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
 }
 
-/// The registered ZIP 32 derivation path and seed fingerprint of a Bonsai key.
+/// The seed fingerprint and the ZIP 32 registered derivation path of a Bonsai key.
 ///
-/// The path has the following form, in which every element is hardened:
+/// The path is `m_pq / zip_number' / path[0]' / … / (path[n-1]', [scheme, mode])`, where
+/// `m_pq` is the key that ZIP 32 registered key derivation computes from the seed and a
+/// context string. The ZIP that has the number `zip_number` names the context string.
+/// Every element is hardened, and the last element has the tag `[scheme, mode]`. The
+/// values in `path` are unhardened.
 ///
-/// ```text
-/// m / zip_number' / coin_type' / account' / branch' / (index', [scheme, mode])
-/// ```
+/// The first element of `path` is the SLIP 44 coin type, and the last element is the key
+/// index. The ZIP that has the number `zip_number` specifies the elements between them.
+///
+/// `PqKeyOrigin::parse` accepts an origin that breaks these rules. A caller checks the
+/// rules that do not depend on `zip_number` with `PqKeyOrigin::check`, which the
+/// `pq-verification` feature enables.
 #[derive(Clone, Debug, Getters, PartialEq, Eq)]
 #[getset(get = "pub")]
 pub struct PqKeyOrigin {
@@ -248,25 +255,8 @@ pub struct PqKeyOrigin {
     /// [ZIP 333]: https://zips.z.cash/zip-0333
     pub(crate) zip_number: u32,
 
-    /// The SLIP 44 coin type of the network of the key: 133 on Mainnet, or 1 on Testnet
-    /// and Regtest.
-    pub(crate) coin_type: u32,
-
-    /// The ZIP 32 account. A valid value is less than 2^31.
-    pub(crate) account: u32,
-
-    /// The path element between `account` and `index`. A valid value is less than 2^31.
-    ///
-    /// If `zip_number` is 333, this element is the scope of [ZIP 333]: 0 for a key in the
-    /// external scope, or 1 for a key in the internal scope, which a wallet uses for
-    /// change.
-    ///
-    /// [ZIP 333]: https://zips.z.cash/zip-0333
-    pub(crate) branch: u32,
-
-    /// The index of the key within its account and branch. A valid value is less than
-    /// 2^31.
-    pub(crate) index: u32,
+    /// The unhardened path elements from coin type to key index.
+    pub(crate) path: Vec<u32>,
 
     /// The byte of the signature scheme. This is 1 for Bonsai.
     pub(crate) scheme: u8,
@@ -274,6 +264,16 @@ pub struct PqKeyOrigin {
     /// The Bonsai mode of the key: 0 for the regular mode, or 1 for the high-volume mode.
     pub(crate) mode: u8,
 }
+
+/// The fewest elements that the `path` of a valid [`PqKeyOrigin`] can have: the coin type
+/// and the key index. `PqKeyOrigin::check` returns `false` for a shorter path.
+pub const MIN_PQ_KEY_PATH_ELEMENTS: usize = 2;
+
+/// The most elements that the `path` of a valid [`PqKeyOrigin`] can have, as the draft of
+/// ZIP 374 specifies. The longest path that a ZIP defines today has 5 elements.
+/// `PqKeyOrigin::check` returns `false` for a longer path. `PqKeyOrigin::parse` accepts a
+/// path of any length.
+pub const MAX_PQ_KEY_PATH_ELEMENTS: usize = 8;
 
 /// Information about a transparent spend within a transaction.
 ///

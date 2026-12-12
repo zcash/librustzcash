@@ -1021,10 +1021,7 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
     let parsed_origin = ::transparent::pczt::PqKeyOrigin::parse(
         [9; 32],
         333,
-        zcash_protocol::constants::regtest::COIN_TYPE,
-        0,
-        0,
-        0,
+        vec![zcash_protocol::constants::regtest::COIN_TYPE, 0, 0, 0],
         1,
         0,
     );
@@ -1036,7 +1033,13 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
             bundle.update_pq_input_with(0, |mut input| {
                 input.set_key_origin(
                     key,
-                    ::transparent::pczt::PqKeyOrigin::parse([9; 32], 333, coin_type, 0, 0, 0, 1, 0),
+                    ::transparent::pczt::PqKeyOrigin::parse(
+                        [9; 32],
+                        333,
+                        vec![coin_type, 0, 0, 0],
+                        1,
+                        0,
+                    ),
                     coin_type,
                 )
             })?;
@@ -1047,7 +1050,11 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
         .unwrap()
         .finish();
     let origin = pczt::transparent::PqKeyOrigin::from(::transparent::pczt::PqKeyOrigin::parse(
-        [9; 32], 333, coin_type, 0, 0, 0, 1, 0,
+        [9; 32],
+        333,
+        vec![coin_type, 0, 0, 0],
+        1,
+        0,
     ));
     assert_eq!(
         annotated.transparent().pq_inputs()[0].key_origins()[&key],
@@ -1064,7 +1071,13 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
                 bundle.update_pq_output_with(0, |mut output| {
                     output.set_key_origin(
                         key,
-                        ::transparent::pczt::PqKeyOrigin::parse([9; 32], 333, 133, 0, 0, 0, 1, 0),
+                        ::transparent::pczt::PqKeyOrigin::parse(
+                            [9; 32],
+                            333,
+                            vec![133, 0, 0, 0],
+                            1,
+                            0,
+                        ),
                         133,
                     )
                 })

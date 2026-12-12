@@ -243,10 +243,11 @@ pub struct PqOutput {
 
 /// A ZIP 32 registered derivation path and seed fingerprint for a Bonsai key.
 ///
-/// The path has the following form, in which every element is hardened:
+/// The path has the following form, in which every element is hardened, and `n` is the
+/// number of elements of `path`:
 ///
 /// ```text
-/// m / zip_number' / coin_type' / account' / branch' / (index', [scheme, mode])
+/// m_pq / zip_number' / path[0]' / … / (path[n-1]', [scheme, mode])
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Getters)]
 #[getset(get = "pub")]
@@ -261,24 +262,9 @@ pub struct PqKeyOrigin {
     /// [ZIP 333]: https://zips.z.cash/zip-0333
     pub(crate) zip_number: u32,
 
-    /// The SLIP 44 coin type of the network of the key: 133 on Mainnet, or 1 on Testnet
-    /// and Regtest. This must be equal to the coin type in the global fields of the PCZT.
-    pub(crate) coin_type: u32,
-
-    /// The ZIP 32 account. This must be less than 2^31.
-    pub(crate) account: u32,
-
-    /// The path element between `account` and `index`. This must be less than 2^31.
-    ///
-    /// If `zip_number` is 333, this element is the scope of [ZIP 333]: 0 for a key in the
-    /// external scope, or 1 for a key in the internal scope, which a wallet uses for
-    /// change.
-    ///
-    /// [ZIP 333]: https://zips.z.cash/zip-0333
-    pub(crate) branch: u32,
-
-    /// The index of the key within its account and branch. This must be less than 2^31.
-    pub(crate) index: u32,
+    /// The unhardened path elements after `zip_number`, from the SLIP 44 coin type to the
+    /// key index. The first element must match the coin type in the PCZT global fields.
+    pub(crate) path: Vec<u32>,
 
     /// The signature scheme of the key. This must be 1 (Bonsai).
     pub(crate) scheme: u8,
@@ -984,10 +970,7 @@ impl PqKeyOrigin {
         transparent::pczt::PqKeyOrigin::parse(
             self.seed_fingerprint,
             self.zip_number,
-            self.coin_type,
-            self.account,
-            self.branch,
-            self.index,
+            self.path.clone(),
             self.scheme,
             self.mode,
         )
@@ -998,10 +981,7 @@ impl PqKeyOrigin {
         Self {
             seed_fingerprint: *origin.seed_fingerprint(),
             zip_number: *origin.zip_number(),
-            coin_type: *origin.coin_type(),
-            account: *origin.account(),
-            branch: *origin.branch(),
-            index: *origin.index(),
+            path: origin.path().clone(),
             scheme: *origin.scheme(),
             mode: *origin.mode(),
         }
