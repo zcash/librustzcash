@@ -21,6 +21,9 @@ impl<V> Bundle<V> {
     /// rejecting an invalid body or signature rather than placing it on chain.
     ///
     /// `digests` must have one entry for each PQ input, in bundle order.
+    ///
+    /// On success, each PQ input has its `input_script` set, and its `body`,
+    /// `partial_signatures` and `key_origins` are cleared.
     #[cfg(feature = "pq-verification")]
     pub fn finalize_pq_spends(&mut self, digests: &[[u8; 32]]) -> Result<(), SpendFinalizerError> {
         if digests.len() != self.pq_inputs.len() {
@@ -50,9 +53,11 @@ impl<V> Bundle<V> {
             .map_err(SpendFinalizerError::InvalidPqInputScript)?;
             input.input_script = Some(script.0.0);
         }
-        // Signatures are already represented in each finalized script; origins
-        // are not transaction data. Retain the body and spent coin for extraction.
+        // Each input script holds the body and the signature of its input, and the key
+        // origins are not transaction data. The Transaction Extractor reads the input
+        // script and the fields of the spent coin, which are kept.
         for input in &mut self.pq_inputs {
+            input.body = None;
             input.partial_signatures.clear();
             input.key_origins.clear();
         }
@@ -622,6 +627,7 @@ mod pq_tests {
         );
         assert_eq!(script[3 + bonsai::SIGNATURE_BYTES], body.len() as u8);
         assert_eq!(&script[4 + bonsai::SIGNATURE_BYTES..], &body);
+        assert!(bundle.pq_inputs[0].body.is_none());
         assert!(bundle.pq_inputs[0].partial_signatures.is_empty());
     }
 }
