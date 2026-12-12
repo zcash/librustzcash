@@ -723,6 +723,9 @@ impl<I: InputSource> MetaSource for I {
 
 /// A trait that represents the ability to compute the suggested change and fees that must be paid
 /// by a transaction having a specified set of inputs and outputs.
+// Clippy 1.101 ignores the `too_many_arguments` allow on `compute_balance`, a method with
+// `#[cfg]` parameters, and requires the allow on the trait.
+#[allow(clippy::too_many_arguments)]
 pub trait ChangeStrategy {
     type FeeRule: FeeRule + Clone;
     type Error: From<<Self::FeeRule as FeeRule>::Error>;

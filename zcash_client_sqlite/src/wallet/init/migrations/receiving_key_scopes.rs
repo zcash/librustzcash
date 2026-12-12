@@ -161,15 +161,12 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                 |h| Ok(Some(h)),
             )?;
 
-            let zip212_enforcement = zip212_height.map_or_else(
-                || {
-                    // If the transaction has not been mined and the expiry height is set to 0 (no
-                    // expiry) an no chain tip information is available, then we assume it can only
-                    // be mined under ZIP 212 enforcement rules, so we default to `On`
-                    Zip212Enforcement::On
-                },
-                |h| zip212_enforcement(&self.params, h),
-            );
+            // If the transaction has not been mined and the expiry height is set to 0 (no
+            // expiry) an no chain tip information is available, then we assume it can only
+            // be mined under ZIP 212 enforcement rules, so we default to `On`
+            let zip212_enforcement = zip212_height.map_or(Zip212Enforcement::On, |h| {
+                zip212_enforcement(&self.params, h)
+            });
 
             let ufvk_str: String = row.get(5)?;
             let ufvk = UnifiedFullViewingKey::decode(&self.params, &ufvk_str).map_err(|e| {

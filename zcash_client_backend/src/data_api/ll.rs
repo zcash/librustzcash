@@ -355,6 +355,9 @@ pub enum PutBlockMetaError<E> {
 /// to provide standard implementations for certain [`WalletWrite`] trait methods.
 ///
 /// [`WalletWrite`]: super::WalletWrite
+// Clippy 1.101 ignores the `too_many_arguments` allow on `put_block_meta`, a method with
+// `#[cfg]` parameters, and requires the allow on the trait.
+#[allow(clippy::too_many_arguments)]
 pub trait LowLevelWalletWrite: LowLevelWalletRead {
     /// Add metadata about a block to the wallet data store.
     ///
