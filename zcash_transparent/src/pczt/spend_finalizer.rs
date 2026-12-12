@@ -540,6 +540,9 @@ mod pq_tests {
         pczt::{Bundle, PqInput, SpendFinalizerError, VerifyError},
     };
 
+    #[cfg(feature = "pq-signing")]
+    use crate::bundle::pq::bonsai::{KeyMode, SigningKey, SigningSecret};
+
     fn input() -> PqInput<u64> {
         let key = bonsai::PublicKey::from_array([1; bonsai::PUBLIC_KEY_BYTES]);
         let body = key.single_key_body();
@@ -590,8 +593,6 @@ mod pq_tests {
     #[cfg(feature = "pq-signing")]
     #[test]
     fn pq_finalizer_pushes_verified_signature_then_body_minimally() {
-        use crate::bundle::pq::bonsai::{KeyMode, SigningKey, SigningSecret};
-
         let key = SigningKey::from_seed(
             KeyMode::Regular,
             &SigningSecret::from_bytes([7; bonsai::SECRET_BYTES]),

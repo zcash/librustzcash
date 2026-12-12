@@ -8,6 +8,7 @@ use bip32::ChildNumber;
 use getset::Getters;
 use zcash_script::script;
 
+use crate::bundle::pq::bonsai;
 use crate::sighash::SighashType;
 
 mod parse;
@@ -21,9 +22,7 @@ pub use verify::{PqMetadataError, verify_pq_metadata};
 mod updater;
 pub use updater::{InputUpdater, OutputUpdater, Updater, UpdaterError};
 #[cfg(feature = "pq-verification")]
-pub use updater::{PqInputUpdater, PqOutputUpdater};
-#[cfg(feature = "pq-verification")]
-pub use updater::{pq_key_in_body, supported_pq_coin};
+pub use updater::{PqInputUpdater, PqOutputUpdater, pq_key_in_body, supported_pq_coin};
 
 #[cfg(feature = "transparent-inputs")]
 mod signer;
@@ -161,7 +160,8 @@ pub struct PqInput<V> {
     /// - Each public key should appear in `body`.
     /// - Each entry is set by a Signer.
     /// - The Spend Finalizer needs these signatures to assemble `input_script`.
-    pub(crate) partial_signatures: BTreeMap<[u8; 40], [u8; 7812]>,
+    pub(crate) partial_signatures:
+        BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], [u8; bonsai::SIGNATURE_BYTES]>,
 
     /// A map from a Bonsai public key to the key origin from which a Signer can derive
     /// the corresponding private key.
@@ -170,7 +170,7 @@ pub struct PqInput<V> {
     /// - Each entry is set by an Updater.
     /// - Individual entries may be required by a Signer.
     /// - The map does not need an entry for every public key in `body`.
-    pub(crate) key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+    pub(crate) key_origins: BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
 
     /// Proprietary fields related to the PQ coin being spent.
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
@@ -215,7 +215,7 @@ pub struct PqOutput<V> {
     /// - The public keys should appear in `body`.
     /// - Each entry is set by an Updater.
     /// - The map does not need an entry for every public key in `body`.
-    pub(crate) key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+    pub(crate) key_origins: BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
 
     /// The user-facing address to which this output is being sent, if any.
     ///

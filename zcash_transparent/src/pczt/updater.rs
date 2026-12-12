@@ -134,7 +134,7 @@ impl PqKeyOrigin {
             && self.branch < HARDENED
             && self.index < HARDENED
             && self.scheme == Scheme::BONSAI.to_byte()
-            && self.mode <= 1
+            && bonsai::KeyMode::from_byte(self.mode).is_some()
             && (self.zip_number != ZIP333 || self.branch <= 1)
     }
 }

@@ -3,9 +3,10 @@ use zcash_script::script::Evaluable;
 use crate::address::TransparentAddress;
 
 #[cfg(feature = "pq-verification")]
-use super::PqKeyOrigin;
-#[cfg(feature = "pq-verification")]
-use crate::bundle::pq::{Commitment, Format, Scheme, bonsai};
+use {
+    super::PqKeyOrigin,
+    crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
+};
 
 #[cfg(any(test, feature = "test-dependencies"))]
 use {

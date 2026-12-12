@@ -443,13 +443,17 @@ mod tests {
     };
 
     use super::{V7HeaderError, check_v7_pq_signature_count};
-    #[cfg(feature = "unstable-pczt-v3")]
-    use crate::transparent::PqKeyOrigin;
     use crate::{
         Pczt, ValidationError,
         common::MAX_V7_SIGNATURE_COUNT,
         roles::creator::Creator,
         transparent::{PqInput, PqOutput},
+    };
+
+    #[cfg(feature = "unstable-pczt-v3")]
+    use {
+        crate::transparent::PqKeyOrigin,
+        ::transparent::bundle::pq::{Commitment, bonsai},
     };
 
     fn v7() -> Pczt {
@@ -605,8 +609,6 @@ mod tests {
     #[cfg(feature = "unstable-pczt-v3")]
     #[test]
     fn imported_pq_origins_must_name_keys_in_present_bodies() {
-        use ::transparent::bundle::pq::{Commitment, bonsai};
-
         let key = bonsai::PublicKey::from_array([4; 40]);
         let body = key.single_key_body();
         let origin = PqKeyOrigin {

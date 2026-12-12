@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use bip32::ChildNumber;
 use zcash_script::script;
 
-use crate::bundle::pq;
+use crate::bundle::pq::{self, bonsai};
 use crate::sighash::SighashType;
 
 use super::{Bip32Derivation, Bundle, Input, Output, PqInput, PqKeyOrigin, PqOutput};
@@ -80,8 +80,8 @@ impl<V: TryFrom<u64>> PqInput<V> {
         scheme: u8,
         commitment: [u8; 32],
         body: Option<Vec<u8>>,
-        partial_signatures: BTreeMap<[u8; 40], [u8; 7812]>,
-        key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+        partial_signatures: BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], [u8; bonsai::SIGNATURE_BYTES]>,
+        key_origins: BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
         check_lock_times(required_time_lock_time, required_height_lock_time)?;
@@ -114,7 +114,7 @@ impl<V: TryFrom<u64>> PqOutput<V> {
         scheme: u8,
         commitment: [u8; 32],
         body: Option<Vec<u8>>,
-        key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+        key_origins: BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
         user_address: Option<String>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
