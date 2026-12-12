@@ -38,7 +38,8 @@ use zcash_keys::{
         transparent::{
             IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::{GapLimits, ReconcileOutcome, generate_address_list},
-            window::{SETTLEMENT_DEPTH, Window},
+            pq::PqKeyIndex,
+            window::{BoundedIndex, SETTLEMENT_DEPTH, Window},
             zip48::P2shFullViewingKey,
         },
     },
@@ -673,6 +674,105 @@ macro_rules! minable_payment_to_address {
     };
 }
 
+/// Expands to a query for the values of the column `$index_column` of `addresses` in the rows of
+/// one account (`:account_id`) and key scope (`:key_scope`) whose address has received an output
+/// in a mined transaction, under the condition of `mined_use_of_address!`.
+///
+/// The query reads the received-output tables directly instead of `v_address_first_use`,
+/// because SQLite does not apply the account and key scope filter to the tables beneath that
+/// view's GROUP BY: reading the view scans the received outputs of every account in the wallet.
+macro_rules! used_key_indices_query {
+    ($index_column:literal) => {
+        concat!(
+            "SELECT a.",
+            $index_column,
+            "
+             FROM addresses a
+             WHERE a.account_id = :account_id
+             AND a.key_scope = :key_scope
+             AND a.",
+            $index_column,
+            " IS NOT NULL
+             AND ",
+            mined_use_of_address!(),
+        )
+    };
+}
+
+// Declared after the SQL macros above, so that its queries can use them.
+pub(crate) mod pq;
+
+/// A key index type whose values a column of the `addresses` table holds.
+///
+/// The type selects the column: [`NonHardenedChildIndex`] is the `transparent_child_index` of
+/// a derived row in a legacy transparent key scope, and [`PqKeyIndex`] is the `pq_key_index` of
+/// a row in [`KeyScope::PqExternal`]. The table constraints keep each column NULL on the rows of
+/// every other key scope.
+pub(crate) trait StoredKeyIndex: BoundedIndex {
+    /// The query of `used_key_indices_query!` over the column of this index type.
+    const USED_KEY_INDICES_QUERY: &'static str;
+}
+
+impl StoredKeyIndex for NonHardenedChildIndex {
+    const USED_KEY_INDICES_QUERY: &'static str = used_key_indices_query!("transparent_child_index");
+}
+
+impl StoredKeyIndex for PqKeyIndex {
+    const USED_KEY_INDICES_QUERY: &'static str = used_key_indices_query!("pq_key_index");
+}
+
+/// Returns the key indices in one account and key scope whose addresses have received an
+/// output in a mined transaction, optionally only those mined at or below a height.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `account_id`, `key_scope`: the account and scope to read. The index type `I` selects the
+///   column that holds the key index (see [`StoredKeyIndex`]); for a key scope whose rows leave
+///   that column NULL, the result is empty.
+/// - `mined_at_or_below`: if `Some(h)`, only an output in a transaction mined at height `h` or
+///   below counts; if `None`, an output in any mined transaction counts.
+///
+/// Outputs: the set of indices. Returns an error in these cases:
+/// - [`SqliteClientError::DbError`], if the query fails.
+/// - [`SqliteClientError::CorruptedData`], if the database holds an invalid key index.
+///
+/// Side effects: None.
+pub(crate) fn used_key_indices<I: StoredKeyIndex>(
+    conn: &rusqlite::Connection,
+    account_id: AccountRef,
+    key_scope: KeyScope,
+    mined_at_or_below: Option<BlockHeight>,
+) -> Result<BTreeSet<I>, SqliteClientError> {
+    let mut stmt = conn.prepare_cached(I::USED_KEY_INDICES_QUERY)?;
+    stmt.query_and_then(
+        named_params![
+            ":account_id": account_id.0,
+            ":key_scope": key_scope.encode(),
+            ":max_height": mined_at_or_below.map(u32::from),
+        ],
+        |row| decode_key_index(row.get(0)?),
+    )?
+    .collect()
+}
+
+/// Returns the key index that a stored integer encodes.
+///
+/// Preconditions: None.
+///
+/// Inputs: `value`: the value of a key index column.
+///
+/// Outputs: the key index, or [`SqliteClientError::CorruptedData`] if `value` lies outside the
+/// index space of `I`.
+///
+/// Side effects: None.
+pub(crate) fn decode_key_index<I: BoundedIndex>(value: i64) -> Result<I, SqliteClientError> {
+    u32::try_from(value)
+        .ok()
+        .and_then(I::from_index)
+        .ok_or_else(|| SqliteClientError::CorruptedData(format!("Illegal key index {value}")))
+}
+
 /// Returns the child indices in one account and transparent key scope whose addresses have
 /// received an output in a mined transaction, optionally only those mined at or below a height.
 ///
@@ -687,8 +787,7 @@ macro_rules! minable_payment_to_address {
 /// - [`SqliteClientError::AddressGeneration`] with
 ///   [`AddressGenerationError::UnsupportedTransparentKeyScope`], if `key_scope` has no database
 ///   encoding.
-/// - [`SqliteClientError::DbError`], if the query fails.
-/// - [`SqliteClientError::CorruptedData`], if the database holds an invalid child index.
+/// - The errors of [`used_key_indices`].
 ///
 /// Side effects: None.
 pub(crate) fn used_child_indices(
@@ -697,30 +796,12 @@ pub(crate) fn used_child_indices(
     key_scope: TransparentKeyScope,
     mined_at_or_below: Option<BlockHeight>,
 ) -> Result<BTreeSet<NonHardenedChildIndex>, SqliteClientError> {
-    let mut stmt = conn.prepare_cached(
-        // This query reads the received-output tables directly instead of
-        // `v_address_first_use`, because SQLite does not apply the account and key scope
-        // filter to the tables beneath that view's GROUP BY: reading the view scans the
-        // received outputs of every account in the wallet.
-        concat!(
-            "SELECT a.transparent_child_index
-             FROM addresses a
-             WHERE a.account_id = :account_id
-             AND a.key_scope = :key_scope
-             AND a.transparent_child_index IS NOT NULL
-             AND ",
-            mined_use_of_address!(),
-        ),
-    )?;
-    stmt.query_and_then(
-        named_params![
-            ":account_id": account_id.0,
-            ":key_scope": KeyScope::try_from(key_scope)?.encode(),
-            ":max_height": mined_at_or_below.map(u32::from),
-        ],
-        |row| decode_transparent_child_index(row.get(0)?),
-    )?
-    .collect()
+    used_key_indices(
+        conn,
+        account_id,
+        KeyScope::try_from(key_scope)?,
+        mined_at_or_below,
+    )
 }
 
 /// Returns the watch window of an account and transparent key scope: [`Window::compute`]
@@ -765,7 +846,7 @@ pub(crate) fn watch_window(
 /// Side effects: None.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333
-fn settled_at_or_below(tip: BlockHeight) -> Option<BlockHeight> {
+pub(crate) fn settled_at_or_below(tip: BlockHeight) -> Option<BlockHeight> {
     u32::from(tip)
         .checked_add(1)?
         .checked_sub(SETTLEMENT_DEPTH)
@@ -2723,7 +2804,15 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
         let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
         let lock_expiry_height: Option<u32> = row.get("lock_expiry_height")?;
         let key_scope_code: i64 = row.get("key_scope")?;
-        let key_origin = KeyScope::decode(key_scope_code)?.as_key_origin();
+        // TODO(#3536): Once the wallet stores post-quantum coins, handle the key origin of the
+        // external post-quantum scope here and below instead of reporting `CorruptedData`.
+        let key_origin = KeyScope::decode(key_scope_code)?
+            .as_key_origin()
+            .ok_or_else(|| {
+                SqliteClientError::CorruptedData(format!(
+                    "key scope {key_scope_code} has no transparent key origin"
+                ))
+            })?;
 
         let entry = result.entry(taddr).or_insert((key_origin, Balance::ZERO));
         if value <= uneconomic_threshold {
@@ -2782,7 +2871,13 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
             let taddr = TransparentAddress::decode(params, &taddr_str)?;
             let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
             let key_scope_code: i64 = row.get("key_scope")?;
-            let key_origin = KeyScope::decode(key_scope_code)?.as_key_origin();
+            let key_origin = KeyScope::decode(key_scope_code)?
+                .as_key_origin()
+                .ok_or_else(|| {
+                    SqliteClientError::CorruptedData(format!(
+                        "key scope {key_scope_code} has no transparent key origin"
+                    ))
+                })?;
 
             let entry = result.entry(taddr).or_insert((key_origin, Balance::ZERO));
             if value <= uneconomic_threshold {

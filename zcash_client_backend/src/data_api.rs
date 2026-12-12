@@ -110,12 +110,13 @@ use crate::{
 use {
     crate::{fees::StandardFeeRule, wallet::TransparentAddressMetadata},
     getset::{CopyGetters, Getters},
-    std::time::SystemTime,
+    std::{ops::RangeInclusive, time::SystemTime},
     transparent::{
         address::TransparentAddress,
         bundle::{OutPoint, TxOut},
     },
-    zcash_keys::keys::transparent::TransparentKeyScope,
+    zcash_address::unified::PqP2shReceiver,
+    zcash_keys::keys::transparent::{TransparentKeyScope, pq::PqKeyIndex},
     zcash_primitives::transaction::fees::transparent::OutputView as _,
 };
 
@@ -1468,6 +1469,62 @@ impl TransactionDataRequest {
     }
 }
 
+/// A request for the post-quantum P2SH receivers of an account in the external key scope, at a
+/// range of [ZIP 333] key indices.
+///
+/// No party can derive a post-quantum public key from public data, so a wallet holds only the
+/// receivers that a signer has given it and the receivers that the post-quantum list of the
+/// account's UIVK carries. The application obtains the receivers for [`Self::indices`] from the
+/// account's signer and passes them to [`WalletWrite::store_pq_p2sh_receivers`], which states
+/// the key origin of each receiver. The caller takes the ZIP 32 account index of each key
+/// origin from the account's [`Account::source`]: the account index of its
+/// [`AccountSource::key_derivation`].
+///
+/// If the account has no key derivation ([`AccountSource::key_derivation`] returns `None`, as
+/// for a viewing key imported without derivation metadata), the wallet knows no ZIP 32 account
+/// index for it, and only a signer that knows the account's derivation can supply the
+/// receivers. Without such a signer, the receivers come only from the account's UIVK, and the
+/// application cannot satisfy the request.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+#[cfg(feature = "transparent-inputs")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PqReceiverRequest<AccountId> {
+    account_id: AccountId,
+    indices: RangeInclusive<PqKeyIndex>,
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl<AccountId> PqReceiverRequest<AccountId> {
+    /// Constructs a request from its parts.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `account_id`: the account whose receivers the wallet requests.
+    /// - `indices`: the key indices whose receivers the wallet requests.
+    ///
+    /// Outputs: the request.
+    ///
+    /// Side effects: None.
+    pub fn from_parts(account_id: AccountId, indices: RangeInclusive<PqKeyIndex>) -> Self {
+        Self {
+            account_id,
+            indices,
+        }
+    }
+
+    /// Returns the account whose receivers the wallet requests.
+    pub fn account_id(&self) -> &AccountId {
+        &self.account_id
+    }
+
+    /// Returns the key indices whose receivers the wallet requests.
+    pub fn indices(&self) -> &RangeInclusive<PqKeyIndex> {
+        &self.indices
+    }
+}
+
 /// Metadata about the status of a transaction obtained by inspecting the chain state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransactionStatus {
@@ -2792,6 +2849,31 @@ pub trait WalletRead {
             "WalletRead::utxo_query_height must be overridden for wallets to use the `transparent-inputs` feature"
         )
     }
+
+    /// Returns the request for the post-quantum P2SH receivers that the wallet lacks for the
+    /// given account, in the external key scope.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: `account_id`: the account.
+    ///
+    /// Outputs: `Some(request)` if the wallet lacks the receiver of a key index at or below the
+    /// last index of the account's watch window; the request covers every such index. `None`
+    /// if the wallet holds every receiver up to that index. Returns an error if the account is
+    /// unknown. The watch window is the [ZIP 333] window computed over every key index with a
+    /// mined payment, settled or not.
+    ///
+    /// Side effects: None. The wallet computes the request from its stored receivers and the
+    /// watch window on each call, so repeated calls return the same request until the stored
+    /// receivers or the watch window change. The application answers the request with
+    /// [`WalletWrite::store_pq_p2sh_receivers`].
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    #[cfg(feature = "transparent-inputs")]
+    fn pq_p2sh_receiver_request(
+        &self,
+        account_id: Self::AccountId,
+    ) -> Result<Option<PqReceiverRequest<Self::AccountId>>, Self::Error>;
 
     /// Returns a vector of [`TransactionDataRequest`] values that describe information needed by
     /// the wallet to complete its view of transaction history.
@@ -4220,11 +4302,21 @@ pub trait WalletWrite:
     /// at the index of the next unexposed external [ZIP 48] multisig address within the
     /// transparent gap limit.
     ///
+    /// With the `transparent-inputs` feature, for a request that requires a post-quantum P2SH
+    /// receiver, the address carries the receiver of the first unissued key index in the
+    /// account's issue window among the receivers stored with `store_pq_p2sh_receivers`, and
+    /// the returned diversifier index is that key index. The issue window is the [ZIP 333]
+    /// window computed over the key indices whose payments have [`SETTLEMENT_DEPTH`]
+    /// confirmations. The implementation records the key index as issued before it returns
+    /// the address, and returns an error if the window holds no such key index.
+    ///
     /// Returns `Ok(None)` if the account identifier does not correspond to a known
     /// account.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     /// [ZIP 48]: https://zips.z.cash/zip-0048
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    /// [`SETTLEMENT_DEPTH`]: zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH
     fn get_next_available_address(
         &mut self,
         account: <Self as WalletRead>::AccountId,
@@ -4621,6 +4713,55 @@ pub trait WalletWrite:
              create transactions that produce transparent change"
         )
     }
+
+    /// Stores post-quantum P2SH receivers of the given account in the external key scope.
+    ///
+    /// The receiver at key index `i` must be the [`pq_receiver`] of the public key at the
+    /// [ZIP 333] key origin that names the account's ZIP 32 account index, the external scope
+    /// and key index `i`. The caller builds that key origin with
+    /// [`PqKeyOrigin::new`]`(network, account, zip32::Scope::External, i, scheme, mode)` and
+    /// obtains the public key from the account's signer. The wallet cannot check this
+    /// relation, because no party can derive a post-quantum public key from public data.
+    ///
+    /// A restore from the account's seed finds the same receivers only if the caller uses the
+    /// key-origin parameters that [ZIP 333] assigns to the account: `scheme` is
+    /// [`Scheme::BONSAI`], and `mode` is the account's Bonsai key mode, which is
+    /// [`KeyMode::default`] (the regular mode) unless the account uses the high-volume mode.
+    /// [ZIP 333] requires one mode for all keys of an account.
+    ///
+    /// If the account has no key derivation ([`AccountSource::key_derivation`] returns
+    /// `None`), the wallet knows no ZIP 32 account index for it, and only a signer that knows
+    /// the account's derivation can supply the receivers. Without such a signer, the account's
+    /// receivers come only from the post-quantum list of its UIVK.
+    ///
+    /// Preconditions: each receiver relates to its key index as stated above.
+    ///
+    /// Inputs:
+    /// - `account_id`: the account.
+    /// - `start`: the key index of the first receiver in `receivers`.
+    /// - `receivers`: the receivers at consecutive key indices from `start`.
+    ///
+    /// Outputs: `Ok(())`, or an error if the account is unknown, if `start` lies after the
+    /// first key index without a stored receiver, if a receiver differs from the one stored at
+    /// the same key index, if a receiver is already stored at another key index or for another
+    /// account, or if the key indices of `receivers` run past [`PqKeyIndex::MAX`].
+    ///
+    /// Side effects: stores each receiver that the wallet does not hold yet. The wallet ignores
+    /// a receiver equal to the one stored at its key index. Implementations must apply the
+    /// update atomically: after an error, nothing is stored.
+    ///
+    /// [`pq_receiver`]: zcash_keys::keys::transparent::pq::pq_receiver
+    /// [`PqKeyOrigin::new`]: zcash_keys::keys::transparent::pq::PqKeyOrigin::new
+    /// [`Scheme::BONSAI`]: transparent::bundle::pq::Scheme::BONSAI
+    /// [`KeyMode::default`]: transparent::bundle::pq::bonsai::KeyMode::default
+    /// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
+    #[cfg(feature = "transparent-inputs")]
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        start: PqKeyIndex,
+        receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error>;
 
     /// Reserves the change address of a transaction among `addresses`, if one of them is an
     /// internal-scope (change) transparent address of the given account, so that the wallet

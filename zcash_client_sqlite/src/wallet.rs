@@ -491,7 +491,12 @@ pub(crate) fn add_account<P: consensus::Parameters>(
             (ViewingKey::Incoming(_), None) => {
                 // IVK-over-IVK: the upgrade function validates that the new
                 // UIVK strictly adds capability.
-                return upgrade_account_uivk(conn, params, &existing_account, &uivk);
+                let account = upgrade_account_uivk(conn, params, &existing_account, &uivk)?;
+                // The new UIVK may extend the post-quantum P2SH list; the stored receivers
+                // must agree with it at every index that both hold.
+                #[cfg(feature = "transparent-inputs")]
+                transparent::pq::store_uivk_receivers(conn, params, account.internal_id(), &uivk)?;
+                return Ok(account);
             }
         }
     }
@@ -727,6 +732,10 @@ pub(crate) fn add_account<P: consensus::Parameters>(
             false,
         )?;
     }
+
+    // Store the post-quantum P2SH receivers that the viewing key carries.
+    #[cfg(feature = "transparent-inputs")]
+    transparent::pq::store_uivk_receivers(conn, params, account_id, &uivk)?;
 
     // Check every address the wallet now holds against transparent involvement it observed
     // before this account existed. The gap generation above reconciles the windows it derives,
@@ -1272,6 +1281,28 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
         }
     };
 
+    // The post-quantum receivers of an account are the rows that the wallet stores, which a
+    // signer may have provisioned after the wallet imported the account's UIVK, so the wallet
+    // does not check a post-quantum request against the UIVK.
+    #[cfg(feature = "transparent-inputs")]
+    if let UnifiedAddressRequest::Custom(req) = request
+        && req.pq_p2sh() == ReceiverRequirement::Require
+    {
+        // `ReceiverRequirements::with_pq_p2sh` admits only an Orchard receiver beside a
+        // post-quantum receiver. The wallet issues post-quantum-only addresses, so it rejects a
+        // request that requires an Orchard receiver and satisfies one that allows it.
+        if req.orchard() == ReceiverRequirement::Require {
+            return Err(SqliteClientError::AddressGeneration(
+                AddressGenerationError::ReceiverTypeNotSupported(
+                    zcash_address::unified::Typecode::ORCHARD,
+                ),
+            ));
+        }
+        let (ua, key_index) =
+            transparent::pq::issue_address(conn, params, gap_limits, account.internal_id())?;
+        return Ok(Some((ua, DiversifierIndex::from(key_index))));
+    }
+
     // This will also ensure that the provided request can be satisfied by the account's UIVK
     let requirements = account.uivk().receiver_requirements(request)?;
 
@@ -1379,6 +1410,20 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
     Ok(Some((addr, diversifier_index)))
 }
 
+/// Returns the exposed addresses of an account, in order of exposure height and then of
+/// diversifier index.
+///
+/// Preconditions: None.
+///
+/// Inputs: `account_uuid`: the account.
+///
+/// Outputs: the exposed addresses, listing once an address that both an external row and a
+/// post-quantum row hold, and, with the `transparent-inputs` feature, the
+/// transparent receiver that the wallet tracks at the index of an exposed Unified Address that
+/// omits it. Returns [`SqliteClientError::CorruptedData`] if a row holds invalid data, and
+/// [`SqliteClientError::DbError`] if the query fails.
+///
+/// Side effects: None.
 pub(crate) fn list_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -1386,17 +1431,33 @@ pub(crate) fn list_addresses<P: consensus::Parameters>(
 ) -> Result<Vec<AddressInfo>, SqliteClientError> {
     let mut addrs = vec![];
 
+    // A post-quantum row and the external row at the same index hold the same address when the
+    // account's UIVK carries only a post-quantum list; such an address is listed once, from the
+    // external row if that row is exposed.
     let mut stmt_addrs = conn.prepare(
         "SELECT address, diversifier_index_be, key_scope, cached_transparent_receiver_address
          FROM addresses
          JOIN accounts ON accounts.id = addresses.account_id
          WHERE accounts.uuid = :account_uuid
          AND exposed_at_height IS NOT NULL
+         AND NOT (
+             addresses.key_scope = :pq_key_scope
+             AND EXISTS (
+                 SELECT 1
+                 FROM addresses ext
+                 WHERE ext.account_id = addresses.account_id
+                 AND ext.key_scope = :external_key_scope
+                 AND ext.address = addresses.address
+                 AND ext.exposed_at_height IS NOT NULL
+             )
+         )
          ORDER BY exposed_at_height ASC, diversifier_index_be ASC",
     )?;
 
     let mut rows = stmt_addrs.query(named_params![
         ":account_uuid": account_uuid.0,
+        ":pq_key_scope": KeyScope::PqExternal.encode(),
+        ":external_key_scope": KeyScope::EXTERNAL.encode(),
     ])?;
 
     while let Some(row) = rows.next()? {
@@ -1592,6 +1653,26 @@ fn find_account_by_viewing_key<P: consensus::Parameters>(
     Ok(found_acc_id)
 }
 
+/// Returns the most recently exposed Unified Address of an account that conforms to a request.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `account_uuid`: the account.
+/// - `address_filter`: the request that the address conforms to.
+///
+/// Outputs: `Some((address, diversifier_index))`, or `None` if no exposed address of the
+/// account conforms to the request. With the `transparent-inputs` feature, for a request that
+/// requires a post-quantum P2SH receiver, the address is the exposed post-quantum P2SH address
+/// with the greatest key index, and `diversifier_index` is that key index. For any other
+/// request, the address is the external-scope address exposed at the greatest height, with the
+/// greatest diversifier index among those exposed at that height. Returns
+/// [`SqliteClientError::AccountUnknown`] if the account is unknown,
+/// [`SqliteClientError::BadAccountData`] if the account's UIVK cannot satisfy a request that
+/// does not require a post-quantum P2SH receiver, [`SqliteClientError::CorruptedData`] if the
+/// selected row holds invalid data, and [`SqliteClientError::DbError`] if a query fails.
+///
+/// Side effects: None.
 pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -1600,6 +1681,16 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
 ) -> Result<Option<(UnifiedAddress, DiversifierIndex)>, SqliteClientError> {
     let account: Account =
         get_account(conn, params, account_uuid)?.ok_or(SqliteClientError::AccountUnknown)?;
+
+    // The wallet issues post-quantum P2SH addresses from its stored receivers, which a signer
+    // may have provisioned after the wallet imported the account's UIVK, so the wallet does not
+    // check a post-quantum request against the UIVK.
+    #[cfg(feature = "transparent-inputs")]
+    if let UnifiedAddressRequest::Custom(req) = address_filter
+        && req.pq_p2sh() == ReceiverRequirement::Require
+    {
+        return transparent::pq::last_exposed_address(conn, params, account.internal_id());
+    }
 
     let requirements = account
         .uivk()
@@ -1672,8 +1763,12 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
 ///   inserted for the given account and diversifier index, and the `exposed_at_height` column
 ///   is currently `NULL` (i.e. the address at this diversifier index has not yet been exposed)
 ///   then the value of the `address` column will be replaced with the provided address.
+///
+/// If the stored address is exposed and carries a post-quantum P2SH receiver, the wallet also
+/// marks the account's post-quantum row at the same index as exposed, as
+/// `transparent::pq::mark_exposed_with_external_row` describes.
 pub(crate) fn upsert_address<P: consensus::Parameters>(
-    conn: &rusqlite::Connection,
+    conn: &rusqlite::Transaction,
     params: &P,
     account_id: AccountRef,
     diversifier_index: DiversifierIndex,
@@ -1783,22 +1878,32 @@ pub(crate) fn upsert_address<P: consensus::Parameters>(
     #[cfg(not(feature = "transparent-inputs"))]
     let (transparent_child_index, cached_taddr): (Option<u32>, Option<String>) = (None, None);
 
-    stmt.query_row(
-        named_params![
-            ":account_id": account_id.0,
-            // the diversifier index is stored in big-endian order to allow sorting
-            ":diversifier_index_be": &di_be,
-            ":key_scope": KeyScope::EXTERNAL.encode(),
-            ":address": &address.encode(params),
-            ":transparent_child_index": transparent_child_index,
-            ":cached_transparent_receiver_address": &cached_taddr,
-            ":exposed_at_height": exposed_at_height.map(u32::from),
-            ":force_update_address": force_update_address,
-            ":receiver_flags": ReceiverFlags::from(address).bits()
-        ],
-        |row| row.get(0).map(AddressRef),
-    )
-    .map_err(SqliteClientError::from)
+    let address_ref = stmt
+        .query_row(
+            named_params![
+                ":account_id": account_id.0,
+                // the diversifier index is stored in big-endian order to allow sorting
+                ":diversifier_index_be": &di_be,
+                ":key_scope": KeyScope::EXTERNAL.encode(),
+                ":address": &address.encode(params),
+                ":transparent_child_index": transparent_child_index,
+                ":cached_transparent_receiver_address": &cached_taddr,
+                ":exposed_at_height": exposed_at_height.map(u32::from),
+                ":force_update_address": force_update_address,
+                ":receiver_flags": ReceiverFlags::from(address).bits()
+            ],
+            |row| row.get(0).map(AddressRef),
+        )
+        .map_err(SqliteClientError::from)?;
+
+    // An exposed address that carries a post-quantum P2SH receiver shows the receiver of the
+    // post-quantum row at the same index, if the wallet stores that row.
+    #[cfg(feature = "transparent-inputs")]
+    if address.pq_p2sh().is_some() {
+        transparent::pq::mark_exposed_with_external_row(conn, account_id, diversifier_index)?;
+    }
+
+    Ok(address_ref)
 }
 
 /// Records an external address and reconciles a newly added transparent receiver against stored

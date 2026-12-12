@@ -10,11 +10,12 @@ use std::{
 use ambassador::delegate_to_methods;
 use secrecy::SecretVec;
 use transparent::{address::TransparentAddress, bundle::OutPoint};
+use zcash_address::unified::PqP2shReceiver;
 use zcash_keys::{
     address::UnifiedAddress,
     keys::{
         UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedSpendingKey,
-        transparent::TransparentKeyScope,
+        transparent::{TransparentKeyScope, pq::PqKeyIndex},
     },
 };
 use zcash_primitives::{block::BlockHash, transaction::Transaction};
