@@ -67,6 +67,14 @@ pub enum Error {
     UnsupportedTxVersion,
     /// Explicit amounts would be lost in the selected PCZT format.
     UnrepresentableAmounts,
+    /// PQ transparent inputs and outputs require a V7 transaction.
+    PqRequiresV7,
+    /// A PQ coin has a format that PCZT v3 cannot represent.
+    #[cfg(feature = "zcp-builder")]
+    UnsupportedPqFormat(::transparent::bundle::pq::Format),
+    /// A PQ coin has a scheme that PCZT v3 cannot represent.
+    #[cfg(feature = "zcp-builder")]
+    UnsupportedPqScheme(::transparent::bundle::pq::Scheme),
     /// A V7 transparent input requests a non-ALL sighash type.
     UnsupportedSighashType,
     /// A v5 transaction's shielded bundle anchors must be set by the Creator,
@@ -419,6 +427,8 @@ impl Creator {
             transparent: crate::transparent::Bundle {
                 inputs: vec![],
                 outputs: vec![],
+                pq_inputs: vec![],
+                pq_outputs: vec![],
             },
             sapling,
             orchard,
@@ -433,7 +443,9 @@ impl Creator {
     /// Builds a PCZT from the output of a [`Builder`].
     ///
     /// Returns an error for a transaction version a PCZT cannot carry, explicit
-    /// amounts the PCZT would lose, a V7 transparent input requesting a non-ALL
+    /// amounts the PCZT would lose, PQ data in a pre-V7 transaction, an
+    /// unsupported PQ format or scheme, V7 on an incompatible branch or with
+    /// an invalid expiry height, a V7 transparent input requesting a non-ALL
     /// sighash, or a PCZT violating a transaction-wide invariant.
     ///
     /// [`Builder`]: zcash_primitives::transaction::builder::Builder
@@ -458,6 +470,37 @@ impl Creator {
             zcash_primitives::transaction::TxVersion::V6 => V6_TX_VERSION,
             zcash_primitives::transaction::TxVersion::V7 => V7_TX_VERSION,
         };
+        if tx_version == V7_TX_VERSION {
+            if !parts.consensus_branch_id.supports_v7_transactions() {
+                return Err(Error::V7NotActivated);
+            }
+            validate_v7_expiry_height(parts.expiry_height)?;
+        }
+        if let Some(bundle) = &parts.transparent {
+            if tx_version != V7_TX_VERSION
+                && (!bundle.pq_inputs().is_empty() || !bundle.pq_outputs().is_empty())
+            {
+                return Err(Error::PqRequiresV7);
+            }
+            for (format, scheme) in bundle
+                .pq_inputs()
+                .iter()
+                .map(|input| (*input.format(), *input.scheme()))
+                .chain(
+                    bundle
+                        .pq_outputs()
+                        .iter()
+                        .map(|output| (*output.format(), *output.scheme())),
+                )
+            {
+                if format != ::transparent::bundle::pq::Format::V0 {
+                    return Err(Error::UnsupportedPqFormat(format));
+                }
+                if scheme != ::transparent::bundle::pq::Scheme::BONSAI {
+                    return Err(Error::UnsupportedPqScheme(scheme));
+                }
+            }
+        }
 
         // Spends and outputs not modifiable.
         let mut tx_modifiable = 0b0000_0000;
@@ -523,6 +566,17 @@ mod tests {
     };
 
     use super::{Creator, Error};
+
+    #[cfg(feature = "zcp-builder")]
+    use {
+        ::transparent::{
+            builder::{PqInputInfo, TransparentBuilder},
+            bundle::{OutPoint, pq},
+        },
+        zcash_primitives::transaction::{TxVersion, builder::PcztParts},
+        zcash_protocol::value::Zatoshis,
+        zcash_script::script,
+    };
 
     #[cfg(all(feature = "zcp-builder", not(feature = "unstable-pczt-v3")))]
     use {
@@ -805,5 +859,78 @@ mod tests {
         .build()
         .unwrap();
         assert_eq!(pczt.ironwood.anchor, Some([1; 32]));
+    }
+
+    #[cfg(feature = "zcp-builder")]
+    #[test]
+    fn from_parts_preserves_pq_lists_and_rejects_v6() {
+        let height = BlockHeight::from_u32(100);
+        let params = LocalNetwork {
+            overwinter: Some(height),
+            sapling: Some(height),
+            blossom: Some(height),
+            heartwood: Some(height),
+            canopy: Some(height),
+            nu5: Some(height),
+            nu6: Some(height),
+            nu6_1: Some(height),
+            nu6_2: Some(height),
+            nu6_3: Some(height),
+            nu7: Some(height),
+            nu8: Some(height),
+            #[cfg(zcash_unstable = "nutachyon")]
+            nu_tachyon: None,
+        };
+        let body = script::Code(vec![0]);
+        let coin = pq::Output::new(
+            Zatoshis::ZERO,
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_body(&body.0),
+        );
+        let outpoint = OutPoint::new([5; 32], 2);
+        let parts = |version, branch| {
+            let mut transparent = TransparentBuilder::empty();
+            transparent.add_pq_input(
+                PqInputInfo::from_parts(outpoint.clone(), coin.clone(), body.clone()).unwrap(),
+            );
+            transparent.add_pq_output(coin.clone());
+            PcztParts::from_parts(
+                params,
+                version,
+                branch,
+                0,
+                height,
+                transparent.build_for_pczt().unwrap(),
+                None,
+                None,
+                None,
+            )
+        };
+        assert!(matches!(
+            Creator::build_from_parts(parts(TxVersion::V6, BranchId::Nu8)),
+            Err(Error::PqRequiresV7)
+        ));
+        assert!(matches!(
+            Creator::build_from_parts(parts(TxVersion::V7, BranchId::Nu7)),
+            Err(Error::V7NotActivated)
+        ));
+        let pczt = Creator::build_from_parts(parts(TxVersion::V7, BranchId::Nu8)).unwrap();
+        assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
+        assert!(pczt.transparent.inputs.is_empty());
+        assert!(pczt.transparent.outputs.is_empty());
+        assert_eq!(pczt.transparent.pq_inputs.len(), 1);
+        assert_eq!(pczt.transparent.pq_outputs.len(), 1);
+        let input = &pczt.transparent.pq_inputs[0];
+        assert_eq!(input.prevout_txid, *outpoint.hash());
+        assert_eq!(input.prevout_index, outpoint.n());
+        assert_eq!(input.value, 0);
+        assert_eq!(input.scheme, pq::Scheme::BONSAI.to_byte());
+        assert_eq!(input.commitment, *coin.commitment().as_bytes());
+        assert_eq!(input.body.as_deref(), Some(body.0.as_slice()));
+        let output = &pczt.transparent.pq_outputs[0];
+        assert_eq!(output.value, 0);
+        assert_eq!(output.scheme, pq::Scheme::BONSAI.to_byte());
+        assert_eq!(output.commitment, *coin.commitment().as_bytes());
+        assert!(output.body.is_none());
     }
 }

@@ -33,6 +33,10 @@ pub struct Bundle {
     pub(crate) inputs: Vec<Input>,
     #[getset(get = "pub")]
     pub(crate) outputs: Vec<Output>,
+    #[getset(get = "pub")]
+    pub(crate) pq_inputs: Vec<PqInput>,
+    #[getset(get = "pub")]
+    pub(crate) pq_outputs: Vec<PqOutput>,
 }
 
 /// The canonical empty transparent bundle: the form the transparent bundle of a PCZT
@@ -40,6 +44,8 @@ pub struct Bundle {
 pub(crate) const EMPTY_BUNDLE: Bundle = Bundle {
     inputs: Vec::new(),
     outputs: Vec::new(),
+    pq_inputs: Vec::new(),
+    pq_outputs: Vec::new(),
 };
 
 /// Frozen v1/v2 bundle layout. Input and output fields are serialization-critical
@@ -58,12 +64,17 @@ pub(crate) mod legacy {
         outputs: Vec<super::Output>,
     }
 
-    impl From<super::Bundle> for Bundle {
-        fn from(bundle: super::Bundle) -> Self {
-            Self {
+    impl TryFrom<super::Bundle> for Bundle {
+        type Error = crate::EncodingError;
+
+        fn try_from(bundle: super::Bundle) -> Result<Self, Self::Error> {
+            if !bundle.pq_inputs.is_empty() || !bundle.pq_outputs.is_empty() {
+                return Err(crate::EncodingError::RequiresV3);
+            }
+            Ok(Self {
                 inputs: bundle.inputs,
                 outputs: bundle.outputs,
-            }
+            })
         }
     }
 
@@ -72,9 +83,64 @@ pub(crate) mod legacy {
             Self {
                 inputs: bundle.inputs,
                 outputs: bundle.outputs,
+                pq_inputs: Vec::new(),
+                pq_outputs: Vec::new(),
             }
         }
     }
+}
+
+/// An input spending a post-quantum transparent coin in a v3 PCZT.
+#[serde_as]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Getters)]
+#[getset(get = "pub")]
+pub struct PqInput {
+    pub(crate) prevout_txid: [u8; 32],
+    pub(crate) prevout_index: u32,
+    pub(crate) sequence: Option<u32>,
+    pub(crate) required_time_lock_time: Option<u32>,
+    pub(crate) required_height_lock_time: Option<u32>,
+    pub(crate) input_script: Option<Vec<u8>>,
+    pub(crate) value: u64,
+    pub(crate) format: u8,
+    pub(crate) scheme: u8,
+    pub(crate) commitment: [u8; 32],
+    pub(crate) body: Option<Vec<u8>>,
+    #[serde_as(as = "BTreeMap<[_; 40], [_; 7812]>")]
+    pub(crate) partial_signatures: BTreeMap<[u8; 40], [u8; 7812]>,
+    #[serde_as(as = "BTreeMap<[_; 40], _>")]
+    pub(crate) key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+    pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
+}
+
+/// A post-quantum transparent output in a v3 PCZT.
+#[serde_as]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Getters)]
+#[getset(get = "pub")]
+pub struct PqOutput {
+    pub(crate) value: u64,
+    pub(crate) format: u8,
+    pub(crate) scheme: u8,
+    pub(crate) commitment: [u8; 32],
+    pub(crate) body: Option<Vec<u8>>,
+    #[serde_as(as = "BTreeMap<[_; 40], _>")]
+    pub(crate) key_origins: BTreeMap<[u8; 40], PqKeyOrigin>,
+    pub(crate) user_address: Option<String>,
+    pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
+}
+
+/// A ZIP 32 registered derivation path and seed fingerprint for a Bonsai key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Getters)]
+#[getset(get = "pub")]
+pub struct PqKeyOrigin {
+    pub(crate) seed_fingerprint: [u8; 32],
+    pub(crate) zip_number: u32,
+    pub(crate) coin_type: u32,
+    pub(crate) account: u32,
+    pub(crate) branch: u32,
+    pub(crate) index: u32,
+    pub(crate) scheme: u8,
+    pub(crate) mode: u8,
 }
 
 /// Information about a transparent input within a transaction.
@@ -251,7 +317,11 @@ impl Bundle {
         }
         let inputs = total(self.inputs.iter().map(|input| input.value))?;
         let outputs = total(self.outputs.iter().map(|output| output.value))?;
-        (inputs - outputs).ok_or(BalanceError::Underflow)
+        let pq_inputs = total(self.pq_inputs.iter().map(|input| input.value))?;
+        let pq_outputs = total(self.pq_outputs.iter().map(|output| output.value))?;
+        ((inputs + pq_inputs).ok_or(BalanceError::Overflow)?
+            - (outputs + pq_outputs).ok_or(BalanceError::Overflow)?)
+        .ok_or(BalanceError::Underflow)
     }
 
     /// Merges this bundle with another.
@@ -267,6 +337,8 @@ impl Bundle {
         let Self {
             mut inputs,
             mut outputs,
+            mut pq_inputs,
+            mut pq_outputs,
         } = other;
 
         match (
@@ -294,6 +366,30 @@ impl Bundle {
             // conflict by construction.
             (true, _, Ordering::Less) => self.outputs.extend(outputs.drain(self.outputs.len()..)),
             // Do nothing otherwise.
+            (_, _, Ordering::Equal) | (_, true, Ordering::Greater) => (),
+        }
+
+        match (
+            self_global.inputs_modifiable(),
+            other_global.inputs_modifiable(),
+            self.pq_inputs.len().cmp(&pq_inputs.len()),
+        ) {
+            (false, _, Ordering::Less) | (_, false, Ordering::Greater) => return None,
+            (true, _, Ordering::Less) => self
+                .pq_inputs
+                .extend(pq_inputs.drain(self.pq_inputs.len()..)),
+            (_, _, Ordering::Equal) | (_, true, Ordering::Greater) => (),
+        }
+
+        match (
+            self_global.outputs_modifiable(),
+            other_global.outputs_modifiable(),
+            self.pq_outputs.len().cmp(&pq_outputs.len()),
+        ) {
+            (false, _, Ordering::Less) | (_, false, Ordering::Greater) => return None,
+            (true, _, Ordering::Less) => self
+                .pq_outputs
+                .extend(pq_outputs.drain(self.pq_outputs.len()..)),
             (_, _, Ordering::Equal) | (_, true, Ordering::Greater) => (),
         }
 
@@ -366,6 +462,73 @@ impl Bundle {
 
             if !(merge_optional(&mut lhs.redeem_script, redeem_script)
                 && merge_map(&mut lhs.bip32_derivation, bip32_derivation)
+                && merge_optional(&mut lhs.user_address, user_address)
+                && merge_map(&mut lhs.proprietary, proprietary))
+            {
+                return None;
+            }
+        }
+
+        for (lhs, rhs) in self.pq_inputs.iter_mut().zip(pq_inputs) {
+            let PqInput {
+                prevout_txid,
+                prevout_index,
+                sequence,
+                required_time_lock_time,
+                required_height_lock_time,
+                input_script,
+                value,
+                format,
+                scheme,
+                commitment,
+                body,
+                partial_signatures,
+                key_origins,
+                proprietary,
+            } = rhs;
+            if lhs.prevout_txid != prevout_txid
+                || lhs.prevout_index != prevout_index
+                || lhs.sequence.unwrap_or(FINAL_SEQUENCE) != sequence.unwrap_or(FINAL_SEQUENCE)
+                || lhs.required_time_lock_time != required_time_lock_time
+                || lhs.required_height_lock_time != required_height_lock_time
+                || lhs.value != value
+                || lhs.format != format
+                || lhs.scheme != scheme
+                || lhs.commitment != commitment
+            {
+                return None;
+            }
+            lhs.sequence = lhs.sequence.or(sequence);
+            if !(merge_optional(&mut lhs.input_script, input_script)
+                && merge_optional(&mut lhs.body, body)
+                && merge_map(&mut lhs.partial_signatures, partial_signatures)
+                && merge_map(&mut lhs.key_origins, key_origins)
+                && merge_map(&mut lhs.proprietary, proprietary))
+            {
+                return None;
+            }
+        }
+
+        for (lhs, rhs) in self.pq_outputs.iter_mut().zip(pq_outputs) {
+            let PqOutput {
+                value,
+                format,
+                scheme,
+                commitment,
+                body,
+                key_origins,
+                user_address,
+                proprietary,
+            } = rhs;
+            if lhs.value != value
+                || lhs.format != format
+                || lhs.scheme != scheme
+                || lhs.commitment != commitment
+            {
+                return None;
+            }
+            if !(merge_optional(&mut lhs.body, body)
+                && merge_map(&mut lhs.key_origins, key_origins)
                 && merge_optional(&mut lhs.user_address, user_address)
                 && merge_map(&mut lhs.proprietary, proprietary))
             {
@@ -446,7 +609,55 @@ impl Bundle {
             })
             .collect::<Result<_, _>>()?;
 
-        transparent::pczt::Bundle::parse(inputs, outputs)
+        let pq_inputs = self
+            .pq_inputs
+            .into_iter()
+            .map(|input| {
+                transparent::pczt::PqInput::parse(
+                    input.prevout_txid,
+                    input.prevout_index,
+                    input.sequence,
+                    input.required_time_lock_time,
+                    input.required_height_lock_time,
+                    input.input_script,
+                    input.value,
+                    input.format,
+                    input.scheme,
+                    input.commitment,
+                    input.body,
+                    input.partial_signatures,
+                    input
+                        .key_origins
+                        .into_iter()
+                        .map(|(k, v)| (k, v.into_parsed()))
+                        .collect(),
+                    input.proprietary,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+
+        let pq_outputs = self
+            .pq_outputs
+            .into_iter()
+            .map(|output| {
+                transparent::pczt::PqOutput::parse(
+                    output.value,
+                    output.format,
+                    output.scheme,
+                    output.commitment,
+                    output.body,
+                    output
+                        .key_origins
+                        .into_iter()
+                        .map(|(k, v)| (k, v.into_parsed()))
+                        .collect(),
+                    output.user_address,
+                    output.proprietary,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+
+        transparent::pczt::Bundle::parse_with_pq(inputs, outputs, pq_inputs, pq_outputs)
     }
 
     pub(crate) fn serialize_from(
@@ -532,7 +743,93 @@ impl Bundle {
             })
             .collect();
 
-        Self { inputs, outputs }
+        let pq_inputs = bundle
+            .pq_inputs()
+            .iter()
+            .map(|input| PqInput {
+                prevout_txid: *input.prevout_txid(),
+                prevout_index: *input.prevout_index(),
+                sequence: *input.sequence(),
+                required_time_lock_time: *input.required_time_lock_time(),
+                required_height_lock_time: *input.required_height_lock_time(),
+                input_script: input.input_script().clone(),
+                value: input.value().into_u64(),
+                format: input.format().to_byte(),
+                scheme: input.scheme().to_byte(),
+                commitment: *input.commitment().as_bytes(),
+                body: input.body().clone(),
+                partial_signatures: input.partial_signatures().clone(),
+                key_origins: input
+                    .key_origins()
+                    .iter()
+                    .map(|(k, v)| (*k, PqKeyOrigin::serialize_from(v)))
+                    .collect(),
+                proprietary: input.proprietary().clone(),
+            })
+            .collect();
+
+        let pq_outputs = bundle
+            .pq_outputs()
+            .iter()
+            .map(|output| PqOutput {
+                value: output.value().into_u64(),
+                format: output.format().to_byte(),
+                scheme: output.scheme().to_byte(),
+                commitment: *output.commitment().as_bytes(),
+                body: output.body().clone(),
+                key_origins: output
+                    .key_origins()
+                    .iter()
+                    .map(|(k, v)| (*k, PqKeyOrigin::serialize_from(v)))
+                    .collect(),
+                user_address: output.user_address().clone(),
+                proprietary: output.proprietary().clone(),
+            })
+            .collect();
+
+        Self {
+            inputs,
+            outputs,
+            pq_inputs,
+            pq_outputs,
+        }
+    }
+}
+
+#[cfg(any(feature = "transparent", feature = "unstable-pczt-v3"))]
+impl PqKeyOrigin {
+    pub(crate) fn into_parsed(self) -> transparent::pczt::PqKeyOrigin {
+        transparent::pczt::PqKeyOrigin::parse(
+            self.seed_fingerprint,
+            self.zip_number,
+            self.coin_type,
+            self.account,
+            self.branch,
+            self.index,
+            self.scheme,
+            self.mode,
+        )
+    }
+
+    #[cfg(feature = "transparent")]
+    pub(crate) fn serialize_from(origin: &transparent::pczt::PqKeyOrigin) -> Self {
+        Self {
+            seed_fingerprint: *origin.seed_fingerprint(),
+            zip_number: *origin.zip_number(),
+            coin_type: *origin.coin_type(),
+            account: *origin.account(),
+            branch: *origin.branch(),
+            index: *origin.index(),
+            scheme: *origin.scheme(),
+            mode: *origin.mode(),
+        }
+    }
+}
+
+#[cfg(feature = "transparent")]
+impl From<transparent::pczt::PqKeyOrigin> for PqKeyOrigin {
+    fn from(origin: transparent::pczt::PqKeyOrigin) -> Self {
+        Self::serialize_from(&origin)
     }
 }
 
@@ -694,6 +991,94 @@ pub(crate) mod testing {
                     Just(outputs),
                 )
             })
-            .prop_map(|(inputs, outputs)| Bundle { inputs, outputs })
+            .prop_map(|(inputs, outputs)| Bundle {
+                inputs,
+                outputs,
+                pq_inputs: Vec::new(),
+                pq_outputs: Vec::new(),
+            })
+    }
+}
+
+#[cfg(all(test, feature = "unstable-pczt-v3"))]
+mod balance_tests {
+    use alloc::{collections::BTreeMap, vec};
+
+    use zcash_protocol::value::MAX_MONEY;
+
+    use super::{Bundle, Input, Output, PqInput, PqOutput};
+
+    #[test]
+    fn mixed_legacy_and_pq_values_count_once_and_remain_bounded() {
+        let mut bundle = Bundle {
+            inputs: vec![Input {
+                prevout_txid: [1; 32],
+                prevout_index: 0,
+                sequence: None,
+                required_time_lock_time: None,
+                required_height_lock_time: None,
+                script_sig: None,
+                value: 20,
+                script_pubkey: vec![],
+                redeem_script: None,
+                partial_signatures: BTreeMap::new(),
+                sighash_type: 1,
+                bip32_derivation: BTreeMap::new(),
+                ripemd160_preimages: BTreeMap::new(),
+                sha256_preimages: BTreeMap::new(),
+                hash160_preimages: BTreeMap::new(),
+                hash256_preimages: BTreeMap::new(),
+                proprietary: BTreeMap::new(),
+            }],
+            outputs: vec![Output {
+                value: 5,
+                script_pubkey: vec![],
+                redeem_script: None,
+                bip32_derivation: BTreeMap::new(),
+                user_address: None,
+                proprietary: BTreeMap::new(),
+            }],
+            pq_inputs: vec![PqInput {
+                prevout_txid: [2; 32],
+                prevout_index: 1,
+                sequence: None,
+                required_time_lock_time: None,
+                required_height_lock_time: None,
+                input_script: None,
+                value: 40,
+                format: 0,
+                scheme: 1,
+                commitment: [3; 32],
+                body: None,
+                partial_signatures: BTreeMap::new(),
+                key_origins: BTreeMap::new(),
+                proprietary: BTreeMap::new(),
+            }],
+            pq_outputs: vec![PqOutput {
+                value: 15,
+                format: 0,
+                scheme: 1,
+                commitment: [4; 32],
+                body: None,
+                key_origins: BTreeMap::new(),
+                user_address: None,
+                proprietary: BTreeMap::new(),
+            }],
+        };
+        assert_eq!(i64::from(bundle.value_balance().unwrap()), 40);
+
+        let corruptions: [fn(&mut Bundle); 4] = [
+            |bundle: &mut Bundle| bundle.inputs[0].value = MAX_MONEY + 1,
+            |bundle: &mut Bundle| bundle.outputs[0].value = MAX_MONEY + 1,
+            |bundle: &mut Bundle| bundle.pq_inputs[0].value = MAX_MONEY + 1,
+            |bundle: &mut Bundle| bundle.pq_outputs[0].value = MAX_MONEY + 1,
+        ];
+        for corrupt in corruptions {
+            let mut invalid = bundle.clone();
+            corrupt(&mut invalid);
+            assert!(invalid.value_balance().is_err());
+        }
+        bundle.pq_inputs[0].value = MAX_MONEY;
+        assert!(bundle.value_balance().is_err());
     }
 }

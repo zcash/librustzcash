@@ -44,8 +44,12 @@ pub enum Error {
     /// A bundle could not be built because a required signing key was missing, or
     /// insufficient keys were provided to meet a multisig threshold.
     MissingSigningKey,
-    /// Staged signing does not support PQ inputs, and PCZT does not support PQ data.
+    /// Staged signing does not support PQ inputs.
     UnsupportedPq,
+    /// A PQ coin uses a format that PCZT v3 cannot represent.
+    UnsupportedPcztPqFormat(pq_bundle::Format),
+    /// A PQ coin uses a signature scheme that PCZT v3 cannot represent.
+    UnsupportedPcztPqScheme(pq_bundle::Scheme),
     /// The number of transaction inputs does not match the number of signing records.
     InputCountMismatch,
     /// A transaction input does not spend the outpoint in its signing record.
@@ -93,6 +97,12 @@ impl fmt::Display for Error {
             Error::InvalidAmount => write!(f, "Invalid amount"),
             Error::MissingSigningKey => write!(f, "Missing signing key"),
             Error::UnsupportedPq => write!(f, "PQ data is unsupported by this operation"),
+            Error::UnsupportedPcztPqFormat(format) => {
+                write!(f, "PCZT does not support PQ format {}", format.to_byte())
+            }
+            Error::UnsupportedPcztPqScheme(scheme) => {
+                write!(f, "PCZT does not support PQ scheme {}", scheme.to_byte())
+            }
             Error::InputCountMismatch => write!(
                 f,
                 "The number of inputs does not match the number of signing records"
@@ -591,12 +601,27 @@ impl<V: fmt::Debug> TransparentBuilder<V> {
 }
 
 impl<V: Copy> TransparentBuilder<V> {
-    /// Builds a bundle containing the given inputs and outputs, for inclusion in a PCZT.
+    /// Builds the legacy and PQ input and output lists for inclusion in a PCZT.
     ///
-    /// Returns [`Error::UnsupportedPq`] if either PQ list is nonempty.
+    /// Preserves insertion order within each independent list. Returns `None` if all
+    /// four lists are empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedPcztPqFormat`] or
+    /// [`Error::UnsupportedPcztPqScheme`] if a PQ coin has a format or scheme
+    /// not supported by PCZT v3.
     pub fn build_for_pczt(self) -> Result<Option<pczt::Bundle<V>>, Error> {
-        if self.has_pq() {
-            return Err(Error::UnsupportedPq);
+        #[cfg(feature = "transparent-inputs")]
+        for input in &self.pq_inputs {
+            if input.coin().scheme() != pq_bundle::Scheme::BONSAI {
+                return Err(Error::UnsupportedPcztPqScheme(input.coin().scheme()));
+            }
+        }
+        for output in &self.pq_vout {
+            if output.scheme() != pq_bundle::Scheme::BONSAI {
+                return Err(Error::UnsupportedPcztPqScheme(output.scheme()));
+            }
         }
 
         #[cfg(feature = "transparent-inputs")]
@@ -631,7 +656,35 @@ impl<V: Copy> TransparentBuilder<V> {
         #[cfg(not(feature = "transparent-inputs"))]
         let inputs = vec![];
 
-        if inputs.is_empty() && self.vout.is_empty() {
+        #[cfg(feature = "transparent-inputs")]
+        let pq_inputs = self
+            .pq_inputs
+            .into_iter()
+            .map(|i| pczt::PqInput {
+                prevout_txid: *i.outpoint().hash(),
+                prevout_index: i.outpoint().n(),
+                sequence: None,
+                required_time_lock_time: None,
+                required_height_lock_time: None,
+                input_script: None,
+                value: i.coin().value(),
+                format: pq_bundle::Format::V0,
+                scheme: i.coin().scheme(),
+                commitment: *i.coin().commitment(),
+                body: Some(i.body().0.clone()),
+                partial_signatures: BTreeMap::new(),
+                key_origins: BTreeMap::new(),
+                proprietary: BTreeMap::new(),
+            })
+            .collect::<Vec<_>>();
+        #[cfg(not(feature = "transparent-inputs"))]
+        let pq_inputs = vec![];
+
+        if inputs.is_empty()
+            && self.vout.is_empty()
+            && pq_inputs.is_empty()
+            && self.pq_vout.is_empty()
+        {
             Ok(None)
         } else {
             let outputs = self
@@ -650,7 +703,27 @@ impl<V: Copy> TransparentBuilder<V> {
                 })
                 .collect();
 
-            Ok(Some(pczt::Bundle { inputs, outputs }))
+            let pq_outputs = self
+                .pq_vout
+                .into_iter()
+                .map(|o| pczt::PqOutput {
+                    value: o.value(),
+                    format: pq_bundle::Format::V0,
+                    scheme: o.scheme(),
+                    commitment: *o.commitment(),
+                    body: None,
+                    key_origins: BTreeMap::new(),
+                    user_address: None,
+                    proprietary: BTreeMap::new(),
+                })
+                .collect();
+
+            Ok(Some(pczt::Bundle {
+                inputs,
+                outputs,
+                pq_inputs,
+                pq_outputs,
+            }))
         }
     }
 }
@@ -1517,7 +1590,7 @@ mod pq_tests {
             builder.add_pq_output(outputs()[0].clone());
             assert!(matches!(
                 builder.build_for_pczt(),
-                Err(Error::UnsupportedPq)
+                Err(Error::UnsupportedPcztPqScheme(UNKNOWN_SCHEME))
             ));
         }
     }
@@ -1535,8 +1608,72 @@ mod pq_tests {
             }
             assert!(matches!(
                 builder.build_for_pczt(),
-                Err(Error::UnsupportedPq)
+                Err(Error::UnsupportedPcztPqScheme(UNKNOWN_SCHEME))
             ));
+        }
+    }
+
+    #[test]
+    fn pczt_preserves_pq_outputs_and_legacy_output_order() {
+        let mut builder = TransparentBuilder::empty();
+        let pq_output = pq::Output::new(
+            PQ_VALUES[0],
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([3; pq::COMMITMENT_BYTES]),
+        );
+        builder.add_pq_output(pq_output.clone());
+        builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+        builder.add_pq_output(pq_output.clone());
+        let bundle = builder.build_for_pczt().unwrap().unwrap();
+        assert_eq!(bundle.outputs.len(), 1);
+        assert_eq!(bundle.outputs[0].value, LEGACY_VALUE);
+        assert_eq!(bundle.pq_outputs.len(), 2);
+        for output in &bundle.pq_outputs {
+            assert_eq!(output.value, pq_output.value());
+            assert_eq!(output.format, pq::Format::V0);
+            assert_eq!(output.scheme, pq::Scheme::BONSAI);
+            assert_eq!(output.commitment, *pq_output.commitment());
+            assert!(output.body.is_none());
+        }
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn pczt_preserves_spent_pq_coins_and_bodies_in_independent_order() {
+        let mut builder = TransparentBuilder::empty();
+        let first = pq::Output::new(
+            PQ_VALUES[0],
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_body(&[0]),
+        );
+        let second = pq::Output::new(
+            PQ_VALUES[1],
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_body(&[0, 0]),
+        );
+        let expected = [
+            PqInputInfo::from_parts(OutPoint::new([2; 32], 1), first, script::Code(vec![0]))
+                .unwrap(),
+            PqInputInfo::from_parts(OutPoint::new([3; 32], 0), second, script::Code(vec![0, 0]))
+                .unwrap(),
+        ];
+        for input in &expected {
+            builder.add_pq_input(input.clone());
+        }
+        builder.add_input(legacy_input(0).1);
+        let bundle = builder.build_for_pczt().unwrap().unwrap();
+        assert_eq!(bundle.inputs.len(), 1);
+        assert_eq!(bundle.pq_inputs.len(), expected.len());
+        for (input, info) in bundle.pq_inputs.iter().zip(&expected) {
+            assert_eq!(input.prevout_txid, *info.outpoint().hash());
+            assert_eq!(input.prevout_index, info.outpoint().n());
+            assert_eq!(input.sequence, None);
+            assert_eq!(input.value, info.coin().value());
+            assert_eq!(input.format, pq::Format::V0);
+            assert_eq!(input.scheme, info.coin().scheme());
+            assert_eq!(input.commitment, *info.coin().commitment());
+            assert_eq!(input.body.as_ref().unwrap(), &info.body().0);
+            assert!(input.input_script.is_none());
         }
     }
 

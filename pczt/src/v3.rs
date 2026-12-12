@@ -1,25 +1,19 @@
 //! The unstable PCZT v3 encoding for V7 transactions.
 //!
-//! Only the NU8 transparent, Sapling, Orchard and Ironwood bundle slots are
-//! represented. PQ lists must be empty; nonempty lists are rejected, not retained.
+//! The NU8 transparent, Sapling, Orchard and Ironwood bundle slots are
+//! represented, including post-quantum transparent inputs and outputs.
 //! The wire layout follows the [PCZT v3 draft].
 //!
-//! [PCZT v3 draft]: https://github.com/zcash/zips/blob/608f73f03839ffb2f84535aa338de23203226cb8/zips/zip-0374.md
+//! [PCZT v3 draft]: https://github.com/zcash/zips/blob/4de7e21cd742abd74196a2622a9d6af02a4225c1/zips/zip-0374.md
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use core::fmt;
-
-use serde::{
-    Deserialize, Deserializer, Serialize, Serializer,
-    de::{self, SeqAccess, Visitor},
-    ser::SerializeSeq,
-};
+use serde::{Deserialize, Serialize};
 use zcash_protocol::{
     constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
     value::Zatoshis,
 };
 
-use crate::{EncodingError, ParseError, common, orchard, sapling, transparent};
+use crate::{EncodingError, ParseError, ValidationError, common, orchard, sapling, transparent};
 
 /// The version-specific wire representation of a V7 PCZT.
 ///
@@ -57,43 +51,8 @@ struct Global {
 struct TransparentBundle {
     inputs: Vec<transparent::Input>,
     outputs: Vec<transparent::Output>,
-    pq_inputs: EmptyPqList,
-    pq_outputs: EmptyPqList,
-}
-
-/// Encodes an empty Postcard sequence and rejects any nonzero sequence length.
-///
-/// There is deliberately no element type or storage for uninterpreted PQ data.
-#[derive(Clone, Debug)]
-struct EmptyPqList;
-
-impl Serialize for EmptyPqList {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_seq(Some(0))?.end()
-    }
-}
-
-impl<'de> Deserialize<'de> for EmptyPqList {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct EmptyVisitor;
-
-        impl<'de> Visitor<'de> for EmptyVisitor {
-            type Value = EmptyPqList;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an empty PQ list")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                match seq.size_hint() {
-                    Some(0) => Ok(EmptyPqList),
-                    _ => Err(de::Error::custom("PQ PCZT data is not supported")),
-                }
-            }
-        }
-
-        deserializer.deserialize_seq(EmptyVisitor)
-    }
+    pq_inputs: Vec<transparent::PqInput>,
+    pq_outputs: Vec<transparent::PqOutput>,
 }
 
 fn valid_global(version: u32, group: u32, flags: u8) -> bool {
@@ -107,7 +66,10 @@ impl TryFrom<crate::Pczt> for Pczt {
 
     /// Converts a V7 PCZT, rejecting missing amounts or invalid version/flag fields.
     fn try_from(pczt: crate::Pczt) -> Result<Self, Self::Error> {
-        pczt.validate().map_err(EncodingError::InvalidPczt)?;
+        pczt.validate().map_err(|error| match error {
+            ValidationError::UnsupportedPqProtocol => EncodingError::InvalidV3PqCoin,
+            error => EncodingError::InvalidPczt(error),
+        })?;
         if !pczt.global.is_v7() {
             return Err(EncodingError::UnsupportedTxVersion);
         }
@@ -136,8 +98,8 @@ impl TryFrom<crate::Pczt> for Pczt {
                 TransparentBundle {
                     inputs: pczt.transparent.inputs,
                     outputs: pczt.transparent.outputs,
-                    pq_inputs: EmptyPqList,
-                    pq_outputs: EmptyPqList,
+                    pq_inputs: pczt.transparent.pq_inputs,
+                    pq_outputs: pczt.transparent.pq_outputs,
                 },
             ),
             sapling: (pczt.sapling != sapling::EMPTY_BUNDLE).then(|| pczt.sapling.into()),
@@ -176,6 +138,18 @@ impl Pczt {
         ) {
             return Err(ParseError::InvalidV3Global);
         }
+        if let Some(bundle) = &self.transparent
+            && (!bundle
+                .pq_inputs
+                .iter()
+                .all(|coin| ::transparent::pczt::supported_pq_coin(coin.format, coin.scheme))
+                || !bundle
+                    .pq_outputs
+                    .iter()
+                    .all(|coin| ::transparent::pczt::supported_pq_coin(coin.format, coin.scheme)))
+        {
+            return Err(ParseError::InvalidV3PqCoin);
+        }
         Ok(crate::Pczt {
             global: common::Global {
                 tx_version: global.tx_version,
@@ -195,6 +169,8 @@ impl Pczt {
                 .map(|bundle| transparent::Bundle {
                     inputs: bundle.inputs,
                     outputs: bundle.outputs,
+                    pq_inputs: bundle.pq_inputs,
+                    pq_outputs: bundle.pq_outputs,
                 })
                 .unwrap_or(transparent::EMPTY_BUNDLE),
             sapling: self
@@ -243,6 +219,8 @@ mod tests {
     const V3_VECTOR: &str = "50435a540300000007a0c69ebc0892e18497040000070b8501830000000000";
     /// The frozen v2 global layout followed by four absent bundles.
     const V2_VECTOR: &str = "50435a54020000000698ed92c40d92e184970400008501830000000000";
+    /// The frozen v1 encoding of an empty V5 transaction with zeroed shielded anchors.
+    const V1_VECTOR: &str = "50435a5401000000058ace9cb502d5a09cc70c00008501830000000000000000000000000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000000000000000000000000000000000000000000000";
 
     fn empty() -> Pczt {
         let consensus_branch_id = BranchId::Nu8;
@@ -260,8 +238,8 @@ mod tests {
         TransparentBundle {
             inputs: vec![],
             outputs: vec![],
-            pq_inputs: EmptyPqList,
-            pq_outputs: EmptyPqList,
+            pq_inputs: vec![],
+            pq_outputs: vec![],
         }
     }
 
@@ -340,6 +318,21 @@ mod tests {
             V3Pczt::try_from(legacy),
             Err(EncodingError::UnsupportedTxVersion)
         ));
+        let v1_legacy = Creator::new(
+            BranchId::Nu6.into(),
+            EXPIRY_DISABLED,
+            mainnet::COIN_TYPE,
+            Some([0; 32]),
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(
+            v1_legacy.clone().serialize().unwrap(),
+            hex::decode(V1_VECTOR).unwrap()
+        );
+        assert!(Pczt::parse(&hex::decode(V1_VECTOR).unwrap()).is_ok());
         let mut wrong_header = bytes;
         wrong_header[4..8].copy_from_slice(&PCZT_VERSION_2.to_le_bytes());
         assert!(Pczt::parse(&wrong_header).is_err());
@@ -402,21 +395,325 @@ mod tests {
     }
 
     #[test]
-    fn exact_empty_pq_layout_and_nonempty_rejection() {
+    fn exact_empty_pq_layout_and_nonempty_round_trip() {
         let mut wire = V3Pczt::try_from(empty()).unwrap();
         wire.transparent = Some(empty_transparent());
         let bytes = wire.serialize();
         // Some(transparent), four empty lists, then three absent shielded bundles.
         assert_eq!(&bytes[bytes.len() - 8..], &[1, 0, 0, 0, 0, 0, 0, 0]);
-        for offset in [5, 4] {
-            let mut nonempty = bytes.clone();
-            let position = nonempty.len() - offset;
-            nonempty[position] = 1;
+        let mut pczt = empty();
+        let origin = transparent::PqKeyOrigin {
+            seed_fingerprint: [0xa5; 32],
+            zip_number: 333,
+            coin_type: mainnet::COIN_TYPE,
+            account: 2,
+            branch: 1,
+            index: 7,
+            scheme: 1,
+            mode: 0,
+        };
+        let key = [0x32; 40];
+        let body = [&[0x28][..], &key[..]].concat();
+        let commitment = *::transparent::bundle::pq::Commitment::from_body(&body).as_bytes();
+        pczt.transparent.pq_inputs.push(transparent::PqInput {
+            prevout_txid: [0x11; 32],
+            prevout_index: 4,
+            sequence: Some(12),
+            required_time_lock_time: None,
+            required_height_lock_time: Some(100),
+            input_script: Some(vec![0x51, 0x52]),
+            value: 30,
+            format: 0,
+            scheme: 1,
+            commitment,
+            body: Some(body.clone()),
+            partial_signatures: BTreeMap::from([(key, [0x7a; 7812])]),
+            key_origins: BTreeMap::from([(key, origin.clone())]),
+            proprietary: BTreeMap::from([("input".into(), vec![3])]),
+        });
+        pczt.transparent.pq_outputs.push(transparent::PqOutput {
+            value: 12,
+            format: 0,
+            scheme: 1,
+            commitment,
+            body: Some(body),
+            key_origins: BTreeMap::from([(key, origin)]),
+            user_address: Some("recipient".into()),
+            proprietary: BTreeMap::from([("output".into(), vec![4])]),
+        });
+        assert!(pczt.has_data_in_pool(PoolType::TRANSPARENT));
+        let (version, bytes) = pczt.clone().serialize_with_version().unwrap();
+        assert_eq!(version, EncodingVersion::V3);
+        // ZIP 374's field sequence encoded directly as Postcard varints,
+        // option tags, fixed arrays and length-prefixed lists. In particular,
+        // the Bonsai signature is a fixed array, not a length-prefixed blob.
+        let mut expected = hex::decode(V3_VECTOR).unwrap();
+        expected.truncate(expected.len() - 4); // Four absent bundle tags.
+        expected.extend_from_slice(&[1, 0, 0, 1]); // Transparent, legacy lists, PQ input count.
+        expected.extend_from_slice(&[0x11; 32]); // Previous transaction ID.
+        expected.extend_from_slice(&[
+            4, // Outpoint index.
+            1, 12, // Sequence.
+            0,  // No time lock.
+            1, 100, // Height lock.
+            1, 2, 0x51, 0x52, // Input script.
+            30, 0, 1, // Coin value, format and scheme.
+        ]);
+        expected.extend_from_slice(&commitment); // Coin commitment.
+        expected.extend_from_slice(&[1, 41, 0x28]); // Body length and key push.
+        expected.extend_from_slice(&key);
+        expected.push(1); // Signature count.
+        expected.extend_from_slice(&key);
+        expected.extend_from_slice(&[0x7a; 7812]); // Exactly one fixed-size Bonsai signature.
+        expected.push(1); // Key-origin count.
+        expected.extend_from_slice(&key);
+        expected.extend_from_slice(&[0xa5; 32]); // Seed fingerprint.
+        expected.extend_from_slice(&[
+            0xcd, 0x02, // ZIP number 333 (unsigned LEB128).
+            0x85, 0x01, // Mainnet coin type 133.
+            2, 1, 7, 1, 0, // Account, branch, index, scheme, mode.
+            1, 5, b'i', b'n', b'p', b'u', b't', 1, 3, // Input proprietary map.
+            1, 12, 0, 1, // PQ output count, value, format, scheme.
+        ]);
+        expected.extend_from_slice(&commitment); // Output commitment.
+        expected.extend_from_slice(&[1, 41, 0x28]); // Body length and key push.
+        expected.extend_from_slice(&key);
+        expected.push(1); // Key-origin count.
+        expected.extend_from_slice(&key);
+        expected.extend_from_slice(&[0xa5; 32]);
+        expected.extend_from_slice(&[
+            0xcd, 0x02, 0x85, 0x01, 2, 1, 7, 1, 0, // Output key origin.
+            1, 9, b'r', b'e', b'c', b'i', b'p', b'i', b'e', b'n', b't', 1, 6, b'o', b'u', b't',
+            b'p', b'u', b't', 1, 4, // Address and proprietary map.
+            0, 0, 0, // Absent Sapling, Orchard and Ironwood.
+        ]);
+        assert_eq!(bytes, expected);
+        let parsed = Pczt::parse(&bytes).unwrap();
+        assert_eq!(parsed.transparent, pczt.transparent);
+        assert_eq!(parsed.serialize().unwrap(), bytes);
+
+        for legacy in [
+            v1::Pczt::try_from(pczt.clone()).map(|_| ()),
+            v2::Pczt::try_from(pczt.clone()).map(|_| ()),
+        ] {
+            assert!(matches!(legacy, Err(EncodingError::RequiresV3)));
+        }
+        let mut no_pq = pczt;
+        no_pq.transparent.pq_inputs.clear();
+        no_pq.transparent.pq_outputs.clear();
+        assert!(no_pq.transparent.pq_inputs.is_empty());
+    }
+
+    #[test]
+    fn pq_wire_rejects_mismatched_format_and_scheme() {
+        let mut pczt = empty();
+        pczt.transparent.pq_outputs.push(transparent::PqOutput {
+            value: 1,
+            format: 0,
+            scheme: 1,
+            commitment: [0x50; 32],
+            body: None,
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        let mut wire = V3Pczt::try_from(pczt.clone()).unwrap();
+        for (format, scheme) in [(1, 1), (0, 2)] {
+            let output = &mut wire.transparent.as_mut().unwrap().pq_outputs[0];
+            output.format = format;
+            output.scheme = scheme;
             assert!(matches!(
-                Pczt::parse(&nonempty),
-                Err(ParseError::Invalid(_))
+                Pczt::parse(&wire.serialize()),
+                Err(ParseError::InvalidV3PqCoin)
+            ));
+            pczt.transparent.pq_outputs[0].format = format;
+            pczt.transparent.pq_outputs[0].scheme = scheme;
+            assert!(matches!(
+                V3Pczt::try_from(pczt.clone()),
+                Err(EncodingError::InvalidV3PqCoin)
             ));
         }
+    }
+
+    #[cfg(feature = "transparent")]
+    #[test]
+    fn pq_parsed_model_preserves_origin_and_coin() {
+        let mut pczt = empty();
+        let origin = transparent::PqKeyOrigin {
+            seed_fingerprint: [9; 32],
+            zip_number: 333,
+            coin_type: mainnet::COIN_TYPE,
+            account: 1,
+            branch: 0,
+            index: 2,
+            scheme: 1,
+            mode: 0,
+        };
+        let key = [3; 40];
+        pczt.transparent.pq_inputs.push(transparent::PqInput {
+            prevout_txid: [4; 32],
+            prevout_index: 5,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 40,
+            format: 0,
+            scheme: 1,
+            commitment: [6; 32],
+            body: Some(vec![7, 8]),
+            partial_signatures: BTreeMap::from([(key, [2; 7812])]),
+            key_origins: BTreeMap::from([(key, origin.clone())]),
+            proprietary: BTreeMap::new(),
+        });
+        pczt.transparent.pq_outputs.push(transparent::PqOutput {
+            value: 20,
+            format: 0,
+            scheme: 1,
+            commitment: [9; 32],
+            body: None,
+            key_origins: BTreeMap::from([(key, origin)]),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        let parsed = pczt.transparent.clone().into_parsed().unwrap();
+        assert_eq!(parsed.pq_inputs().len(), 1);
+        assert_eq!(parsed.pq_outputs().len(), 1);
+        assert_eq!(*parsed.pq_inputs()[0].value(), Zatoshis::const_from_u64(40));
+        assert_eq!(
+            *parsed.pq_inputs()[0]
+                .key_origins()
+                .get(&key)
+                .unwrap()
+                .zip_number(),
+            333
+        );
+        assert_eq!(
+            transparent::Bundle::serialize_from(parsed),
+            pczt.transparent
+        );
+    }
+
+    #[test]
+    fn combiner_merges_pq_signatures_and_detects_conflicts() {
+        let mut first = empty();
+        first.transparent.pq_inputs.push(transparent::PqInput {
+            prevout_txid: [3; 32],
+            prevout_index: 1,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 25,
+            format: 0,
+            scheme: 1,
+            commitment: [4; 32],
+            body: None,
+            partial_signatures: BTreeMap::from([([1; 40], [1; 7812])]),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        });
+        let mut second = first.clone();
+        second.transparent.pq_inputs[0].partial_signatures.clear();
+        second.transparent.pq_inputs[0]
+            .partial_signatures
+            .insert([2; 40], [2; 7812]);
+        let combined = Combiner::new(vec![first.clone(), second.clone()])
+            .combine()
+            .unwrap();
+        assert_eq!(
+            combined.transparent.pq_inputs[0].partial_signatures.len(),
+            2
+        );
+
+        second.transparent.pq_inputs[0]
+            .partial_signatures
+            .insert([1; 40], [3; 7812]);
+        assert!(
+            Combiner::new(vec![first.clone(), second])
+                .combine()
+                .is_err()
+        );
+        let mut conflicting_coin = first.clone();
+        conflicting_coin.transparent.pq_inputs[0].commitment = [5; 32];
+        assert!(
+            Combiner::new(vec![first, conflicting_coin])
+                .combine()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn combiner_merges_pq_prefixes_and_optional_metadata_without_erasing_signatures() {
+        let mut first = empty();
+        let commitment = *::transparent::bundle::pq::Commitment::from_body(&[0x51]).as_bytes();
+        let input = transparent::PqInput {
+            prevout_txid: [3; 32],
+            prevout_index: 1,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 25,
+            format: 0,
+            scheme: 1,
+            commitment,
+            body: None,
+            partial_signatures: BTreeMap::from([([1; 40], [1; 7812])]),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        };
+        first.transparent.pq_inputs.push(input.clone());
+        first.transparent.pq_outputs.push(transparent::PqOutput {
+            value: 25,
+            format: 0,
+            scheme: 1,
+            commitment: [5; 32],
+            body: None,
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        let mut second = first.clone();
+        second.transparent.pq_inputs[0].partial_signatures.clear();
+        second.transparent.pq_inputs[0].body = Some(vec![0x51]);
+        second.transparent.pq_inputs[0].sequence = Some(transparent::FINAL_SEQUENCE);
+        second.transparent.pq_outputs[0].user_address = Some("recipient".into());
+        let mut suffix = input;
+        suffix.prevout_index = 2;
+        suffix.partial_signatures.clear();
+        second.transparent.pq_inputs.push(suffix);
+        second
+            .transparent
+            .pq_outputs
+            .push(second.transparent.pq_outputs[0].clone());
+        for (lhs, rhs) in [
+            (first.clone(), second.clone()),
+            (second.clone(), first.clone()),
+        ] {
+            let merged = Combiner::new(vec![lhs, rhs]).combine().unwrap();
+            assert_eq!(merged.transparent.pq_inputs.len(), 2);
+            assert_eq!(merged.transparent.pq_outputs.len(), 2);
+            assert_eq!(
+                merged.transparent.pq_inputs[0].sequence,
+                Some(transparent::FINAL_SEQUENCE)
+            );
+            assert_eq!(merged.transparent.pq_inputs[0].body, Some(vec![0x51]));
+            assert_eq!(merged.transparent.pq_inputs[0].partial_signatures.len(), 1);
+            assert_eq!(
+                merged.transparent.pq_outputs[0].user_address.as_deref(),
+                Some("recipient")
+            );
+        }
+        let mut conflicting = second.clone();
+        conflicting.transparent.pq_outputs[0].commitment = [6; 32];
+        assert!(
+            Combiner::new(vec![first.clone(), conflicting])
+                .combine()
+                .is_err()
+        );
+        first.global.tx_modifiable = 0;
+        assert!(Combiner::new(vec![first, second]).combine().is_err());
     }
 
     #[test]

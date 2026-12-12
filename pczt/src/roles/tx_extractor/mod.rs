@@ -7,6 +7,10 @@ use core::{cell::RefCell, marker::PhantomData};
 
 use rand_core::{CryptoRng, Rng};
 
+use ::transparent::{
+    bundle::pq::verification::{BonsaiSignatureChecker, SpendError},
+    sighash::TransparentAuthorizingContext,
+};
 use zcash_primitives::transaction::{
     Authorization, Transaction, TxVersion, V7ConsensusError,
     sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
@@ -182,6 +186,28 @@ impl<'a> TransactionExtractor<'a> {
                 .map_err(Error::V7Consensus)?;
             let sighash_data = V7SighashData::from_authorizing_context(&tx_data, &())
                 .map_err(crate::ExtractError::Digest)?;
+            if let Some(bundle) = tx_data.transparent_bundle() {
+                let spent_pq_outputs = bundle.authorization().spent_pq_outputs();
+                for (index, (input, (prevout, coin))) in
+                    bundle.pq_inputs().iter().zip(spent_pq_outputs).enumerate()
+                {
+                    if input.prevout() != prevout {
+                        return Err(Error::PqContextMismatch { index });
+                    }
+                    let digest = sighash_data
+                        .signature_hash(&V7SignatureContext::Pq { index })
+                        .map_err(crate::ExtractError::Sighash)?;
+                    coin.verify_spend(
+                        input.script_sig(),
+                        &BonsaiSignatureChecker::new(
+                            *digest.as_ref(),
+                            tx_data.lock_time(),
+                            input.sequence(),
+                        ),
+                    )
+                    .map_err(|error| Error::PqSpend { index, error })?;
+                }
+            }
             let sighashes = ExtractorSighashes::V7 {
                 sapling: tx_data
                     .sapling_bundle()
@@ -385,6 +411,15 @@ pub enum Error {
     Orchard(OrchardError),
     Sapling(SaplingError),
     SaplingRequired,
+    /// A PQ input's outpoint does not match the spent-coin context.
+    PqContextMismatch {
+        index: usize,
+    },
+    /// A PQ input's final script does not authorize its spent coin.
+    PqSpend {
+        index: usize,
+        error: SpendError,
+    },
     SighashMismatch,
     /// The extracted transaction cannot be serialized.
     Transaction(corez::io::Error),
@@ -411,6 +446,8 @@ impl Error {
     ///     the expiry height is above the V7 bound;
     ///   - [`ExtractError::TooManySignatureIndices`](crate::ExtractError::TooManySignatureIndices):
     ///     a pool has more signatures than V7 signature indices can address;
+    ///   - [`ExtractError::TooManyPqSignatureIndices`](crate::ExtractError::TooManyPqSignatureIndices):
+    ///     the PQ transparent list exceeds the same signature index range;
     ///   - [`ExtractError::TransactionBalance`](crate::ExtractError::TransactionBalance)
     ///     with `ValueImbalance` or `FeeOutOfRange`: the value balances do not
     ///     give a fee in the monetary range, or do not match the stored fee.
@@ -427,6 +464,7 @@ impl Error {
                     crate::ExtractError::V7NotActivated
                         | crate::ExtractError::InvalidExpiryHeight
                         | crate::ExtractError::TooManySignatureIndices { .. }
+                        | crate::ExtractError::TooManyPqSignatureIndices { .. }
                         | crate::ExtractError::TransactionBalance(
                             zcash_primitives::transaction::TransactionBalanceError::ValueImbalance
                                 | zcash_primitives::transaction::TransactionBalanceError::FeeOutOfRange(_)

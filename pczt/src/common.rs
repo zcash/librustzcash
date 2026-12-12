@@ -480,7 +480,31 @@ pub fn determine_lock_time<L: LockTimeInput>(
     global: &crate::common::Global,
     inputs: &[L],
 ) -> Option<u32> {
-    if global.is_v7() && inputs.is_empty() {
+    determine_lock_time_with_pq(global, inputs, &[] as &[L])
+}
+
+/// Determines the lock time from the legacy and PQ transparent input lists together.
+///
+/// Returns `None` when their lock time requirements are incompatible.
+pub fn determine_lock_time_with_pq<L: LockTimeInput, P: LockTimeInput>(
+    global: &Global,
+    inputs: &[L],
+    pq_inputs: &[P],
+) -> Option<u32> {
+    determine_lock_time_from(
+        global,
+        inputs
+            .iter()
+            .map(|input| input as &dyn LockTimeInput)
+            .chain(pq_inputs.iter().map(|input| input as &dyn LockTimeInput)),
+    )
+}
+
+fn determine_lock_time_from<'a>(
+    global: &Global,
+    inputs: impl Iterator<Item = &'a dyn LockTimeInput> + Clone,
+) -> Option<u32> {
+    if global.is_v7() && inputs.clone().next().is_none() {
         return Some(0);
     }
     // The nLockTime field of a transaction is determined by inspecting the
@@ -488,7 +512,7 @@ pub fn determine_lock_time<L: LockTimeInput>(
     // `required_height_lock_time` fields.
 
     // If one or more inputs have a `required_time_lock_time` or `required_height_lock_time`,
-    let have_required_lock_time = inputs.iter().any(|input| {
+    let have_required_lock_time = inputs.clone().any(|input| {
         input.required_time_lock_time().is_some() || input.required_height_lock_time().is_some()
     });
     // then the field chosen is the one which is supported by all of the inputs. This can
@@ -496,10 +520,10 @@ pub fn determine_lock_time<L: LockTimeInput>(
     // those fields, and choosing the field which is present in all of those inputs.
     // Inputs not specifying a lock time field can take both types of lock times, as can
     // those that specify both.
-    let time_lock_time_unsupported = inputs.iter().any(|input| {
+    let time_lock_time_unsupported = inputs.clone().any(|input| {
         input.required_height_lock_time().is_some() && input.required_time_lock_time().is_none()
     });
-    let height_lock_time_unsupported = inputs.iter().any(|input| {
+    let height_lock_time_unsupported = inputs.clone().any(|input| {
         input.required_time_lock_time().is_some() && input.required_height_lock_time().is_none()
     });
 
@@ -512,7 +536,7 @@ pub fn determine_lock_time<L: LockTimeInput>(
         (true, true, true) => None,
         (true, false, true) => Some(
             inputs
-                .iter()
+                .clone()
                 .filter_map(|input| input.required_time_lock_time())
                 .max()
                 .expect("iterator is non-empty because have_required_lock_time is true"),
@@ -523,7 +547,6 @@ pub fn determine_lock_time<L: LockTimeInput>(
         // inputs must be chosen.
         (true, _, false) => Some(
             inputs
-                .iter()
                 .filter_map(|input| input.required_height_lock_time())
                 .max()
                 .expect("iterator is non-empty because have_required_lock_time is true"),
@@ -550,8 +573,29 @@ impl LockTimeInput for crate::transparent::Input {
     }
 }
 
+impl LockTimeInput for crate::transparent::PqInput {
+    fn required_time_lock_time(&self) -> Option<u32> {
+        self.required_time_lock_time
+    }
+
+    fn required_height_lock_time(&self) -> Option<u32> {
+        self.required_height_lock_time
+    }
+}
+
 #[cfg(feature = "transparent")]
 impl LockTimeInput for ::transparent::pczt::Input<zcash_protocol::value::Zatoshis> {
+    fn required_time_lock_time(&self) -> Option<u32> {
+        *self.required_time_lock_time()
+    }
+
+    fn required_height_lock_time(&self) -> Option<u32> {
+        *self.required_height_lock_time()
+    }
+}
+
+#[cfg(feature = "transparent")]
+impl LockTimeInput for ::transparent::pczt::PqInput<zcash_protocol::value::Zatoshis> {
     fn required_time_lock_time(&self) -> Option<u32> {
         *self.required_time_lock_time()
     }
@@ -845,6 +889,44 @@ mod tests {
                 assert_eq!(super::determine_lock_time(&global, &inputs), expected);
             }
         }
+    }
+
+    #[test]
+    fn lock_time_considers_both_transparent_input_lists() {
+        let mut global = global_with_flags(V7_TX_VERSION, 0);
+        global.fallback_lock_time = Some(27);
+        let height = LockTimeRequirement {
+            time: None,
+            height: Some(17),
+        };
+        let later_height = LockTimeRequirement {
+            time: None,
+            height: Some(25),
+        };
+        let time = LockTimeRequirement {
+            time: Some(500_000_001),
+            height: None,
+        };
+        assert_eq!(
+            super::determine_lock_time_with_pq(&global, &[] as &[LockTimeRequirement], &[height]),
+            Some(17)
+        );
+        assert_eq!(
+            super::determine_lock_time_with_pq(&global, &[height], &[later_height]),
+            Some(25)
+        );
+        assert_eq!(
+            super::determine_lock_time_with_pq(&global, &[height], &[time]),
+            None
+        );
+        assert_eq!(
+            super::determine_lock_time_with_pq(
+                &global,
+                &[] as &[LockTimeRequirement],
+                &[] as &[LockTimeRequirement]
+            ),
+            Some(0)
+        );
     }
 
     #[test]

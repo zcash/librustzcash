@@ -5,6 +5,9 @@ use crate::Pczt;
 
 impl super::Updater {
     /// Updates the transparent bundle with information in the given closure.
+    ///
+    /// Returns [`TransparentError::InvalidPczt`] if the result conflicts with
+    /// transaction-wide metadata, including the PCZT's coin type.
     pub fn update_transparent_with<F>(self, f: F) -> Result<Self, TransparentError>
     where
         F: FnOnce(Updater<'_, Zatoshis>) -> Result<(), UpdaterError>,
@@ -23,7 +26,7 @@ impl super::Updater {
 
         bundle.update_with(f).map_err(TransparentError::Updater)?;
 
-        Ok(Self {
+        let updated = Self {
             pczt: Pczt {
                 global,
                 transparent: crate::transparent::Bundle::serialize_from(bundle),
@@ -31,7 +34,12 @@ impl super::Updater {
                 orchard,
                 ironwood,
             },
-        })
+        };
+        updated
+            .pczt
+            .validate()
+            .map_err(TransparentError::InvalidPczt)?;
+        Ok(updated)
     }
 }
 
@@ -40,4 +48,6 @@ impl super::Updater {
 pub enum TransparentError {
     Parser(ParseError),
     Updater(UpdaterError),
+    /// The updated bundle conflicts with transaction-wide PCZT metadata.
+    InvalidPczt(crate::ValidationError),
 }

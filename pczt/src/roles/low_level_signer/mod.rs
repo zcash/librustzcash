@@ -153,9 +153,7 @@ impl Signer {
             .clone()
             .into_parsed()
             .map_err(Error::TransparentParse)?;
-
         f(&pczt, &mut bundle, &mut tx_modifiable).map_err(Error::Custom)?;
-
         pczt.global.tx_modifiable = tx_modifiable;
         pczt.transparent = crate::transparent::Bundle::serialize_from(bundle);
         validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
