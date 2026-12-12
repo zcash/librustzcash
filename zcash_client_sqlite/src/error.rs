@@ -39,7 +39,9 @@ use {
     ::transparent::address::TransparentAddress,
     zcash_keys::{
         encoding::{TransparentCodecError, UnifiedDecodingError},
-        keys::transparent::{TransparentKeyScope, gap_limits::GapAddressesError},
+        keys::transparent::{
+            TransparentKeyScope, gap_limits::GapAddressesError, window::SETTLEMENT_DEPTH,
+        },
     },
 };
 
@@ -230,9 +232,9 @@ pub enum SqliteClientError {
     /// A note selection query contained an invalid constant or was otherwise not supported.
     NoteFilterInvalid(NoteFilter),
 
-    /// An address cannot be reserved, or a proposal cannot be constructed until a transaction
-    /// containing outputs belonging to a previously reserved address has been mined. The error
-    /// contains the index that could not safely be reserved.
+    /// An address cannot be reserved, or a proposal cannot be constructed, until a payment to a
+    /// previously reserved address is settled, that is, has [`SETTLEMENT_DEPTH`] confirmations.
+    /// The error contains the index that could not safely be reserved.
     #[cfg(feature = "transparent-inputs")]
     ReachedGapLimit(TransparentKeyScope, u32),
 
@@ -656,8 +658,8 @@ impl fmt::Display for SqliteClientError {
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::ReachedGapLimit(key_scope, bad_index) => write!(
                 f,
-                "The proposal cannot be constructed until a transaction with outputs to a previously reserved {} address has been mined. \
-                 The address at index {bad_index} could not be safely reserved.",
+                "The proposal cannot be constructed until a payment to a previously reserved {} address is settled \
+                 (has {SETTLEMENT_DEPTH} confirmations). The address at index {bad_index} could not be safely reserved.",
                 match *key_scope {
                     TransparentKeyScope::EXTERNAL => "external transparent",
                     TransparentKeyScope::INTERNAL => "transparent change",

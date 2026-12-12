@@ -122,7 +122,7 @@ use {
     std::time::SystemTime,
     zcash_client_backend::{
         data_api::{
-            CoinbaseFilter, TransactionsInvolvingAddress, TransparentBalances,
+            CoinbaseFilter, TransactionExpiry, TransactionsInvolvingAddress, TransparentBalances,
             ll::wallet::generate_transparent_gap_addresses,
         },
         fees::StandardFeeRule,
@@ -131,6 +131,7 @@ use {
     zcash_keys::keys::transparent::{
         NonHardenedChildIndex, TransparentKeyScope,
         gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
+        window::Window,
     },
 };
 
@@ -2206,9 +2207,10 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
-        self.transactionally(|wdb| wdb.reserve_next_n_ephemeral_addresses(account_id, n))
+        self.transactionally(|wdb| wdb.reserve_next_n_ephemeral_addresses(account_id, n, expiry))
     }
 
     #[cfg(feature = "transparent-inputs")]
@@ -2216,9 +2218,10 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
-        self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n))
+        self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n, expiry))
     }
 
     #[cfg(feature = "zip-48")]
@@ -2226,8 +2229,9 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         addresses: &[TransparentAddress],
+        expiry: TransactionExpiry,
     ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
-        self.transactionally(|wdb| wdb.expose_internal_addresses(account_id, addresses))
+        self.transactionally(|wdb| wdb.expose_internal_addresses(account_id, addresses, expiry))
     }
 
     fn set_transaction_status(
@@ -2804,16 +2808,18 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         let account_id = wallet::get_account_ref(self.conn.0, account_id)?;
         let reserved = wallet::transparent::reserve_next_n_addresses(
             self.conn.0,
             &self.params,
+            &self.gap_limits,
             account_id,
             TransparentKeyScope::EPHEMERAL,
-            self.gap_limits.ephemeral(),
             n,
+            expiry,
         )?;
 
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
@@ -2824,16 +2830,18 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         let account_id = wallet::get_account_ref(self.conn.0, account_id)?;
         let reserved = wallet::transparent::reserve_next_n_addresses(
             self.conn.0,
             &self.params,
+            &self.gap_limits,
             account_id,
             TransparentKeyScope::INTERNAL,
-            self.gap_limits.internal(),
             n,
+            expiry,
         )?;
 
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
@@ -2844,6 +2852,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         addresses: &[TransparentAddress],
+        expiry: TransactionExpiry,
     ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error> {
         let account_id = wallet::get_account_ref(self.conn.0, account_id)?;
         wallet::transparent::expose_internal_addresses(
@@ -2852,6 +2861,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             &self.gap_limits,
             account_id,
             addresses,
+            expiry,
         )
     }
 
@@ -3914,13 +3924,13 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     type Error = SqliteClientError;
     type AccountRef = AccountRef;
 
-    fn find_gap_start(
+    fn watch_window(
         &self,
         account_ref: Self::AccountRef,
         key_scope: TransparentKeyScope,
-        gap_limit: u32,
-    ) -> Result<Option<NonHardenedChildIndex>, Self::Error> {
-        wallet::transparent::find_gap_start(self.conn.borrow(), account_ref, key_scope, gap_limit)
+        size: NonZeroU32,
+    ) -> Result<Option<Window<NonHardenedChildIndex>>, Self::Error> {
+        wallet::transparent::watch_window(self.conn.borrow(), account_ref, key_scope, size)
     }
 
     fn store_address_range(
@@ -4430,6 +4440,7 @@ mod tests {
     #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
     use {
         crate::{AccountRef, wallet::transparent},
+        zcash_client_backend::data_api::TransactionExpiry,
         zcash_keys::keys::transparent::NonHardenedChildIndex,
     };
     #[cfg(feature = "transparent-inputs")]
@@ -5451,7 +5462,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             receivers.len(),
-            usize::try_from(gap_limits.external()).unwrap()
+            usize::try_from(gap_limits.external().get()).unwrap()
         );
         assert!(
             receivers.contains_key(
@@ -5487,7 +5498,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             stored_addresses.len(),
-            usize::try_from(gap_limits.external()).unwrap()
+            usize::try_from(gap_limits.external().get()).unwrap()
         );
         for address in &stored_addresses {
             assert!(
@@ -5912,7 +5923,7 @@ mod tests {
 
         assert_eq!(
             ephemeral_addrs.len(),
-            GapLimits::default().ephemeral() as usize
+            GapLimits::default().ephemeral().get() as usize
         );
 
         st.wallet_mut()
@@ -6244,10 +6255,11 @@ mod tests {
                 transparent::reserve_next_n_addresses(
                     wdb.conn.0,
                     wdb.params(),
+                    &GapLimits::default(),
                     AccountRef(account_rowid),
                     TransparentKeyScope::EXTERNAL,
-                    20,
                     1,
+                    TransactionExpiry::NEVER,
                 )?;
                 Ok::<_, SqliteClientError>(())
             })

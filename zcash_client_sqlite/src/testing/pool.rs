@@ -290,6 +290,26 @@ pub(crate) fn send_multi_step_proposed_transfer<T: ShieldedPoolTester>() {
     )
 }
 
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn expired_shielded_funded_tex_transfer_releases_its_ephemeral_address<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::expired_shielded_funded_tex_transfer_releases_its_ephemeral_address::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
 pub(crate) fn spend_all_funds_single_step_proposed_transfer<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::spend_all_funds_single_step_proposed_transfer::<T>(
         TestDbFactory::default(),

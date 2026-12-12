@@ -135,7 +135,8 @@ pub(crate) mod tests {
     use zcash_address::unified::{Encoding as _, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk};
     use zcash_client_backend::{
         data_api::{
-            Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
+            Account as _, AccountBirthday, AccountPurpose, AccountSource, TransactionExpiry,
+            WalletRead, WalletWrite,
             chain::ChainState,
             error::Error,
             testing::{
@@ -154,11 +155,13 @@ pub(crate) mod tests {
         },
         proposal::Proposal,
         wallet::{
-            Exposure, TransparentAddressMetadata, TransparentAddressSource, WalletTransparentOutput,
+            Exposure, GapMetadata, TransparentAddressMetadata, TransparentAddressSource,
+            WalletTransparentOutput,
         },
     };
     use zcash_keys::keys::transparent::{
         NonHardenedChildIndex, TransparentKeyScope,
+        window::SETTLEMENT_DEPTH,
         zip48::{self, AccountPrivKey},
     };
     use zcash_keys::{
@@ -226,6 +229,7 @@ pub(crate) mod tests {
         zcash_client_backend::{
             data_api::{
                 error::PcztError,
+                testing::transparent::settle_payment_at,
                 wallet::{
                     Zip48AccountAddress, Zip48OutputRecipient, add_zip48_cosigner_derivations,
                     expose_pczt_change,
@@ -534,8 +538,16 @@ pub(crate) mod tests {
 
         let (external, internal) = zip48_receivers(&st, account.id());
         for (scope, addresses, limit) in [
-            (zip32::Scope::External, &external, gap_limits.external()),
-            (zip32::Scope::Internal, &internal, gap_limits.internal()),
+            (
+                zip32::Scope::External,
+                &external,
+                gap_limits.external().get(),
+            ),
+            (
+                zip32::Scope::Internal,
+                &internal,
+                gap_limits.internal().get(),
+            ),
         ] {
             assert_eq!(addresses.len(), usize::try_from(limit).unwrap());
             for (index, address) in addresses {
@@ -639,15 +651,23 @@ pub(crate) mod tests {
 
         // Receiving at the last address of each window extends it by a full gap limit.
         let (external, internal) = zip48_receivers(&st, account.id());
-        let external_last = last_index(gap_limits.external());
-        let internal_last = last_index(gap_limits.internal());
+        let external_last = last_index(gap_limits.external().get());
+        let internal_last = last_index(gap_limits.internal().get());
         receive(&mut st, &external[&external_last], EXTERNAL_LAST_OUTPOINT);
         receive(&mut st, &internal[&internal_last], INTERNAL_LAST_OUTPOINT);
 
         let (external, internal) = zip48_receivers(&st, account.id());
         for (scope, addresses, limit) in [
-            (zip32::Scope::External, &external, gap_limits.external()),
-            (zip32::Scope::Internal, &internal, gap_limits.internal()),
+            (
+                zip32::Scope::External,
+                &external,
+                gap_limits.external().get(),
+            ),
+            (
+                zip32::Scope::Internal,
+                &internal,
+                gap_limits.internal().get(),
+            ),
         ] {
             let extended = EXTENDED_WINDOWS * limit;
             assert_eq!(addresses.len(), usize::try_from(extended).unwrap());
@@ -679,7 +699,7 @@ pub(crate) mod tests {
             .unwrap();
         let account = account.id();
         let gap_limits = KeysGapLimits::default();
-        let external_last = last_index(gap_limits.external());
+        let external_last = last_index(gap_limits.external().get());
         let address = fvk.derive_address(zip32::Scope::External, external_last).0;
 
         // Scan a block paying someone else, so that the wallet knows the chain tip.
@@ -747,7 +767,7 @@ pub(crate) mod tests {
             Some((_, balance)) if balance.total() == RECEIVED_VALUE
         );
         let (external, _) = zip48_receivers(&st, account);
-        let extended = EXTENDED_WINDOWS * gap_limits.external();
+        let extended = EXTENDED_WINDOWS * gap_limits.external().get();
         assert_eq!(external.len(), usize::try_from(extended).unwrap());
     }
 
@@ -827,7 +847,7 @@ pub(crate) mod tests {
             .import_account_zip48("multisig", &fvk, &birthday, None)
             .unwrap();
         st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
-        let internal_limit = KeysGapLimits::default().internal();
+        let internal_limit = KeysGapLimits::default().internal().get();
 
         // The whole internal window can be reserved, in index order.
         let reserved = st
@@ -835,6 +855,7 @@ pub(crate) mod tests {
             .reserve_next_n_internal_addresses(
                 account.id(),
                 usize::try_from(internal_limit).unwrap(),
+                TransactionExpiry::NEVER,
             )
             .unwrap();
         for (expected_index, (address, meta)) in (0..internal_limit).map(child_index).zip(&reserved)
@@ -854,20 +875,33 @@ pub(crate) mod tests {
             Some(testnet_address(TESTNET_INTERNAL_ADDRESS_0))
         );
         assert_matches!(
-            st.wallet_mut()
-                .reserve_next_n_internal_addresses(account.id(), SINGLE_ADDRESS),
+            st.wallet_mut().reserve_next_n_internal_addresses(
+                account.id(),
+                SINGLE_ADDRESS,
+                TransactionExpiry::NEVER
+            ),
             Err(SqliteClientError::ReachedGapLimit(
                 TransparentKeyScope::INTERNAL,
                 _
             ))
         );
 
-        // An output received at the last reserved address advances the window.
+        // An output received at the last reserved address advances the window once it has
+        // SETTLEMENT_DEPTH confirmations. This wallet has no block cache, so the test moves the
+        // chain tip.
         let (last_address, _) = reserved.last().unwrap();
+        let received_at = st.wallet().chain_height().unwrap().unwrap();
         receive(&mut st, last_address, INTERNAL_LAST_OUTPOINT);
+        st.wallet_mut()
+            .update_chain_tip(received_at + (SETTLEMENT_DEPTH - 1))
+            .unwrap();
         assert_matches!(
             st.wallet_mut()
-                .reserve_next_n_internal_addresses(account.id(), SINGLE_ADDRESS)
+                .reserve_next_n_internal_addresses(
+                    account.id(),
+                    SINGLE_ADDRESS,
+                    TransactionExpiry::NEVER,
+                )
                 .as_deref(),
             Ok([(_, meta)]) if matches!(
                 meta.source(),
@@ -881,7 +915,7 @@ pub(crate) mod tests {
     fn expose_internal_addresses_beyond_the_gap_window() {
         let fvk = testnet_2_of_3_fvk();
         let (mut st, account) = funded_zip48_account(&fvk);
-        let internal_limit = KeysGapLimits::default().internal();
+        let internal_limit = KeysGapLimits::default().internal().get();
         let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
         let beyond_window = child_index(internal_limit + 2);
         // One gap limit beyond the tracked addresses once `beyond_window` is.
@@ -912,7 +946,7 @@ pub(crate) mod tests {
             let addresses = [addresses, foreign.to_vec()].concat();
             assert_eq!(
                 st.wallet_mut()
-                    .expose_internal_addresses(account, &addresses)
+                    .expose_internal_addresses(account, &addresses, TransactionExpiry::NEVER)
                     .unwrap(),
                 [Some(recognized), None, None, None]
             );
@@ -928,7 +962,11 @@ pub(crate) mod tests {
         }
         assert_matches!(
             st.wallet_mut()
-                .reserve_next_n_internal_addresses(account, SINGLE_ADDRESS)
+                .reserve_next_n_internal_addresses(
+                    account,
+                    SINGLE_ADDRESS,
+                    TransactionExpiry::NEVER,
+                )
                 .as_deref(),
             Ok([(address, _)]) if *address == internal(child_index(1))
         );
@@ -946,13 +984,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn expose_internal_addresses_fills_the_gap_after_a_used_address() {
+    fn expose_internal_addresses_beyond_the_gap_does_not_move_the_gap_start() {
         let fvk = testnet_2_of_3_fvk();
         let (mut st, account) = funded_zip48_account(&fvk);
-        let internal_limit = KeysGapLimits::default().internal();
+        let internal_limit = KeysGapLimits::default().internal().get();
         let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
         let used = child_index(internal_limit + 2);
-        let gap_end = child_index(used.index() + internal_limit);
 
         // The wallet stored a mined transaction that paid `used` before it tracked `used`, as a
         // cosigner's wallet does when the coordinator allocated that change address.
@@ -975,26 +1012,34 @@ pub(crate) mod tests {
 
         assert_eq!(
             st.wallet_mut()
-                .expose_internal_addresses(account, &[internal(used)])
+                .expose_internal_addresses(account, &[internal(used)], TransactionExpiry::NEVER)
                 .unwrap(),
             [Some(used)]
         );
+        // `used` lies after the last index of the window, which starts at 0.
+        assert_matches!(
+            st.wallet().get_transparent_address_metadata(account, &internal(used)),
+            Ok(Some(meta)) if matches!(
+                meta.exposure(),
+                Exposure::Exposed {
+                    gap_metadata: GapMetadata::BeyondGap { gap_limit },
+                    ..
+                } if gap_limit == internal_limit
+            )
+        );
 
-        // `used` received an output, so the wallet tracks a full gap limit of addresses after
-        // it, and no address further away.
-        for index in [child_index(used.index() + 1), gap_end] {
+        // The wallet recognizes, tracks and exposes `used`. The indices below `used` are unused
+        // and number at least the internal gap limit, so, as BIP 44 specifies, the gap start
+        // stays at 0 and the wallet tracks no address after `used`.
+        for offset in [1, internal_limit, internal_limit + 1] {
             assert_matches!(
-                st.wallet().get_transparent_address_metadata(account, &internal(index)),
-                Ok(Some(meta)) if meta.exposure() == Exposure::Unknown
+                st.wallet().get_transparent_address_metadata(
+                    account,
+                    &internal(child_index(used.index() + offset))
+                ),
+                Ok(None)
             );
         }
-        assert_matches!(
-            st.wallet().get_transparent_address_metadata(
-                account,
-                &internal(child_index(gap_end.index() + 1))
-            ),
-            Ok(None)
-        );
     }
 
     #[test]
@@ -1002,7 +1047,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let (mut st, account) = funded_zip48_account(&fvk);
         let internal = |index| fvk.derive_address(zip32::Scope::Internal, index).0;
-        let beyond_window = child_index(KeysGapLimits::default().internal());
+        let beyond_window = child_index(KeysGapLimits::default().internal().get());
 
         for addresses in [
             [
@@ -1015,8 +1060,11 @@ pub(crate) mod tests {
             ],
         ] {
             assert_matches!(
-                st.wallet_mut()
-                    .expose_internal_addresses(account, &addresses),
+                st.wallet_mut().expose_internal_addresses(
+                    account,
+                    &addresses,
+                    TransactionExpiry::NEVER
+                ),
                 Err(SqliteClientError::MultipleChangeAddresses)
             );
         }
@@ -1041,7 +1089,7 @@ pub(crate) mod tests {
         let beyond_window = fvk
             .derive_address(
                 zip32::Scope::Internal,
-                child_index(KeysGapLimits::default().internal()),
+                child_index(KeysGapLimits::default().internal().get()),
             )
             .0;
         st.wallet()
@@ -1055,8 +1103,11 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_matches!(
-            st.wallet_mut()
-                .expose_internal_addresses(account, &[beyond_window]),
+            st.wallet_mut().expose_internal_addresses(
+                account,
+                &[beyond_window],
+                TransactionExpiry::NEVER
+            ),
             Err(SqliteClientError::DbError(_))
         );
         // The address that was generated before the failure is not tracked.
@@ -1076,8 +1127,11 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_matches!(
-            st.wallet_mut()
-                .reserve_next_n_ephemeral_addresses(account.id(), SINGLE_ADDRESS),
+            st.wallet_mut().reserve_next_n_ephemeral_addresses(
+                account.id(),
+                SINGLE_ADDRESS,
+                TransactionExpiry::NEVER
+            ),
             Err(SqliteClientError::AddressGeneration(
                 AddressGenerationError::UnsupportedTransparentKeyScope(
                     TransparentKeyScope::EPHEMERAL
@@ -1877,16 +1931,18 @@ pub(crate) mod tests {
         let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
         let (mut st, account) = funded_zip48_account(&fvk);
 
-        // The creator's wallet has observed an output at the last internal address of its
-        // initial gap window, and so allocates change beyond the window of the cosigners'
+        // The creator's wallet has observed a settled output at the last internal address of
+        // its initial gap window, and so allocates change beyond the window of the cosigners'
         // wallets, which have not.
-        let internal_limit = KeysGapLimits::default().internal();
+        let internal_limit = KeysGapLimits::default().internal().get();
+        let received_at = st.wallet().chain_height().unwrap().unwrap();
         receive(
             &mut st,
             &fvk.derive_address(zip32::Scope::Internal, last_index(internal_limit))
                 .0,
             INTERNAL_LAST_OUTPOINT,
         );
+        settle_payment_at::<TestDbFactory>(&mut st, received_at);
         let request = transparent_and_shielded_request(&st);
         let proposal = propose(
             &mut st,
@@ -2392,7 +2448,7 @@ pub(crate) mod tests {
 
         // The cosigner verifies as many PCZTs as its gap window has internal addresses, each
         // paying change to a different one, and accepts none of them.
-        for _ in 0..KeysGapLimits::default().internal() {
+        for _ in 0..KeysGapLimits::default().internal().get() {
             let request = transparent_and_shielded_request(&st);
             let proposal = propose(
                 &mut st,

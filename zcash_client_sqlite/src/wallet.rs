@@ -693,14 +693,18 @@ pub(crate) fn add_account<P: consensus::Parameters>(
 
     // Pre-generate external transparent addresses prior to the index of the default address.
     #[cfg(feature = "transparent-inputs")]
-    if let Ok(default_addr_idx) = NonHardenedChildIndex::try_from(d_idx) {
+    if let Some(last_idx) = NonHardenedChildIndex::try_from(d_idx)
+        .ok()
+        .and_then(|default_addr_idx| default_addr_idx.index().checked_sub(1))
+        .and_then(NonHardenedChildIndex::from_index)
+    {
         transparent::generate_address_range(
             conn,
             params,
             account_id,
             TransparentKeyScope::EXTERNAL,
             UnifiedAddressRequest::ALLOW_ALL,
-            NonHardenedChildIndex::const_from_index(0)..default_addr_idx,
+            NonHardenedChildIndex::ZERO..=last_idx,
             false,
         )?
     }
@@ -1285,42 +1289,31 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
         // transparent gap limit.
         #[cfg(feature = "transparent-inputs")]
         {
-            // First, ensure that we have pre-generated as many addresses as we can.
-            transparent::generate_gap_addresses(
+            // The count only bounds the selection, so a gap limit that exceeds `usize` may
+            // saturate without changing the result.
+            let max_selected = usize::try_from(gap_limits.external().get()).unwrap_or(usize::MAX);
+
+            // Select the indices of the issue window that are available for use as diversifier
+            // indices; this also derives and stores the addresses of the window.
+            let (window, addrs) = transparent::select_addrs_to_reserve(
                 conn,
                 params,
                 gap_limits,
                 account.internal_id(),
                 TransparentKeyScope::EXTERNAL,
-                UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
-                true,
-            )?;
-
-            // Select indices from the transparent gap limit that are available for use as
-            // diversifier indices.
-            let (gap_start, addrs) = transparent::select_addrs_to_reserve(
-                conn,
-                params,
-                account.internal_id(),
-                TransparentKeyScope::EXTERNAL,
-                gap_limits.external(),
-                gap_limits
-                    .external()
-                    .try_into()
-                    .expect("gap limit fits in usize"),
+                max_selected,
             )?;
 
             // Find the first index that generates an address conforming to the request.
             addrs
                 .iter()
-                .find_map(|(_, _, meta)| {
-                    meta.address_index()
-                        .map(DiversifierIndex::from)
-                        .and_then(|j| account.uivk().address(j, request).ok().map(|ua| (ua, j)))
+                .find_map(|(_, _, address_index, _, _)| {
+                    let j = DiversifierIndex::from(*address_index);
+                    account.uivk().address(j, request).ok().map(|ua| (ua, j))
                 })
                 .ok_or(SqliteClientError::ReachedGapLimit(
                     TransparentKeyScope::EXTERNAL,
-                    gap_start.index() + gap_limits.external(),
+                    window.last().index().saturating_add(1),
                 ))?
         }
     } else {
@@ -4552,6 +4545,31 @@ pub(crate) fn truncate_to_height_internal<P: consensus::Parameters>(
          FROM transactions tx
          WHERE tx.id_tx = transaction_id
          AND max_observed_unspent_height > :height",
+        named_params![":height": u32::from(truncation_height)],
+    )?;
+
+    // An observation that an unmined transaction is absent from the chain at a tip above the
+    // truncation height may describe blocks that the truncation discards. The observation
+    // still holds for the retained blocks, so lower it to the truncation height. The wallet
+    // removes the status request of a transaction once it observes the transaction absent at
+    // or above the expiry height, so restore that request first.
+    conn.execute(
+        "INSERT INTO tx_retrieval_queue (txid, query_type)
+         SELECT txid, :status_type
+         FROM transactions
+         WHERE mined_height IS NULL
+         AND confirmed_unmined_at_height > :height
+         ON CONFLICT (txid, query_type) DO NOTHING",
+        named_params![
+            ":height": u32::from(truncation_height),
+            ":status_type": TxQueryType::Status.code(),
+        ],
+    )?;
+    conn.execute(
+        "UPDATE transactions
+         SET confirmed_unmined_at_height = :height
+         WHERE mined_height IS NULL
+         AND confirmed_unmined_at_height > :height",
         named_params![":height": u32::from(truncation_height)],
     )?;
 

@@ -1195,6 +1195,15 @@ pub enum GapMetadata {
         /// without any of those addresses having received funds.
         gap_limit: u32,
     },
+    /// The address lies after the end of the current address gap of the given limit size.
+    /// Wallet recovery by exploration using the provided gap limit discovers the address only
+    /// if that recovery first discovers funds at lower child indices that bring the address
+    /// within a gap.
+    BeyondGap {
+        /// The maximum number of sequential child indices that can be allocated to addresses
+        /// without any of those addresses having received funds.
+        gap_limit: u32,
+    },
     /// The wallet does not contain derivation information for the associated address, and so its
     /// relationship to other addresses in the wallet cannot be determined.
     DerivationUnknown,

@@ -630,6 +630,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn expired_shielded_funded_tex_transfer_releases_its_ephemeral_address() {
+        testing::pool::expired_shielded_funded_tex_transfer_releases_its_ephemeral_address::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address() {
+        testing::pool::absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
     fn spend_all_funds_single_step_proposed_transfer() {
         testing::pool::spend_all_funds_single_step_proposed_transfer::<SaplingPoolTester>()
     }

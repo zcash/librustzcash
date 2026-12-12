@@ -76,7 +76,7 @@ fn init_accounts<P: consensus::Parameters>(
             // from 20 addresses to 5, as ephemeral addresses should always be used in
             // a transaction immediately after being reserved, and as a consequence
             // there is no significant benefit in having a larger gap limit.
-            for i in 0..ephemeral_gap_limit {
+            for i in 0..ephemeral_gap_limit.get() {
                 let address = ephemeral_ivk
                     .derive_ephemeral_address(
                         NonHardenedChildIndex::from_index(i).expect("index is valid"),

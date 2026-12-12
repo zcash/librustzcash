@@ -1737,6 +1737,73 @@ impl AccountMeta {
     }
 }
 
+/// The expiry of a transaction, as specified in [ZIP 203]: either the last height at which the
+/// transaction can be mined, or [`TransactionExpiry::NEVER`] for a transaction that never
+/// expires, whose expiry height field is zero.
+///
+/// [ZIP 203]: https://zips.z.cash/zip-0203
+#[cfg(feature = "transparent-inputs")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TransactionExpiry(Option<NonZeroU32>);
+
+#[cfg(feature = "transparent-inputs")]
+impl TransactionExpiry {
+    /// A transaction that never expires.
+    pub const NEVER: Self = TransactionExpiry(None);
+
+    /// Interprets the expiry height field of a transaction.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: `height`: the value of the transaction's expiry height field.
+    ///
+    /// Outputs: [`TransactionExpiry::NEVER`] if `height` is zero, which [ZIP 203] specifies as
+    /// a transaction that never expires; otherwise an expiry at `height`.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 203]: https://zips.z.cash/zip-0203
+    pub fn from_expiry_height(height: BlockHeight) -> Self {
+        TransactionExpiry(NonZeroU32::new(u32::from(height)))
+    }
+
+    /// Returns the last height at which the transaction can be mined.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: None.
+    ///
+    /// Outputs: the last height at which the transaction can be mined, or `None` if it never
+    /// expires.
+    ///
+    /// Side effects: None.
+    pub fn last_minable_height(&self) -> Option<BlockHeight> {
+        self.0.map(|h| BlockHeight::from(h.get()))
+    }
+}
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+mod transaction_expiry_tests {
+    use proptest::prelude::*;
+    use zcash_protocol::consensus::H0;
+
+    use super::{TransactionExpiry, testing::arb_expiry_height_field};
+
+    proptest! {
+        /// An expiry height field of zero means that the transaction never expires; any other
+        /// field is the last height at which the transaction can be mined.
+        #[test]
+        fn transaction_expiry_is_never_exactly_for_a_zero_field(
+            expiry_height in arb_expiry_height_field(),
+        ) {
+            let exp_last_minable_height = (expiry_height != H0).then_some(expiry_height);
+            let expiry = TransactionExpiry::from_expiry_height(expiry_height);
+            prop_assert_eq!(expiry.last_minable_height(), exp_last_minable_height);
+            prop_assert_eq!(expiry == TransactionExpiry::NEVER, expiry_height == H0);
+        }
+    }
+}
+
 /// A `u8` value in the range 0..=MAX
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BoundedU8<const MAX: u8>(u8);
@@ -4452,24 +4519,44 @@ pub trait WalletWrite:
         reset_account_birthdays: HashSet<<Self as WalletRead>::AccountId>,
     ) -> Result<(), RewindError<<Self as WalletRead>::AccountId, <Self as WalletRead>::Error>>;
 
-    /// Reserves the next `n` available ephemeral addresses for the given account.
-    /// This cannot be undone, so as far as possible, errors associated with transaction
-    /// construction should have been reported before calling this method.
+    /// Reserves the next `n` available ephemeral addresses of the given account for a
+    /// transaction with the given `expiry`.
     ///
-    /// To ensure that sufficient information is stored on-chain to allow recovering
-    /// funds sent back to any of the used addresses, a "gap limit" of 20 addresses
-    /// should be observed as described in [BIP 44].
+    /// Callers should report errors of transaction construction before they call this method,
+    /// as far as possible.
     ///
-    /// Returns an error if there is insufficient space within the gap limit to allocate
-    /// the given number of addresses, or if the account identifier does not correspond
-    /// to a known account.
+    /// Preconditions: None.
     ///
-    /// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki#user-content-Address_gap_limit
+    /// Inputs:
+    /// - `account_id`: the account.
+    /// - `n`: the number of addresses to reserve.
+    /// - `expiry`: the expiry of the transaction that will pay the addresses.
+    ///
+    /// Outputs: the reserved addresses with their metadata. Returns an error if the issue
+    /// window of the ephemeral scope holds fewer than `n` available indices, or if the account
+    /// is unknown. The issue window is the [ZIP 333] window computed over the key indices whose
+    /// payments have [`SETTLEMENT_DEPTH`] confirmations.
+    ///
+    /// Side effects: records each address as reserved. An implementation releases a
+    /// reservation, so that the address can be reserved again, once it has evidence that no
+    /// transaction that pays the address can be mined. That holds when no mined transaction
+    /// pays the address, the block at the [last minable height] of `expiry` has at least
+    /// [`SETTLEMENT_DEPTH`] confirmations, and every stored transaction that pays the address
+    /// has a non-zero expiry height E, the block at E has at least [`SETTLEMENT_DEPTH`]
+    /// confirmations, and the wallet observed the transaction unmined at a chain tip at or
+    /// above E (see [`WalletWrite::set_transaction_status`]). A reservation for a transaction
+    /// that never expires is never released. Implementations must apply the update
+    /// atomically: after an error, nothing is reserved.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    /// [last minable height]: TransactionExpiry::last_minable_height
+    /// [`SETTLEMENT_DEPTH`]: zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH
     #[cfg(feature = "transparent-inputs")]
     fn reserve_next_n_ephemeral_addresses(
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,
         _n: usize,
+        _expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         unimplemented!(
@@ -4477,10 +4564,12 @@ pub trait WalletWrite:
         )
     }
 
-    /// Reserves the next `n` available internal-scope (change) transparent addresses for
-    /// the given account, as described in [BIP 44] under the `change` path level. This
-    /// cannot be undone, so as far as possible, errors associated with transaction
-    /// construction should have been reported before calling this method.
+    /// Reserves the next `n` available internal-scope (change) transparent addresses of the
+    /// given account, as described in [BIP 44] under the `change` path level, for a
+    /// transaction with the given `expiry`.
+    ///
+    /// Callers should report errors of transaction construction before they call this method,
+    /// as far as possible.
     ///
     /// Internal-scope transparent addresses are used to receive transparent change, when the
     /// change strategy in use is configured with a [`TransparentChangePolicy`] that allows it:
@@ -4489,16 +4578,33 @@ pub trait WalletWrite:
     /// [`TransparentChangePolicy::TransparentChangeFromTransparentInputs`] for transactions
     /// having no shielded inputs.
     ///
-    /// To ensure that funds sent to internal-scope addresses are recoverable, implementations
-    /// of this method should observe a gap limit as described in [BIP 44]; change addresses
-    /// receive funds immediately upon reservation, so a smaller gap limit than the one used
-    /// for external addresses may be observed.
+    /// Preconditions: None.
     ///
-    /// Returns an error if there is insufficient space within the gap limit to allocate
-    /// the given number of addresses, or if the account identifier does not correspond
-    /// to a known account.
+    /// Inputs:
+    /// - `account_id`: the account.
+    /// - `n`: the number of addresses to reserve.
+    /// - `expiry`: the expiry of the transaction that will pay the addresses.
+    ///
+    /// Outputs: the reserved addresses with their metadata. Returns an error if the issue
+    /// window of the internal scope holds fewer than `n` available indices, or if the account
+    /// is unknown. The issue window is the [ZIP 333] window computed over the key indices whose
+    /// payments have [`SETTLEMENT_DEPTH`] confirmations.
+    ///
+    /// Side effects: records each address as reserved. An implementation releases a
+    /// reservation, so that the address can be reserved again, once it has evidence that no
+    /// transaction that pays the address can be mined. That holds when no mined transaction
+    /// pays the address, the block at the [last minable height] of `expiry` has at least
+    /// [`SETTLEMENT_DEPTH`] confirmations, and every stored transaction that pays the address
+    /// has a non-zero expiry height E, the block at E has at least [`SETTLEMENT_DEPTH`]
+    /// confirmations, and the wallet observed the transaction unmined at a chain tip at or
+    /// above E (see [`WalletWrite::set_transaction_status`]). A reservation for a transaction
+    /// that never expires is never released. Implementations must apply the update
+    /// atomically: after an error, nothing is reserved.
     ///
     /// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    /// [last minable height]: TransactionExpiry::last_minable_height
+    /// [`SETTLEMENT_DEPTH`]: zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH
     /// [`TransparentChangePolicy`]: crate::fees::TransparentChangePolicy
     /// [`TransparentChangePolicy::TransparentChangeAllowed`]: crate::fees::TransparentChangePolicy::TransparentChangeAllowed
     /// [`TransparentChangePolicy::TransparentChangeFromTransparentInputs`]: crate::fees::TransparentChangePolicy::TransparentChangeFromTransparentInputs
@@ -4507,6 +4613,7 @@ pub trait WalletWrite:
         &mut self,
         _account_id: <Self as WalletRead>::AccountId,
         _n: usize,
+        _expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         unimplemented!(
@@ -4515,27 +4622,37 @@ pub trait WalletWrite:
         )
     }
 
-    /// Recognizes each of `addresses` as an internal-scope (change) transparent address of the
-    /// given account, and marks the recognized address as exposed at the current chain tip
-    /// height, so that it is not reserved for other change.
+    /// Reserves the change address of a transaction among `addresses`, if one of them is an
+    /// internal-scope (change) transparent address of the given account, so that the wallet
+    /// does not reserve that address for other change.
     ///
-    /// An address is recognized if the wallet tracks it as an internal address of the account,
-    /// or if the account derives it within one gap limit of internal addresses after the last
-    /// one that the wallet tracks. In the second case, the wallet starts to track it and the
-    /// addresses before it. An address further away is not recognized, and nothing is recorded
-    /// for it.
+    /// Preconditions: None.
     ///
-    /// Returns, for each address in order, its address index if it was recognized, and `None`
-    /// otherwise. Returns an error if more than one address is recognized, as a transaction has
-    /// at most one change output.
+    /// Inputs:
+    /// - `account_id`: the account.
+    /// - `addresses`: the transparent output addresses of the transaction.
+    /// - `expiry`: the expiry of the transaction.
     ///
-    /// Implementations must apply the update atomically: if an error is returned, the wallet
-    /// is left unchanged.
+    /// Outputs: for each address in order, its address index if it was recognized, and `None`
+    /// otherwise. An address is recognized if the wallet tracks it as an internal address of
+    /// the account, or if the account derives it within one gap limit of internal addresses
+    /// after the last one that the wallet tracks. Returns an error if more than one address is
+    /// recognized, as a transaction has at most one change output.
+    ///
+    /// Side effects: for a recognized address that the wallet does not track, the wallet starts
+    /// to track it and the addresses before it; nothing is recorded for an address that is not
+    /// recognized. Marks the recognized address as exposed at the current chain tip height and
+    /// reserves it under the release rule of
+    /// [`WalletWrite::reserve_next_n_internal_addresses`]. If the address is already reserved
+    /// and not released, an implementation must not release it earlier than either reservation
+    /// allows. Implementations must apply the update atomically: if an error is returned, the
+    /// wallet is left unchanged.
     #[cfg(feature = "zip-48")]
     fn expose_internal_addresses(
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         addresses: &[TransparentAddress],
+        expiry: TransactionExpiry,
     ) -> Result<Vec<Option<NonHardenedChildIndex>>, <Self as WalletRead>::Error>;
 
     /// Updates the wallet backend with respect to the status of a specific transaction, from the
@@ -4583,7 +4700,8 @@ pub trait WalletWrite:
     /// metadata accounts for the earlier disclosures.
     ///
     /// If the wallet already tracks an earlier exposure for an address, the earlier height is
-    /// retained.
+    /// retained. An implementation never releases a reservation of an address passed to this
+    /// method; see [`WalletWrite::reserve_next_n_internal_addresses`].
     ///
     /// The operation is atomic: if any address in `exposures` is not known to the wallet,
     /// implementations must roll back all updates performed during the call and return an

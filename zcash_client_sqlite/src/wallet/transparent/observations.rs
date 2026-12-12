@@ -672,16 +672,19 @@ fn recompute_dependent_fees<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeSet;
+
     use ::transparent::{
         address::{Script, TransparentAddress},
         bundle::{Authorized as TransparentAuthorized, OutPoint, TxIn, TxOut},
     };
     use assert_matches::assert_matches;
+    use proptest::{collection::vec, option, prelude::*, test_runner::TestRunner};
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
     use rusqlite::named_params;
     use transparent::{
         builder::TransparentSigningSet,
-        bundle::{Bundle, pq},
+        bundle::{Bundle, pq, testing::arb_outpoint},
     };
     use zcash_client_backend::{
         data_api::{
@@ -697,6 +700,11 @@ pub(crate) mod tests {
     };
     use zcash_keys::keys::transparent::{
         IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope,
+        testing::arb_non_hardened_child_index,
+        window::{
+            SETTLEMENT_DEPTH, Window,
+            testing::{INDEX_BOUND, MAX_INDEX_SET_LEN, arb_window_size},
+        },
     };
     use zcash_keys::{
         address::TransparentReceiver,
@@ -713,15 +721,20 @@ pub(crate) mod tests {
     };
     use zcash_protocol::{
         PoolType, ShieldedPool, TxId,
-        consensus::{self, BlockHeight, BranchId, NetworkUpgrade, Parameters as _},
+        consensus::{
+            self, BlockHeight, BranchId, NetworkUpgrade, Parameters as _, testing::arb_block_height,
+        },
         local_consensus::LocalNetwork,
         memo::MemoBytes,
-        value::{MAX_MONEY, ZatBalance, Zatoshis},
+        value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
     };
     use zcash_script::script;
     use zip32::{AccountId, DiversifierIndex};
 
-    use super::{Involvement, ReconcileScope, backfill_observations, put_observations};
+    use super::{
+        Involvement, ReconcileScope, backfill_observations, put_observations,
+        reconcile_observations,
+    };
     use crate::{
         GapLimits, TxRef,
         error::SqliteClientError,
@@ -730,10 +743,17 @@ pub(crate) mod tests {
             db::{TestDb, TestDbFactory},
         },
         wallet::{
-            encoding::pool_code,
+            chain_tip_height,
+            encoding::{KeyScope, pool_code},
             get_account_ref,
-            scanning::{insert_queue_entries, priority_code, suggest_scan_ranges},
-            transparent::{find_gap_start, generate_gap_addresses, reconcile_and_extend_gaps},
+            scanning::{
+                insert_queue_entries, priority_code, suggest_scan_ranges, update_chain_tip,
+            },
+            transparent::{
+                generate_address_range, generate_gap_addresses, issue_window,
+                reconcile_and_extend_gaps, select_addrs_to_reserve, settled_at_or_below,
+                watch_window,
+            },
         },
     };
 
@@ -1206,13 +1226,14 @@ pub(crate) mod tests {
         let tx = conn.unchecked_transaction().unwrap();
         let account_ref = get_account_ref(&tx, account.id()).unwrap();
         assert_eq!(
-            find_gap_start(
+            watch_window(
                 &tx,
                 account_ref,
                 TransparentKeyScope::EXTERNAL,
                 GapLimits::default().external(),
             )
-            .unwrap(),
+            .unwrap()
+            .map(|w| w.start()),
             NonHardenedChildIndex::from_index(2),
         );
         drop(tx);
@@ -1402,6 +1423,224 @@ pub(crate) mod tests {
         });
     }
 
+    /// Returns `true` if the wallet has recorded a transparent output received at `address`.
+    fn output_recorded_at(
+        conn: &rusqlite::Connection,
+        network: &LocalNetwork,
+        address: &TransparentAddress,
+    ) -> bool {
+        received_outputs(conn)
+            .iter()
+            .any(|(recorded, _, _)| recorded == &address.encode(network))
+    }
+
+    /// Two mined payments to external indices of the test account: one to `hole`, whose stored
+    /// address row is deleted before the payment is recorded, and one to `moving`, which moves
+    /// the watch window past `hole`. The payment to `moving` is never settled; the payment to
+    /// `hole` may be.
+    ///
+    /// Heights are relative to the account birthday: the chain tip lies `tip_offset` blocks above
+    /// the first height at which both payments can lie below it, and each payment lies its depth
+    /// below the tip.
+    #[derive(Clone, Debug)]
+    struct HoleScenario {
+        tip_offset: Option<u32>,
+        hole: NonHardenedChildIndex,
+        moving: NonHardenedChildIndex,
+        hole_depth: u32,
+        moving_depth: u32,
+        values: [Zatoshis; 2],
+        prevouts: [OutPoint; 2],
+    }
+
+    /// Returns a strategy for a [`HoleScenario`] under the default external gap limit `W`:
+    /// `hole < moving < W`. The wallet does not see the payment to `hole` until it stores that
+    /// address again, so the watch window over the payment to `moving` starts after `moving`,
+    /// past `hole`. The payment to `moving` is mined fewer than [`SETTLEMENT_DEPTH`] blocks
+    /// below the tip.
+    fn arb_hole_scenario() -> impl Strategy<Value = HoleScenario> {
+        let size = GapLimits::default().external().get();
+        let indices = (1..size).prop_flat_map(|moving| {
+            (
+                arb_non_hardened_child_index(moving),
+                Just(NonHardenedChildIndex::const_from_index(moving)),
+            )
+        });
+        (
+            option::weighted(MOSTLY_KNOWN_TIP, arb_block_height().prop_map(u32::from)),
+            indices,
+            0..=MAX_PAYMENT_DEPTH,
+            0..=SETTLEMENT_DEPTH - 2,
+            [arb_zatoshis(), arb_zatoshis()],
+            [arb_outpoint(), arb_outpoint()],
+        )
+            .prop_map(
+                |(tip_offset, (hole, moving), hole_depth, moving_depth, values, prevouts)| {
+                    HoleScenario {
+                        tip_offset,
+                        hole,
+                        moving,
+                        hole_depth,
+                        moving_depth,
+                        values,
+                        prevouts,
+                    }
+                },
+            )
+    }
+
+    /// The probability with which [`arb_hole_scenario`] makes the chain tip known; with an
+    /// unknown tip, no payment is settled.
+    const MOSTLY_KNOWN_TIP: f64 = 0.8;
+
+    /// Selecting addresses to reserve stores every address of the issue window, including one
+    /// missing below the watch window, recognizes the stored payments to them, computes the
+    /// issue window again from the settled payments that it recognized, and selects exactly
+    /// the addresses of that window that are neither exposed nor paid in a mined transaction,
+    /// even when the receipt of a payment left the address unexposed.
+    #[test]
+    fn reservation_selects_the_unpaid_addresses_of_the_recomputed_issue_window() {
+        let st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let network = *st.network();
+        let account = st.test_account().unwrap();
+        let ufvk = account.usk().to_unified_full_viewing_key();
+        let gap_limits = GapLimits::default();
+        // The least tip at which both payments lie at or above the account birthday.
+        let least_tip = account.birthday().height() + MAX_PAYMENT_DEPTH;
+
+        TestRunner::default()
+            .run(&arb_hole_scenario(), |scenario| {
+                let tip = scenario.tip_offset.map(|offset| least_tip + offset);
+                let reference_tip = tip.unwrap_or(least_tip);
+                let hole_height = reference_tip - scenario.hole_depth;
+                let moving_height = reference_tip - scenario.moving_depth;
+                let paid = BTreeSet::from([scenario.hole, scenario.moving]);
+                let settled = tip
+                    .and_then(settled_at_or_below)
+                    .filter(|h| hole_height <= *h)
+                    .map(|_| BTreeSet::from([scenario.hole]))
+                    .unwrap_or_default();
+                let exp_issue_window = Window::compute(&settled, gap_limits.external())
+                    .expect("the index space is open");
+
+                // Each case runs in a transaction that is dropped, and so rolled back.
+                let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
+                let account_ref = get_account_ref(&conn, account.id()).unwrap();
+                if let Some(tip) = tip {
+                    update_chain_tip(&conn, &network, tip).unwrap();
+                }
+                prop_assert_eq!(chain_tip_height(&conn).unwrap(), tip);
+                conn.execute(
+                    "DELETE FROM addresses
+                     WHERE account_id = :account_id AND key_scope = :key_scope
+                     AND transparent_child_index = :index",
+                    named_params![
+                        ":account_id": account_ref.0,
+                        ":key_scope": KeyScope::EXTERNAL.encode(),
+                        ":index": scenario.hole.index(),
+                    ],
+                )
+                .unwrap();
+                let payments = [
+                    (scenario.hole, hole_height),
+                    (scenario.moving, moving_height),
+                ];
+                for (((index, height), value), prevout) in
+                    payments.iter().zip(scenario.values).zip(&scenario.prevouts)
+                {
+                    store_tx(
+                        &conn,
+                        &network,
+                        &paying_tx(
+                            external_address(&ufvk, index.index()),
+                            value.into_u64(),
+                            prevout.clone(),
+                        ),
+                        Some(u32::from(*height)),
+                    );
+                }
+                reconcile_and_extend_gaps(
+                    &conn,
+                    &network,
+                    &gap_limits,
+                    ReconcileScope::AllAddresses,
+                )
+                .unwrap();
+                let hole_address = external_address(&ufvk, scenario.hole.index());
+                prop_assert!(!output_recorded_at(&conn, &network, &hole_address));
+                let watched = watch_window(
+                    &conn,
+                    account_ref,
+                    TransparentKeyScope::EXTERNAL,
+                    gap_limits.external(),
+                )
+                .unwrap()
+                .unwrap();
+                prop_assert!(watched.start() > scenario.hole);
+                // A receipt path that does not set the exposure height leaves the row unexposed.
+                conn.execute(
+                    "UPDATE addresses SET exposed_at_height = NULL
+                     WHERE account_id = :account_id AND key_scope = :key_scope
+                     AND transparent_child_index = :index",
+                    named_params![
+                        ":account_id": account_ref.0,
+                        ":key_scope": KeyScope::EXTERNAL.encode(),
+                        ":index": scenario.moving.index(),
+                    ],
+                )
+                .unwrap();
+
+                let (issue_window, selected) = select_addrs_to_reserve(
+                    &conn,
+                    &network,
+                    &gap_limits,
+                    account_ref,
+                    TransparentKeyScope::EXTERNAL,
+                    usize::try_from(gap_limits.external().get()).unwrap(),
+                )
+                .unwrap();
+                prop_assert!(output_recorded_at(&conn, &network, &hole_address));
+                prop_assert_eq!(issue_window, exp_issue_window);
+
+                let stored_in_window = |index: NonHardenedChildIndex| -> (bool, bool) {
+                    conn.query_row(
+                        "SELECT COUNT(*) > 0, COUNT(exposed_at_height) > 0 FROM addresses
+                         WHERE account_id = :account_id AND key_scope = :key_scope
+                         AND transparent_child_index = :index",
+                        named_params![
+                            ":account_id": account_ref.0,
+                            ":key_scope": KeyScope::EXTERNAL.encode(),
+                            ":index": index.index(),
+                        ],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap()
+                };
+                let mut exp_selected = Vec::new();
+                for index in (exp_issue_window.start().index()..=exp_issue_window.last().index())
+                    .map(NonHardenedChildIndex::const_from_index)
+                {
+                    let (stored, exposed) = stored_in_window(index);
+                    prop_assert!(stored, "the issue window index {:?} is stored", index);
+                    if !exposed && !paid.contains(&index) {
+                        exp_selected.push(index);
+                    }
+                }
+                prop_assert_eq!(
+                    selected
+                        .iter()
+                        .map(|(_, _, index, _, _)| *index)
+                        .collect::<Vec<_>>(),
+                    exp_selected
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// Advancing the gap limit recognizes stored involvement with each address the advance
     /// exposes, and an address recognized in one window moves the gap far enough to expose the
     /// next, so a single call converges on involvement straddling several windows.
@@ -1459,13 +1698,14 @@ pub(crate) mod tests {
             .unwrap();
 
             assert_eq!(
-                find_gap_start(
+                watch_window(
                     &conn,
                     account_ref,
                     TransparentKeyScope::EXTERNAL,
                     GapLimits::default().external(),
                 )
-                .unwrap(),
+                .unwrap()
+                .map(|w| w.start()),
                 NonHardenedChildIndex::from_index(22),
                 "the gap advanced past the highest recognized index",
             );
@@ -1480,6 +1720,124 @@ pub(crate) mod tests {
         expected.sort();
         assert_eq!(received_outputs(conn), expected);
         assert_eq!(spend_search_queue(conn).len(), involved_indices.len());
+    }
+
+    /// The greatest number of blocks below the chain tip at which [`arb_payment_history`] mines
+    /// a payment: twice the settlement depth, so that about half of the payments are settled.
+    const MAX_PAYMENT_DEPTH: u32 = 2 * SETTLEMENT_DEPTH;
+
+    /// A mined payment to an external address of the test account.
+    #[derive(Clone, Debug)]
+    struct ExternalPayment {
+        index: NonHardenedChildIndex,
+        mined_height: BlockHeight,
+        value: Zatoshis,
+        prevout: OutPoint,
+    }
+
+    /// Returns a strategy for a chain tip and payments mined at most [`MAX_PAYMENT_DEPTH`] blocks
+    /// below it, to external indices below [`INDEX_BOUND`].
+    fn arb_payment_history() -> impl Strategy<Value = (BlockHeight, Vec<ExternalPayment>)> {
+        arb_block_height()
+            .prop_map(|h| h + MAX_PAYMENT_DEPTH)
+            .prop_flat_map(|tip| {
+                let payment = (
+                    arb_non_hardened_child_index(INDEX_BOUND),
+                    0..=MAX_PAYMENT_DEPTH,
+                    arb_zatoshis(),
+                    arb_outpoint(),
+                )
+                    .prop_map(move |(index, depth, value, prevout)| {
+                        ExternalPayment {
+                            index,
+                            mined_height: tip - depth,
+                            value,
+                            prevout,
+                        }
+                    });
+                (Just(tip), vec(payment, 0..=MAX_INDEX_SET_LEN))
+            })
+    }
+
+    /// The watch window is [`Window::compute`] over the indices that received a mined payment,
+    /// and the issue window is [`Window::compute`] over those whose payment is settled at the
+    /// chain tip, whatever the window size. A payment to an index past the first gap, including
+    /// one that leaves a leading gap below it, does not move either window.
+    #[test]
+    fn stored_windows_are_the_computed_windows() {
+        let st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let network = *st.network();
+        let account = st.test_account().unwrap();
+        let ufvk = account.usk().to_unified_full_viewing_key();
+
+        let strategy = (arb_payment_history(), arb_window_size());
+        TestRunner::default()
+            .run(&strategy, |((tip, payments), size)| {
+                let used = payments.iter().map(|p| p.index).collect::<BTreeSet<_>>();
+                let settled = payments
+                    .iter()
+                    .filter(|p| settled_at_or_below(tip).is_some_and(|h| p.mined_height <= h))
+                    .map(|p| p.index)
+                    .collect::<BTreeSet<_>>();
+                let exp_watch_window = Window::compute(&used, size);
+                let exp_issue_window = Window::compute(&settled, size);
+
+                // Each case runs in a transaction that is dropped, and so rolled back.
+                let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
+                let account_ref = get_account_ref(&conn, account.id()).unwrap();
+                if let Some(&last_paid) = used.last() {
+                    generate_address_range(
+                        &conn,
+                        &network,
+                        account_ref,
+                        TransparentKeyScope::EXTERNAL,
+                        UnifiedAddressRequest::ALLOW_ALL,
+                        NonHardenedChildIndex::ZERO..=last_paid,
+                        false,
+                    )
+                    .unwrap();
+                }
+                for payment in &payments {
+                    store_tx(
+                        &conn,
+                        &network,
+                        &paying_tx(
+                            external_address(&ufvk, payment.index.index()),
+                            payment.value.into_u64(),
+                            payment.prevout.clone(),
+                        ),
+                        Some(u32::from(payment.mined_height)),
+                    );
+                }
+                reconcile_observations(
+                    &conn,
+                    &network,
+                    &GapLimits::default(),
+                    ReconcileScope::AllAddresses,
+                )
+                .unwrap();
+
+                prop_assert_eq!(
+                    watch_window(&conn, account_ref, TransparentKeyScope::EXTERNAL, size).unwrap(),
+                    exp_watch_window
+                );
+                prop_assert_eq!(
+                    issue_window(
+                        &conn,
+                        account_ref,
+                        TransparentKeyScope::EXTERNAL,
+                        size,
+                        Some(tip)
+                    )
+                    .unwrap(),
+                    exp_issue_window
+                );
+                Ok(())
+            })
+            .unwrap();
     }
 
     /// A stored transaction that only spends from a wallet address is recognized through its

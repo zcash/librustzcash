@@ -29,7 +29,7 @@ use {
         GapLimits,
         wallet::{
             encoding::{decode_diversifier_index_be, encode_diversifier_index_be, epoch_seconds},
-            transparent::{find_gap_start, generate_address_range_internal, next_check_time},
+            transparent::{generate_address_range_internal, next_check_time},
         },
     },
     ReceiverRequirement::*,
@@ -37,9 +37,13 @@ use {
         encoding::AddressCodec as _,
         keys::{
             ReceiverRequirement,
-            transparent::{IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope},
+            transparent::{
+                IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope,
+                window::Window,
+            },
         },
     },
+    std::collections::BTreeSet,
     zip32::DiversifierIndex,
 };
 
@@ -152,21 +156,28 @@ pub(super) fn insert_initial_transparent_addrs<P: consensus::Parameters>(
                 // to `get_transparent_receivers, even if we have no other addresses generated
                 // (which shouldn't ordinarily be the case anyway)
                 .unwrap_or(NonHardenedChildIndex::const_from_index(1)),
-            NonHardenedChildIndex::from_index(GapLimits::default().external())
+            NonHardenedChildIndex::from_index(GapLimits::default().external().get())
                 .expect("default external gap limit fits in non-hardened child index space."),
         );
 
-        generate_address_range_internal(
-            conn,
-            params,
-            account_id,
-            &uivk,
-            ufvk.as_ref(),
-            TransparentKeyScope::EXTERNAL,
-            UnifiedAddressRequest::ALLOW_ALL,
-            start..end,
-            false,
-        )?;
+        // The range `start..end` is empty when `end` is index 0.
+        if let Some(last) = end
+            .index()
+            .checked_sub(1)
+            .and_then(NonHardenedChildIndex::from_index)
+        {
+            generate_address_range_internal(
+                conn,
+                params,
+                account_id,
+                &uivk,
+                ufvk.as_ref(),
+                TransparentKeyScope::EXTERNAL,
+                UnifiedAddressRequest::ALLOW_ALL,
+                start..=last,
+                false,
+            )?;
+        }
     }
 
     Ok(())
@@ -752,18 +763,20 @@ impl<P: consensus::Parameters, C: Clock, R: Rng> RusqliteMigration for Migration
         // account id in each iteration of the loop.
         #[cfg(feature = "transparent-inputs")]
         for (account_id, (uivk, ufvk)) in account_ids {
-            for key_scope in [TransparentKeyScope::EXTERNAL, TransparentKeyScope::INTERNAL] {
-                let gap_limit = match key_scope {
-                    TransparentKeyScope::EXTERNAL => GapLimits::default().external(),
-                    TransparentKeyScope::INTERNAL => GapLimits::default().internal(),
-                    _ => {
-                        unreachable!(
-                            "Ephemeral and Foreign keys are omitted by the enclosing context."
-                        )
-                    }
-                };
-
-                if let Some(gap_start) = find_gap_start(conn, account_id, key_scope, gap_limit)? {
+            for (key_scope, stored_scope, gap_limit) in [
+                (
+                    TransparentKeyScope::EXTERNAL,
+                    KeyScope::EXTERNAL,
+                    GapLimits::default().external(),
+                ),
+                (
+                    TransparentKeyScope::INTERNAL,
+                    KeyScope::INTERNAL,
+                    GapLimits::default().internal(),
+                ),
+            ] {
+                let used = used_child_indices_at_migration(conn, account_id, stored_scope)?;
+                if let Some(window) = Window::compute(&used, gap_limit) {
                     generate_address_range_internal(
                         conn,
                         &self.params,
@@ -772,7 +785,7 @@ impl<P: consensus::Parameters, C: Clock, R: Rng> RusqliteMigration for Migration
                         ufvk.as_ref(),
                         key_scope,
                         UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
-                        gap_start..gap_start.saturating_add(gap_limit),
+                        window.indices(),
                         false,
                     )?;
                 }
@@ -785,4 +798,48 @@ impl<P: consensus::Parameters, C: Clock, R: Rng> RusqliteMigration for Migration
     fn down(&self, _: &Transaction) -> Result<(), WalletMigrationError> {
         Err(WalletMigrationError::CannotRevert(MIGRATION_ID))
     }
+}
+
+/// Returns the child indices in one account and key scope whose addresses have received an
+/// output in a mined transaction, as recorded by the `v_address_first_use` view that this
+/// migration creates.
+///
+/// Preconditions: the `v_address_first_use` view of this migration exists.
+///
+/// Inputs: `account_id`, `key_scope`: the account and the key scope to read.
+///
+/// Outputs: the set of indices. Returns [`WalletMigrationError::DbError`] if the query fails,
+/// and [`WalletMigrationError::CorruptedData`] if the database holds an invalid child index.
+///
+/// Side effects: None.
+#[cfg(feature = "transparent-inputs")]
+fn used_child_indices_at_migration(
+    conn: &Transaction,
+    account_id: AccountRef,
+    key_scope: KeyScope,
+) -> Result<BTreeSet<NonHardenedChildIndex>, WalletMigrationError> {
+    // This query reads the schema of this migration, not the current one, so it must not be
+    // replaced by a call to the wallet's current address-use queries.
+    let mut stmt = conn.prepare(
+        "SELECT transparent_child_index
+         FROM v_address_first_use
+         WHERE account_id = :account_id
+         AND key_scope = :key_scope
+         AND transparent_child_index IS NOT NULL
+         AND first_use_height IS NOT NULL",
+    )?;
+    let mut rows = stmt.query(named_params![
+        ":account_id": account_id.0,
+        ":key_scope": key_scope.encode(),
+    ])?;
+    let mut used = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        let index: u32 = row.get(0)?;
+        used.insert(NonHardenedChildIndex::from_index(index).ok_or_else(|| {
+            WalletMigrationError::CorruptedData(format!(
+                "{index} is not a valid transparent child index."
+            ))
+        })?);
+    }
+    Ok(used)
 }
