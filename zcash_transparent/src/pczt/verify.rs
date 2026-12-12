@@ -80,26 +80,6 @@ impl<V> super::Output<V> {
     }
 }
 
-/// Checks that a supplied PQ body really belongs to the coin's commitment.
-/// A missing body is valid metadata for an output, but cannot authorize a spend.
-#[cfg(feature = "pq-verification")]
-fn verify_pq_body(
-    body: Option<&[u8]>,
-    format: Format,
-    scheme: Scheme,
-    commitment: &Commitment,
-) -> Result<(), VerifyError> {
-    if format != Format::V0 || scheme != Scheme::BONSAI {
-        return Err(VerifyError::UnsupportedPqCoin);
-    }
-    if let Some(body) = body
-        && Commitment::from_body(body) != *commitment
-    {
-        return Err(VerifyError::WrongPqBody);
-    }
-    Ok(())
-}
-
 /// Errors in PQ coin metadata carried by a transparent PCZT.
 #[cfg(feature = "pq-verification")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,33 +89,74 @@ pub enum PqMetadataError {
     UnsupportedCoin,
     /// A supplied body does not match the commitment.
     WrongBody,
-    /// A key origin is invalid or its key is not directly pushed by the body.
+    /// A key origin is invalid.
     InvalidKeyOrigin,
+    /// A key named by an origin is not directly pushed by the body.
+    KeyNotInBody,
 }
 
-/// Checks PQ wire metadata without requiring a complete parsed transaction.
+/// Checks the metadata of one PQ input or one PQ output of a PCZT.
+///
+/// - Preconditions: none.
+/// - Inputs: `format`, `scheme` and `commitment` are the fields of the PQ coin. `body`
+///   is the body of the coin, if the PCZT holds it. `origins` iterates over
+///   Bonsai public keys and their key origins. `coin_type` is the coin type in
+///   the global fields of the PCZT.
+/// - Outputs: `Ok(())`, or the first error in this list that applies:
+///   - [`PqMetadataError::UnsupportedCoin`] if
+///     [`supported_pq_coin`](super::supported_pq_coin) returns `false` for `format` and
+///     `scheme`;
+///   - [`PqMetadataError::WrongBody`] if `body` is present and `commitment` is not the
+///     commitment to `body`;
+///   - [`PqMetadataError::InvalidKeyOrigin`] if [`PqKeyOrigin::check`] returns `false`
+///     for an origin;
+///   - [`PqMetadataError::KeyNotInBody`] if `body` is present and
+///     [`pq_key_in_body`](super::pq_key_in_body) returns `false` for a key in `origins`.
+/// - Side effects: none.
 #[cfg(feature = "pq-verification")]
-pub fn verify_pq_metadata(
-    format: u8,
-    scheme: u8,
-    commitment: &[u8; 32],
+pub fn verify_pq_metadata<'a>(
+    format: Format,
+    scheme: Scheme,
+    commitment: &Commitment,
     body: Option<&[u8]>,
-    origins: &alloc::collections::BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
+    origins: impl IntoIterator<Item = (&'a [u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin)>,
     coin_type: u32,
 ) -> Result<(), PqMetadataError> {
     if !super::supported_pq_coin(format, scheme) {
         return Err(PqMetadataError::UnsupportedCoin);
     }
-    if body.is_some_and(|body| Commitment::from_body(body).as_bytes() != commitment) {
+    if body.is_some_and(|body| Commitment::from_body(body) != *commitment) {
         return Err(PqMetadataError::WrongBody);
     }
-    if origins.iter().any(|(key, origin)| {
-        !origin.check(coin_type)
-            || body.is_some_and(|body| !super::updater::pq_key_in_body(body, key))
-    }) {
-        return Err(PqMetadataError::InvalidKeyOrigin);
+    for (key, origin) in origins {
+        if !origin.check(coin_type) {
+            return Err(PqMetadataError::InvalidKeyOrigin);
+        }
+        if body.is_some_and(|body| {
+            !super::updater::pq_key_in_body(body, &bonsai::PublicKey::from_array(*key))
+        }) {
+            return Err(PqMetadataError::KeyNotInBody);
+        }
     }
     Ok(())
+}
+
+#[cfg(feature = "pq-verification")]
+fn verify_pq_body(
+    body: Option<&[u8]>,
+    format: Format,
+    scheme: Scheme,
+    commitment: &Commitment,
+) -> Result<(), VerifyError> {
+    verify_pq_metadata(format, scheme, commitment, body, core::iter::empty(), 133).map_err(
+        |error| match error {
+            PqMetadataError::UnsupportedCoin => VerifyError::UnsupportedPqCoin,
+            PqMetadataError::WrongBody => VerifyError::WrongPqBody,
+            PqMetadataError::InvalidKeyOrigin | PqMetadataError::KeyNotInBody => {
+                unreachable!("no key origins are supplied")
+            }
+        },
+    )
 }
 
 #[cfg(feature = "pq-verification")]

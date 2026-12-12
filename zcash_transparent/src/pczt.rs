@@ -235,7 +235,7 @@ pub struct PqOutput<V> {
 /// ```text
 /// m / zip_number' / coin_type' / account' / branch' / (index', [scheme, mode])
 /// ```
-#[derive(Debug, Getters, PartialEq, Eq)]
+#[derive(Clone, Debug, Getters, PartialEq, Eq)]
 #[getset(get = "pub")]
 pub struct PqKeyOrigin {
     /// The [ZIP 32 seed fingerprint](https://zips.z.cash/zip-0032#seed-fingerprints) of

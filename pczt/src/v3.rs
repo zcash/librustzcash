@@ -6,6 +6,10 @@
 //!
 //! [PCZT v3 draft]: https://github.com/zcash/zips/blob/4de7e21cd742abd74196a2622a9d6af02a4225c1/zips/zip-0374.md
 
+use ::transparent::{
+    bundle::pq::{Format, Scheme},
+    pczt::supported_pq_coin,
+};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 use zcash_protocol::{
@@ -139,14 +143,17 @@ impl Pczt {
             return Err(ParseError::InvalidV3Global);
         }
         if let Some(bundle) = &self.transparent
-            && (!bundle
-                .pq_inputs
-                .iter()
-                .all(|coin| ::transparent::pczt::supported_pq_coin(coin.format, coin.scheme))
-                || !bundle
-                    .pq_outputs
-                    .iter()
-                    .all(|coin| ::transparent::pczt::supported_pq_coin(coin.format, coin.scheme)))
+            && (!bundle.pq_inputs.iter().all(|coin| {
+                supported_pq_coin(
+                    Format::from_byte(coin.format),
+                    Scheme::from_byte(coin.scheme),
+                )
+            }) || !bundle.pq_outputs.iter().all(|coin| {
+                supported_pq_coin(
+                    Format::from_byte(coin.format),
+                    Scheme::from_byte(coin.scheme),
+                )
+            }))
         {
             return Err(ParseError::InvalidV3PqCoin);
         }

@@ -19,9 +19,10 @@ use zcash_protocol::{
 use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
 
 #[cfg(feature = "unstable-pczt-v3")]
-use ::transparent::pczt::{PqMetadataError, verify_pq_metadata};
-#[cfg(feature = "unstable-pczt-v3")]
-use zcash_address::unified::{Address, Encoding, PqP2shReceiver, PqScheme, Receiver};
+use ::transparent::{
+    bundle::pq::{Commitment, Format, Scheme},
+    pczt::{PqMetadataError, verify_pq_metadata},
+};
 
 /// Errors in the transaction-wide invariants of a PCZT.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,8 +44,8 @@ pub enum ValidationError {
     InvalidPqInputBody(usize),
     /// A present PQ output body does not match its commitment.
     InvalidPqOutputBody(usize),
-    /// A PQ output's user-facing address does not contain its receiver.
-    InvalidPqOutputUserAddress(usize),
+    /// The transparent protocol reported a PQ metadata error not recognized by this crate.
+    UnrecognizedPqMetadata,
     /// An empty shielded bundle carries a nonzero value sum.
     NonzeroEmptyBundle(PoolType),
     /// A transparent coin or value-pool delta is outside its permitted range.
@@ -94,9 +95,7 @@ impl core::fmt::Display for ValidationError {
             Self::InvalidPqOutputBody(index) => {
                 write!(f, "PQ output {index} has a mismatched body")
             }
-            Self::InvalidPqOutputUserAddress(index) => {
-                write!(f, "PQ output {index} has a mismatched user address")
-            }
+            Self::UnrecognizedPqMetadata => f.write_str("unrecognized PQ metadata error"),
             Self::NonzeroEmptyBundle(pool) => {
                 write!(f, "empty {pool} bundle has a nonzero value sum")
             }
@@ -183,49 +182,45 @@ impl Pczt {
         #[cfg(feature = "unstable-pczt-v3")]
         {
             for (index, input) in self.transparent.pq_inputs.iter().enumerate() {
-                let origins = input
-                    .key_origins
-                    .iter()
-                    .map(|(key, origin)| (*key, origin.clone().into_parsed()))
-                    .collect();
                 verify_pq_metadata(
-                    input.format,
-                    input.scheme,
-                    &input.commitment,
+                    Format::from_byte(input.format),
+                    Scheme::from_byte(input.scheme),
+                    &Commitment::from_bytes(input.commitment),
                     input.body.as_deref(),
-                    &origins,
+                    input
+                        .key_origins
+                        .iter()
+                        .map(|(key, origin)| (key, origin.as_parsed())),
                     self.global.coin_type,
                 )
                 .map_err(|error| match error {
                     PqMetadataError::UnsupportedCoin => ValidationError::UnsupportedPqProtocol,
                     PqMetadataError::WrongBody => ValidationError::InvalidPqInputBody(index),
-                    PqMetadataError::InvalidKeyOrigin => {
+                    PqMetadataError::InvalidKeyOrigin | PqMetadataError::KeyNotInBody => {
                         ValidationError::InvalidPqInputKeyOrigin(index)
                     }
-                    _ => ValidationError::UnsupportedPqProtocol,
+                    _ => ValidationError::UnrecognizedPqMetadata,
                 })?;
             }
             for (index, output) in self.transparent.pq_outputs.iter().enumerate() {
-                let origins = output
-                    .key_origins
-                    .iter()
-                    .map(|(key, origin)| (*key, origin.clone().into_parsed()))
-                    .collect();
                 verify_pq_metadata(
-                    output.format,
-                    output.scheme,
-                    &output.commitment,
+                    Format::from_byte(output.format),
+                    Scheme::from_byte(output.scheme),
+                    &Commitment::from_bytes(output.commitment),
                     output.body.as_deref(),
-                    &origins,
+                    output
+                        .key_origins
+                        .iter()
+                        .map(|(key, origin)| (key, origin.as_parsed())),
                     self.global.coin_type,
                 )
                 .map_err(|error| match error {
                     PqMetadataError::UnsupportedCoin => ValidationError::UnsupportedPqProtocol,
                     PqMetadataError::WrongBody => ValidationError::InvalidPqOutputBody(index),
-                    PqMetadataError::InvalidKeyOrigin => {
+                    PqMetadataError::InvalidKeyOrigin | PqMetadataError::KeyNotInBody => {
                         ValidationError::InvalidPqOutputKeyOrigin(index)
                     }
-                    _ => ValidationError::UnsupportedPqProtocol,
+                    _ => ValidationError::UnrecognizedPqMetadata,
                 })?;
             }
         }
@@ -321,29 +316,9 @@ impl Pczt {
         Ok(())
     }
 
-    #[cfg(feature = "unstable-pczt-v3")]
-    pub(crate) fn validate_pq_output_user_addresses(&self) -> Result<(), ValidationError> {
-        for (index, output) in self.transparent.pq_outputs.iter().enumerate() {
-            if let Some(user_address) = &output.user_address {
-                let receiver = Receiver::PqP2sh(PqP2shReceiver::from_parts(
-                    PqScheme::from_u8(output.scheme),
-                    output.commitment,
-                ));
-                if !Address::decode(user_address)
-                    .is_ok_and(|(_, _, address)| address.contains_receiver(&receiver))
-                {
-                    return Err(ValidationError::InvalidPqOutputUserAddress(index));
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn validate_for_signer(&self) -> Result<(), ValidationError> {
         self.validate()?;
         self.validate_signer_keys()?;
-        #[cfg(feature = "unstable-pczt-v3")]
-        self.validate_pq_output_user_addresses()?;
         if self.global.is_v7() {
             let branch = BranchId::try_from(self.global.consensus_branch_id)
                 .map_err(|_| ValidationError::InvalidV7Header)?;
@@ -684,12 +659,12 @@ mod tests {
     #[cfg(feature = "unstable-pczt-v3")]
     #[test]
     fn pq_origin_key_inside_another_push_is_not_direct() {
-        let key = [4; 40];
+        let key = bonsai::PublicKey::from_array([4; 40]);
         let mut body = alloc::vec![41, 40];
-        body.extend_from_slice(&key);
+        body.extend_from_slice(key.as_bytes());
         assert!(!::transparent::pczt::pq_key_in_body(&body, &key));
         body.extend_from_slice(&[40]);
-        body.extend_from_slice(&key);
+        body.extend_from_slice(key.as_bytes());
         assert!(::transparent::pczt::pq_key_in_body(&body, &key));
     }
 

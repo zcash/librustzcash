@@ -10,6 +10,7 @@ use super::{Bip32Derivation, Bundle, Input, Output};
 #[cfg(feature = "pq-verification")]
 use {
     super::{PqInput, PqKeyOrigin, PqOutput},
+    super::{PqMetadataError, verify_pq_metadata},
     crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
     alloc::collections::BTreeMap,
     zcash_script::{
@@ -100,20 +101,45 @@ fn validate_body(
     scheme: Scheme,
     commitment: Commitment,
     body: &[u8],
+    origins: &BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
 ) -> Result<(), UpdaterError> {
-    if !supported_pq_coin(format.to_byte(), scheme.to_byte()) {
-        return Err(UpdaterError::UnsupportedPqCoin);
-    }
-    if Commitment::from_body(body) != commitment {
-        return Err(UpdaterError::WrongPqBody);
-    }
-    Ok(())
+    // Existing origins have already been checked when inserted. No coin type is
+    // needed if the map is empty; otherwise use the origin's registered coin type.
+    let coin_type = origins
+        .values()
+        .next()
+        .map_or(133, |origin| origin.coin_type);
+    verify_pq_metadata(
+        format,
+        scheme,
+        &commitment,
+        Some(body),
+        origins.iter().map(|(key, origin)| (key, origin.clone())),
+        coin_type,
+    )
+    .map_err(map_pq_metadata_error)
 }
 
-/// Whether a PQ PCZT coin uses the supported commitment format and signature scheme.
 #[cfg(feature = "pq-verification")]
-pub fn supported_pq_coin(format: u8, scheme: u8) -> bool {
-    format == Format::V0.to_byte() && scheme == Scheme::BONSAI.to_byte()
+fn map_pq_metadata_error(error: PqMetadataError) -> UpdaterError {
+    match error {
+        PqMetadataError::UnsupportedCoin => UpdaterError::UnsupportedPqCoin,
+        PqMetadataError::WrongBody => UpdaterError::WrongPqBody,
+        PqMetadataError::InvalidKeyOrigin => UpdaterError::InvalidPqOrigin,
+        PqMetadataError::KeyNotInBody => UpdaterError::PqKeyNotInBody,
+    }
+}
+
+/// Reports whether the PCZT roles support a PQ coin with the given format and scheme.
+///
+/// - Preconditions: none.
+/// - Inputs: `format` is the format of a PQ coin, and `scheme` is its signature scheme.
+/// - Outputs: `true` if `format` is [`Format::V0`] and `scheme` is [`Scheme::BONSAI`].
+///   `false` otherwise.
+/// - Side effects: none.
+#[cfg(feature = "pq-verification")]
+pub fn supported_pq_coin(format: Format, scheme: Scheme) -> bool {
+    format == Format::V0 && scheme == Scheme::BONSAI
 }
 
 #[cfg(feature = "pq-verification")]
@@ -141,53 +167,46 @@ impl PqKeyOrigin {
 
 #[cfg(feature = "pq-verification")]
 fn validate_origin(
+    format: Format,
+    scheme: Scheme,
+    commitment: &Commitment,
     body: Option<&[u8]>,
     pubkey: &[u8; bonsai::PUBLIC_KEY_BYTES],
     origin: &PqKeyOrigin,
     coin_type: u32,
 ) -> Result<(), UpdaterError> {
-    if !origin.check(coin_type) {
-        return Err(UpdaterError::InvalidPqOrigin);
-    }
-    if body.is_some_and(|body| !pq_key_in_body(body, pubkey)) {
-        return Err(UpdaterError::PqKeyNotInBody);
-    }
-    Ok(())
+    verify_pq_metadata(
+        format,
+        scheme,
+        commitment,
+        body,
+        core::iter::once((pubkey, origin.clone())),
+        coin_type,
+    )
+    .map_err(map_pq_metadata_error)
 }
 
 /// Reports whether the body of a PQ coin pushes a Bonsai public key.
 ///
 /// - Preconditions: none.
-/// - Inputs: `body` is the body of a PQ coin, as [ZIP 273] defines it. `pubkey` is the
-///   encoding of a Bonsai public key.
-/// - Outputs: `true` if `body` has a push opcode whose data equals `pubkey`, and the
-///   opcode byte is the data length (a value from `0x01` to `0x4b`). `false` otherwise.
+/// - Inputs: `body` is the body of a PQ coin, as [ZIP 273] defines it. `pubkey` is a
+///   Bonsai public key.
+/// - Outputs: `true` if `body` has a push opcode whose data is the encoding of `pubkey`,
+///   and the opcode byte is the data length (a value from `0x01` to `0x4b`). `false`
+///   otherwise.
 /// - Side effects: none.
 ///
 /// [ZIP 273]: https://zips.z.cash/zip-0273
 #[cfg(feature = "pq-verification")]
-pub fn pq_key_in_body(body: &[u8], pubkey: &[u8; bonsai::PUBLIC_KEY_BYTES]) -> bool {
+pub fn pq_key_in_body(body: &[u8], pubkey: &bonsai::PublicKey) -> bool {
     script::Code(body.to_vec()).parse().any(|op| {
         matches!(
             op,
             Ok(PossiblyBad::Good(Opcode::PushValue(PushValue::LargeValue(
                 LargeValue::PushdataBytelength(value)
-            )))) if value.as_slice() == pubkey
+            )))) if value.as_slice() == pubkey.as_bytes()
         )
     })
-}
-
-#[cfg(feature = "pq-verification")]
-fn validate_existing_keys(
-    body: &[u8],
-    origins: &BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
-) -> Result<(), UpdaterError> {
-    for key in origins.keys() {
-        if !pq_key_in_body(body, key) {
-            return Err(UpdaterError::PqKeyNotInBody);
-        }
-    }
-    Ok(())
 }
 
 /// An updater for a PQ transparent input.
@@ -198,8 +217,13 @@ pub struct PqInputUpdater<'a, V>(&'a mut PqInput<V>);
 impl<V> PqInputUpdater<'_, V> {
     /// Sets the body if its commitment matches the spent coin.
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), UpdaterError> {
-        validate_body(self.0.format, self.0.scheme, self.0.commitment, &body)?;
-        validate_existing_keys(&body, &self.0.key_origins)?;
+        validate_body(
+            self.0.format,
+            self.0.scheme,
+            self.0.commitment,
+            &body,
+            &self.0.key_origins,
+        )?;
         self.0.body = Some(body);
         Ok(())
     }
@@ -212,7 +236,15 @@ impl<V> PqInputUpdater<'_, V> {
         origin: PqKeyOrigin,
         coin_type: u32,
     ) -> Result<(), UpdaterError> {
-        validate_origin(self.0.body.as_deref(), &pubkey, &origin, coin_type)?;
+        validate_origin(
+            self.0.format,
+            self.0.scheme,
+            &self.0.commitment,
+            self.0.body.as_deref(),
+            &pubkey,
+            &origin,
+            coin_type,
+        )?;
         self.0.key_origins.insert(pubkey, origin);
         Ok(())
     }
@@ -231,8 +263,13 @@ pub struct PqOutputUpdater<'a, V>(&'a mut PqOutput<V>);
 impl<V> PqOutputUpdater<'_, V> {
     /// Sets the body if its commitment matches the output.
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), UpdaterError> {
-        validate_body(self.0.format, self.0.scheme, self.0.commitment, &body)?;
-        validate_existing_keys(&body, &self.0.key_origins)?;
+        validate_body(
+            self.0.format,
+            self.0.scheme,
+            self.0.commitment,
+            &body,
+            &self.0.key_origins,
+        )?;
         self.0.body = Some(body);
         Ok(())
     }
@@ -245,7 +282,15 @@ impl<V> PqOutputUpdater<'_, V> {
         origin: PqKeyOrigin,
         coin_type: u32,
     ) -> Result<(), UpdaterError> {
-        validate_origin(self.0.body.as_deref(), &pubkey, &origin, coin_type)?;
+        validate_origin(
+            self.0.format,
+            self.0.scheme,
+            &self.0.commitment,
+            self.0.body.as_deref(),
+            &pubkey,
+            &origin,
+            coin_type,
+        )?;
         self.0.key_origins.insert(pubkey, origin);
         Ok(())
     }
@@ -386,9 +431,46 @@ mod pq_tests {
     use alloc::{collections::BTreeMap, vec};
 
     use crate::{
-        bundle::pq::{Commitment, bonsai},
-        pczt::{Bundle, PqInput, PqKeyOrigin, PqOutput, UpdaterError},
+        bundle::pq::{Commitment, Format, Scheme, bonsai},
+        pczt::{
+            Bundle, PqInput, PqKeyOrigin, PqMetadataError, PqOutput, UpdaterError,
+            verify_pq_metadata,
+        },
     };
+
+    #[test]
+    fn metadata_errors_retain_their_cause() {
+        let key = bonsai::PublicKey::from_array([4; 40]);
+        let body = key.single_key_body();
+        let commitment = Commitment::from_body(&body);
+        let origin = PqKeyOrigin::parse([3; 32], 333, 133, 0, 0, 0, 1, 0);
+        let check = |body: Option<&[u8]>, key: &[u8; 40], origin: PqKeyOrigin| {
+            verify_pq_metadata(
+                Format::V0,
+                Scheme::BONSAI,
+                &commitment,
+                body,
+                core::iter::once((key, origin)),
+                133,
+            )
+        };
+        assert_eq!(
+            check(Some(&body), &[5; 40], origin.clone()),
+            Err(PqMetadataError::KeyNotInBody)
+        );
+        assert_eq!(
+            check(
+                Some(&body),
+                key.as_bytes(),
+                PqKeyOrigin::parse([3; 32], 333, 1, 0, 0, 0, 1, 0)
+            ),
+            Err(PqMetadataError::InvalidKeyOrigin)
+        );
+        assert_eq!(
+            check(Some(&[0x51]), key.as_bytes(), origin),
+            Err(PqMetadataError::WrongBody)
+        );
+    }
 
     #[test]
     fn supplying_body_rechecks_preexisting_pq_origins() {
@@ -454,12 +536,12 @@ mod pq_tests {
 
     #[test]
     fn pq_key_must_be_a_direct_push_not_embedded_in_another_push() {
-        let key = [4; 40];
+        let key = bonsai::PublicKey::from_array([4; 40]);
         let mut body = vec![41, 40];
-        body.extend_from_slice(&key);
+        body.extend_from_slice(key.as_bytes());
         assert!(!super::pq_key_in_body(&body, &key));
         body.extend_from_slice(&[40]);
-        body.extend_from_slice(&key);
+        body.extend_from_slice(key.as_bytes());
         assert!(super::pq_key_in_body(&body, &key));
     }
 }

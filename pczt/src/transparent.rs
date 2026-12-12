@@ -955,6 +955,20 @@ impl PqKeyOrigin {
         )
     }
 
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub(crate) fn as_parsed(&self) -> transparent::pczt::PqKeyOrigin {
+        transparent::pczt::PqKeyOrigin::parse(
+            self.seed_fingerprint,
+            self.zip_number,
+            self.coin_type,
+            self.account,
+            self.branch,
+            self.index,
+            self.scheme,
+            self.mode,
+        )
+    }
+
     #[cfg(feature = "transparent")]
     pub(crate) fn serialize_from(origin: &transparent::pczt::PqKeyOrigin) -> Self {
         Self {
