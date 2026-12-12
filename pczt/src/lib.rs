@@ -928,9 +928,16 @@ impl Pczt {
         // The parsed bundle does not expose its input values, so take the
         // transparent pool's delta from the PCZT's own bundle first.
         let transparent_delta = if matches!(version, TxVersion::V7) {
-            transparent
-                .value_balance()
-                .map_err(ExtractError::TransparentValueBalance)?
+            transparent.value_balance().map_err(|error| match error {
+                // The values of the spent coins are metadata of the PCZT.
+                crate::transparent::ValueBalanceError::Input => ExtractError::InvalidPczt(
+                    ValidationError::ValueOutOfRange(PoolType::TRANSPARENT),
+                ),
+                // The output values are part of the transaction.
+                crate::transparent::ValueBalanceError::Output => {
+                    ExtractError::TransparentValueBalance(BalanceError::Overflow)
+                }
+            })?
         } else {
             ZatBalance::zero()
         };
@@ -1419,8 +1426,12 @@ pub enum ExtractError {
     },
     /// The PCZT's transparent inputs have incompatible lock time requirements.
     IncompatibleLockTimes,
-    /// The value that the PCZT's transparent inputs and outputs move through the
-    /// transparent pool is not representable.
+    /// The value of a transparent output, or the total of those values, exceeds
+    /// `MAX_MONEY`.
+    ///
+    /// A value above `MAX_MONEY` in a transparent coin that the PCZT spends, or in the
+    /// total of those coins, is [`ExtractError::InvalidPczt`] with
+    /// [`ValidationError::ValueOutOfRange`]: the PCZT holds those values as metadata.
     TransparentValueBalance(BalanceError),
     /// The extracted transaction's value pool accounting is invalid.
     TransactionBalance(TransactionBalanceError),
@@ -1488,7 +1499,7 @@ impl core::fmt::Display for ExtractError {
                 write!(f, "the transparent inputs have incompatible lock times")
             }
             ExtractError::TransparentValueBalance(e) => {
-                write!(f, "the transparent value balance is not representable: {e}")
+                write!(f, "the transparent output total is out of range: {e}")
             }
             ExtractError::TransactionBalance(e) => {
                 write!(f, "could not balance the extracted transaction: {e}")
@@ -1830,7 +1841,7 @@ mod extraction_tests {
         use zcash_protocol::{
             PoolType,
             consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT},
-            value::{BalanceError, MAX_MONEY, ZatBalance, Zatoshis},
+            value::{MAX_MONEY, ZatBalance, Zatoshis},
         };
 
         use crate::{
@@ -1845,9 +1856,12 @@ mod extraction_tests {
         use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
 
         #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
-        use proptest::{
-            strategy::{Strategy, ValueTree},
-            test_runner::TestRunner,
+        use {
+            proptest::{
+                strategy::{Strategy, ValueTree},
+                test_runner::TestRunner,
+            },
+            zcash_protocol::value::BalanceError,
         };
 
         /// A non-expiring transaction with no keys or addresses.
@@ -2609,8 +2623,8 @@ mod extraction_tests {
             pczt.transparent.inputs[1].prevout_index = 1;
             assert!(matches!(
                 pczt.clone().into_effects(),
-                Err(ExtractError::TransparentValueBalance(
-                    BalanceError::Overflow
+                Err(ExtractError::InvalidPczt(
+                    crate::ValidationError::ValueOutOfRange(PoolType::TRANSPARENT)
                 ))
             ));
             // These intermediate v5/v6 effects need not have a valid aggregate balance.
@@ -2625,6 +2639,149 @@ mod extraction_tests {
                 legacy.global.version_group_id = version.version_group_id();
                 legacy.global.consensus_branch_id = BranchId::Nu7.into();
                 assert_eq!(legacy.into_effects().unwrap().version(), version);
+            }
+        }
+
+        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[test]
+        fn v7_import_classifies_transparent_output_totals() {
+            let max = Zatoshis::const_from_u64(MAX_MONEY);
+            let one = Zatoshis::const_from_u64(1);
+            let mut oversized_legacy = output(one);
+            oversized_legacy.value = MAX_MONEY + 1;
+            let mut oversized_pq = pq_output(one);
+            oversized_pq.value = MAX_MONEY + 1;
+            for (legacy, pq) in [
+                (vec![output(max), output(one)], vec![]),
+                (vec![], vec![pq_output(max), pq_output(one)]),
+                (vec![output(max)], vec![pq_output(one)]),
+                (vec![output(one)], vec![pq_output(max)]),
+                (vec![oversized_legacy], vec![]),
+                (vec![], vec![oversized_pq]),
+            ] {
+                let mut pczt = empty();
+                pczt.transparent.inputs.push(input(max));
+                pczt.transparent.outputs = legacy;
+                pczt.transparent.pq_outputs = pq;
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(imported(pczt))
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        error,
+                        crate::roles::tx_extractor::Error::Extract(
+                            ExtractError::TransparentValueBalance(BalanceError::Overflow)
+                        )
+                    ),
+                    "{error:?}"
+                );
+                assert!(error.is_v7_consensus_violation());
+            }
+        }
+
+        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[test]
+        fn v7_import_reports_the_output_total_when_the_inputs_are_also_out_of_range() {
+            let max = Zatoshis::const_from_u64(MAX_MONEY);
+            let mut pczt = empty();
+            pczt.transparent.inputs = vec![input(max), input(max)];
+            pczt.transparent.inputs[1].prevout_index = 1;
+            pczt.transparent.outputs = vec![output(max), output(Zatoshis::const_from_u64(1))];
+            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported(pczt))
+                .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    crate::roles::tx_extractor::Error::Extract(
+                        ExtractError::TransparentValueBalance(BalanceError::Overflow)
+                    )
+                ),
+                "{error:?}"
+            );
+            assert!(error.is_v7_consensus_violation());
+        }
+
+        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[test]
+        fn v7_import_does_not_classify_invalid_spent_coin_values_as_consensus() {
+            let max = Zatoshis::const_from_u64(MAX_MONEY);
+            for (legacy, pq) in [
+                (vec![input(max), input(max)], vec![]),
+                (vec![], vec![pq_input(max, 0), pq_input(max, 1)]),
+                (
+                    vec![input(max)],
+                    vec![pq_input(Zatoshis::const_from_u64(1), 0)],
+                ),
+            ] {
+                let mut pczt = empty();
+                pczt.transparent.inputs = legacy;
+                pczt.transparent.pq_inputs = pq;
+                if pczt.transparent.inputs.len() == 2 {
+                    pczt.transparent.inputs[1].prevout_index = 1;
+                }
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(imported(pczt))
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        error,
+                        crate::roles::tx_extractor::Error::Extract(ExtractError::InvalidPczt(
+                            crate::ValidationError::ValueOutOfRange(PoolType::TRANSPARENT)
+                        ))
+                    ),
+                    "{error:?}"
+                );
+                assert!(!error.is_v7_consensus_violation());
+            }
+
+            for pq in [false, true] {
+                let mut pczt = empty();
+                if pq {
+                    pczt.transparent.pq_inputs.push(pq_input(max, 0));
+                    pczt.transparent.pq_inputs[0].value = MAX_MONEY + 1;
+                } else {
+                    pczt.transparent.inputs.push(input(max));
+                    pczt.transparent.inputs[0].value = MAX_MONEY + 1;
+                }
+                let error = crate::roles::tx_extractor::TransactionExtractor::new(imported(pczt))
+                    .extract(ChaCha20Rng::from_seed(RNG_SEED))
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        error,
+                        crate::roles::tx_extractor::Error::Extract(ExtractError::InvalidPczt(
+                            crate::ValidationError::ValueOutOfRange(PoolType::TRANSPARENT)
+                        ))
+                    ),
+                    "{error:?}"
+                );
+                assert!(!error.is_v7_consensus_violation());
+            }
+        }
+
+        #[cfg(feature = "unstable-pczt-v3")]
+        #[test]
+        fn v7_import_accepts_transparent_output_total_at_max_money() {
+            let max = Zatoshis::const_from_u64(MAX_MONEY);
+            for (legacy, pq) in [
+                (vec![output(max)], vec![]),
+                (vec![], vec![pq_output(max)]),
+                (
+                    vec![output(Zatoshis::const_from_u64(MAX_MONEY - 1))],
+                    vec![pq_output(Zatoshis::const_from_u64(1))],
+                ),
+            ] {
+                let mut pczt = empty();
+                pczt.transparent.inputs.push(input(max));
+                pczt.transparent.outputs = legacy;
+                pczt.transparent.pq_outputs = pq;
+                let imported = imported(pczt);
+                assert_eq!(
+                    imported.transparent.value_balance().unwrap(),
+                    ZatBalance::zero()
+                );
+                assert!(imported.into_effects().is_ok());
             }
         }
     }

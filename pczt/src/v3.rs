@@ -1769,9 +1769,9 @@ mod role_tests {
             pczt.transparent.inputs[0].value = oversized_value;
             prop_assert!(matches!(
                 Signer::new(transport(pczt)),
-                Err(signer::Error::Extract(
-                    ExtractError::TransparentValueBalance(_)
-                ))
+                Err(signer::Error::Extract(ExtractError::InvalidPczt(
+                    ValidationError::ValueOutOfRange(PoolType::TRANSPARENT)
+                )))
             ));
         }
     }
