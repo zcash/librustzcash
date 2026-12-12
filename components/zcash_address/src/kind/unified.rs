@@ -1354,11 +1354,14 @@ pub trait Encoding: private::SealedContainer {
             // An all-uppercase string is treated as its lowercase form, including
             // the 16-byte inner HRP padding validated by `parse_internal`.
             let hrp = parsed.hrp().to_lowercase();
-            // validate that the HRP corresponds to a known network.
+            // Validate that the HRP corresponds to a known network before checking padding
+            // so callers like `ZcashAddress::from_str` still fall through on `UnknownPrefix`.
             let (net, revision) = Self::hrp_network(&hrp)
                 .ok_or_else(|| ParseError::UnknownPrefix(parsed.hrp().as_str().to_string()))?;
 
-            let data = parsed.byte_iter().collect::<Vec<_>>();
+            let data = crate::encoding::data_to_bytes(&parsed).ok_or_else(|| {
+                ParseError::InvalidEncoding("Invalid Bech32m padding bits".to_string())
+            })?;
 
             Self::parse_internal(&hrp, data, revision).map(|value| (net, revision, value))
         } else {
