@@ -290,8 +290,9 @@ impl Signer {
     /// Instantiates the Signer role with the given PCZT.
     ///
     /// Returns [`Error::Extract`] if the transaction version, branch, v7 expiry
-    /// height or signature counts are unsupported, shielded deltas violate
-    /// their pool-specific bounds, or a bundle cannot be extracted.
+    /// height or signature counts are unsupported, the shielded deltas of a v7
+    /// transaction violate their pool-specific bounds, or a bundle cannot be
+    /// extracted.
     pub fn new(pczt: Pczt) -> Result<Self, Error> {
         pczt.validate().map_err(ExtractError::InvalidPczt)?;
         pczt.validate_signer_keys()

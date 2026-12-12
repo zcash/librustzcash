@@ -18,6 +18,10 @@ impl Combiner {
     }
 
     /// Combines the PCZTs.
+    ///
+    /// Returns [`Error::IncompatibleLockTimes`] if the PCZTs describe a V7 transaction
+    /// and no type of lock time satisfies every legacy and PQ transparent input of the
+    /// combined PCZT.
     pub fn combine(self) -> Result<Pczt, Error> {
         for pczt in &self.pczts {
             pczt.validate().map_err(Error::InvalidPczt)?;

@@ -908,8 +908,11 @@ impl Pczt {
         self.validate().map_err(ExtractError::InvalidPczt)?;
         self.validate_empty_balances()
             .map_err(ExtractError::InvalidPczt)?;
-        // Negative Sapling and Orchard deltas are classified by the transaction
-        // extractor's V7 consensus check after bundle extraction.
+        // This function checks only the range of each V7 shielded delta. The IO
+        // Finalizer, the Signer and the Spend Finalizer check the sign before they
+        // call this function. The Transaction Extractor reports a negative Sapling
+        // or Orchard delta as a V7 consensus error after it extracts the bundles.
+        // The other callers, such as `Pczt::into_effects`, do not check the sign.
         self.validate_v7_shielded_ranges()
             .map_err(ExtractError::InvalidPczt)?;
         let Pczt {
@@ -1621,9 +1624,10 @@ mod extraction_tests {
     };
     use zcash_protocol::consensus::{BlockHeight, BranchId};
 
+    use crate::{ExtractError, orchard::testing::dummy_action, roles::creator::Creator};
+
     #[cfg(feature = "signer")]
     use crate::roles::signer::Signer;
-    use crate::{ExtractError, orchard::testing::dummy_action, roles::creator::Creator};
 
     #[test]
     fn v5_v6_negative_sapling_balance_reaches_high_level_roles() {

@@ -1176,7 +1176,7 @@ mod role_tests {
     #[test]
     fn shielded_delta_bounds_apply_before_all_v7_roles() {
         let funding = arb_funding()
-            .new_tree(&mut proptest::test_runner::TestRunner::default())
+            .new_tree(&mut proptest::test_runner::TestRunner::deterministic())
             .unwrap()
             .current();
         let incomplete = funded(&funding);

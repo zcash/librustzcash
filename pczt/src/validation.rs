@@ -350,16 +350,25 @@ impl Pczt {
         Ok(())
     }
 
+    /// Returns each shielded pool of a V7 transaction with its value pool delta.
+    /// Returns no entries for an earlier transaction version.
+    fn v7_shielded_deltas(&self) -> impl Iterator<Item = (PoolType, i128)> {
+        self.global
+            .is_v7()
+            .then(|| {
+                [
+                    (PoolType::SAPLING, self.sapling.value_sum),
+                    (PoolType::ORCHARD, signed_delta(self.orchard.value_sum)),
+                    (PoolType::IRONWOOD, signed_delta(self.ironwood.value_sum)),
+                ]
+            })
+            .into_iter()
+            .flatten()
+    }
+
     /// Checks the ZIP 248 monetary range of each V7 shielded pool delta.
     pub(crate) fn validate_v7_shielded_ranges(&self) -> Result<(), ValidationError> {
-        if !self.global.is_v7() {
-            return Ok(());
-        }
-        for (pool, delta) in [
-            (PoolType::SAPLING, self.sapling.value_sum),
-            (PoolType::ORCHARD, signed_delta(self.orchard.value_sum)),
-            (PoolType::IRONWOOD, signed_delta(self.ironwood.value_sum)),
-        ] {
+        for (pool, delta) in self.v7_shielded_deltas() {
             if delta < -i128::from(MAX_MONEY) || delta > i128::from(MAX_MONEY) {
                 return Err(ValidationError::ValueOutOfRange(pool));
             }
@@ -370,14 +379,8 @@ impl Pczt {
     /// Checks the ZIP 248 monetary range and sign of each V7 shielded pool delta.
     pub(crate) fn validate_v7_shielded_deltas(&self) -> Result<(), ValidationError> {
         self.validate_v7_shielded_ranges()?;
-        if !self.global.is_v7() {
-            return Ok(());
-        }
-        for (pool, delta) in [
-            (PoolType::SAPLING, self.sapling.value_sum),
-            (PoolType::ORCHARD, signed_delta(self.orchard.value_sum)),
-        ] {
-            if delta < 0 {
+        for (pool, delta) in self.v7_shielded_deltas() {
+            if delta < 0 && matches!(pool, PoolType::SAPLING | PoolType::ORCHARD) {
                 return Err(ValidationError::NegativeShieldedBalance(pool));
             }
         }

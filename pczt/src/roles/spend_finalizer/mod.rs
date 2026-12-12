@@ -51,6 +51,9 @@ impl SpendFinalizer {
     /// Version 7 variant 0 transparent signatures support only `SIGHASH_ALL`. A policy
     /// that permits it is applied as [`SighashPolicy::ALL_ONLY`]; one that does not is
     /// applied as [`SighashPolicy::EMPTY`], so every input is refused.
+    ///
+    /// With `unstable-pczt-v3`, returns [`Error::InvalidPczt`] if the PCZT has PQ inputs
+    /// and a shielded delta outside the range that ZIP 248 permits for its pool.
     pub fn finalize_spends(self) -> Result<Pczt, Error> {
         self.pczt.validate().map_err(Error::InvalidPczt)?;
         let Self {
@@ -60,6 +63,9 @@ impl SpendFinalizer {
 
         #[cfg(feature = "unstable-pczt-v3")]
         if !pczt.transparent.pq_inputs.is_empty() {
+            // The signature digests of the PQ inputs commit to the value pool deltas.
+            pczt.validate_v7_shielded_deltas()
+                .map_err(Error::InvalidPczt)?;
             if !crate::roles::v7_sighash_policy(sighash_policy).permits(SighashType::ALL) {
                 return Err(Error::TransparentFinalize(
                     transparent::pczt::SpendFinalizerError::DisallowedSighashType(SighashType::ALL),
@@ -308,14 +314,51 @@ mod pq_policy_tests {
         bundle::pq::{Commitment, SIGNING_CONTEXT, bonsai},
         sighash::{SighashPolicy, SighashType},
     };
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::{
+        PoolType,
+        consensus::{BlockHeight, BranchId},
+    };
     use zpq_blake2_160::{KeyMode, SigningKey};
 
     use super::{Error, SpendFinalizer};
     use crate::{
+        ValidationError,
+        orchard::testing::dummy_action,
         roles::{creator::Creator, signer::Signer},
         transparent::PqInput,
     };
+
+    #[test]
+    fn pq_finalization_rejects_a_negative_v7_shielded_delta() {
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap();
+        pczt.transparent.pq_inputs.push(PqInput {
+            prevout_txid: [1; 32],
+            prevout_index: 0,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 0,
+            format: 0,
+            scheme: 1,
+            commitment: [2; 32],
+            body: None,
+            partial_signatures: BTreeMap::new(),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        });
+        pczt.orchard.actions.push(dummy_action());
+        pczt.orchard.value_sum = (1, true);
+        assert!(matches!(
+            SpendFinalizer::new(pczt).finalize_spends(),
+            Err(Error::InvalidPczt(
+                ValidationError::NegativeShieldedBalance(PoolType::ORCHARD)
+            ))
+        ));
+    }
 
     #[test]
     fn pq_finalization_respects_sighash_policy() {
