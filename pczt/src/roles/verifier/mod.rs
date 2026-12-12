@@ -1,7 +1,11 @@
 //! The Verifier role (anyone can inspect).
 //!
-//! This isn't a real role per se; it's instead a way for accessing the parsed
-//! protocol-specific bundles for individual access and verification.
+//! The Verifier lets any party inspect a PCZT without changing it.
+//!
+//! The [`Verifier`] has one method per pool. Each method parses the pool's bundle into
+//! the protocol crate's PCZT bundle type. The method then passes the parsed bundle to a
+//! closure that the caller supplies. The closure checks the parsed bundle with the
+//! protocol crate's code.
 
 use crate::Pczt;
 
