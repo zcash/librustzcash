@@ -6897,7 +6897,6 @@ mod tests {
             .unwrap();
 
         let check = |db: &WalletDb<_, _, _, _>, account_id| {
-            eprintln!("checking {account_id:?}");
             let gap_start = watch_window(
                 &db.conn,
                 account_id,
