@@ -53,6 +53,23 @@ pub(crate) const EMPTY_BUNDLE: Bundle = Bundle {
 /// The sequence number of an input whose `sequence` field is absent.
 pub(crate) const FINAL_SEQUENCE: u32 = u32::MAX;
 
+/// The source of a failure to compute the V7 transparent pool delta.
+#[cfg(any(
+    feature = "unstable-pczt-v3",
+    feature = "io-finalizer",
+    feature = "signer",
+    feature = "tx-extractor"
+))]
+#[derive(Debug, PartialEq)]
+pub(crate) enum ValueBalanceError {
+    /// An input value or the total of the inputs is outside the monetary range.
+    Input(BalanceError),
+    /// An output value or the total of the outputs is outside the monetary range.
+    OutputTotal,
+    /// The difference between the input and output totals is not representable.
+    Delta(BalanceError),
+}
+
 pub(crate) mod legacy {
     use alloc::vec::Vec;
 
@@ -308,20 +325,25 @@ impl Bundle {
         feature = "signer",
         feature = "tx-extractor"
     ))]
-    pub(crate) fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
+    pub(crate) fn value_balance(&self) -> Result<ZatBalance, ValueBalanceError> {
         fn total(mut values: impl Iterator<Item = u64>) -> Result<ZatBalance, BalanceError> {
             // `Iterator::try_reduce` is still unstable, so fold explicitly.
             values.try_fold(ZatBalance::zero(), |acc, value| {
                 (acc + ZatBalance::from(Zatoshis::from_u64(value)?)).ok_or(BalanceError::Overflow)
             })
         }
-        let inputs = total(self.inputs.iter().map(|input| input.value))?;
-        let outputs = total(self.outputs.iter().map(|output| output.value))?;
-        let pq_inputs = total(self.pq_inputs.iter().map(|input| input.value))?;
-        let pq_outputs = total(self.pq_outputs.iter().map(|output| output.value))?;
-        ((inputs + pq_inputs).ok_or(BalanceError::Overflow)?
-            - (outputs + pq_outputs).ok_or(BalanceError::Overflow)?)
-        .ok_or(BalanceError::Underflow)
+        let inputs =
+            total(self.inputs.iter().map(|input| input.value)).map_err(ValueBalanceError::Input)?;
+        let outputs = total(self.outputs.iter().map(|output| output.value))
+            .map_err(|_| ValueBalanceError::OutputTotal)?;
+        let pq_inputs = total(self.pq_inputs.iter().map(|input| input.value))
+            .map_err(ValueBalanceError::Input)?;
+        let pq_outputs = total(self.pq_outputs.iter().map(|output| output.value))
+            .map_err(|_| ValueBalanceError::OutputTotal)?;
+        let inputs =
+            (inputs + pq_inputs).ok_or(ValueBalanceError::Input(BalanceError::Overflow))?;
+        let outputs = (outputs + pq_outputs).ok_or(ValueBalanceError::OutputTotal)?;
+        (inputs - outputs).ok_or(ValueBalanceError::Delta(BalanceError::Underflow))
     }
 
     /// Merges this bundle with another.
@@ -1005,7 +1027,7 @@ mod balance_tests {
 
     use zcash_protocol::value::MAX_MONEY;
 
-    use super::{Bundle, Input, Output, PqInput, PqOutput};
+    use super::{Bundle, Input, Output, PqInput, PqOutput, ValueBalanceError};
 
     #[test]
     fn mixed_legacy_and_pq_values_count_once_and_remain_bounded() {
@@ -1075,9 +1097,21 @@ mod balance_tests {
         for corrupt in corruptions {
             let mut invalid = bundle.clone();
             corrupt(&mut invalid);
-            assert!(invalid.value_balance().is_err());
+            assert_eq!(
+                invalid.value_balance().unwrap_err(),
+                if invalid.inputs[0].value > MAX_MONEY || invalid.pq_inputs[0].value > MAX_MONEY {
+                    ValueBalanceError::Input(zcash_protocol::value::BalanceError::Overflow)
+                } else {
+                    ValueBalanceError::OutputTotal
+                }
+            );
         }
         bundle.pq_inputs[0].value = MAX_MONEY;
-        assert!(bundle.value_balance().is_err());
+        assert_eq!(
+            bundle.value_balance(),
+            Err(ValueBalanceError::Input(
+                zcash_protocol::value::BalanceError::Overflow
+            ))
+        );
     }
 }

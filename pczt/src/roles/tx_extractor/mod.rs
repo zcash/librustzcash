@@ -448,6 +448,9 @@ impl Error {
     ///     a pool has more signatures than V7 signature indices can address;
     ///   - [`ExtractError::TooManyPqSignatureIndices`](crate::ExtractError::TooManyPqSignatureIndices):
     ///     the PQ transparent list exceeds the same signature index range;
+    ///   - [`ExtractError::TransparentOutputTotalOutOfRange`](crate::ExtractError::TransparentOutputTotalOutOfRange):
+    ///     a transparent output or the combined legacy and PQ output total is
+    ///     outside the monetary range;
     ///   - [`ExtractError::TransactionBalance`](crate::ExtractError::TransactionBalance)
     ///     with `ValueImbalance` or `FeeOutOfRange`: the value balances do not
     ///     give a fee in the monetary range, or do not match the stored fee.
@@ -465,6 +468,7 @@ impl Error {
                         | crate::ExtractError::InvalidExpiryHeight
                         | crate::ExtractError::TooManySignatureIndices { .. }
                         | crate::ExtractError::TooManyPqSignatureIndices { .. }
+                        | crate::ExtractError::TransparentOutputTotalOutOfRange
                         | crate::ExtractError::TransactionBalance(
                             zcash_primitives::transaction::TransactionBalanceError::ValueImbalance
                                 | zcash_primitives::transaction::TransactionBalanceError::FeeOutOfRange(_)
