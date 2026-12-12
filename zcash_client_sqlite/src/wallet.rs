@@ -1275,7 +1275,16 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
     // This will also ensure that the provided request can be satisfied by the account's UIVK
     let requirements = account.uivk().receiver_requirements(request)?;
 
-    let (addr, diversifier_index) = if requirements.p2pkh() == ReceiverRequirement::Require {
+    // A key with no shielded item derives receivers only at transparent child indices, so a
+    // request that allows a transparent receiver is served from the gap limit, as one that
+    // requires it is.
+    let transparent_only = account.uivk().to_receiver_requirements().is_ok_and(|r| {
+        r.orchard() == ReceiverRequirement::Omit && r.sapling() == ReceiverRequirement::Omit
+    });
+
+    let (addr, diversifier_index) = if requirements.p2pkh() == ReceiverRequirement::Require
+        || (transparent_only && requirements.p2pkh() == ReceiverRequirement::Allow)
+    {
         #[cfg(not(feature = "transparent-inputs"))]
         {
             return Err(SqliteClientError::AddressGeneration(
