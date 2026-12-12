@@ -45,6 +45,7 @@ impl super::Updater {
 
 /// Errors that can occur while updating the transparent bundle of a PCZT.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TransparentError {
     Parser(ParseError),
     Updater(UpdaterError),

@@ -182,6 +182,7 @@ impl<V> super::PqOutput<V> {
 
 /// Errors that can occur while verifying a PCZT bundle.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum VerifyError {
     /// A `redeem_script` can only be set on a P2SH coin.
     NotP2sh,

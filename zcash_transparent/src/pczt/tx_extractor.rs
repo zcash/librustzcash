@@ -136,6 +136,7 @@ impl<V: Copy + Debug> super::Bundle<V> {
 /// Errors that can occur while extracting a regular transparent bundle from a PCZT
 /// bundle.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TxExtractorError {
     /// The Transaction Extractor role requires all `script_sig` fields to be set.
     MissingScriptSig,

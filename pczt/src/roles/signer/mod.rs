@@ -836,6 +836,7 @@ impl Signer {
 
 /// Errors that can occur while creating signatures for a PCZT.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     Extract(crate::ExtractError),
     InvalidIndex,

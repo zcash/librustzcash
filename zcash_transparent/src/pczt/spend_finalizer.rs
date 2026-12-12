@@ -265,6 +265,7 @@ fn check_sighash_type(
 
 /// Errors that can occur while finalizing the transparent inputs of a PCZT bundle.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SpendFinalizerError {
     /// The digest count differs from the PQ input count.
     #[cfg(feature = "pq-verification")]

@@ -353,6 +353,7 @@ impl<V> OutputUpdater<'_, V> {
 
 /// Errors that can occur while signing a transparent input in a PCZT.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum UpdaterError {
     /// An out-of-bounds index was provided when looking up an input or output.
     InvalidIndex,
