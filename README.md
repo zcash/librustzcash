@@ -96,6 +96,7 @@ graph TB
     zcash_client_backend --> zip321
 
     zcash_keys --> zcash_address
+    pczt -.-> zcash_address
     %% zcash_client_backend --> zcash_address
     %% zcash_client_sqlite --> zcash_address
     zip321 --> zcash_address

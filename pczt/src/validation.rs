@@ -13,6 +13,8 @@ use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
 
 #[cfg(feature = "unstable-pczt-v3")]
 use ::transparent::pczt::{PqMetadataError, verify_pq_metadata};
+#[cfg(feature = "unstable-pczt-v3")]
+use zcash_address::unified::{Address, Encoding, PqP2shReceiver, PqScheme, Receiver};
 
 /// Errors in the transaction-wide invariants of a PCZT.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +36,8 @@ pub enum ValidationError {
     InvalidPqInputBody(usize),
     /// A present PQ output body does not match its commitment.
     InvalidPqOutputBody(usize),
+    /// A PQ output's user-facing address does not contain its receiver.
+    InvalidPqOutputUserAddress(usize),
     /// An empty shielded bundle carries a nonzero value sum.
     NonzeroEmptyBundle(PoolType),
     /// A transparent coin or value-pool delta is outside its permitted range.
@@ -79,6 +83,9 @@ impl core::fmt::Display for ValidationError {
             }
             Self::InvalidPqOutputBody(index) => {
                 write!(f, "PQ output {index} has a mismatched body")
+            }
+            Self::InvalidPqOutputUserAddress(index) => {
+                write!(f, "PQ output {index} has a mismatched user address")
             }
             Self::NonzeroEmptyBundle(pool) => {
                 write!(f, "empty {pool} bundle has a nonzero value sum")
@@ -304,9 +311,29 @@ impl Pczt {
         Ok(())
     }
 
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub(crate) fn validate_pq_output_user_addresses(&self) -> Result<(), ValidationError> {
+        for (index, output) in self.transparent.pq_outputs.iter().enumerate() {
+            if let Some(user_address) = &output.user_address {
+                let receiver = Receiver::PqP2sh(PqP2shReceiver::from_parts(
+                    PqScheme::from_u8(output.scheme),
+                    output.commitment,
+                ));
+                if !Address::decode(user_address)
+                    .is_ok_and(|(_, _, address)| address.contains_receiver(&receiver))
+                {
+                    return Err(ValidationError::InvalidPqOutputUserAddress(index));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_for_signer(&self) -> Result<(), ValidationError> {
         self.validate()?;
         self.validate_signer_keys()?;
+        #[cfg(feature = "unstable-pczt-v3")]
+        self.validate_pq_output_user_addresses()?;
         if self.global.is_v7() {
             let branch = BranchId::try_from(self.global.consensus_branch_id)
                 .map_err(|_| ValidationError::InvalidV7Header)?;

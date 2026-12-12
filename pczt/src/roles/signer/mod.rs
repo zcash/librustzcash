@@ -288,6 +288,9 @@ impl Signer {
         pczt.validate().map_err(ExtractError::InvalidPczt)?;
         pczt.validate_signer_keys()
             .map_err(ExtractError::InvalidPczt)?;
+        #[cfg(feature = "unstable-pczt-v3")]
+        pczt.validate_pq_output_user_addresses()
+            .map_err(ExtractError::InvalidPczt)?;
         let anchor_requirement =
             crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);
         let empty_ironwood = pczt
@@ -1552,7 +1555,10 @@ mod pq_security_tests {
         bundle::pq::{Commitment, SIGNING_CONTEXT, bonsai},
         sighash::{SighashPolicy, SighashType},
     };
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_address::unified::{
+        Address, Encoding, PqP2shReceiver, PqScheme, Receiver, Revision, Uitem,
+    };
+    use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkType};
     use zpq_blake2_160::{KeyMode, SigningKey};
 
     use super::{Error, Signer};
@@ -1605,6 +1611,44 @@ mod pq_security_tests {
             proprietary: BTreeMap::new(),
         });
         (pczt, first, second)
+    }
+
+    fn pq_address(scheme: u8, commitment: [u8; 32]) -> alloc::string::String {
+        Address::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
+                PqScheme::from_u8(scheme),
+                commitment,
+            )))],
+        )
+        .unwrap()
+        .encode(&NetworkType::Main)
+    }
+
+    #[test]
+    fn pq_output_user_address_must_match_before_signing() {
+        let (mut pczt, _, _) = pczt();
+        pczt.transparent.pq_outputs[0].user_address = Some(pq_address(1, [7; 32]));
+        assert!(Signer::new(pczt.clone()).unwrap().pq_sighash(0).is_ok());
+        assert!(crate::roles::low_level_signer::Signer::new(pczt.clone()).is_ok());
+
+        for address in [
+            pq_address(1, [8; 32]),
+            pq_address(2, [7; 32]),
+            "not an address".into(),
+        ] {
+            pczt.transparent.pq_outputs[0].user_address = Some(address);
+            assert!(matches!(
+                Signer::new(pczt.clone()),
+                Err(Error::Extract(ExtractError::InvalidPczt(
+                    ValidationError::InvalidPqOutputUserAddress(0)
+                )))
+            ));
+            assert!(matches!(
+                crate::roles::low_level_signer::Signer::new(pczt.clone()),
+                Err(ValidationError::InvalidPqOutputUserAddress(0))
+            ));
+        }
     }
 
     struct OnlySecond(SigningKey);

@@ -15,6 +15,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+zcash_address = { workspace = true, optional = true }
 zcash_note_encryption = { workspace = true, optional = true }
 zcash_primitives = { workspace = true, optional = true }
 zcash_protocol = { workspace = true, default-features = false }
@@ -94,6 +95,7 @@ std = ["document-features"]
 unstable-pczt-v3 = [
     "zcash_primitives?/unstable-pczt-v3",
     "dep:transparent",
+    "dep:zcash_address",
     "transparent/pq-verification",
 ]
 
