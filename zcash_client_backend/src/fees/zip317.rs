@@ -148,6 +148,10 @@ where
         &self.fee_rule
     }
 
+    fn dust_output_policy(&self) -> &DustOutputPolicy {
+        &self.dust_output_policy
+    }
+
     fn fetch_wallet_meta<P: consensus::Parameters>(
         &self,
         _params: &P,
@@ -287,6 +291,10 @@ where
 
     fn fee_rule(&self) -> &Self::FeeRule {
         &self.fee_rule
+    }
+
+    fn dust_output_policy(&self) -> &DustOutputPolicy {
+        &self.dust_output_policy
     }
 
     fn fetch_wallet_meta<P: consensus::Parameters>(

@@ -807,10 +807,9 @@ pub(crate) fn add_checkpoint(
             named_params![":checkpoint_id": u32::from(checkpoint_id),],
             |row| {
                 row.get::<_, Option<u64>>(0).map(|opt| {
-                    opt.map_or_else(
-                        || TreeState::Empty,
-                        |pos| TreeState::AtPosition(Position::from(pos)),
-                    )
+                    opt.map_or(TreeState::Empty, |pos| {
+                        TreeState::AtPosition(Position::from(pos))
+                    })
                 })
             },
         )
@@ -1051,7 +1050,7 @@ where
         let checkpoint_id = row.get::<_, u32>(0).map_err(Error::Query)?;
         let tree_state = row
             .get::<_, Option<u64>>(1)
-            .map(|opt| opt.map_or_else(|| TreeState::Empty, |p| TreeState::AtPosition(p.into())))
+            .map(|opt| opt.map_or(TreeState::Empty, |p| TreeState::AtPosition(p.into())))
             .map_err(Error::Query)?;
 
         let mark_removed_rows = stmt_get_checkpoint_marks_removed

@@ -21,7 +21,6 @@ snafu = "0.8.6"
 primitive-types = { version = "0.12", default-features = false }
 
 # - Parsing and Encoding
-base64.workspace = true
 ens-normalize-rs = "0.1.1"
 hex.workspace = true
 nom.workspace = true
