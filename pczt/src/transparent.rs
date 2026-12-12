@@ -773,7 +773,7 @@ impl Bundle {
                     input
                         .key_origins
                         .into_iter()
-                        .map(|(k, v)| (k, v.into_parsed()))
+                        .map(|(k, v)| (k, v.to_parsed()))
                         .collect(),
                     input.proprietary,
                 )
@@ -793,7 +793,7 @@ impl Bundle {
                     output
                         .key_origins
                         .into_iter()
-                        .map(|(k, v)| (k, v.into_parsed()))
+                        .map(|(k, v)| (k, v.to_parsed()))
                         .collect(),
                     output.user_address,
                     output.proprietary,
@@ -942,21 +942,8 @@ impl Bundle {
 
 #[cfg(any(feature = "transparent", feature = "unstable-pczt-v3"))]
 impl PqKeyOrigin {
-    pub(crate) fn into_parsed(self) -> transparent::pczt::PqKeyOrigin {
-        transparent::pczt::PqKeyOrigin::parse(
-            self.seed_fingerprint,
-            self.zip_number,
-            self.coin_type,
-            self.account,
-            self.branch,
-            self.index,
-            self.scheme,
-            self.mode,
-        )
-    }
-
-    #[cfg(feature = "unstable-pczt-v3")]
-    pub(crate) fn as_parsed(&self) -> transparent::pczt::PqKeyOrigin {
+    /// Returns this key origin as the type that `zcash_transparent` defines.
+    pub(crate) fn to_parsed(&self) -> transparent::pczt::PqKeyOrigin {
         transparent::pczt::PqKeyOrigin::parse(
             self.seed_fingerprint,
             self.zip_number,

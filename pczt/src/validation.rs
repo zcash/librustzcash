@@ -190,7 +190,7 @@ impl Pczt {
                     input
                         .key_origins
                         .iter()
-                        .map(|(key, origin)| (key, origin.as_parsed())),
+                        .map(|(key, origin)| (key, origin.to_parsed())),
                     self.global.coin_type,
                 )
                 .map_err(|error| match error {
@@ -211,7 +211,7 @@ impl Pczt {
                     output
                         .key_origins
                         .iter()
-                        .map(|(key, origin)| (key, origin.as_parsed())),
+                        .map(|(key, origin)| (key, origin.to_parsed())),
                     self.global.coin_type,
                 )
                 .map_err(|error| match error {

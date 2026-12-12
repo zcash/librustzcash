@@ -9,6 +9,7 @@ use crate::address::TransparentAddress;
 use super::{Bip32Derivation, Bundle, Input, Output};
 #[cfg(feature = "pq-verification")]
 use {
+    super::verify::{PqCoinError, check_pq_coin},
     super::{PqInput, PqKeyOrigin, PqOutput},
     super::{PqMetadataError, verify_pq_metadata},
     crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
@@ -103,21 +104,20 @@ fn validate_body(
     body: &[u8],
     origins: &BTreeMap<[u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin>,
 ) -> Result<(), UpdaterError> {
-    // Existing origins have already been checked when inserted. No coin type is
-    // needed if the map is empty; otherwise use the origin's registered coin type.
-    let coin_type = origins
-        .values()
-        .next()
-        .map_or(133, |origin| origin.coin_type);
-    verify_pq_metadata(
-        format,
-        scheme,
-        &commitment,
-        Some(body),
-        origins.iter().map(|(key, origin)| (key, origin.clone())),
-        coin_type,
-    )
-    .map_err(map_pq_metadata_error)
+    check_pq_coin(format, scheme, &commitment, Some(body)).map_err(|error| match error {
+        PqCoinError::UnsupportedCoin => UpdaterError::UnsupportedPqCoin,
+        PqCoinError::WrongBody => UpdaterError::WrongPqBody,
+    })?;
+    // The updater checked each key origin when it stored the origin, so only the
+    // presence of each key in the new body remains to be checked.
+    if origins
+        .keys()
+        .all(|key| pq_key_in_body(body, &bonsai::PublicKey::from_array(*key)))
+    {
+        Ok(())
+    } else {
+        Err(UpdaterError::PqKeyNotInBody)
+    }
 }
 
 #[cfg(feature = "pq-verification")]
@@ -180,7 +180,7 @@ fn validate_origin(
         scheme,
         commitment,
         body,
-        core::iter::once((pubkey, origin.clone())),
+        core::iter::once((pubkey, origin)),
         coin_type,
     )
     .map_err(map_pq_metadata_error)

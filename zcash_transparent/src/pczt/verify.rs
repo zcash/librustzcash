@@ -6,6 +6,7 @@ use crate::address::TransparentAddress;
 use {
     super::PqKeyOrigin,
     crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
+    core::borrow::Borrow,
 };
 
 #[cfg(any(test, feature = "test-dependencies"))]
@@ -99,9 +100,9 @@ pub enum PqMetadataError {
 ///
 /// - Preconditions: none.
 /// - Inputs: `format`, `scheme` and `commitment` are the fields of the PQ coin. `body`
-///   is the body of the coin, if the PCZT holds it. `origins` iterates over
-///   Bonsai public keys and their key origins. `coin_type` is the coin type in
-///   the global fields of the PCZT.
+///   is the body of the coin, if the PCZT holds it. `origins` yields the encoding of
+///   each Bonsai public key with the key origin of that key, owned or borrowed.
+///   `coin_type` is the coin type in the global fields of the PCZT.
 /// - Outputs: `Ok(())`, or the first error in this list that applies:
 ///   - [`PqMetadataError::UnsupportedCoin`] if
 ///     [`supported_pq_coin`](super::supported_pq_coin) returns `false` for `format` and
@@ -114,22 +115,20 @@ pub enum PqMetadataError {
 ///     [`pq_key_in_body`](super::pq_key_in_body) returns `false` for a key in `origins`.
 /// - Side effects: none.
 #[cfg(feature = "pq-verification")]
-pub fn verify_pq_metadata<'a>(
+pub fn verify_pq_metadata<'a, O: Borrow<PqKeyOrigin>>(
     format: Format,
     scheme: Scheme,
     commitment: &Commitment,
     body: Option<&[u8]>,
-    origins: impl IntoIterator<Item = (&'a [u8; bonsai::PUBLIC_KEY_BYTES], PqKeyOrigin)>,
+    origins: impl IntoIterator<Item = (&'a [u8; bonsai::PUBLIC_KEY_BYTES], O)>,
     coin_type: u32,
 ) -> Result<(), PqMetadataError> {
-    if !super::supported_pq_coin(format, scheme) {
-        return Err(PqMetadataError::UnsupportedCoin);
-    }
-    if body.is_some_and(|body| Commitment::from_body(body) != *commitment) {
-        return Err(PqMetadataError::WrongBody);
-    }
+    check_pq_coin(format, scheme, commitment, body).map_err(|error| match error {
+        PqCoinError::UnsupportedCoin => PqMetadataError::UnsupportedCoin,
+        PqCoinError::WrongBody => PqMetadataError::WrongBody,
+    })?;
     for (key, origin) in origins {
-        if !origin.check(coin_type) {
+        if !origin.borrow().check(coin_type) {
             return Err(PqMetadataError::InvalidKeyOrigin);
         }
         if body.is_some_and(|body| {
@@ -141,6 +140,45 @@ pub fn verify_pq_metadata<'a>(
     Ok(())
 }
 
+/// The reasons for which [`check_pq_coin`] rejects a PQ coin.
+#[cfg(feature = "pq-verification")]
+pub(super) enum PqCoinError {
+    /// [`supported_pq_coin`](super::supported_pq_coin) returns `false` for the format
+    /// and the scheme of the coin.
+    UnsupportedCoin,
+    /// The body is present, and the commitment of the coin is not the commitment to the
+    /// body.
+    WrongBody,
+}
+
+/// Checks the format, the scheme and the body of a PQ coin.
+///
+/// - Preconditions: none.
+/// - Inputs: `format`, `scheme` and `commitment` are the fields of the PQ coin. `body`
+///   is the body of the coin, if the caller has it.
+/// - Outputs: `Ok(())`, or the first [`PqCoinError`] that applies. An absent body is
+///   not an error.
+/// - Side effects: none.
+#[cfg(feature = "pq-verification")]
+pub(super) fn check_pq_coin(
+    format: Format,
+    scheme: Scheme,
+    commitment: &Commitment,
+    body: Option<&[u8]>,
+) -> Result<(), PqCoinError> {
+    if !super::supported_pq_coin(format, scheme) {
+        return Err(PqCoinError::UnsupportedCoin);
+    }
+    if body.is_some_and(|body| Commitment::from_body(body) != *commitment) {
+        return Err(PqCoinError::WrongBody);
+    }
+    Ok(())
+}
+
+/// Checks the format, the scheme and the body of a PQ coin for the Verifier.
+///
+/// An absent body is not an error here. A PQ output is valid without its body, and
+/// [`PqInput::single_key`](super::PqInput::single_key) rejects a PQ input that has none.
 #[cfg(feature = "pq-verification")]
 fn verify_pq_body(
     body: Option<&[u8]>,
@@ -148,15 +186,10 @@ fn verify_pq_body(
     scheme: Scheme,
     commitment: &Commitment,
 ) -> Result<(), VerifyError> {
-    verify_pq_metadata(format, scheme, commitment, body, core::iter::empty(), 133).map_err(
-        |error| match error {
-            PqMetadataError::UnsupportedCoin => VerifyError::UnsupportedPqCoin,
-            PqMetadataError::WrongBody => VerifyError::WrongPqBody,
-            PqMetadataError::InvalidKeyOrigin | PqMetadataError::KeyNotInBody => {
-                unreachable!("no key origins are supplied")
-            }
-        },
-    )
+    check_pq_coin(format, scheme, commitment, body).map_err(|error| match error {
+        PqCoinError::UnsupportedCoin => VerifyError::UnsupportedPqCoin,
+        PqCoinError::WrongBody => VerifyError::WrongPqBody,
+    })
 }
 
 #[cfg(feature = "pq-verification")]
