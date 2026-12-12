@@ -21,8 +21,17 @@ impl Signer {
     /// height, representable signature indices, no value sum on an empty shielded
     /// bundle, and shielded deltas within the V7 pool-specific ranges; with
     /// `unstable-pczt-v3`, the stored fee and ZIP 233 amount must balance.
+    ///
+    /// With `pq-key-request`, this removes every answer to a request for ZIP 333 public
+    /// keys that the PCZT holds, because this signer did not write them.
     pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
         pczt.validate_for_signer()?;
+        #[cfg(feature = "pq-key-request")]
+        let pczt = {
+            let mut pczt = pczt;
+            crate::pq_key_request::redact_responses(&mut pczt.global);
+            pczt
+        };
         Ok(Self { pczt })
     }
 

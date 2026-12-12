@@ -29,9 +29,12 @@
 //! Each response field names its own origin, so the answers stay readable after
 //! a Redactor removes the request.
 //!
-//! Only a Signer writes answers. Before a Signer answers, it removes every answer
-//! that the PCZT already holds, so the PCZT that it returns holds only its own
-//! answers.
+//! Only a Signer writes answers. With the `pq-key-request` feature, each Signer role
+//! removes every answer that a PCZT holds when the role takes the PCZT, so the PCZT
+//! that the role returns holds only its own answers. A signer that is built without
+//! the feature returns the answers that it received. A wallet MUST therefore accept
+//! answers only from a signer that it knows to be built with the feature. A wallet
+//! that runs a Signer role of its own reads the answers first.
 
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use core::fmt::{self, Write};
@@ -453,8 +456,8 @@ mod tests {
     use crate::{
         Pczt,
         roles::{
-            combiner::Combiner, creator::Creator, redactor::Redactor, signer::Signer,
-            updater::Updater,
+            combiner::Combiner, creator::Creator, low_level_signer::Signer as LowLevelSigner,
+            redactor::Redactor, signer::Signer, updater::Updater,
         },
         transparent::PqKeyOrigin,
     };
@@ -789,6 +792,20 @@ mod tests {
             answered_keys_for(&substituted, &retained).unwrap(),
             vec![(origin, PublicKey::from_array([2; 40]))]
         );
+    }
+
+    #[test]
+    fn a_signer_that_does_not_answer_returns_no_answers() {
+        let pczt = signed(
+            requested(pczt(BranchId::Nu5), [origin(0)]),
+            PublicKey::from_array([8; 40]),
+        );
+        assert_eq!(answered_keys(&pczt).unwrap().len(), 1);
+        // Neither Signer role calls `answer_pq_key_requests` here.
+        let from_signer = Signer::new(pczt.clone()).unwrap().finish();
+        assert!(answered_keys(&from_signer).unwrap().is_empty());
+        let from_low_level_signer = LowLevelSigner::new(pczt).unwrap().finish();
+        assert!(answered_keys(&from_low_level_signer).unwrap().is_empty());
     }
 
     #[test]
