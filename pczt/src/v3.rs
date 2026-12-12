@@ -417,7 +417,7 @@ mod tests {
             mode: 0,
         };
         let key = [0x32; 40];
-        let body = [&[0x28][..], &key[..]].concat();
+        let body = [&[0x28][..], &key, &[0xac]].concat();
         let commitment = *::transparent::bundle::pq::Commitment::from_body(&body).as_bytes();
         pczt.transparent.pq_inputs.push(transparent::PqInput {
             prevout_txid: [0x11; 32],
@@ -464,9 +464,9 @@ mod tests {
             30, 0, 1, // Coin value, format and scheme.
         ]);
         expected.extend_from_slice(&commitment); // Coin commitment.
-        expected.extend_from_slice(&[1, 41, 0x28]); // Body length and key push.
+        expected.extend_from_slice(&[1, 42, 0x28]); // Body length and key push.
         expected.extend_from_slice(&key);
-        expected.push(1); // Signature count.
+        expected.extend_from_slice(&[0xac, 1]); // Body suffix and signature count.
         expected.extend_from_slice(&key);
         expected.extend_from_slice(&[0x7a; 7812]); // Exactly one fixed-size Bonsai signature.
         expected.push(1); // Key-origin count.
@@ -480,9 +480,9 @@ mod tests {
             1, 12, 0, 1, // PQ output count, value, format, scheme.
         ]);
         expected.extend_from_slice(&commitment); // Output commitment.
-        expected.extend_from_slice(&[1, 41, 0x28]); // Body length and key push.
+        expected.extend_from_slice(&[1, 42, 0x28]); // Body length and key push.
         expected.extend_from_slice(&key);
-        expected.push(1); // Key-origin count.
+        expected.extend_from_slice(&[0xac, 1]); // Body suffix and key-origin count.
         expected.extend_from_slice(&key);
         expected.extend_from_slice(&[0xa5; 32]);
         expected.extend_from_slice(&[

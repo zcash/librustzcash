@@ -67,13 +67,13 @@ use alloc::vec::Vec;
 use orchard::primitives::redpallas;
 use rand_core::{CryptoRng, Rng};
 
+use ::transparent::bundle::pq::bonsai;
 use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 #[cfg(feature = "unstable-pczt-v3")]
 use ::transparent::{
     builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-    bundle::pq::bonsai,
     sighash::SighashType,
 };
 
@@ -182,6 +182,23 @@ pub struct Signer {
 }
 
 impl Signer {
+    /// Answers requested ZIP 333 origins using a signer-controlled key source.
+    ///
+    /// A refusal removes any preexisting answer for that origin, preventing
+    /// untrusted input from being relayed as a signer-produced response.
+    /// A malformed request or response, or a
+    /// conflicting existing answer, aborts without changing the PCZT.
+    /// Deliver the result directly to the wallet over an authenticated channel:
+    /// the PCZT does not authenticate these answers.
+    pub fn answer_pq_key_requests(
+        &mut self,
+        answer: impl FnMut(
+            &crate::pq_key_request::RequestedPqKey,
+        ) -> Result<bonsai::PublicKey, crate::pq_key_request::Refusal>,
+    ) -> Result<(), crate::pq_key_request::Error> {
+        crate::pq_key_request::answer_requests(&mut self.global, answer)
+    }
+
     /// Computes the variant 0 digest of the PQ input at `index`. The body's
     /// commitment is checked before exposing a digest that could be signed.
     #[cfg(feature = "unstable-pczt-v3")]

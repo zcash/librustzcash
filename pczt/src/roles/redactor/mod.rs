@@ -16,6 +16,18 @@ pub struct Redactor {
 }
 
 impl Redactor {
+    /// Removes the global ZIP 333 key request, leaving answers intact.
+    #[cfg(feature = "transparent")]
+    pub fn redact_pq_key_request(&mut self) {
+        crate::pq_key_request::redact_request(&mut self.pczt.global);
+    }
+
+    /// Removes every ZIP 333 key answer, leaving the request intact.
+    #[cfg(feature = "transparent")]
+    pub fn redact_pq_key_responses(&mut self) {
+        crate::pq_key_request::redact_responses(&mut self.pczt.global);
+    }
+
     /// Instantiates the Redactor role with the given PCZT.
     ///
     /// Returns an error for repeated transparent outpoints or invalid modification flags.

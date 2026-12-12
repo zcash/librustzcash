@@ -131,6 +131,8 @@ pub mod roles;
 
 pub mod common;
 pub mod orchard;
+#[cfg(feature = "transparent")]
+pub mod pq_key_request;
 pub mod sapling;
 pub mod transparent;
 
