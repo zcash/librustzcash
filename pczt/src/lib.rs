@@ -908,6 +908,13 @@ impl Pczt {
         self.validate().map_err(ExtractError::InvalidPczt)?;
         self.validate_empty_balances()
             .map_err(ExtractError::InvalidPczt)?;
+        // This function checks only the range of each V7 shielded delta. The IO
+        // Finalizer, the Signer and the Spend Finalizer check the sign before they
+        // call this function. The Transaction Extractor reports a negative Sapling
+        // or Orchard delta as a V7 consensus error after it extracts the bundles.
+        // The other callers, such as `Pczt::into_effects`, do not check the sign.
+        self.validate_v7_shielded_ranges()
+            .map_err(ExtractError::InvalidPczt)?;
         let Pczt {
             global,
             transparent,
@@ -1604,6 +1611,12 @@ impl core::error::Error for ParseError {}
 
 #[cfg(all(test, any(feature = "io-finalizer", feature = "signer")))]
 mod extraction_tests {
+    use alloc::collections::BTreeMap;
+
+    use proptest::{
+        strategy::{Strategy, ValueTree},
+        test_runner::TestRunner,
+    };
     use zcash_primitives::transaction::{
         EffectsOnly, TransactionBalanceError, TransactionData, TxVersion,
         sighash::{PrecomputedSighashData, SignableInput},
@@ -1611,7 +1624,69 @@ mod extraction_tests {
     };
     use zcash_protocol::consensus::{BlockHeight, BranchId};
 
-    use crate::{ExtractError, roles::creator::Creator};
+    use crate::{ExtractError, orchard::testing::dummy_action, roles::creator::Creator};
+
+    #[cfg(feature = "signer")]
+    use crate::roles::signer::Signer;
+
+    #[test]
+    fn v5_v6_negative_sapling_balance_reaches_high_level_roles() {
+        let output = ::sapling::bundle::testing::arb_output_description(1)
+            .new_tree(&mut TestRunner::deterministic())
+            .unwrap()
+            .current();
+        for (branch, version) in [
+            (BranchId::Nu5, TxVersion::V5),
+            (BranchId::Nu6_3, TxVersion::V6),
+        ] {
+            let mut pczt =
+                Creator::new(branch.into(), 10_000_000, 133, Some([0; 32]), Some([0; 32]))
+                    .unwrap()
+                    .build()
+                    .unwrap();
+            // Effects-only extraction and Signer initialization do not require a proof.
+            pczt.sapling.outputs.push(crate::sapling::Output {
+                cv: output.cv().to_bytes(),
+                cmu: output.cmu().to_bytes(),
+                ephemeral_key: output.ephemeral_key().0,
+                enc_ciphertext: output.enc_ciphertext().to_vec(),
+                out_ciphertext: output.out_ciphertext().to_vec(),
+                zkproof: None,
+                recipient: None,
+                value: None,
+                rseed: None,
+                rcv: None,
+                ock: None,
+                zip32_derivation: None,
+                user_address: None,
+                proprietary: BTreeMap::new(),
+            });
+            pczt.sapling.value_sum = -1;
+            assert_eq!(pczt.clone().into_effects().unwrap().version(), version);
+            #[cfg(feature = "signer")]
+            assert!(Signer::new(pczt).is_ok());
+        }
+    }
+
+    #[test]
+    fn v5_v6_negative_orchard_balance_reaches_high_level_roles() {
+        for (branch, version) in [
+            (BranchId::Nu5, TxVersion::V5),
+            (BranchId::Nu6_3, TxVersion::V6),
+        ] {
+            let mut pczt =
+                Creator::new(branch.into(), 10_000_000, 133, Some([0; 32]), Some([0; 32]))
+                    .unwrap()
+                    .build()
+                    .unwrap();
+            pczt.orchard.actions.push(dummy_action());
+            pczt.orchard.actions.push(dummy_action());
+            pczt.orchard.value_sum = (1, true);
+            assert_eq!(pczt.clone().into_effects().unwrap().version(), version);
+            #[cfg(feature = "signer")]
+            assert!(Signer::new(pczt).is_ok());
+        }
+    }
 
     #[test]
     fn transaction_balance_error_preserves_fee_source() {
