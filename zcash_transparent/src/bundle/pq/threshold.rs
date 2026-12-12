@@ -1,0 +1,444 @@
+//! The threshold body of post-quantum threshold (k-of-n) wallets, as the draft Revision 1
+//! of [ZIP 48] specifies it.
+//!
+//! A threshold body is the script that an address of a threshold wallet commits to. It
+//! uses the signature-check opcodes of [ZIP 273]. A threshold body with keys `K1` to `Kn`
+//! and threshold `k` is the script
+//!
+//! ```text
+//! <K1> OP_CHECKPQSIG <K2> OP_CHECKPQSIGADD … <Kn> OP_CHECKPQSIGADD <k> OP_NUMEQUAL
+//! ```
+//!
+//! where each `<Ki>` is a direct push of a 40-byte Bonsai public key and `<k>` is the
+//! shortest push of the number `k`. An input that spends it supplies one argument for each
+//! key, in reverse order of the keys: a signature by that key, or an empty item. Exactly `k`
+//! of the arguments are signatures, because `k + 1` valid signatures make `OP_NUMEQUAL`
+//! fail.
+//!
+//! [ZIP 273]: https://zips.z.cash/zip-0273#signature-checks
+//! [ZIP 48]: https://zips.z.cash/zip-0048
+
+use alloc::vec::Vec;
+use core::fmt;
+
+use zcash_script::{
+    opcode::Operation,
+    pattern::push_num,
+    pq::{OP_CHECKPQSIG, OP_CHECKPQSIGADD},
+};
+
+use super::{
+    Commitment, Push,
+    bonsai::{PUBLIC_KEY_BYTES, PUSH_PUBLIC_KEY, PublicKey, SIGNATURE_BYTES},
+};
+
+/// The opcode that ends a threshold body: it compares the count of valid signatures with
+/// the threshold.
+const OP_NUMEQUAL: u8 = Operation::OP_NUMEQUAL as u8;
+
+/// The most keys that a threshold body can have: `MaxCosigners` of the draft Revision 1 of
+/// ZIP 48.
+///
+/// ZIP 273 allows at most 20 checks with a signature in one input, and a spend of a
+/// threshold body has a signature for exactly the threshold number of keys. With at most
+/// this many keys, a spend is possible for every threshold. The bound also keeps a
+/// threshold body and its input script below the relay limits of ZIP 273.
+pub const MAX_KEYS: usize = 20;
+
+/// The size of one key in a threshold body: a direct push of the key, then a checking
+/// opcode.
+const KEY_ENTRY_BYTES: usize = 1 + PUBLIC_KEY_BYTES + 1;
+
+/// A k-of-n threshold body: see the module documentation for the script.
+///
+/// Invariants: it has from 1 to [`MAX_KEYS`] keys, no key occurs twice, and the threshold
+/// is from 1 to the number of keys.
+///
+/// Key order: [`Self::new`] sorts the keys, as the draft Revision 1 of ZIP 48 requires.
+/// [`Self::parse`] keeps the order of the parsed script and does not require sorted keys,
+/// because the consensus rules of ZIP 273 accept every order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThresholdBody {
+    required: u8,
+    keys: Vec<PublicKey>,
+}
+
+/// An error in building, parsing or spending a [`ThresholdBody`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ThresholdBodyError {
+    /// The script is not a threshold body.
+    NotThresholdBody,
+    /// The body has no key, or more than [`MAX_KEYS`] keys.
+    KeyCount(usize),
+    /// The threshold is 0, or more than the number of keys.
+    Required {
+        /// The threshold.
+        required: u8,
+        /// The number of keys.
+        keys: usize,
+    },
+    /// A key occurs more than once.
+    DuplicateKey,
+    /// Fewer keys have a signature than the threshold requires.
+    NotEnoughSignatures {
+        /// The number of keys that have a signature.
+        found: usize,
+        /// The threshold.
+        required: u8,
+    },
+}
+
+impl fmt::Display for ThresholdBodyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotThresholdBody => f.write_str("the script is not a threshold body"),
+            Self::KeyCount(count) => {
+                write!(f, "a threshold body has 1 to {MAX_KEYS} keys, not {count}")
+            }
+            Self::Required { required, keys } => {
+                write!(f, "a threshold of {required} is invalid for {keys} keys")
+            }
+            Self::DuplicateKey => f.write_str("a key occurs twice in the threshold body"),
+            Self::NotEnoughSignatures { found, required } => {
+                write!(
+                    f,
+                    "{found} keys have a signature, but {required} are required"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for ThresholdBodyError {}
+
+/// Returns the shortest push of the threshold `required`.
+fn push_required(required: u8) -> Vec<u8> {
+    Vec::from(&push_num(i64::from(required)))
+}
+
+impl ThresholdBody {
+    /// Constructs the threshold body that requires `required` signatures from `keys`.
+    ///
+    /// The body holds the keys sorted by their 40-byte encoding, as the draft Revision 1 of
+    /// ZIP 48 requires, so every member that holds the same keys builds the same body.
+    ///
+    /// # Errors
+    ///
+    /// - [`ThresholdBodyError::KeyCount`] if `keys` is empty or has more than [`MAX_KEYS`]
+    ///   keys.
+    /// - [`ThresholdBodyError::DuplicateKey`] if a key occurs twice.
+    /// - [`ThresholdBodyError::Required`] if `required` is 0 or more than the number of
+    ///   keys.
+    pub fn new(required: u8, mut keys: Vec<PublicKey>) -> Result<Self, ThresholdBodyError> {
+        keys.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        Self::checked(required, keys)
+    }
+
+    fn checked(required: u8, keys: Vec<PublicKey>) -> Result<Self, ThresholdBodyError> {
+        if keys.is_empty() || keys.len() > MAX_KEYS {
+            return Err(ThresholdBodyError::KeyCount(keys.len()));
+        }
+        if keys
+            .iter()
+            .enumerate()
+            .any(|(i, key)| keys[..i].contains(key))
+        {
+            return Err(ThresholdBodyError::DuplicateKey);
+        }
+        if required == 0 || usize::from(required) > keys.len() {
+            return Err(ThresholdBodyError::Required {
+                required,
+                keys: keys.len(),
+            });
+        }
+        Ok(Self { required, keys })
+    }
+
+    /// Parses `body` as a threshold body.
+    ///
+    /// The keys keep the order in which `body` holds them; parsing does not require them to
+    /// be sorted.
+    ///
+    /// # Errors
+    ///
+    /// - [`ThresholdBodyError::NotThresholdBody`] if `body` does not follow the template
+    ///   exactly, with the shortest push of the threshold and no other bytes.
+    /// - [`ThresholdBodyError::NotThresholdBody`] also if the threshold is 0 or more than
+    ///   [`MAX_KEYS`].
+    /// - [`ThresholdBodyError::KeyCount`] if `body` holds no key or more than [`MAX_KEYS`]
+    ///   keys.
+    /// - [`ThresholdBodyError::DuplicateKey`] if a key occurs twice.
+    /// - [`ThresholdBodyError::Required`] if the threshold is more than the number of keys.
+    pub fn parse(body: &[u8]) -> Result<Self, ThresholdBodyError> {
+        let not_threshold = ThresholdBodyError::NotThresholdBody;
+        let (last, tail) = body.split_last().ok_or(not_threshold)?;
+        if *last != OP_NUMEQUAL {
+            return Err(not_threshold);
+        }
+        let mut keys = Vec::new();
+        let mut rest = tail;
+        while let [PUSH_PUBLIC_KEY, after_push @ ..] = rest {
+            let (key, after_key) = after_push
+                .split_at_checked(PUBLIC_KEY_BYTES)
+                .ok_or(not_threshold)?;
+            let (opcode, after_opcode) = after_key.split_first().ok_or(not_threshold)?;
+            let expected = if keys.is_empty() {
+                OP_CHECKPQSIG
+            } else {
+                OP_CHECKPQSIGADD
+            };
+            if *opcode != expected {
+                return Err(not_threshold);
+            }
+            keys.push(PublicKey::from_bytes(key).map_err(|_| not_threshold)?);
+            rest = after_opcode;
+        }
+        // What remains is the push of the threshold. The threshold is at most `MAX_KEYS`,
+        // so a valid push is one or two bytes; anything else is not a threshold body.
+        let required = (1..=u8::MAX)
+            .take(MAX_KEYS)
+            .find(|required| push_required(*required) == rest)
+            .ok_or(not_threshold)?;
+        Self::checked(required, keys)
+    }
+
+    /// Returns the number of signatures that a spend requires.
+    pub fn required(&self) -> u8 {
+        self.required
+    }
+
+    /// Returns the keys, in the order of the body.
+    pub fn keys(&self) -> &[PublicKey] {
+        &self.keys
+    }
+
+    /// Returns the body script.
+    pub fn to_body(&self) -> Vec<u8> {
+        let push = push_required(self.required);
+        let mut body = Vec::with_capacity(self.keys.len() * KEY_ENTRY_BYTES + push.len() + 1);
+        for (i, key) in self.keys.iter().enumerate() {
+            body.push(PUSH_PUBLIC_KEY);
+            body.extend_from_slice(key.as_bytes());
+            body.push(if i == 0 {
+                OP_CHECKPQSIG
+            } else {
+                OP_CHECKPQSIGADD
+            });
+        }
+        body.extend_from_slice(&push);
+        body.push(OP_NUMEQUAL);
+        body
+    }
+
+    /// Returns the format-0 commitment to the body.
+    pub fn commitment(&self) -> Commitment {
+        Commitment::from_body(&self.to_body())
+    }
+
+    /// Returns the size in bytes of the input script that spends this body with exactly
+    /// [`Self::required`] signatures: the shortest push of each signature, an empty
+    /// argument for each other key, then the shortest push of the body.
+    pub fn spend_script_size(&self) -> usize {
+        let signature = [0; SIGNATURE_BYTES];
+        let body = self.to_body();
+        let signers = usize::from(self.required);
+        signers * Push::shortest(&signature).len(&signature)
+            + (self.keys.len() - signers) * Push::shortest(&[]).len(&[])
+            + Push::shortest(&body).len(&body)
+    }
+
+    /// Returns the arguments of an input script that spends this body, before the body
+    /// itself: one argument for each key, in reverse order of the keys.
+    ///
+    /// Inputs: `signature_of` returns the signature of a key, or `None` if that key has not
+    /// signed. The caller checks each signature before it gives it here.
+    ///
+    /// Outputs: the first [`Self::required`] keys, in the order of the body, that have a
+    /// signature give their signature. Every other key gives an empty argument, so the
+    /// arguments hold exactly the threshold number of signatures.
+    ///
+    /// # Errors
+    ///
+    /// [`ThresholdBodyError::NotEnoughSignatures`] if fewer keys than the threshold have a
+    /// signature.
+    pub fn spend_arguments<'a>(
+        &self,
+        signature_of: impl Fn(&PublicKey) -> Option<&'a [u8; SIGNATURE_BYTES]>,
+    ) -> Result<Vec<&'a [u8]>, ThresholdBodyError> {
+        let mut used = 0;
+        let mut arguments: Vec<&'a [u8]> = Vec::with_capacity(self.keys.len());
+        for key in &self.keys {
+            match signature_of(key) {
+                Some(signature) if used < usize::from(self.required) => {
+                    used += 1;
+                    arguments.push(&signature[..]);
+                }
+                _ => arguments.push(&[][..]),
+            }
+        }
+        if used < usize::from(self.required) {
+            return Err(ThresholdBodyError::NotEnoughSignatures {
+                found: used,
+                required: self.required,
+            });
+        }
+        arguments.reverse();
+        Ok(arguments)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{vec, vec::Vec};
+
+    use super::{MAX_KEYS, ThresholdBody, ThresholdBodyError};
+    use crate::bundle::pq::bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES};
+
+    fn key(id: u8) -> PublicKey {
+        PublicKey::from_array([id; PUBLIC_KEY_BYTES])
+    }
+
+    #[test]
+    fn a_two_of_three_matches_the_zip_273_template() {
+        let body = ThresholdBody::new(2, vec![key(0xc), key(0xa), key(0xb)]).unwrap();
+        assert_eq!(body.keys(), [key(0xa), key(0xb), key(0xc)]);
+        let bytes = body.to_body();
+        // Three 42-byte key entries, `OP_2` and `OP_NUMEQUAL`, as in ZIP 273's 2-of-3.
+        assert_eq!(bytes.len(), 128);
+        let mut expected = Vec::new();
+        for (id, opcode) in [(0xa, 0xba), (0xb, 0xbc), (0xc, 0xbc)] {
+            expected.push(0x28);
+            expected.extend_from_slice(&[id; PUBLIC_KEY_BYTES]);
+            expected.push(opcode);
+        }
+        expected.extend_from_slice(&[0x52, 0x9c]);
+        assert_eq!(bytes, expected);
+        assert_eq!(ThresholdBody::parse(&bytes), Ok(body));
+    }
+
+    #[test]
+    fn a_threshold_above_sixteen_uses_a_one_byte_push() {
+        let keys: Vec<_> = (1..=20).map(key).collect();
+        let body = ThresholdBody::new(17, keys).unwrap();
+        let bytes = body.to_body();
+        assert_eq!(&bytes[bytes.len() - 3..], &[0x01, 17, 0x9c]);
+        assert_eq!(ThresholdBody::parse(&bytes), Ok(body));
+    }
+
+    #[test]
+    fn parsing_keeps_the_order_of_the_body() {
+        let sorted = ThresholdBody::new(1, vec![key(1), key(2)]).unwrap();
+        let mut bytes = sorted.to_body();
+        // Swap the two keys, keeping each entry's checking opcode in place.
+        bytes[1..=PUBLIC_KEY_BYTES].copy_from_slice(&[2; PUBLIC_KEY_BYTES]);
+        bytes[PUBLIC_KEY_BYTES + 3..2 * PUBLIC_KEY_BYTES + 3]
+            .copy_from_slice(&[1; PUBLIC_KEY_BYTES]);
+        assert_eq!(
+            ThresholdBody::parse(&bytes).unwrap().keys(),
+            [key(2), key(1)]
+        );
+    }
+
+    #[test]
+    fn parsing_refuses_other_scripts() {
+        let bytes = ThresholdBody::new(2, vec![key(1), key(2), key(3)])
+            .unwrap()
+            .to_body();
+        let not = Err(ThresholdBodyError::NotThresholdBody);
+        assert_eq!(ThresholdBody::parse(&[]), not);
+        assert_eq!(ThresholdBody::parse(&key(1).single_key_body()), not);
+        let mut trailing = bytes.clone();
+        trailing.push(0x9c);
+        assert_eq!(ThresholdBody::parse(&trailing), not);
+        let mut second_check = bytes.clone();
+        second_check[2 * (PUBLIC_KEY_BYTES + 2) - 1] = 0xba;
+        assert_eq!(ThresholdBody::parse(&second_check), not);
+        // `<2>` written as a one-byte push instead of `OP_2`.
+        let mut long_push = bytes[..bytes.len() - 2].to_vec();
+        long_push.extend_from_slice(&[0x01, 2, 0x9c]);
+        assert_eq!(ThresholdBody::parse(&long_push), not);
+        let mut zero = bytes[..bytes.len() - 2].to_vec();
+        zero.extend_from_slice(&[0x00, 0x9c]);
+        assert_eq!(ThresholdBody::parse(&zero), not);
+    }
+
+    #[test]
+    fn construction_checks_the_keys_and_the_threshold() {
+        assert_eq!(
+            ThresholdBody::new(1, vec![]),
+            Err(ThresholdBodyError::KeyCount(0))
+        );
+        let too_many: Vec<_> = (0..=20).map(key).collect();
+        assert_eq!(too_many.len(), MAX_KEYS + 1);
+        assert_eq!(
+            ThresholdBody::new(1, too_many),
+            Err(ThresholdBodyError::KeyCount(MAX_KEYS + 1))
+        );
+        assert_eq!(
+            ThresholdBody::new(1, vec![key(1), key(1)]),
+            Err(ThresholdBodyError::DuplicateKey)
+        );
+        assert_eq!(
+            ThresholdBody::new(0, vec![key(1)]),
+            Err(ThresholdBodyError::Required {
+                required: 0,
+                keys: 1
+            })
+        );
+        assert_eq!(
+            ThresholdBody::new(3, vec![key(1), key(2)]),
+            Err(ThresholdBodyError::Required {
+                required: 3,
+                keys: 2
+            })
+        );
+    }
+
+    #[test]
+    fn spend_script_size_matches_a_built_input_script() {
+        for (required, count) in [(1, 1), (2, 3), (3, 5), (20, 20)] {
+            let body = ThresholdBody::new(required, (1..=count).map(key).collect()).unwrap();
+            let signature = [7; SIGNATURE_BYTES];
+            let arguments = body.spend_arguments(|_| Some(&signature)).unwrap();
+            let script = crate::bundle::pq::input_script(
+                &arguments,
+                &zcash_script::script::Code(body.to_body()),
+            )
+            .unwrap();
+            assert_eq!(body.spend_script_size(), script.0.0.len());
+        }
+    }
+
+    #[test]
+    fn spend_arguments_use_exactly_the_threshold_in_reverse_key_order() {
+        let body = ThresholdBody::new(2, vec![key(1), key(2), key(3)]).unwrap();
+        let signature = |id: u8| [id; SIGNATURE_BYTES];
+        let (one, two, three) = (signature(1), signature(2), signature(3));
+        // Keys 1 and 3 signed: the arguments are key 3, key 2 and key 1.
+        let arguments = body
+            .spend_arguments(|key| match key.as_bytes()[0] {
+                1 => Some(&one),
+                3 => Some(&three),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(arguments, [&three[..], &[][..], &one[..]]);
+        // All three signed: only the first two keys of the body are used.
+        let arguments = body
+            .spend_arguments(|key| match key.as_bytes()[0] {
+                1 => Some(&one),
+                2 => Some(&two),
+                _ => Some(&three),
+            })
+            .unwrap();
+        assert_eq!(arguments, [&[][..], &two[..], &one[..]]);
+        assert_eq!(
+            body.spend_arguments(|key| (key.as_bytes()[0] == 2).then_some(&two)),
+            Err(ThresholdBodyError::NotEnoughSignatures {
+                found: 1,
+                required: 2
+            })
+        );
+    }
+}

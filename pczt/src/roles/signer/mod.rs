@@ -196,7 +196,7 @@ impl Signer {
             .pq_inputs()
             .get(index)
             .ok_or(Error::InvalidIndex)?;
-        input.single_key().map_err(Error::PqVerify)?;
+        input.spend_body().map_err(Error::PqVerify)?;
         let PcztSighashData::V7(data) = &self.sighash_data else {
             return Err(Error::UnsupportedPqTransaction);
         };
@@ -225,6 +225,35 @@ impl Signer {
         Ok(())
     }
 
+    /// Adds a separately produced Bonsai signature by `key`, verifying it under the
+    /// input's V7 digest before storing it.
+    ///
+    /// `key` must be a key of the input's single-key or threshold body.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidIndex`] if there is no PQ input at `index`.
+    /// - The errors of [`Self::pq_sighash`].
+    /// - [`Error::TransparentSign`] if `key` is not a key of the body, or if `signature`
+    ///   does not verify.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn append_pq_signature_by(
+        &mut self,
+        index: usize,
+        key: &bonsai::PublicKey,
+        signature: bonsai::Signature,
+    ) -> Result<(), Error> {
+        let digest = self.pq_sighash(index)?;
+        self.transparent
+            .pq_inputs_mut()
+            .get_mut(index)
+            .ok_or(Error::InvalidIndex)?
+            .append_signature_by(key, digest, signature)
+            .map_err(Error::TransparentSign)?;
+        self.global.freeze_modifications();
+        Ok(())
+    }
+
     /// Signs every PQ input in one atomic batch with a [`PqSigner`].
     ///
     /// An empty PQ input list is an error, not a successful signing. A missing
@@ -247,11 +276,8 @@ impl Signer {
         indices: &[usize],
         signer: &S,
     ) -> Result<(), PqSigningError<S::Error>> {
-        if indices.is_empty() {
-            return Err(PqSigningError::NoInputsSelected);
-        }
+        let mut selections = Vec::with_capacity(indices.len());
         let mut seen = alloc::collections::BTreeSet::new();
-        let mut requests = Vec::with_capacity(indices.len());
         for &index in indices {
             if !seen.insert(index) {
                 return Err(PqSigningError::DuplicateInput(index));
@@ -262,8 +288,66 @@ impl Signer {
                 .get(index)
                 .ok_or(PqSigningError::Pczt(Error::InvalidIndex))?;
             let key = input.single_key().map_err(PqSigningError::InvalidBody)?;
-            let digest = self.pq_sighash(index).map_err(PqSigningError::Pczt)?;
-            requests.push(PqSigningRequest::new(key, digest));
+            selections.push((index, key));
+        }
+        self.sign_pq_keys(&selections, signer)
+    }
+
+    /// Signs the selected PQ inputs in one atomic batch, each with a selected key of its
+    /// body. This signs a threshold body with the keys that the signer holds.
+    ///
+    /// Inputs: `selections` holds pairs of a PQ input index and a key of that input's
+    /// single-key or threshold body. Each pair must be distinct, and the list must not be
+    /// empty. An input can occur in more than one pair, with different keys.
+    ///
+    /// This method checks only that each key is a key of its input's body. It does not
+    /// check that the body, the outputs or the change belong to a policy that the caller
+    /// accepted. The caller must make those checks before it signs.
+    ///
+    /// All selected bodies, keys and digests are checked before the signer is asked. A
+    /// missing key, an incorrect signature count, or an invalid signature rejects the
+    /// entire batch without storing any signature.
+    ///
+    /// # Errors
+    ///
+    /// - [`PqSigningError::NoInputsSelected`] if `selections` is empty.
+    /// - [`PqSigningError::DuplicateInput`] if a pair occurs twice; it holds the PQ input
+    ///   index of the pair.
+    /// - [`PqSigningError::InvalidBody`] if a body is missing, does not match its coin, or is
+    ///   neither a single-key nor a threshold body.
+    /// - [`PqSigningError::KeyNotInBody`] if the key of a pair is not a key of its input's
+    ///   body; it holds the position of the pair in `selections`.
+    /// - [`PqSigningError::MissingKey`] if the signer does not hold the key of a pair; it
+    ///   holds the position of the pair in `selections`.
+    /// - [`PqSigningError::InvalidSignature`] if a returned signature does not verify; it
+    ///   holds the PQ input index of the pair.
+    /// - The other errors of [`Self::sign_pq_indices`].
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn sign_pq_keys<S: PqSigner>(
+        &mut self,
+        selections: &[(usize, bonsai::PublicKey)],
+        signer: &S,
+    ) -> Result<(), PqSigningError<S::Error>> {
+        if selections.is_empty() {
+            return Err(PqSigningError::NoInputsSelected);
+        }
+        let mut seen = alloc::collections::BTreeSet::new();
+        let mut requests = Vec::with_capacity(selections.len());
+        for (position, (index, key)) in selections.iter().enumerate() {
+            if !seen.insert((*index, *key.as_bytes())) {
+                return Err(PqSigningError::DuplicateInput(*index));
+            }
+            let input = self
+                .transparent
+                .pq_inputs()
+                .get(*index)
+                .ok_or(PqSigningError::Pczt(Error::InvalidIndex))?;
+            let body = input.spend_body().map_err(PqSigningError::InvalidBody)?;
+            if !body.contains(key) {
+                return Err(PqSigningError::KeyNotInBody(position));
+            }
+            let digest = self.pq_sighash(*index).map_err(PqSigningError::Pczt)?;
+            requests.push(PqSigningRequest::new(*key, digest));
         }
         let signatures = match signer.sign(&requests).map_err(PqSigningError::Signer)? {
             PqSigningOutcome::Signed(signatures) if signatures.len() == requests.len() => {
@@ -272,16 +356,18 @@ impl Signer {
             PqSigningOutcome::Signed(_) => return Err(PqSigningError::WrongSignatureCount),
             PqSigningOutcome::MissingKey(index) => return Err(PqSigningError::MissingKey(index)),
         };
-        for (&index, (request, signature)) in indices.iter().zip(requests.iter().zip(&signatures)) {
+        for ((index, _), (request, signature)) in
+            selections.iter().zip(requests.iter().zip(&signatures))
+        {
             if !request
                 .public_key()
                 .verify(request.signature_digest(), signature)
             {
-                return Err(PqSigningError::InvalidSignature(index));
+                return Err(PqSigningError::InvalidSignature(*index));
             }
         }
-        for (&index, signature) in indices.iter().zip(signatures) {
-            self.append_pq_signature(index, signature)
+        for ((index, key), signature) in selections.iter().zip(signatures) {
+            self.append_pq_signature_by(*index, key, signature)
                 .map_err(PqSigningError::Pczt)?;
         }
         Ok(())
@@ -911,10 +997,14 @@ pub enum Error {
 pub enum PqSigningError<E> {
     /// No inputs were selected for signing.
     NoInputsSelected,
-    /// The same input was selected more than once.
+    /// The same pair of a PQ input and a key was selected more than once. Holds the PQ
+    /// input index.
     DuplicateInput(usize),
     /// The PQ body is absent, inconsistent, or unsupported.
     InvalidBody(transparent::pczt::VerifyError),
+    /// A selected key is not a key of its input's body. Holds the position of the pair in
+    /// the selected list.
+    KeyNotInBody(usize),
     /// The PCZT cannot supply a valid signature digest.
     Pczt(Error),
     /// The external signer failed.
@@ -923,7 +1013,8 @@ pub enum PqSigningError<E> {
     MissingKey(usize),
     /// The signer returned the wrong number of signatures.
     WrongSignatureCount,
-    /// The signature for this input does not verify.
+    /// The signature for a selected key of an input does not verify. Holds the PQ input
+    /// index.
     InvalidSignature(usize),
 }
 

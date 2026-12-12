@@ -5,7 +5,7 @@ use crate::address::TransparentAddress;
 #[cfg(feature = "pq-verification")]
 use {
     super::PqKeyOrigin,
-    crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
+    crate::bundle::pq::{Commitment, Format, Scheme, SpendBody, bonsai},
     core::borrow::Borrow,
 };
 
@@ -206,19 +206,32 @@ impl<V> super::PqInput<V> {
 
     /// Returns the key named by this input's supported single-key body, after
     /// checking the body against the spent coin's commitment.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Self::spend_body`].
+    /// - [`VerifyError::PqBodyHasSeveralKeys`] if the body is a threshold body. The caller
+    ///   must then name the key that signs.
     pub fn single_key(&self) -> Result<bonsai::PublicKey, VerifyError> {
+        match self.spend_body()? {
+            SpendBody::SingleKey(key) => Ok(key),
+            SpendBody::Threshold(_) => Err(VerifyError::PqBodyHasSeveralKeys),
+        }
+    }
+
+    /// Returns the parsed body of this input: a single-key body or a threshold body. The
+    /// method first checks the body against the commitment of the spent coin.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Self::verify_body`].
+    /// - [`VerifyError::MissingPqBody`] if the input has no body.
+    /// - [`VerifyError::UnsupportedPqBody`] if the body is neither a single-key body nor a
+    ///   threshold body.
+    pub fn spend_body(&self) -> Result<SpendBody, VerifyError> {
         self.verify_body()?;
         let body = self.body.as_deref().ok_or(VerifyError::MissingPqBody)?;
-        let key_bytes = body
-            .get(1..1 + bonsai::PUBLIC_KEY_BYTES)
-            .ok_or(VerifyError::UnsupportedPqBody)?;
-        let key =
-            bonsai::PublicKey::from_bytes(key_bytes).map_err(|_| VerifyError::UnsupportedPqBody)?;
-        if body == key.single_key_body().as_slice() {
-            Ok(key)
-        } else {
-            Err(VerifyError::UnsupportedPqBody)
-        }
+        SpendBody::parse(body).ok_or(VerifyError::UnsupportedPqBody)
     }
 }
 
@@ -254,7 +267,11 @@ pub enum VerifyError {
     /// The PQ input has no body.
     #[cfg(feature = "pq-verification")]
     MissingPqBody,
-    /// This body is not a supported single-key spend.
+    /// The body is neither a single-key body nor a threshold body.
     #[cfg(feature = "pq-verification")]
     UnsupportedPqBody,
+    /// The body is a threshold body, but the operation takes no key. The caller must use
+    /// an operation that names the key that signs.
+    #[cfg(feature = "pq-verification")]
+    PqBodyHasSeveralKeys,
 }

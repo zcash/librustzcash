@@ -54,10 +54,11 @@ use zcash_script::script::{self, Evaluable};
 
 #[cfg(feature = "unstable-pczt-v3")]
 use {
+    ::transparent::builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
     pczt::{
         ExtractError,
         common::{LockTimeInput, determine_lock_time},
-        roles::{io_finalizer, tx_extractor},
+        roles::{io_finalizer, signer::PqSigningError, tx_extractor},
     },
     zcash_primitives::transaction::{
         TxVersion,
@@ -1142,6 +1143,143 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
             &BonsaiSignatureChecker::new(*sighash.as_ref(), tx.lock_time(), input.sequence()),
         )
         .unwrap();
+}
+
+/// A [`PqSigner`] that holds one Bonsai signing key in memory.
+#[cfg(feature = "unstable-pczt-v3")]
+struct OneKeyPqSigner(SigningKey);
+
+#[cfg(feature = "unstable-pczt-v3")]
+impl PqSigner for OneKeyPqSigner {
+    type Error = Infallible;
+
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Infallible> {
+        let mut signatures = Vec::with_capacity(requests.len());
+        for (position, request) in requests.iter().enumerate() {
+            if request.public_key().as_bytes() != &self.0.public_key() {
+                return Ok(PqSigningOutcome::MissingKey(position));
+            }
+            let signature = self
+                .0
+                .sign(request.signature_digest(), pq::SIGNING_CONTEXT)
+                .unwrap();
+            signatures.push(pq::bonsai::Signature::from_bytes(&signature).unwrap());
+        }
+        Ok(PqSigningOutcome::Signed(signatures))
+    }
+}
+
+/// A 2-of-3 threshold coin over the Bonsai keys of three members. Two members sign separate
+/// copies of the PCZT, and the combined PCZT finalizes into a spend that verifies.
+#[test]
+#[cfg(feature = "unstable-pczt-v3")]
+fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
+    let params = nu8_test_network();
+    let member = |id: u8| {
+        let key = SigningKey::from_seed(
+            KeyMode::Regular,
+            &mut [id; pq::bonsai::SECRET_BYTES],
+            [id; pq::bonsai::PUBLIC_SEED_BYTES],
+        );
+        let public_key = pq::bonsai::PublicKey::from_array(key.public_key());
+        (OneKeyPqSigner(key), public_key)
+    };
+    let members = [member(1), member(2), member(3)];
+    let threshold = ::transparent::bundle::pq::threshold::ThresholdBody::new(
+        2,
+        members.iter().map(|(_, key)| *key).collect(),
+    )
+    .unwrap();
+    let coin = pq::Output::new(
+        Zatoshis::const_from_u64(800_000),
+        pq::Scheme::BONSAI,
+        threshold.commitment(),
+    );
+    let input = PqInputInfo::from_parts(
+        transparent::OutPoint::fake(),
+        coin.clone(),
+        script::Code(threshold.to_body()),
+    )
+    .unwrap();
+    let mut builder = Builder::new(
+        params,
+        12.into(),
+        BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: None,
+            ironwood_anchor: None,
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
+    );
+    builder
+        .propose_version::<zip317::FeeRule>(TxVersion::V7)
+        .unwrap();
+    builder.add_transparent_pq_input(input);
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    // The change returns to the group's own commitment.
+    builder.add_transparent_pq_output(pq::Output::new(
+        (coin.value() - fee).unwrap(),
+        pq::Scheme::BONSAI,
+        *coin.commitment(),
+    ));
+    let PcztResult { pczt_parts, .. } = builder
+        .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+        .unwrap();
+    let pczt = Creator::build_from_parts(pczt_parts).unwrap();
+    let pczt = IoFinalizer::new(pczt)
+        .finalize_io(UnwrapErr(SysRng))
+        .unwrap();
+    check_v3_round_trip(&pczt);
+
+    let sign = |pczt: Pczt, (signer, key): &(OneKeyPqSigner, pq::bonsai::PublicKey)| {
+        let mut signer_role = Signer::new(pczt).unwrap();
+        signer_role.sign_pq_keys(&[(0, *key)], signer).unwrap();
+        signer_role.finish()
+    };
+    // A key that is not in the body cannot sign.
+    let outsider = member(4);
+    let mut signer_role = Signer::new(pczt.clone()).unwrap();
+    assert!(matches!(
+        signer_role.sign_pq_keys(&[(0, outsider.1)], &outsider.0),
+        Err(PqSigningError::KeyNotInBody(0))
+    ));
+    // One signature of a 2-of-3 is not enough.
+    assert!(
+        SpendFinalizer::new(sign(pczt.clone(), &members[1]))
+            .finalize_spends()
+            .is_err()
+    );
+    let combined = Combiner::new(vec![
+        sign(pczt.clone(), &members[0]),
+        sign(pczt, &members[2]),
+    ])
+    .combine()
+    .unwrap();
+    check_v3_round_trip(&combined);
+    let finalized = SpendFinalizer::new(combined).finalize_spends().unwrap();
+    let sighashes = V7SighashData::from_transaction(
+        &finalized.clone().into_effects().unwrap(),
+        &(),
+        &finalized.transparent_signing_context().unwrap(),
+    )
+    .unwrap();
+    let tx = TransactionExtractor::new(finalized)
+        .extract(UnwrapErr(SysRng))
+        .unwrap();
+    tx.check_v7_contextual_rules(&params, BlockHeight::from_u32(12))
+        .unwrap();
+    let bundle = tx.transparent_bundle().unwrap();
+    assert_eq!(bundle.pq_inputs().len(), 1);
+    let sighash = sighashes
+        .signature_hash(&V7SignatureContext::Pq { index: 0 })
+        .unwrap();
+    let input = &bundle.pq_inputs()[0];
+    coin.verify_spend(
+        input.script_sig(),
+        &BonsaiSignatureChecker::new(*sighash.as_ref(), tx.lock_time(), input.sequence()),
+    )
+    .unwrap();
 }
 
 #[test]

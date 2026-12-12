@@ -136,17 +136,6 @@ const SIGHASH_INFO_SIZE: usize = V7_SIGHASH_V0_INFO_WIRE.len();
 /// The outpoint, sequence, and variant-0 sighash info of a PQ input.
 const FIXED_PQ_INPUT_BYTES: usize = PREVOUT_SIZE + SEQUENCE_SIZE + SIGHASH_INFO_SIZE;
 
-/// The size of the push of a Bonsai signature in an input script: the `OP_PUSHDATA2`
-/// opcode, the u16 length, and the signature. A Bonsai signature has the length
-/// [`zcash_script::pq::MAX_ARGUMENT_BYTES`].
-#[cfg(feature = "transparent-inputs")]
-const BONSAI_SIGNATURE_PUSH_BYTES: usize =
-    1 + size_of::<u16>() + zcash_script::pq::MAX_ARGUMENT_BYTES;
-
-/// The direct-push opcode for a single-key body's final push in the input script.
-#[cfg(feature = "transparent-inputs")]
-const SINGLE_KEY_BODY_PUSH_OVERHEAD: usize = 1;
-
 /// Returns an upper bound, in bytes, on the serialized size of a P2SH input that spends
 /// via `redeem_script`, assuming signatures of the maximum length.
 ///
@@ -241,16 +230,16 @@ impl InputView for PqInputInfo<Zatoshis> {
     }
 
     fn serialized_size(&self, _version: TxVersion) -> InputSize {
-        match self.single_key_body().map(|body| body.scheme()) {
-            Some(pq::Scheme::BONSAI) => {
-                let script_len = BONSAI_SIGNATURE_PUSH_BYTES
-                    + SINGLE_KEY_BODY_PUSH_OVERHEAD
-                    + self.body().0.len();
-                InputSize::Pq(
-                    FIXED_PQ_INPUT_BYTES + CompactSize::serialized_size(script_len) + script_len,
-                )
-            }
-            _ => InputSize::Unknown(self.outpoint().clone()),
+        // A threshold body is spent with exactly its threshold of signatures.
+        let script_len = (self.coin().scheme() == pq::Scheme::BONSAI)
+            .then(|| pq::SpendBody::parse(&self.body().0))
+            .flatten()
+            .map(|body| body.spend_script_size());
+        match script_len {
+            Some(script_len) => InputSize::Pq(
+                FIXED_PQ_INPUT_BYTES + CompactSize::serialized_size(script_len) + script_len,
+            ),
+            None => InputSize::Unknown(self.outpoint().clone()),
         }
     }
 }
@@ -342,6 +331,9 @@ pub(crate) mod pq_tests {
         fees::{FeeRule as _, zip317},
     };
 
+    /// The byte count of a 2-of-3 threshold input in the draft Revision 1 of ZIP 48: a
+    /// 15,761-byte input script with two signatures.
+    const TWO_OF_THREE_INPUT_BYTES: usize = 15_806;
     /// The height used by fee fixtures, before the ZIP 2009 fee reduction and before NU8.
     const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
     /// The version of the transactions that spend fixture inputs; PQ inputs require v7.
@@ -454,6 +446,18 @@ pub(crate) mod pq_tests {
         )
         .unwrap();
         assert_eq!(input.serialized_size(VERSION), InputSize::from(&signed));
+    }
+
+    #[test]
+    fn pq_threshold_input_size_matches_the_two_of_three_of_zip_48() {
+        let keys = (1..=3)
+            .map(|id| pq::bonsai::PublicKey::from_array([id; pq::bonsai::PUBLIC_KEY_BYTES]))
+            .collect();
+        let threshold = pq::threshold::ThresholdBody::new(2, keys).unwrap();
+        assert_eq!(
+            input(script::Code(threshold.to_body())).serialized_size(VERSION),
+            InputSize::Pq(TWO_OF_THREE_INPUT_BYTES)
+        );
     }
 
     #[test]

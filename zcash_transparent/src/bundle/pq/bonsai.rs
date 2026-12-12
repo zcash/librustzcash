@@ -41,7 +41,7 @@ pub const PUBLIC_SEED_BYTES: usize = 20;
 // `PUSH_PUBLIC_KEY` from truncating.
 const _: () = assert!(PUBLIC_KEY_BYTES <= MAX_DIRECT_PUSH);
 /// The opcode that pushes a public key directly.
-const PUSH_PUBLIC_KEY: u8 = PUBLIC_KEY_BYTES as u8;
+pub(super) const PUSH_PUBLIC_KEY: u8 = PUBLIC_KEY_BYTES as u8;
 
 #[cfg(feature = "pq-verification")]
 const _: () = {
@@ -155,7 +155,6 @@ impl PublicKey {
 
 /// Returns the encoded key if `body` is the single-key body of a Bonsai key, as
 /// [`PublicKey::single_key_body`] produces it, or `None` otherwise.
-#[cfg(any(test, feature = "transparent-inputs"))]
 pub(crate) fn parse_single_key_body(body: &[u8]) -> Option<&[u8; PUBLIC_KEY_BYTES]> {
     match body {
         [PUSH_PUBLIC_KEY, key @ .., OP_CHECKPQSIG] => key.try_into().ok(),

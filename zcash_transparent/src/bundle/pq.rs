@@ -13,6 +13,7 @@ use super::{Authorization, OutPoint, TxIn};
 use crate::address::Script;
 
 pub mod bonsai;
+pub mod threshold;
 #[cfg(feature = "pq-verification")]
 pub mod verification;
 
@@ -299,6 +300,58 @@ impl Push {
                 script.extend_from_slice(&len.to_le_bytes());
                 script.extend_from_slice(item);
             }
+        }
+    }
+}
+
+/// A body that a spend can satisfy with Bonsai signatures alone: a single-key body or a
+/// threshold body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpendBody {
+    /// A single-key body: its key must sign.
+    SingleKey(bonsai::PublicKey),
+    /// A threshold body: [`threshold::ThresholdBody::required`] of its keys must sign.
+    Threshold(threshold::ThresholdBody),
+}
+
+impl SpendBody {
+    /// Parses `body` as a Bonsai single-key body or a threshold body.
+    ///
+    /// Returns `None` for any other body. A script that follows the threshold template but
+    /// has an invalid key count, a key that occurs twice or an invalid threshold also gives
+    /// `None`.
+    pub fn parse(body: &[u8]) -> Option<Self> {
+        match bonsai::parse_single_key_body(body) {
+            Some(key) => Some(Self::SingleKey(bonsai::PublicKey::from_array(*key))),
+            None => threshold::ThresholdBody::parse(body)
+                .ok()
+                .map(Self::Threshold),
+        }
+    }
+
+    /// Returns the keys of the body, in the order of the body.
+    pub fn keys(&self) -> &[bonsai::PublicKey] {
+        match self {
+            Self::SingleKey(key) => core::slice::from_ref(key),
+            Self::Threshold(threshold) => threshold.keys(),
+        }
+    }
+
+    /// Returns whether `key` is a key of the body.
+    pub fn contains(&self, key: &bonsai::PublicKey) -> bool {
+        self.keys().contains(key)
+    }
+
+    /// Returns the size in bytes of the input script that spends the body with exactly the
+    /// signatures that it requires.
+    pub fn spend_script_size(&self) -> usize {
+        match self {
+            Self::SingleKey(key) => {
+                let signature = [0; bonsai::SIGNATURE_BYTES];
+                let body = key.single_key_body();
+                Push::shortest(&signature).len(&signature) + Push::shortest(&body).len(&body)
+            }
+            Self::Threshold(threshold) => threshold.spend_script_size(),
         }
     }
 }
