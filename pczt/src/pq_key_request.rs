@@ -1,0 +1,952 @@
+//! Private wallet-to-signer ZIP 333 key exchange through global PCZT proprietary fields.
+//!
+//! This extension is not part of any PCZT version or a public interchange
+//! specification. Its keys and byte values are an internal contract between
+//! cooperating wallets and signers:
+//! - A request is one field for each requested origin. The name of the field is
+//!   `zcash.pq-keys.request.1.` followed by the lowercase hex encoding of the 54
+//!   origin bytes. The value of the field is empty.
+//! - Each origin is the seed fingerprint (32 bytes), then the ZIP number, coin
+//!   type, account, branch, and index (five little-endian u32s), then scheme and
+//!   mode (one byte each).
+//! - An answer is the field `zcash.pq-keys.response.1.` followed by the same hex
+//!   encoding. Its value is exactly 40 bytes of Bonsai public key.
+//!
+//! The canonical order of origins is the order of their encoded bytes. The Combiner
+//! merges two PCZTs that request different origins, and the result requests both.
+//!
+//! Only ZIP 333 external Bonsai origins with the coin type of Testnet and Regtest
+//! are accepted while the derivation context is provisional. A wallet MUST
+//! authenticate the direct
+//! signer-to-wallet channel carrying the answered PCZT before trusting any
+//! returned key. These fields are not signed or MACed by this crate: anyone
+//! able to modify the PCZT can substitute a well-formed answer.
+//! [`answered_keys_for`] checks the encoding of each answer, and that each answer
+//! names an origin in the wallet's own copy of the request. It does **not** check
+//! which party wrote an answer. Do not
+//! accept answers through an unauthenticated Combiner or third-party relay.
+//!
+//! Each response field names its own origin, so the answers stay readable after
+//! a Redactor removes the request.
+//!
+//! Only a Signer writes answers. With the `pq-key-request` feature, each Signer role
+//! removes every answer that a PCZT holds when the role takes the PCZT, so the PCZT
+//! that the role returns holds only its own answers. A signer that is built without
+//! the feature returns the answers that it received. A wallet MUST therefore accept
+//! answers only from a signer that it knows to be built with the feature. A wallet
+//! that runs a Signer role of its own reads the answers first.
+
+use alloc::{collections::BTreeSet, string::String, vec::Vec};
+use core::fmt::{self, Write};
+
+use transparent::bundle::pq::{PqKeyIndex, Scheme, bonsai};
+use zcash_protocol::constants::testnet;
+use zip32::{AccountId, fingerprint::SeedFingerprint};
+
+use crate::{Pczt, transparent::PqKeyOrigin};
+
+/// The prefix of the name of a request field. The `1` is the version of the encoding.
+const REQUEST_PREFIX: &str = "zcash.pq-keys.request.1.";
+/// The prefix of the name of a response field. The `1` is the version of the encoding.
+const RESPONSE_PREFIX: &str = "zcash.pq-keys.response.1.";
+/// The size of a ZIP 32 seed fingerprint.
+const FINGERPRINT_BYTES: usize = 32;
+/// The number of `u32` fields of an origin: the ZIP number, the coin type, the account,
+/// the branch and the index.
+const PATH_FIELDS: usize = 5;
+/// The size of the tag of an origin: the scheme byte and the mode byte.
+const TAG_BYTES: usize = 2;
+/// The size of an encoded origin.
+const ORIGIN_BYTES: usize = FINGERPRINT_BYTES + size_of::<u32>() * PATH_FIELDS + TAG_BYTES;
+/// The offset of the tag in an encoded origin.
+const TAG_OFFSET: usize = ORIGIN_BYTES - TAG_BYTES;
+/// The number of hex digits that encode an origin in a field name.
+const ORIGIN_HEX_CHARS: usize = ORIGIN_BYTES * 2;
+/// The most origins that one PCZT can request. The bound limits the work of a party
+/// that reads a request.
+const MAX_REQUESTED_KEYS: usize = 1024;
+/// The number of ZIP 333, which specifies the supported key derivation.
+const ZIP333: u32 = 333;
+/// The branch of the external scope of ZIP 333.
+const EXTERNAL_BRANCH: u32 = 0;
+/// The scheme byte of Bonsai.
+const BONSAI_SCHEME: u8 = Scheme::BONSAI.to_byte();
+/// The first hardened ZIP 32 child number. An account and a key index are below it.
+const HARDENED: u32 = 1 << 31;
+
+/// A ZIP 333 key origin, with its seed fingerprint, that this extension supports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestedPqKey {
+    origin: PqKeyOrigin,
+}
+
+impl RequestedPqKey {
+    /// Constructs the origin of a key in the external scope of ZIP 333.
+    ///
+    /// The origin has the coin type of Testnet and Regtest: no other coin type is
+    /// accepted while the derivation context of ZIP 333 is provisional. The wallet
+    /// remains responsible for its one-key window.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `seed_fingerprint` is the ZIP 32 fingerprint of the wallet's seed.
+    ///   `account` is the ZIP 32 account. `index` is the key index. `mode` is the
+    ///   Bonsai key mode.
+    /// - Outputs: the origin. Every combination of inputs gives a supported origin.
+    /// - Side effects: none.
+    pub fn zip333_external(
+        seed_fingerprint: SeedFingerprint,
+        account: AccountId,
+        index: PqKeyIndex,
+        mode: bonsai::KeyMode,
+    ) -> Self {
+        Self {
+            origin: PqKeyOrigin {
+                seed_fingerprint: seed_fingerprint.to_bytes(),
+                zip_number: ZIP333,
+                coin_type: testnet::COIN_TYPE,
+                account: u32::from(account),
+                branch: EXTERNAL_BRANCH,
+                index: index.to_u32(),
+                scheme: BONSAI_SCHEME,
+                mode: mode.to_byte(),
+            },
+        }
+    }
+
+    /// Checks that this extension supports a key origin of a PCZT.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `origin` is a key origin in the form that a PCZT holds.
+    /// - Outputs: the origin, or [`Error::InvalidOrigin`] unless all of these hold:
+    ///   - the ZIP number is 333, the coin type is the coin type of Testnet and
+    ///     Regtest, and the branch is the external scope;
+    ///   - the account and the index are below 2<sup>31</sup>;
+    ///   - the scheme is Bonsai, and the mode is a Bonsai key mode.
+    /// - Side effects: none.
+    pub fn new(origin: PqKeyOrigin) -> Result<Self, Error> {
+        if origin.zip_number == ZIP333
+            && origin.coin_type == testnet::COIN_TYPE
+            && origin.branch == EXTERNAL_BRANCH
+            && origin.account < HARDENED
+            && origin.index < HARDENED
+            && origin.scheme == BONSAI_SCHEME
+            && bonsai::KeyMode::from_byte(origin.mode).is_some()
+        {
+            Ok(Self { origin })
+        } else {
+            Err(Error::InvalidOrigin)
+        }
+    }
+
+    /// Returns the seed fingerprint and registered derivation origin.
+    pub fn origin(&self) -> &PqKeyOrigin {
+        &self.origin
+    }
+}
+
+/// Invalid private PQ key exchange data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// An origin violates the currently supported ZIP 333 domain.
+    InvalidOrigin,
+    /// A request field has a malformed name, a value that is not empty, or an
+    /// unsupported origin.
+    MalformedRequest,
+    /// A response key or its public-key bytes are malformed.
+    MalformedResponse,
+    /// A response names an origin that was not requested.
+    UnrequestedResponse,
+    /// A request names more origins than this module supports.
+    TooManyOrigins,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidOrigin => "invalid ZIP 333 key origin",
+            Self::MalformedRequest => "malformed PQ key request",
+            Self::MalformedResponse => "malformed PQ key response",
+            Self::UnrequestedResponse => "PQ key response was not requested",
+            Self::TooManyOrigins => "too many PQ key origins",
+        })
+    }
+}
+
+impl core::error::Error for Error {}
+
+/// Returns the encoding of an origin.
+fn origin_bytes(key: &RequestedPqKey) -> [u8; ORIGIN_BYTES] {
+    let origin = &key.origin;
+    let mut bytes = [0; ORIGIN_BYTES];
+    bytes[..FINGERPRINT_BYTES].copy_from_slice(&origin.seed_fingerprint);
+    for (chunk, value) in bytes[FINGERPRINT_BYTES..TAG_OFFSET]
+        .as_chunks_mut()
+        .0
+        .iter_mut()
+        .zip([
+            origin.zip_number,
+            origin.coin_type,
+            origin.account,
+            origin.branch,
+            origin.index,
+        ])
+    {
+        *chunk = value.to_le_bytes();
+    }
+    bytes[TAG_OFFSET..].copy_from_slice(&[origin.scheme, origin.mode]);
+    bytes
+}
+
+/// Decodes an origin, and returns [`Error::InvalidOrigin`] if this extension does not
+/// support it.
+fn decode_origin(bytes: &[u8; ORIGIN_BYTES]) -> Result<RequestedPqKey, Error> {
+    let mut seed_fingerprint = [0; FINGERPRINT_BYTES];
+    seed_fingerprint.copy_from_slice(&bytes[..FINGERPRINT_BYTES]);
+    let mut fields = [0; PATH_FIELDS];
+    for (field, chunk) in fields
+        .iter_mut()
+        .zip(bytes[FINGERPRINT_BYTES..TAG_OFFSET].as_chunks().0)
+    {
+        *field = u32::from_le_bytes(*chunk);
+    }
+    let [zip_number, coin_type, account, branch, index] = fields;
+    let [scheme, mode] = [bytes[TAG_OFFSET], bytes[TAG_OFFSET + 1]];
+    RequestedPqKey::new(PqKeyOrigin {
+        seed_fingerprint,
+        zip_number,
+        coin_type,
+        account,
+        branch,
+        index,
+        scheme,
+        mode,
+    })
+}
+
+/// Returns the name of the field that has the given prefix and names the given
+/// encoded origin: the prefix, then the lowercase hex encoding of the origin.
+fn field_name(prefix: &str, origin: &[u8; ORIGIN_BYTES]) -> String {
+    let mut name = String::with_capacity(prefix.len() + ORIGIN_HEX_CHARS);
+    name.push_str(prefix);
+    for byte in origin {
+        write!(name, "{byte:02x}").expect("writing into a String cannot fail");
+    }
+    name
+}
+
+/// Decodes the part of a field name that follows its prefix. Returns `None` unless that
+/// part is the lowercase hex encoding of a supported origin.
+fn decode_field_suffix(suffix: &str) -> Option<([u8; ORIGIN_BYTES], RequestedPqKey)> {
+    if suffix.len() != ORIGIN_HEX_CHARS
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let digit = |b: u8| {
+        if b.is_ascii_digit() {
+            b - b'0'
+        } else {
+            b - b'a' + 10
+        }
+    };
+    let mut bytes = [0; ORIGIN_BYTES];
+    for (byte, [high, low]) in bytes.iter_mut().zip(suffix.as_bytes().as_chunks().0) {
+        *byte = (digit(*high) << 4) | digit(*low);
+    }
+    let origin = decode_origin(&bytes).ok()?;
+    Some((bytes, origin))
+}
+
+/// Returns the origins that the PCZT requests, in canonical order, each with its
+/// encoding.
+fn request(
+    global: &crate::common::Global,
+) -> Result<Vec<([u8; ORIGIN_BYTES], RequestedPqKey)>, Error> {
+    let mut requested = Vec::new();
+    for (name, value) in &global.proprietary {
+        let Some(suffix) = name.strip_prefix(REQUEST_PREFIX) else {
+            continue;
+        };
+        if global.coin_type != testnet::COIN_TYPE {
+            return Err(Error::InvalidOrigin);
+        }
+        if !value.is_empty() {
+            return Err(Error::MalformedRequest);
+        }
+        let entry = decode_field_suffix(suffix).ok_or(Error::MalformedRequest)?;
+        if requested.len() == MAX_REQUESTED_KEYS {
+            return Err(Error::TooManyOrigins);
+        }
+        requested.push(entry);
+    }
+    Ok(requested)
+}
+
+/// Returns the origins that the PCZT requests.
+///
+/// - Preconditions: none.
+/// - Inputs: `pczt` is a PCZT that can hold a request.
+/// - Outputs: the requested origins in canonical order; none if the PCZT holds no
+///   request. The errors are:
+///   - [`Error::InvalidOrigin`] if the PCZT holds a request and its coin type is not
+///     the coin type of Testnet and Regtest;
+///   - [`Error::MalformedRequest`] if a request field is malformed;
+///   - [`Error::TooManyOrigins`] if the PCZT requests more origins than this module
+///     supports.
+/// - Side effects: none.
+pub fn requested_keys(pczt: &Pczt) -> Result<Vec<RequestedPqKey>, Error> {
+    Ok(request(&pczt.global)?
+        .into_iter()
+        .map(|(_, origin)| origin)
+        .collect())
+}
+
+/// Returns the answers that the PCZT holds.
+///
+/// This function checks structure only. A wallet reads the answers of its signer with
+/// [`answered_keys_for`], which compares them with the request that the wallet retained.
+///
+/// - Preconditions: none.
+/// - Inputs: `pczt` is a PCZT that can hold a request, answers, or both.
+/// - Outputs: each answered origin with its public key, in canonical order. Unanswered
+///   origins are omitted. The errors are:
+///   - [`Error::InvalidOrigin`] if the PCZT holds a request or an answer and its coin
+///     type is not the coin type of Testnet and Regtest;
+///   - [`Error::MalformedRequest`] or [`Error::TooManyOrigins`] if the PCZT holds a
+///     request that [`requested_keys`] rejects;
+///   - [`Error::MalformedResponse`] if an answer is malformed.
+/// - Side effects: none.
+pub fn answered_keys(pczt: &Pczt) -> Result<Vec<(RequestedPqKey, bonsai::PublicKey)>, Error> {
+    // A request that the PCZT still holds must be well formed.
+    request(&pczt.global)?;
+    check_answers(&pczt.global, |_| true)
+}
+
+/// Decodes every answer that the PCZT holds, and fails on an answer whose encoded
+/// origin `is_requested` rejects.
+fn check_answers(
+    global: &crate::common::Global,
+    is_requested: impl Fn(&[u8; ORIGIN_BYTES]) -> bool,
+) -> Result<Vec<(RequestedPqKey, bonsai::PublicKey)>, Error> {
+    let mut answers = Vec::new();
+    for (name, value) in &global.proprietary {
+        let Some(suffix) = name.strip_prefix(RESPONSE_PREFIX) else {
+            continue;
+        };
+        if global.coin_type != testnet::COIN_TYPE {
+            return Err(Error::InvalidOrigin);
+        }
+        let (bytes, origin) = decode_field_suffix(suffix).ok_or(Error::MalformedResponse)?;
+        if !is_requested(&bytes) {
+            return Err(Error::UnrequestedResponse);
+        }
+        let public_key =
+            bonsai::PublicKey::from_bytes(value).map_err(|_| Error::MalformedResponse)?;
+        answers.push((origin, public_key));
+    }
+    Ok(answers)
+}
+
+/// Returns the answers that the PCZT holds, after checking that the wallet requested
+/// each answered origin.
+///
+/// This check does not authenticate the answers, and it does not detect a substituted
+/// valid public key. The wallet MUST authenticate the direct signer-to-wallet channel.
+///
+/// - Preconditions: the wallet retained `expected` independently of `pczt`.
+/// - Inputs: `pczt` is the PCZT that the signer returned. It can still hold the
+///   request, or a Redactor can have removed it. `expected` holds the origins that the
+///   wallet requested, in any order; a repeated origin has no effect.
+/// - Outputs: each answered origin with its public key, in canonical order. Unanswered
+///   origins are omitted. The errors are:
+///   - [`Error::InvalidOrigin`] if the PCZT holds a request or an answer and its coin
+///     type is not the coin type of Testnet and Regtest;
+///   - [`Error::MalformedRequest`] or [`Error::TooManyOrigins`] if the PCZT holds a
+///     request that [`requested_keys`] rejects;
+///   - [`Error::MalformedResponse`] if an answer is malformed;
+///   - [`Error::UnrequestedResponse`] if an answer names an origin that is not in
+///     `expected`.
+/// - Side effects: none.
+pub fn answered_keys_for(
+    pczt: &Pczt,
+    expected: &[RequestedPqKey],
+) -> Result<Vec<(RequestedPqKey, bonsai::PublicKey)>, Error> {
+    // A request that the PCZT still holds must be well formed.
+    request(&pczt.global)?;
+    let expected = expected.iter().map(origin_bytes).collect::<BTreeSet<_>>();
+    check_answers(&pczt.global, |origin| expected.contains(origin))
+}
+
+pub(crate) fn add_requests(
+    global: &mut crate::common::Global,
+    origins: impl IntoIterator<Item = RequestedPqKey>,
+) -> Result<(), Error> {
+    if global.coin_type != testnet::COIN_TYPE {
+        return Err(Error::InvalidOrigin);
+    }
+    let mut requested: BTreeSet<_> = request(global)?
+        .into_iter()
+        .map(|(bytes, _)| bytes)
+        .collect();
+    let mut added = Vec::new();
+    for origin in origins {
+        let bytes = origin_bytes(&origin);
+        if requested.insert(bytes) {
+            if requested.len() > MAX_REQUESTED_KEYS {
+                return Err(Error::TooManyOrigins);
+            }
+            added.push(bytes);
+        }
+    }
+    for bytes in added {
+        global
+            .proprietary
+            .insert(field_name(REQUEST_PREFIX, &bytes), Vec::new());
+    }
+    Ok(())
+}
+
+pub(crate) fn answer_requests(
+    global: &mut crate::common::Global,
+    mut answer: impl FnMut(&RequestedPqKey) -> Option<bonsai::PublicKey>,
+) -> Result<(), Error> {
+    let requested = request(global)?;
+    // An answer that the PCZT already holds did not come from this signer.
+    redact_responses(global);
+    for (bytes, origin) in requested {
+        if let Some(key) = answer(&origin) {
+            global
+                .proprietary
+                .insert(field_name(RESPONSE_PREFIX, &bytes), key.as_bytes().to_vec());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn redact_request(global: &mut crate::common::Global) {
+    global
+        .proprietary
+        .retain(|name, _| !name.starts_with(REQUEST_PREFIX));
+}
+
+pub(crate) fn redact_responses(global: &mut crate::common::Global) {
+    global
+        .proprietary
+        .retain(|name, _| !name.starts_with(RESPONSE_PREFIX));
+}
+
+#[cfg(all(test, feature = "signer"))]
+mod tests {
+    use alloc::{format, string::String, vec, vec::Vec};
+
+    use transparent::bundle::pq::{
+        Commitment, PqKeyIndex,
+        bonsai::{KeyMode, PublicKey},
+    };
+    use zcash_protocol::{consensus::BranchId, constants::mainnet};
+    use zip32::{AccountId, fingerprint::SeedFingerprint};
+
+    use super::{
+        Error, FINGERPRINT_BYTES, HARDENED, MAX_REQUESTED_KEYS, REQUEST_PREFIX, RESPONSE_PREFIX,
+        RequestedPqKey, answered_keys, answered_keys_for, field_name, origin_bytes, requested_keys,
+    };
+    use crate::{
+        Pczt,
+        roles::{
+            combiner::Combiner, creator::Creator, low_level_signer::Signer as LowLevelSigner,
+            redactor::Redactor, signer::Signer, updater::Updater,
+        },
+        transparent::PqKeyOrigin,
+    };
+
+    #[cfg(feature = "unstable-pczt-v3")]
+    use zcash_protocol::consensus::BlockHeight;
+
+    /// The origin of the key at `index` of account 0. A lower index sorts first in the
+    /// canonical order.
+    fn origin(index: u32) -> RequestedPqKey {
+        RequestedPqKey::zip333_external(
+            SeedFingerprint::from_bytes([9; 32]),
+            AccountId::ZERO,
+            PqKeyIndex::from_u32(index).unwrap(),
+            KeyMode::Regular,
+        )
+    }
+
+    fn request_field(origin: &RequestedPqKey) -> String {
+        field_name(REQUEST_PREFIX, &origin_bytes(origin))
+    }
+
+    fn response_field(origin: &RequestedPqKey) -> String {
+        field_name(RESPONSE_PREFIX, &origin_bytes(origin))
+    }
+
+    fn pczt(branch: BranchId) -> Pczt {
+        Creator::new(branch.into(), 100, 1, Some([0; 32]), Some([0; 32]))
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    fn requested(pczt: Pczt, keys: impl IntoIterator<Item = RequestedPqKey>) -> Pczt {
+        Updater::new(pczt)
+            .unwrap()
+            .request_pq_keys(keys)
+            .unwrap()
+            .finish()
+    }
+
+    fn signed(pczt: Pczt, key: PublicKey) -> Pczt {
+        let mut signer = Signer::new(pczt).unwrap();
+        signer.answer_pq_key_requests(|_| Some(key)).unwrap();
+        signer.finish()
+    }
+
+    #[test]
+    fn a_request_is_one_empty_field_per_origin_in_canonical_order() {
+        let first = origin(0);
+        let second = origin(1);
+        assert!(origin_bytes(&first) < origin_bytes(&second));
+        let pczt = requested(
+            pczt(BranchId::Nu5),
+            [second.clone(), first.clone(), first.clone()],
+        );
+        assert_eq!(
+            requested_keys(&pczt).unwrap(),
+            vec![first.clone(), second.clone()]
+        );
+        assert_eq!(pczt.global.proprietary.len(), 2);
+        for origin in [&first, &second] {
+            assert_eq!(
+                pczt.global.proprietary.get(&request_field(origin)),
+                Some(&vec![])
+            );
+        }
+
+        // The constructor gives an origin that the check of a PCZT origin accepts.
+        let valid = first.origin().clone();
+        assert_eq!(RequestedPqKey::new(valid.clone()), Ok(first.clone()));
+        for invalid in [
+            PqKeyOrigin {
+                branch: 1,
+                ..valid.clone()
+            },
+            PqKeyOrigin {
+                coin_type: mainnet::COIN_TYPE,
+                ..valid.clone()
+            },
+            PqKeyOrigin {
+                index: HARDENED,
+                ..valid.clone()
+            },
+        ] {
+            assert_eq!(RequestedPqKey::new(invalid), Err(Error::InvalidOrigin));
+        }
+        assert!(RequestedPqKey::new(PqKeyOrigin { index: 1, ..valid }).is_ok());
+    }
+
+    #[test]
+    fn mainnet_without_a_request_has_no_pq_keys() {
+        let mut mainnet = Creator::new(
+            BranchId::Nu5.into(),
+            100,
+            mainnet::COIN_TYPE,
+            Some([0; 32]),
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert!(requested_keys(&mainnet).unwrap().is_empty());
+        assert!(answered_keys(&mainnet).unwrap().is_empty());
+        let mut signer = Signer::new(mainnet.clone()).unwrap();
+        signer
+            .answer_pq_key_requests(|_| panic!("no request reached signer callback"))
+            .unwrap();
+        assert!(answered_keys(&signer.finish()).unwrap().is_empty());
+
+        mainnet
+            .global
+            .proprietary
+            .insert(request_field(&origin(0)), vec![]);
+        assert_eq!(requested_keys(&mainnet), Err(Error::InvalidOrigin));
+        let mut signer = Signer::new(mainnet).unwrap();
+        assert_eq!(
+            signer.answer_pq_key_requests(|_| panic!("mainnet request reached callback")),
+            Err(Error::InvalidOrigin)
+        );
+    }
+
+    #[test]
+    fn signer_answers_partially_and_wallet_checks_retained_request() {
+        let first = origin(0);
+        let second = origin(1);
+        let pczt = requested(pczt(BranchId::Nu5), [first.clone(), second.clone()]);
+        let retained = requested_keys(&pczt).unwrap();
+        let key = PublicKey::from_array([3; 40]);
+        let mut signer = Signer::new(pczt).unwrap();
+        signer
+            .answer_pq_key_requests(|origin| (*origin == first).then_some(key))
+            .unwrap();
+        let pczt = signer.finish();
+        assert_eq!(
+            answered_keys_for(&pczt, &retained).unwrap(),
+            vec![(first, key)]
+        );
+        // The wallet did not request the answered origin.
+        assert_eq!(
+            answered_keys_for(&pczt, &[second]),
+            Err(Error::UnrequestedResponse)
+        );
+        let receiver_commitment = Commitment::from_body(&key.single_key_body());
+        assert_eq!(
+            receiver_commitment.as_bytes(),
+            Commitment::from_body(&answered_keys(&pczt).unwrap()[0].1.single_key_body()).as_bytes()
+        );
+        #[cfg(feature = "unstable-pczt-v3")]
+        {
+            let receiver = zcash_keys::keys::transparent::pq::pq_receiver(&key);
+            assert_eq!(receiver.commitment(), receiver_commitment.as_bytes());
+        }
+    }
+
+    #[test]
+    fn answers_stay_readable_after_the_request_is_redacted() {
+        let first = origin(0);
+        let second = origin(1);
+        let key = PublicKey::from_array([5; 40]);
+        let pczt = signed(
+            requested(pczt(BranchId::Nu5), [first.clone(), second.clone()]),
+            key,
+        );
+        let redacted = Redactor::new(pczt)
+            .unwrap()
+            .redact_pq_key_request()
+            .finish();
+        assert!(requested_keys(&redacted).unwrap().is_empty());
+
+        // Each response names its own origin.
+        let answers = vec![(first.clone(), key), (second.clone(), key)];
+        assert_eq!(answered_keys(&redacted).unwrap(), answers);
+        // The wallet's own copy of the request can be in any order, with repeats.
+        assert_eq!(
+            answered_keys_for(&redacted, &[second.clone(), first.clone(), second]).unwrap(),
+            answers
+        );
+        assert_eq!(
+            answered_keys_for(&redacted, &[first]),
+            Err(Error::UnrequestedResponse)
+        );
+
+        // The PCZT holds no request, so a Signer answers nothing. It still removes the
+        // answers that it did not write.
+        let mut signer = Signer::new(redacted).unwrap();
+        signer
+            .answer_pq_key_requests(|_| panic!("no request reached signer callback"))
+            .unwrap();
+        assert!(answered_keys(&signer.finish()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn malformed_requests_fail_and_unrequested_answers_are_removed() {
+        let first = origin(0);
+        let mut pczt = requested(pczt(BranchId::Nu5), [first.clone()]);
+
+        // A request field with a value, and a request field whose name encodes no origin.
+        let mut with_value = pczt.clone();
+        with_value
+            .global
+            .proprietary
+            .insert(request_field(&first), vec![0]);
+        let mut without_origin = pczt.clone();
+        without_origin
+            .global
+            .proprietary
+            .insert(format!("{REQUEST_PREFIX}aa"), vec![]);
+        for malformed in [with_value, without_origin] {
+            assert_eq!(requested_keys(&malformed), Err(Error::MalformedRequest));
+            assert_eq!(answered_keys(&malformed), Err(Error::MalformedRequest));
+            let mut signer = Signer::new(malformed).unwrap();
+            assert_eq!(
+                signer.answer_pq_key_requests(|_| panic!("malformed input reached signer")),
+                Err(Error::MalformedRequest)
+            );
+        }
+
+        // An answer for an origin that the PCZT does not request.
+        let unknown = origin(1);
+        let stray_key = PublicKey::from_array([2; 40]);
+        pczt.global
+            .proprietary
+            .insert(response_field(&unknown), stray_key.as_bytes().to_vec());
+        assert_eq!(answered_keys(&pczt).unwrap(), vec![(unknown, stray_key)]);
+        assert_eq!(
+            answered_keys_for(&pczt, core::slice::from_ref(&first)),
+            Err(Error::UnrequestedResponse)
+        );
+        // A Signer removes the answer that it did not write.
+        let mut signer = Signer::new(pczt.clone()).unwrap();
+        signer.answer_pq_key_requests(|_| None).unwrap();
+        assert!(answered_keys(&signer.finish()).unwrap().is_empty());
+
+        pczt.global.proprietary.clear();
+        pczt.global
+            .proprietary
+            .insert(response_field(&first).to_uppercase(), vec![2; 40]);
+        // A differently cased namespace is unrelated to the reserved extension.
+        assert!(answered_keys(&pczt).unwrap().is_empty());
+        pczt.global.proprietary.clear();
+        pczt.global
+            .proprietary
+            .insert(format!("{RESPONSE_PREFIX}aa"), vec![2; 40]);
+        assert_eq!(answered_keys(&pczt), Err(Error::MalformedResponse));
+    }
+
+    #[test]
+    fn unsupported_origin_in_a_request_fails_before_callback() {
+        let mut bytes = origin_bytes(&origin(0));
+        // The key index is the last of the five `u32` fields after the fingerprint.
+        let index_offset = FINGERPRINT_BYTES + 4 * size_of::<u32>();
+        bytes[index_offset..][..size_of::<u32>()].copy_from_slice(&HARDENED.to_le_bytes());
+        let mut pczt = pczt(BranchId::Nu5);
+        pczt.global
+            .proprietary
+            .insert(field_name(REQUEST_PREFIX, &bytes), vec![]);
+        assert_eq!(requested_keys(&pczt), Err(Error::MalformedRequest));
+        let mut signer = Signer::new(pczt).unwrap();
+        assert_eq!(
+            signer.answer_pq_key_requests(|_| panic!("invalid origin reached callback")),
+            Err(Error::MalformedRequest)
+        );
+    }
+
+    #[test]
+    fn too_many_requested_origins_are_rejected() {
+        let origins = (0..=u32::try_from(MAX_REQUESTED_KEYS).unwrap())
+            .map(origin)
+            .collect::<Vec<_>>();
+        let (last, most) = origins.split_last().unwrap();
+        let full = requested(pczt(BranchId::Nu5), most.iter().cloned());
+        assert_eq!(requested_keys(&full).unwrap().len(), MAX_REQUESTED_KEYS);
+
+        // An origin that is already requested adds nothing.
+        let again = requested(full.clone(), [most[0].clone()]);
+        assert_eq!(again.global.proprietary, full.global.proprietary);
+        // One more origin is refused.
+        assert_eq!(
+            Updater::new(full.clone())
+                .unwrap()
+                .request_pq_keys([last.clone()])
+                .err(),
+            Some(Error::TooManyOrigins)
+        );
+
+        // A PCZT that holds too many request fields is rejected.
+        let mut oversized = full;
+        oversized
+            .global
+            .proprietary
+            .insert(request_field(last), vec![]);
+        assert_eq!(requested_keys(&oversized), Err(Error::TooManyOrigins));
+    }
+
+    #[test]
+    fn signer_replaces_the_answers_already_in_the_pczt() {
+        let key = origin(0);
+        let mut pczt = requested(pczt(BranchId::Nu5), [key.clone()]);
+        let field = response_field(&key);
+
+        // A malformed answer makes the accessors fail, and a Signer removes it.
+        pczt.global.proprietary.insert(field.clone(), vec![1; 39]);
+        assert_eq!(answered_keys(&pczt), Err(Error::MalformedResponse));
+        let mut signer = Signer::new(pczt).unwrap();
+        signer.answer_pq_key_requests(|_| None).unwrap();
+        let mut pczt = signer.finish();
+        assert!(answered_keys(&pczt).unwrap().is_empty());
+
+        // A Signer's own answer replaces a different answer for the same origin.
+        pczt.global.proprietary.insert(field, vec![1; 40]);
+        let own = PublicKey::from_array([2; 40]);
+        let mut signer = Signer::new(pczt).unwrap();
+        signer.answer_pq_key_requests(|_| Some(own)).unwrap();
+        assert_eq!(answered_keys(&signer.finish()).unwrap(), vec![(key, own)]);
+    }
+
+    #[test]
+    fn well_formed_substitution_requires_channel_authentication() {
+        let origin = origin(0);
+        let pczt = signed(
+            requested(pczt(BranchId::Nu5), [origin.clone()]),
+            PublicKey::from_array([1; 40]),
+        );
+        let retained = requested_keys(&pczt).unwrap();
+        let mut substituted = pczt.clone();
+        substituted
+            .global
+            .proprietary
+            .insert(response_field(&origin), vec![2; 40]);
+        // Structural checks alone cannot authenticate a changed valid key.
+        assert_eq!(
+            answered_keys_for(&substituted, &retained).unwrap(),
+            vec![(origin, PublicKey::from_array([2; 40]))]
+        );
+    }
+
+    #[test]
+    fn low_level_signer_answers_a_request() {
+        let first = origin(0);
+        let second = origin(1);
+        let key = PublicKey::from_array([6; 40]);
+        let pczt = requested(pczt(BranchId::Nu5), [first.clone(), second.clone()]);
+        let answered = LowLevelSigner::new(pczt.clone())
+            .unwrap()
+            .answer_pq_key_requests(|origin| (*origin == second).then_some(key))
+            .unwrap()
+            .finish();
+        assert_eq!(
+            answered_keys_for(&answered, &[first, second.clone()]).unwrap(),
+            vec![(second, key)]
+        );
+
+        // A malformed request is an error.
+        let mut malformed = pczt;
+        malformed
+            .global
+            .proprietary
+            .insert(format!("{REQUEST_PREFIX}aa"), vec![]);
+        assert_eq!(
+            LowLevelSigner::new(malformed)
+                .unwrap()
+                .answer_pq_key_requests(|_| panic!("malformed input reached signer"))
+                .err(),
+            Some(Error::MalformedRequest)
+        );
+    }
+
+    #[test]
+    fn a_signer_that_does_not_answer_returns_no_answers() {
+        let pczt = signed(
+            requested(pczt(BranchId::Nu5), [origin(0)]),
+            PublicKey::from_array([8; 40]),
+        );
+        assert_eq!(answered_keys(&pczt).unwrap().len(), 1);
+        // Neither Signer role calls `answer_pq_key_requests` here.
+        let from_signer = Signer::new(pczt.clone()).unwrap().finish();
+        assert!(answered_keys(&from_signer).unwrap().is_empty());
+        let from_low_level_signer = LowLevelSigner::new(pczt).unwrap().finish();
+        assert!(answered_keys(&from_low_level_signer).unwrap().is_empty());
+    }
+
+    #[test]
+    fn signer_does_not_relay_an_answer_already_in_the_pczt() {
+        let pczt = signed(
+            requested(pczt(BranchId::Nu5), [origin(0)]),
+            PublicKey::from_array([8; 40]),
+        );
+        let mut signer = Signer::new(pczt).unwrap();
+        signer.answer_pq_key_requests(|_| None).unwrap();
+        assert!(answered_keys(&signer.finish()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn combiner_merges_requests_and_disjoint_answers_but_rejects_conflicts() {
+        let first = origin(0);
+        let second = origin(1);
+
+        // Two copies that request different origins combine, and the result requests
+        // both origins.
+        let base = Combiner::new(vec![
+            requested(pczt(BranchId::Nu5), [first.clone()]),
+            requested(pczt(BranchId::Nu5), [second.clone()]),
+        ])
+        .combine()
+        .unwrap();
+        assert_eq!(
+            requested_keys(&base).unwrap(),
+            vec![first.clone(), second.clone()]
+        );
+
+        let mut first_signer = Signer::new(base.clone()).unwrap();
+        first_signer
+            .answer_pq_key_requests(|origin| {
+                (*origin == first).then_some(PublicKey::from_array([1; 40]))
+            })
+            .unwrap();
+        let first_answer = first_signer.finish();
+        let mut second_signer = Signer::new(base.clone()).unwrap();
+        second_signer
+            .answer_pq_key_requests(|origin| {
+                (*origin == second).then_some(PublicKey::from_array([2; 40]))
+            })
+            .unwrap();
+        let combined = Combiner::new(vec![first_answer.clone(), second_signer.finish()])
+            .combine()
+            .unwrap();
+        assert_eq!(answered_keys(&combined).unwrap().len(), 2);
+        assert!(
+            Combiner::new(vec![
+                first_answer,
+                signed(base, PublicKey::from_array([3; 40]))
+            ])
+            .combine()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn redaction_and_version_roundtrips() {
+        for branch in [BranchId::Nu5, BranchId::Nu6_3] {
+            let pczt = signed(
+                requested(pczt(branch), [origin(0)]),
+                PublicKey::from_array([5; 40]),
+            );
+            let (version, serialized) = pczt.clone().serialize_with_version().unwrap();
+            let decoded = Pczt::parse(&serialized).unwrap();
+            assert_eq!(
+                requested_keys(&decoded).unwrap(),
+                requested_keys(&pczt).unwrap()
+            );
+            assert_eq!(
+                answered_keys(&decoded).unwrap(),
+                answered_keys(&pczt).unwrap()
+            );
+            match branch {
+                BranchId::Nu5 => assert_eq!(version, crate::EncodingVersion::V1),
+                BranchId::Nu6_3 => assert_eq!(version, crate::EncodingVersion::V2),
+                _ => unreachable!(),
+            }
+            let without_answers = Redactor::new(decoded)
+                .unwrap()
+                .redact_pq_key_responses()
+                .finish();
+            assert!(answered_keys(&without_answers).unwrap().is_empty());
+            let without_request = Redactor::new(pczt)
+                .unwrap()
+                .redact_pq_key_request()
+                .finish();
+            assert!(requested_keys(&without_request).unwrap().is_empty());
+        }
+    }
+
+    #[cfg(feature = "unstable-pczt-v3")]
+    #[test]
+    fn v3_roundtrip_without_pq_transaction_data() {
+        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 1)
+            .unwrap()
+            .build()
+            .unwrap();
+        let pczt = signed(requested(pczt, [origin(0)]), PublicKey::from_array([5; 40]));
+        let bytes = pczt.clone().serialize().unwrap();
+        assert_eq!(
+            requested_keys(&Pczt::parse(&bytes).unwrap()),
+            requested_keys(&pczt)
+        );
+        assert_eq!(
+            answered_keys(&Pczt::parse(&bytes).unwrap()),
+            answered_keys(&pczt)
+        );
+    }
+}

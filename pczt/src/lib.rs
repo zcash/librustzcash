@@ -131,6 +131,8 @@ pub mod roles;
 
 pub mod common;
 pub mod orchard;
+#[cfg(feature = "pq-key-request")]
+pub mod pq_key_request;
 pub mod sapling;
 pub mod transparent;
 
