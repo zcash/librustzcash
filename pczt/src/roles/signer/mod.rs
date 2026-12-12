@@ -13,6 +13,13 @@
 //!   - Signatures (RedJubjub / RedPallas)
 //!   - A source of randomness.
 //!
+//! # Confirming a V7 transaction
+//!
+//! A signer that requests user confirmation must display a nonzero
+//! `Global::zip233_amount()` explicitly as an amount removed from circulation.
+//! Outputs and `Global::fee()` do not include this amount. This crate exposes
+//! the values but does not implement a wallet's confirmation interface.
+//!
 //! # Outputs a Signer must tolerate
 //!
 //! A zero-valued Orchard-protocol output whose `enc_ciphertext` does not decrypt is
@@ -283,13 +290,16 @@ impl Signer {
     /// Instantiates the Signer role with the given PCZT.
     ///
     /// Returns [`Error::Extract`] if the transaction version, branch, v7 expiry
-    /// height or signature counts are unsupported, or a bundle cannot be extracted.
+    /// height or signature counts are unsupported, shielded deltas violate
+    /// their pool-specific bounds, or a bundle cannot be extracted.
     pub fn new(pczt: Pczt) -> Result<Self, Error> {
         pczt.validate().map_err(ExtractError::InvalidPczt)?;
         pczt.validate_signer_keys()
             .map_err(ExtractError::InvalidPczt)?;
         #[cfg(feature = "unstable-pczt-v3")]
         pczt.validate_pq_output_user_addresses()
+            .map_err(ExtractError::InvalidPczt)?;
+        pczt.validate_v7_shielded_deltas()
             .map_err(ExtractError::InvalidPczt)?;
         let anchor_requirement =
             crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);

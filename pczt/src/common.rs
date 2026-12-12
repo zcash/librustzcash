@@ -343,7 +343,11 @@ impl Global {
         self.fee
     }
 
-    /// Returns the amount removed from circulation under ZIP 233.
+    /// Returns the V7 amount removed from circulation under ZIP 233.
+    ///
+    /// A signer asking a user to confirm the transaction must display a nonzero
+    /// amount explicitly as removed from circulation, separately from outputs
+    /// and the transaction fee.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn zip233_amount(&self) -> Zatoshis {
         self.zip233_amount
