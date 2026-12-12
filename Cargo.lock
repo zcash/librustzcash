@@ -3490,6 +3490,7 @@ dependencies = [
  "zcash_transparent",
  "zeroize",
  "zip32",
+ "zpq-blake2-160",
 ]
 
 [[package]]

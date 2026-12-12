@@ -2,6 +2,13 @@ use zcash_script::script::Evaluable;
 
 use crate::address::TransparentAddress;
 
+#[cfg(feature = "pq-verification")]
+use {
+    super::PqKeyOrigin,
+    crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
+    core::borrow::Borrow,
+};
+
 #[cfg(any(test, feature = "test-dependencies"))]
 use {
     crate::sighash::SighashType,
@@ -74,8 +81,163 @@ impl<V> super::Output<V> {
     }
 }
 
+/// Errors in PQ coin metadata carried by a transparent PCZT.
+#[cfg(feature = "pq-verification")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PqMetadataError {
+    /// The format or signature scheme is unsupported.
+    UnsupportedCoin,
+    /// A supplied body does not match the commitment.
+    WrongBody,
+    /// A key origin is invalid.
+    InvalidKeyOrigin,
+    /// A key named by an origin is not directly pushed by the body.
+    KeyNotInBody,
+}
+
+/// Checks the metadata of one PQ input or one PQ output of a PCZT.
+///
+/// - Preconditions: none.
+/// - Inputs: `format`, `scheme` and `commitment` are the fields of the PQ coin. `body`
+///   is the body of the coin, if the PCZT holds it. `origins` yields the encoding of
+///   each Bonsai public key with the key origin of that key, owned or borrowed.
+///   `coin_type` is the coin type in the global fields of the PCZT.
+/// - Outputs: `Ok(())`, or the first error in this list that applies:
+///   - [`PqMetadataError::UnsupportedCoin`] if
+///     [`supported_pq_coin`](super::supported_pq_coin) returns `false` for `format` and
+///     `scheme`;
+///   - [`PqMetadataError::WrongBody`] if `body` is present and `commitment` is not the
+///     commitment to `body`;
+///   - [`PqMetadataError::InvalidKeyOrigin`] if [`PqKeyOrigin::check`] returns `false`
+///     for an origin;
+///   - [`PqMetadataError::KeyNotInBody`] if `body` is present and
+///     [`pq_key_in_body`](super::pq_key_in_body) returns `false` for a key in `origins`.
+/// - Side effects: none.
+#[cfg(feature = "pq-verification")]
+pub fn verify_pq_metadata<'a, O: Borrow<PqKeyOrigin>>(
+    format: Format,
+    scheme: Scheme,
+    commitment: &Commitment,
+    body: Option<&[u8]>,
+    origins: impl IntoIterator<Item = (&'a [u8; bonsai::PUBLIC_KEY_BYTES], O)>,
+    coin_type: u32,
+) -> Result<(), PqMetadataError> {
+    check_pq_coin(format, scheme, commitment, body).map_err(|error| match error {
+        PqCoinError::UnsupportedCoin => PqMetadataError::UnsupportedCoin,
+        PqCoinError::WrongBody => PqMetadataError::WrongBody,
+    })?;
+    for (key, origin) in origins {
+        if !origin.borrow().check(coin_type) {
+            return Err(PqMetadataError::InvalidKeyOrigin);
+        }
+        if body.is_some_and(|body| {
+            !super::updater::pq_key_in_body(body, &bonsai::PublicKey::from_array(*key))
+        }) {
+            return Err(PqMetadataError::KeyNotInBody);
+        }
+    }
+    Ok(())
+}
+
+/// The reasons for which [`check_pq_coin`] rejects a PQ coin.
+#[cfg(feature = "pq-verification")]
+pub(super) enum PqCoinError {
+    /// [`supported_pq_coin`](super::supported_pq_coin) returns `false` for the format
+    /// and the scheme of the coin.
+    UnsupportedCoin,
+    /// The body is present, and the commitment of the coin is not the commitment to the
+    /// body.
+    WrongBody,
+}
+
+/// Checks the format, the scheme and the body of a PQ coin.
+///
+/// - Preconditions: none.
+/// - Inputs: `format`, `scheme` and `commitment` are the fields of the PQ coin. `body`
+///   is the body of the coin, if the caller has it.
+/// - Outputs: `Ok(())`, or the first [`PqCoinError`] that applies. An absent body is
+///   not an error.
+/// - Side effects: none.
+#[cfg(feature = "pq-verification")]
+pub(super) fn check_pq_coin(
+    format: Format,
+    scheme: Scheme,
+    commitment: &Commitment,
+    body: Option<&[u8]>,
+) -> Result<(), PqCoinError> {
+    if !super::supported_pq_coin(format, scheme) {
+        return Err(PqCoinError::UnsupportedCoin);
+    }
+    if body.is_some_and(|body| Commitment::from_body(body) != *commitment) {
+        return Err(PqCoinError::WrongBody);
+    }
+    Ok(())
+}
+
+/// Checks the format, the scheme and the body of a PQ coin for the Verifier.
+///
+/// An absent body is not an error here. A PQ output is valid without its body, and
+/// [`PqInput::single_key`](super::PqInput::single_key) rejects a PQ input that has none.
+#[cfg(feature = "pq-verification")]
+fn verify_pq_body(
+    body: Option<&[u8]>,
+    format: Format,
+    scheme: Scheme,
+    commitment: &Commitment,
+) -> Result<(), VerifyError> {
+    check_pq_coin(format, scheme, commitment, body).map_err(|error| match error {
+        PqCoinError::UnsupportedCoin => VerifyError::UnsupportedPqCoin,
+        PqCoinError::WrongBody => VerifyError::WrongPqBody,
+    })
+}
+
+#[cfg(feature = "pq-verification")]
+impl<V> super::PqInput<V> {
+    /// Checks the body if present, against the spent PQ coin's commitment.
+    pub fn verify_body(&self) -> Result<(), VerifyError> {
+        verify_pq_body(
+            self.body.as_deref(),
+            self.format,
+            self.scheme,
+            &self.commitment,
+        )
+    }
+
+    /// Returns the key named by this input's supported single-key body, after
+    /// checking the body against the spent coin's commitment.
+    pub fn single_key(&self) -> Result<bonsai::PublicKey, VerifyError> {
+        self.verify_body()?;
+        let body = self.body.as_deref().ok_or(VerifyError::MissingPqBody)?;
+        let key_bytes = body
+            .get(1..1 + bonsai::PUBLIC_KEY_BYTES)
+            .ok_or(VerifyError::UnsupportedPqBody)?;
+        let key =
+            bonsai::PublicKey::from_bytes(key_bytes).map_err(|_| VerifyError::UnsupportedPqBody)?;
+        if body == key.single_key_body().as_slice() {
+            Ok(key)
+        } else {
+            Err(VerifyError::UnsupportedPqBody)
+        }
+    }
+}
+
+#[cfg(feature = "pq-verification")]
+impl<V> super::PqOutput<V> {
+    /// Checks the body if present, against this output's commitment.
+    pub fn verify_body(&self) -> Result<(), VerifyError> {
+        verify_pq_body(
+            self.body.as_deref(),
+            self.format,
+            self.scheme,
+            &self.commitment,
+        )
+    }
+}
+
 /// Errors that can occur while verifying a PCZT bundle.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum VerifyError {
     /// A `redeem_script` can only be set on a P2SH coin.
     NotP2sh,
@@ -83,4 +245,16 @@ pub enum VerifyError {
     UnsupportedScriptPubkey,
     /// The provided `redeem_script` does not match the input's `script_pubkey`.
     WrongRedeemScript,
+    /// The PQ coin does not use format 0/Bonsai.
+    #[cfg(feature = "pq-verification")]
+    UnsupportedPqCoin,
+    /// The PQ body's hash differs from the spent coin's commitment.
+    #[cfg(feature = "pq-verification")]
+    WrongPqBody,
+    /// The PQ input has no body.
+    #[cfg(feature = "pq-verification")]
+    MissingPqBody,
+    /// This body is not a supported single-key spend.
+    #[cfg(feature = "pq-verification")]
+    UnsupportedPqBody,
 }

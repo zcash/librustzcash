@@ -41,10 +41,22 @@ impl IoFinalizer {
 
         // We can't build a transaction that has no spends or outputs.
         // However, we don't attempt to reject an entirely dummy transaction.
-        if pczt.transparent.inputs.is_empty() && !has_shielded_spends {
+        #[cfg(feature = "unstable-pczt-v3")]
+        let has_pq_spends = !pczt.transparent.pq_inputs.is_empty();
+        #[cfg(not(feature = "unstable-pczt-v3"))]
+        let has_pq_spends = false;
+        #[cfg(feature = "unstable-pczt-v3")]
+        let has_pq_outputs = !pczt.transparent.pq_outputs.is_empty();
+        #[cfg(not(feature = "unstable-pczt-v3"))]
+        let has_pq_outputs = false;
+        if pczt.transparent.inputs.is_empty() && !has_pq_spends && !has_shielded_spends {
             return Err(Error::NoSpends);
         }
-        if pczt.transparent.outputs.is_empty() && !has_shielded_outputs && !has_zip233_output {
+        if pczt.transparent.outputs.is_empty()
+            && !has_pq_outputs
+            && !has_shielded_outputs
+            && !has_zip233_output
+        {
             return Err(Error::NoOutputs);
         }
 

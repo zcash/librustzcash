@@ -1,4 +1,6 @@
 use crate::transparent::{Bundle, Input, Output};
+#[cfg(feature = "unstable-pczt-v3")]
+use crate::transparent::{PqInput, PqOutput};
 
 impl super::Redactor {
     /// Redacts the transparent bundle with the given closure.
@@ -15,6 +17,46 @@ impl super::Redactor {
 pub struct TransparentRedactor<'a>(&'a mut Bundle);
 
 impl TransparentRedactor<'_> {
+    /// Redacts every PQ input in the same way.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn redact_pq_inputs<F>(&mut self, f: F)
+    where
+        F: FnOnce(PqInputRedactor<'_>),
+    {
+        f(PqInputRedactor(PqInputs::All(&mut self.0.pq_inputs)));
+    }
+
+    /// Redacts the PQ input at `index`, if present.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn redact_pq_input<F>(&mut self, index: usize, f: F)
+    where
+        F: FnOnce(PqInputRedactor<'_>),
+    {
+        if let Some(input) = self.0.pq_inputs.get_mut(index) {
+            f(PqInputRedactor(PqInputs::One(input)));
+        }
+    }
+
+    /// Redacts every PQ output in the same way.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn redact_pq_outputs<F>(&mut self, f: F)
+    where
+        F: FnOnce(PqOutputRedactor<'_>),
+    {
+        f(PqOutputRedactor(PqOutputs::All(&mut self.0.pq_outputs)));
+    }
+
+    /// Redacts the PQ output at `index`, if present.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn redact_pq_output<F>(&mut self, index: usize, f: F)
+    where
+        F: FnOnce(PqOutputRedactor<'_>),
+    {
+        if let Some(output) = self.0.pq_outputs.get_mut(index) {
+            f(PqOutputRedactor(PqOutputs::One(output)));
+        }
+    }
+
     /// Redacts all inputs in the same way.
     pub fn redact_inputs<F>(&mut self, f: F)
     where
@@ -53,6 +95,135 @@ impl TransparentRedactor<'_> {
         if let Some(output) = self.0.outputs.get_mut(index) {
             f(OutputRedactor(Outputs::One(output)));
         }
+    }
+}
+
+/// A Redactor for one or all PQ transparent inputs.
+#[cfg(feature = "unstable-pczt-v3")]
+pub struct PqInputRedactor<'a>(PqInputs<'a>);
+
+#[cfg(feature = "unstable-pczt-v3")]
+enum PqInputs<'a> {
+    All(&'a mut [PqInput]),
+    One(&'a mut PqInput),
+}
+
+#[cfg(feature = "unstable-pczt-v3")]
+impl PqInputRedactor<'_> {
+    fn redact(&mut self, f: impl Fn(&mut PqInput)) {
+        match &mut self.0 {
+            PqInputs::All(inputs) => {
+                for input in inputs.iter_mut() {
+                    f(input);
+                }
+            }
+            PqInputs::One(input) => f(input),
+        }
+    }
+
+    /// Removes the finalized input script.
+    pub fn clear_input_script(&mut self) {
+        self.redact(|input| input.input_script = None);
+    }
+
+    /// Removes the spent coin's body. Its commitment and spent coin remain available
+    /// for all transaction signers.
+    pub fn clear_body(&mut self) {
+        self.redact(|input| input.body = None);
+    }
+
+    /// Removes the signature associated with `pubkey`.
+    pub fn redact_partial_signature(&mut self, pubkey: [u8; 40]) {
+        self.redact(|input| {
+            input.partial_signatures.remove(&pubkey);
+        });
+    }
+
+    /// Removes all partial signatures.
+    pub fn clear_partial_signatures(&mut self) {
+        self.redact(|input| input.partial_signatures.clear());
+    }
+
+    /// Removes the key origin associated with `pubkey`.
+    pub fn redact_key_origin(&mut self, pubkey: [u8; 40]) {
+        self.redact(|input| {
+            input.key_origins.remove(&pubkey);
+        });
+    }
+
+    /// Removes all key origins.
+    pub fn clear_key_origins(&mut self) {
+        self.redact(|input| input.key_origins.clear());
+    }
+
+    /// Removes one proprietary value.
+    pub fn redact_proprietary(&mut self, key: &str) {
+        self.redact(|input| {
+            input.proprietary.remove(key);
+        });
+    }
+
+    /// Removes all proprietary values.
+    pub fn clear_proprietary(&mut self) {
+        self.redact(|input| input.proprietary.clear());
+    }
+}
+
+/// A Redactor for one or all PQ transparent outputs.
+#[cfg(feature = "unstable-pczt-v3")]
+pub struct PqOutputRedactor<'a>(PqOutputs<'a>);
+
+#[cfg(feature = "unstable-pczt-v3")]
+enum PqOutputs<'a> {
+    All(&'a mut [PqOutput]),
+    One(&'a mut PqOutput),
+}
+
+#[cfg(feature = "unstable-pczt-v3")]
+impl PqOutputRedactor<'_> {
+    fn redact(&mut self, f: impl Fn(&mut PqOutput)) {
+        match &mut self.0 {
+            PqOutputs::All(outputs) => {
+                for output in outputs.iter_mut() {
+                    f(output);
+                }
+            }
+            PqOutputs::One(output) => f(output),
+        }
+    }
+
+    /// Removes the output's body.
+    pub fn clear_body(&mut self) {
+        self.redact(|output| output.body = None);
+    }
+
+    /// Removes the key origin associated with `pubkey`.
+    pub fn redact_key_origin(&mut self, pubkey: [u8; 40]) {
+        self.redact(|output| {
+            output.key_origins.remove(&pubkey);
+        });
+    }
+
+    /// Removes all key origins.
+    pub fn clear_key_origins(&mut self) {
+        self.redact(|output| output.key_origins.clear());
+    }
+
+    /// Removes the user-facing address.
+    pub fn clear_user_address(&mut self) {
+        self.redact(|output| output.user_address = None);
+    }
+
+    /// Removes one proprietary value.
+    pub fn redact_proprietary(&mut self, key: &str) {
+        self.redact(|output| {
+            output.proprietary.remove(key);
+        });
+    }
+
+    /// Removes all proprietary values.
+    pub fn clear_proprietary(&mut self) {
+        self.redact(|output| output.proprietary.clear());
     }
 }
 
