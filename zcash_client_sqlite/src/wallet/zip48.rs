@@ -117,6 +117,7 @@ pub(crate) fn get_full_viewing_key<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::wallet::tests::transparent_requests::check_transparent_only_issuance;
     use std::{
         collections::{BTreeMap, HashMap},
         convert::Infallible,
@@ -855,11 +856,10 @@ pub(crate) mod tests {
         );
         let mut indices = vec![];
         for request in [UnifiedAddressRequest::ALLOW_ALL, allows_transparent] {
-            let (ua, index) = st
-                .wallet_mut()
-                .get_next_available_address(account.id(), request)
-                .unwrap()
-                .unwrap();
+            let (ua, index) = assert_matches!(
+                st.wallet_mut().get_next_available_address(account.id(), request),
+                Ok(Some(found)) => found
+            );
             let child_index = NonHardenedChildIndex::try_from(index).unwrap();
             let expected = fvk.derive_address(zip32::Scope::External, child_index).0;
             assert_eq!(
@@ -2951,5 +2951,21 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(descriptors, 0);
+    }
+
+    /// A ZIP 48 account serves every request that allows a transparent receiver from the
+    /// transparent issue window.
+    #[test]
+    fn zip48_account_serves_transparent_allowing_requests_from_the_issue_window() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+        check_transparent_only_issuance(&st, account.id(), |index| {
+            fvk.derive_address(zip32::Scope::External, index).0
+        });
     }
 }
