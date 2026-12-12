@@ -3507,6 +3507,30 @@ where
     let prior_step_results = &[];
     let proposal_step = proposal.steps().first();
 
+    // PQ outputs cannot be represented in a PCZT. Check the selected delivery pool before
+    // building, since building can reserve transparent change addresses in the wallet.
+    for (index, pool) in proposal_step.payment_pools() {
+        if *pool == PoolType::TRANSPARENT {
+            let payment = proposal_step
+                .transaction_request()
+                .payments()
+                .get(index)
+                .expect("step construction validates payment indices");
+            let recipient: Address = payment
+                .recipient_address()
+                .clone()
+                .convert_if_network(params.network_type())?;
+            if matches!(
+                recipient,
+                Address::Unified(ua)
+                    if matches!(ua.transparent(), Some(TransparentReceiver::PqP2sh(_)))
+            ) {
+                // TODO(#3540): Carry post-quantum outputs in the PCZT.
+                return Err(Error::Pczt(PcztError::PqReceiverNotSupported));
+            }
+        }
+    }
+
     let unused_transparent_outputs = &mut HashMap::new();
     // Build at the version the proposal requested, falling back to the version implied by the
     // target height (version 6 from NU6.3 onward). Both the version 6 format and its Ironwood
@@ -3530,11 +3554,6 @@ where
         expiry_height,
         clock.now(),
     )?;
-
-    // TODO(#3540): Carry post-quantum outputs in the PCZT.
-    if !build_state.pq_output_meta.is_empty() {
-        return Err(Error::Pczt(PcztError::PqReceiverNotSupported));
-    }
 
     // Build the transaction with the specified fee rule. The caller's expiry override
     // (validated against canonical ZIP 318 crossings) was applied via the builder in

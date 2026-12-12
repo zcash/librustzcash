@@ -223,6 +223,7 @@ pub(crate) mod tests {
             combiner::Combiner, prover::Prover, signer::Signer, spend_finalizer::SpendFinalizer,
             tx_extractor::TransactionExtractor, updater::Updater, verifier::Verifier,
         },
+        zcash_address::unified::{Address as EncodedUa, PqP2shReceiver, PqScheme, Receiver},
         zcash_client_backend::{
             data_api::{
                 error::PcztError,
@@ -2522,6 +2523,162 @@ pub(crate) mod tests {
             st.create_pczt_from_proposal::<Infallible, _, Infallible>(
                 account,
                 OvkPolicy::Sender,
+                &proposal,
+                None,
+            ),
+            Ok(_)
+        );
+    }
+
+    #[cfg(feature = "pczt-tests")]
+    fn nu8_network() -> LocalNetwork {
+        let after_sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap() + 1;
+        LocalNetwork {
+            blossom: Some(after_sapling),
+            heartwood: Some(after_sapling),
+            canopy: Some(after_sapling),
+            nu5: Some(after_sapling),
+            nu6: Some(after_sapling),
+            nu6_1: Some(after_sapling),
+            nu6_2: Some(after_sapling),
+            nu6_3: Some(after_sapling),
+            nu7: Some(after_sapling),
+            nu8: Some(after_sapling),
+            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn pq_pczt_rejection_does_not_reserve_transparent_change() {
+        let (mut st, account) = funded_zip48_account_on(&testnet_2_of_3_fvk(), nu8_network());
+        let recipient = EncodedUa::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
+                PqScheme::BONSAI,
+                [0x5a; 32],
+            )))],
+        )
+        .unwrap();
+        let address = zcash_address::ZcashAddress::try_from_encoded(
+            &recipient.encode(&st.network().network_type()),
+        )
+        .unwrap();
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            address,
+            TRANSPARENT_PAYMENT_VALUE,
+        )])
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeFromTransparentInputs,
+        )
+        .unwrap();
+        assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+        assert!(change_value(&proposal) > Zatoshis::ZERO);
+        assert_matches!(
+            st.create_pczt_from_proposal::<Infallible, _, Infallible>(
+                account,
+                OvkPolicy::Discard,
+                &proposal,
+                None,
+            ),
+            Err(Error::Pczt(PcztError::PqReceiverNotSupported))
+        );
+        let reserved = st
+            .wallet_mut()
+            .reserve_next_n_internal_addresses(account, SINGLE_ADDRESS)
+            .unwrap();
+        assert_matches!(
+            reserved.as_slice(),
+            [(_, metadata)] if matches!(
+                metadata.source(),
+                TransparentAddressSource::Zip48 {
+                    scope: zip32::Scope::Internal,
+                    address_index: NonHardenedChildIndex::ZERO,
+                }
+            )
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn orchard_payment_with_pq_receiver_can_create_pczt() {
+        let (mut st, zip48_account) = funded_zip48_account_on(&testnet_2_of_3_fvk(), nu8_network());
+        let birthday_height = st.wallet().get_account_birthday(zip48_account).unwrap();
+        let birthday = AccountBirthday::from_parts(
+            ChainState::empty(birthday_height - 1, BlockHash([0; 32])),
+            None,
+        );
+        let (account, _) = st
+            .wallet_mut()
+            .import_account_hd(
+                "hd",
+                &Secret::new(HD_SEED.to_vec()),
+                zip32::AccountId::ZERO,
+                &birthday,
+                None,
+            )
+            .unwrap();
+        let account = account.id();
+        st.scan_cached_blocks(birthday_height, 1);
+        let funding_address = *st
+            .wallet()
+            .get_transparent_receivers(account, false, false)
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap();
+        receive(&mut st, &funding_address, OutPoint::new([9; 32], 0));
+        let sk: orchard::keys::SpendingKey =
+            Option::from(orchard::keys::SpendingKey::from_bytes([0x2a; 32])).unwrap();
+        let orchard = orchard::keys::FullViewingKey::from(&sk)
+            .address_at(0u32, zip32::Scope::External)
+            .to_raw_address_bytes();
+        let recipient = EncodedUa::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Receiver::Orchard(orchard)),
+                Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
+                    PqScheme::BONSAI,
+                    [0x5a; 32],
+                ))),
+            ],
+        )
+        .unwrap();
+        let address = zcash_address::ZcashAddress::try_from_encoded(
+            &recipient.encode(&st.network().network_type()),
+        )
+        .unwrap();
+        let request = TransactionRequest::new(vec![
+            Payment::new(
+                address,
+                Some(TRANSPARENT_PAYMENT_VALUE),
+                Some(zcash_protocol::memo::MemoBytes::empty()),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let proposal = propose(
+            &mut st,
+            account,
+            request,
+            TransparentChangePolicy::TransparentChangeAllowed,
+        )
+        .unwrap();
+        assert_eq!(
+            proposal.steps().first().payment_pools().get(&0),
+            Some(&PoolType::IRONWOOD)
+        );
+        assert_matches!(
+            st.create_pczt_from_proposal::<Infallible, _, Infallible>(
+                account,
+                OvkPolicy::Discard,
                 &proposal,
                 None,
             ),

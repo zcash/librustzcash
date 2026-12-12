@@ -1979,24 +1979,20 @@ where
         .clone()
         .convert_if_network(params.network_type())?;
 
-    // A recipient that can only receive funds via a transparent output — a bare
-    // transparent address, or a unified address with no shielded receiver — is paid
-    // directly from the proposed transaction. TEX recipients are excluded: their
-    // payment is delivered by the ephemeral second step, which carries its own
-    // payment pool assignment. A post-quantum P2SH receiver can be paid only by a version 7
-    // transaction; before that version is valid, the receiver is unusable.
+    // A recipient with no selected shielded delivery pool is paid directly through its
+    // transparent receiver, if available. TEX recipients are excluded: their payment is
+    // delivered by the ephemeral second step. A post-quantum P2SH receiver requires a
+    // version 7 transaction; before that version is valid, the receiver is unusable.
     let (pays_transparent_directly, pays_pq_receiver) = match &recipient_address {
         Address::Transparent(_) => (true, false),
-        Address::Unified(addr) if !(addr.has_sapling() || addr.has_orchard()) => {
-            match addr.transparent() {
-                Some(TransparentReceiver::Legacy(_)) => (true, false),
-                Some(TransparentReceiver::PqP2sh(_)) => {
-                    let supported = pq_receivers_supported(params, target_height);
-                    (supported, supported)
-                }
-                None => (false, false),
+        Address::Unified(addr) if payment_pools.is_empty() => match addr.transparent() {
+            Some(TransparentReceiver::Legacy(_)) => (true, false),
+            Some(TransparentReceiver::PqP2sh(_)) => {
+                let supported = pq_receivers_supported(params, target_height);
+                (supported, supported)
             }
-        }
+            None => (false, false),
+        },
         _ => (false, false),
     };
     if pays_transparent_directly {
@@ -3431,8 +3427,15 @@ mod greedy_selection_tests {
 
     /// Payments to a post-quantum P2SH receiver, on Testnet.
     mod pq_receiver {
+        use assert_matches::assert_matches;
         use transparent::address::TransparentAddress;
-        use zcash_address::unified::{PqP2shReceiver, PqScheme};
+        use zcash_address::{
+            ToAddress as _,
+            unified::{
+                Address as EncodedUa, Encoding as _, PqP2shReceiver, PqScheme, Receiver, Revision,
+                Uitem,
+            },
+        };
         use zcash_primitives::transaction::fees::zip317::marginal_fee;
 
         use super::*;
@@ -3473,6 +3476,35 @@ mod greedy_selection_tests {
             pq_address(PqScheme::BONSAI)
         }
 
+        fn orchard_pq_address() -> ZcashAddress {
+            let orchard_bytes = {
+                #[cfg(feature = "orchard")]
+                {
+                    let sk: ::orchard::keys::SpendingKey =
+                        Option::from(::orchard::keys::SpendingKey::from_bytes([0x2a; 32])).unwrap();
+                    ::orchard::keys::FullViewingKey::from(&sk)
+                        .address_at(0u32, zip32::Scope::External)
+                        .to_raw_address_bytes()
+                }
+                #[cfg(not(feature = "orchard"))]
+                {
+                    [1; 43]
+                }
+            };
+            let ua = EncodedUa::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Receiver::Orchard(orchard_bytes)),
+                    Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
+                        PqScheme::BONSAI,
+                        [0x5a; 32],
+                    ))),
+                ],
+            )
+            .unwrap();
+            ZcashAddress::from_unified(Network::TestNetwork.network_type(), ua)
+        }
+
         type ProposalResult = Result<
             Proposal<Zip317FeeRule, u32>,
             InputSelectorError<
@@ -3492,12 +3524,25 @@ mod greedy_selection_tests {
             upgrade: NetworkUpgrade,
             proposed_version: Option<TxVersion>,
         ) -> ProposalResult {
+            propose_with_memo(recipient, value, None, action, upgrade, proposed_version)
+        }
+
+        fn propose_with_memo(
+            recipient: ZcashAddress,
+            value: Zatoshis,
+            memo: Option<MemoBytes>,
+            action: DustAction,
+            upgrade: NetworkUpgrade,
+            proposed_version: Option<TxVersion>,
+        ) -> ProposalResult {
             let params = Network::TestNetwork;
             let target_height = params
                 .activation_height(upgrade)
                 .expect("the upgrade activates on testnet");
-            let request = TransactionRequest::new(vec![Payment::without_memo(recipient, value)])
-                .expect("a single payment is a valid request");
+            let request = TransactionRequest::new(vec![
+                Payment::new(recipient, Some(value), memo, None, None, vec![]).unwrap(),
+            ])
+            .unwrap();
 
             GreedyInputSelector::new().propose_transaction(
                 &params,
@@ -3584,6 +3629,105 @@ mod greedy_selection_tests {
                 Some(&PoolType::TRANSPARENT)
             );
             assert_eq!(proposal.proposed_version(), None);
+        }
+
+        #[cfg(not(feature = "orchard"))]
+        #[test]
+        fn orchard_pq_memo_is_rejected_when_pq_is_selected() {
+            let recipient = orchard_pq_address();
+            assert!(recipient.can_receive_memo());
+            assert_matches!(
+                propose_with_memo(
+                    recipient,
+                    PAYMENT,
+                    Some(MemoBytes::empty()),
+                    DustAction::Reject,
+                    NetworkUpgrade::Nu8,
+                    None,
+                ),
+                Err(InputSelectorError::Proposal(ProposalError::Zip321(
+                    zip321::Zip321Error::TransparentMemo(0)
+                )))
+            );
+        }
+
+        #[test]
+        fn direct_step_rejects_transparent_assigned_memo_at_its_payment_index() {
+            let request = TransactionRequest::from_indexed(BTreeMap::from([(
+                7,
+                Payment::new(
+                    orchard_pq_address(),
+                    Some(PAYMENT),
+                    Some(MemoBytes::empty()),
+                    None,
+                    None,
+                    vec![],
+                )
+                .unwrap(),
+            )]))
+            .unwrap();
+            assert_matches!(
+                crate::proposal::Step::<u32>::from_parts(
+                    &[],
+                    request,
+                    BTreeMap::from([(7, PoolType::TRANSPARENT)]),
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                    TransactionBalance::new(vec![], Zatoshis::ZERO).unwrap(),
+                    false,
+                    #[cfg(feature = "orchard")]
+                    false,
+                ),
+                Err(ProposalError::Zip321(zip321::Zip321Error::TransparentMemo(
+                    7
+                )))
+            );
+        }
+
+        #[cfg(not(feature = "orchard"))]
+        #[test]
+        fn send_max_rejects_memo_on_orchard_pq_when_pq_is_selected() {
+            let params = Network::TestNetwork;
+            let target_height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            assert_matches!(
+                propose_send_max(
+                    &params,
+                    &sapling_note(),
+                    &Zip317FeeRule::standard(),
+                    ACCOUNT,
+                    &[ShieldedPool::Sapling],
+                    TargetHeight::from(target_height),
+                    target_height - 1,
+                    MaxSpendMode::Everything,
+                    ConfirmationsPolicy::default(),
+                    orchard_pq_address(),
+                    Some(MemoBytes::empty()),
+                    &LockedInputPolicy::Exclude,
+                ),
+                Err(InputSelectorError::Proposal(ProposalError::Zip321(
+                    zip321::Zip321Error::TransparentMemo(0)
+                )))
+            );
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn orchard_pq_memo_is_accepted_for_shielded_delivery() {
+            let proposal = propose_with_memo(
+                orchard_pq_address(),
+                PAYMENT,
+                Some(MemoBytes::empty()),
+                DustAction::Reject,
+                NetworkUpgrade::Nu8,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                proposal.steps().head.payment_pools().get(&0),
+                Some(&PoolType::IRONWOOD)
+            );
         }
 
         #[test]
