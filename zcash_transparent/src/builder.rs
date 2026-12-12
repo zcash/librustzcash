@@ -46,8 +46,6 @@ pub enum Error {
     MissingSigningKey,
     /// Staged signing does not support PQ inputs.
     UnsupportedPq,
-    /// A PQ coin uses a format that PCZT v3 cannot represent.
-    UnsupportedPcztPqFormat(pq_bundle::Format),
     /// A PQ coin uses a signature scheme that PCZT v3 cannot represent.
     UnsupportedPcztPqScheme(pq_bundle::Scheme),
     /// The number of transaction inputs does not match the number of signing records.
@@ -97,9 +95,6 @@ impl fmt::Display for Error {
             Error::InvalidAmount => write!(f, "Invalid amount"),
             Error::MissingSigningKey => write!(f, "Missing signing key"),
             Error::UnsupportedPq => write!(f, "PQ data is unsupported by this operation"),
-            Error::UnsupportedPcztPqFormat(format) => {
-                write!(f, "PCZT does not support PQ format {}", format.to_byte())
-            }
             Error::UnsupportedPcztPqScheme(scheme) => {
                 write!(f, "PCZT does not support PQ scheme {}", scheme.to_byte())
             }
