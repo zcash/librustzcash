@@ -505,8 +505,8 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
 
     /// Constructs a validated [`Proposal`] having only a single step from its constituent parts.
     ///
-    /// This operation validates the proposal for balance consistency and agreement between
-    /// the `is_shielding` flag and the structure of the proposal.
+    /// This operation validates balance consistency, payment pool and memo compatibility,
+    /// and agreement between the `is_shielding` flag and the structure of the proposal.
     ///
     /// Parameters:
     /// * `transaction_request`: The ZIP 321 transaction request describing the payments to be
@@ -796,8 +796,8 @@ pub(crate) fn produces_shielded_bundle(
 impl<NoteRef> Step<NoteRef> {
     /// Constructs a validated [`Step`] from its constituent parts.
     ///
-    /// This operation validates the proposal for balance consistency and agreement between
-    /// the `is_shielding` flag and the structure of the proposal.
+    /// This operation validates balance consistency, payment pool and memo compatibility,
+    /// and agreement between the `is_shielding` flag and the structure of the proposal.
     ///
     /// Parameters:
     /// * `transaction_request`: The ZIP 321 transaction request describing the payments
@@ -851,6 +851,9 @@ impl<NoteRef> Step<NoteRef> {
                             .can_receive_as(PoolType::ORCHARD));
                 if !deliverable {
                     return Err(ProposalError::PaymentPoolsMismatch);
+                }
+                if *pool == PoolType::TRANSPARENT && payment.memo().is_some() {
+                    return Err(ProposalError::Zip321(Zip321Error::TransparentMemo(*idx)));
                 }
                 if payment.amount().is_none() {
                     return Err(ProposalError::PaymentAmountMissing(*idx));
