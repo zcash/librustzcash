@@ -176,6 +176,39 @@ impl Signer {
         Ok(Self { pczt })
     }
 
+    /// Answers the request for ZIP 333 public keys that the PCZT holds.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `answer` returns the public key of a requested origin, or `None` if the
+    ///   signer does not hold the key or does not disclose it.
+    /// - Outputs: the Signer, or one of these errors:
+    ///   - [`Error::InvalidOrigin`] if the PCZT holds a request and its coin type is not
+    ///     the coin type of Testnet and Regtest;
+    ///   - [`Error::MalformedRequest`] if a request field is malformed;
+    ///   - [`Error::TooManyOrigins`] if the PCZT requests more origins than the
+    ///     [`pq_key_request`] module supports.
+    /// - Side effects: removes the answers of an earlier call. Then calls `answer` once
+    ///   for each requested origin, in canonical order, and stores each returned key.
+    ///   [`Signer::new`] has already removed the answers that the PCZT held before.
+    ///
+    /// Deliver the result directly to the wallet over an authenticated channel:
+    /// the PCZT does not authenticate these answers.
+    ///
+    /// [`Error::InvalidOrigin`]: crate::pq_key_request::Error::InvalidOrigin
+    /// [`Error::MalformedRequest`]: crate::pq_key_request::Error::MalformedRequest
+    /// [`Error::TooManyOrigins`]: crate::pq_key_request::Error::TooManyOrigins
+    /// [`pq_key_request`]: crate::pq_key_request
+    #[cfg(feature = "pq-key-request")]
+    pub fn answer_pq_key_requests(
+        mut self,
+        answer: impl FnMut(
+            &crate::pq_key_request::RequestedPqKey,
+        ) -> Option<::transparent::bundle::pq::bonsai::PublicKey>,
+    ) -> Result<Self, crate::pq_key_request::Error> {
+        crate::pq_key_request::answer_requests(&mut self.pczt.global, answer)?;
+        Ok(self)
+    }
+
     /// Finishes the low-level Signer role, returning the updated PCZT.
     pub fn finish(self) -> Pczt {
         self.pczt

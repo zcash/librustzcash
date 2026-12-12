@@ -409,7 +409,6 @@ pub(crate) fn add_requests(
     Ok(())
 }
 
-#[cfg(feature = "signer")]
 pub(crate) fn answer_requests(
     global: &mut crate::common::Global,
     mut answer: impl FnMut(&RequestedPqKey) -> Option<bonsai::PublicKey>,
@@ -793,6 +792,37 @@ mod tests {
         assert_eq!(
             answered_keys_for(&substituted, &retained).unwrap(),
             vec![(origin, PublicKey::from_array([2; 40]))]
+        );
+    }
+
+    #[test]
+    fn low_level_signer_answers_a_request() {
+        let first = origin(0);
+        let second = origin(1);
+        let key = PublicKey::from_array([6; 40]);
+        let pczt = requested(pczt(BranchId::Nu5), [first.clone(), second.clone()]);
+        let answered = LowLevelSigner::new(pczt.clone())
+            .unwrap()
+            .answer_pq_key_requests(|origin| (*origin == second).then_some(key))
+            .unwrap()
+            .finish();
+        assert_eq!(
+            answered_keys_for(&answered, &[first, second.clone()]).unwrap(),
+            vec![(second, key)]
+        );
+
+        // A malformed request is an error.
+        let mut malformed = pczt;
+        malformed
+            .global
+            .proprietary
+            .insert(format!("{REQUEST_PREFIX}aa"), vec![]);
+        assert_eq!(
+            LowLevelSigner::new(malformed)
+                .unwrap()
+                .answer_pq_key_requests(|_| panic!("malformed input reached signer"))
+                .err(),
+            Some(Error::MalformedRequest)
         );
     }
 
