@@ -23,9 +23,11 @@ use binding::BindingTime;
 /// the module is not reachable from outside this crate, so code there cannot implement the pool
 /// and crossing traits. That alone does not keep it from calling the operations: a generic
 /// `S: Spendable` brings the methods of `Spendable`'s supertraits into scope. Every operation
-/// therefore also takes an [`Internal`](sealed::Internal), which only this crate can construct.
+/// therefore also takes an [`Internal`], which only this crate can construct.
 /// Only the pools' and crossings' names, associated types and constants are public API, and the
 /// operations can change without breaking it.
+#[cfg_attr(feature = "orchard", doc = "", doc = "[`Internal`]: sealed::Internal")]
+#[cfg_attr(not(feature = "orchard"), doc = "", doc = "[`Internal`]: sealed")]
 pub(crate) mod sealed {
     #[cfg(feature = "orchard")]
     use {

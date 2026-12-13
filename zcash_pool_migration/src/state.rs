@@ -140,11 +140,23 @@ pub enum AdvanceStep {
 /// One transaction of a [`Prove`](AdvanceStep::Prove) batch: the transaction to prove, with the
 /// [`kind`](Self::kind) that decides how the consumer acts on it. The kind rides along so no
 /// lookup stands between the step and that decision: it selects the engine call
-/// ([`prove_preparation`](crate::engine::prove_preparation) against a fresh checkpoint at the
-/// tip, or [`prove_transfer`](crate::engine::prove_transfer) against the drawn boundary), and it
+/// ([`prove_preparation`] against a fresh checkpoint at the
+/// tip, or [`prove_transfer`] against the drawn boundary), and it
 /// carries the session handling — a PREPARATION is provable only once its broadcast schedule is
 /// due, so it is by construction ready to broadcast the moment it is proved, while a TRANSFER's
 /// broadcast waits for its own later session.
+#[cfg_attr(
+    feature = "orchard",
+    doc = "",
+    doc = "[`prove_preparation`]: crate::engine::prove_preparation",
+    doc = "[`prove_transfer`]: crate::engine::prove_transfer"
+)]
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`prove_preparation`]: crate::engine",
+    doc = "[`prove_transfer`]: crate::engine"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CopyGetters)]
 pub struct ProveTarget {
     /// The transaction to prove.
@@ -1198,13 +1210,23 @@ impl MigrationState {
     /// [`AwaitingSignature`](MigrationTxState::AwaitingSignature) to [`Signed`](MigrationTxState::Signed)
     /// so the normal state machine can prove and broadcast it. This is the second half of the
     /// external-signing seam: after
-    /// [`build_preparation_unsigned`](crate::engine::build_preparation_unsigned) exports the unsigned PCZT,
+    /// [`build_preparation_unsigned`] exports the unsigned PCZT,
     /// the caller has it signed out of band and returns the signed PCZT here, matched by `id`. Persist
     /// the state afterwards (`replace_migration`).
     ///
     /// Returns `true` if the signature was applied. Returns `false`, leaving the state unchanged, if no
     /// transaction has that `id` or it is not awaiting a signature (already signed, still an unbuilt
     /// placeholder, or already broadcast or mined), so a caller can detect a stale or misrouted signature.
+    #[cfg_attr(
+        feature = "orchard",
+        doc = "",
+        doc = "[`build_preparation_unsigned`]: crate::engine::build_preparation_unsigned"
+    )]
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`build_preparation_unsigned`]: crate::engine"
+    )]
     #[must_use]
     pub fn apply_signature(&mut self, id: MigrationTransferId, signed_pczt: Vec<u8>) -> bool {
         let Some(tx) = self

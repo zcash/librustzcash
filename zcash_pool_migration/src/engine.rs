@@ -44,6 +44,14 @@
 //! [`denomination`]: crate::denomination
 //! [`preparation`]: crate::preparation
 //! [`scheduling`]: crate::scheduling
+#![cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`batch_unsigned_by_action_budget`]: self",
+    doc = "[`build_preparation_unsigned`]: self",
+    doc = "[`commit_preparation`]: self",
+    doc = "[`rebuild_expired_transfer`]: self"
+)]
 
 #[cfg(feature = "orchard")]
 use crate::build::{
@@ -112,6 +120,7 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 /// height, and re-drawn if the preparation out-mined the estimate (see [`prove_transfer`]). An
 /// under-estimate therefore costs at most a proving-time re-draw; an over-estimate merely delays
 /// the follow-on schedule.
+#[cfg_attr(not(feature = "orchard"), doc = "", doc = "[`prove_transfer`]: self")]
 const EST_PREP_LAYER_MINING_BLOCKS: u32 = 10;
 
 /// What the migration engine needs from a wallet to PLAN a migration: the account's spendable notes and
@@ -285,9 +294,19 @@ pub trait PoolMigrationWrite: PoolMigrationRead {
     /// On an error the proof is lost with the value and `state` may or may not carry it (an
     /// implementation applies it before writing); the caller should re-read the migration from
     /// the store and retry the prove step, which is cheap relative to the ambiguity of guessing.
-    ///
-    /// [`prove_transfer`]: crate::engine::prove_transfer
-    /// [`prove_preparation`]: crate::engine::prove_preparation
+    #[cfg_attr(
+        feature = "orchard",
+        doc = "",
+        doc = "[`prove_preparation`]: crate::engine::prove_preparation",
+        doc = "[`prove_transfer`]: crate::engine::prove_transfer"
+    )]
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`MigrationProver::lock_spent_notes`]: self",
+        doc = "[`prove_preparation`]: crate::engine",
+        doc = "[`prove_transfer`]: crate::engine"
+    )]
     fn store_proved_transaction(
         &mut self,
         state: &mut MigrationState,
@@ -306,6 +325,11 @@ pub trait PoolMigrationWrite: PoolMigrationRead {
 /// producing a new transaction with a new [`TxId`], so a consumer that keyed its own records on
 /// the [`TxId`] loses track of the transfer exactly when it most needs to follow it. Use the
 /// [`TxId`] to talk to the network about a transaction, and this id to talk about the transfer.
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`rebuild_expired_transfer`]: self"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MigrationTransferId(pub(crate) u32);
 
@@ -423,6 +447,11 @@ pub enum MigrationTxState {
     /// signed PCZT is returned. Only the external-signing path
     /// ([`build_preparation_unsigned`]) produces this state; the in-process commit function signs
     /// immediately and goes straight to [`Signed`](Self::Signed).
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`build_preparation_unsigned`]: self"
+    )]
     AwaitingSignature,
     /// Pre-signed (the account's spend authorization is attached), not yet proved.
     Signed,
@@ -566,6 +595,12 @@ pub struct MigrationTransaction {
     /// [`rebuild_expired_transfer`] / [`rebuild_expired_transfer_unsigned`] (detection via
     /// [`MigrationState::expired_transactions`]); an expired preparation awaits its own
     /// remediation slice.
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`rebuild_expired_transfer_unsigned`]: self",
+        doc = "[`rebuild_expired_transfer`]: self"
+    )]
     #[getset(get_copy = "pub")]
     pub(crate) expiry_height: BlockHeight,
     /// The boundary height whose tree state the transaction proves against. For a transfer this is
@@ -584,7 +619,8 @@ pub struct MigrationTransaction {
     /// which is what gives reorg truncation exact semantics: a rewind below it invalidates the
     /// observation itself. The kind rides along so a wallet can say what killed a transaction
     /// without re-consulting the oracle (whose answer would by then rest on a later chain state
-    /// anyway): a direct observation records its cause's [`kind`](UnsatisfiableCause::kind), a
+    /// anyway): a direct observation records its cause's
+    /// [`kind`](crate::satisfiability::UnsatisfiableCause::kind), a
     /// mark applied by the dependency closure records
     /// [`Inherited`](UnsatisfiableKind::Inherited). Holding them as one pair is what makes a
     /// stamp without a kind — or a kind without a stamp — unrepresentable.
@@ -635,6 +671,13 @@ pub struct MigrationTransaction {
     /// record the token it returns here, so a transaction holds a lock exactly while it is proved
     /// and awaiting broadcast. A transaction that is merely built and signed carries `None`, as
     /// does one proved by a prover that models no lock state.
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`MigrationProver::lock_spent_notes`]: self",
+        doc = "[`prove_preparation`]: self",
+        doc = "[`prove_transfer`]: self"
+    )]
     #[getset(get_copy = "pub")]
     pub(crate) lock_owner: Option<MigrationLockOwner>,
     /// The value this transaction returns to the Orchard pool as change, if any: a transfer's
@@ -684,6 +727,11 @@ impl MigrationTransaction {
     /// The id of the transaction the PCZT describes, or `None` while the transaction is
     /// [`Planned`](MigrationTxState::Planned). Fixed once built; only
     /// [`rebuild_expired_transfer`] replaces it, because a rebuild is a different transaction.
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`rebuild_expired_transfer`]: self"
+    )]
     pub fn txid(&self) -> Option<TxId> {
         self.built.as_ref().map(|b| b.txid)
     }
@@ -968,6 +1016,7 @@ pub struct MigrationState {
     /// grid. If the wallet is subsequently reconfigured, it stops retaining these boundaries'
     /// checkpoints and they are pruned, at which point the committed transfers become unprovable —
     /// so [`prove_transfer`] and the rebuild path reject the mismatch up front.
+    #[cfg_attr(not(feature = "orchard"), doc = "", doc = "[`prove_transfer`]: self")]
     #[getset(get_copy = "pub")]
     pub(crate) anchor_bucket_interval: crate::scheduling::AnchorBucketInterval,
     /// The replan threshold stamped when this migration was committed.
@@ -1050,6 +1099,11 @@ impl MigrationState {
     ///
     /// Has no effect on a [`Planned`](MigrationTxState::Planned) transaction, which has no PCZT to
     /// replace.
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`MigrationProver::lock_spent_notes`]: self"
+    )]
     pub fn set_transaction_proved(
         &mut self,
         id: MigrationTransferId,
@@ -1108,6 +1162,7 @@ pub struct MigrationPlan {
 /// The commit holds the same sequence with the note PLAINTEXTS it recovers from the built bundles
 /// ([`MintedNote`]), grown in the same order, and spends by [`MintedOrdinal`] into it — so the note
 /// a transaction spends is the note the plan assigned it, not one the commit found again.
+#[cfg_attr(not(feature = "orchard"), doc = "", doc = "[`MintedNote`]: self")]
 struct PlannedNote {
     value: Zatoshis,
     producer: Option<MigrationTransferId>,
@@ -1143,6 +1198,12 @@ type MintedAt = (usize, usize, usize);
 /// `None` when the coordinate names no minted note: it is out of range, it names a change output,
 /// or it points at a transaction not yet built (its own, or a later one). Each is a malformed plan,
 /// which [`commit_preparation`] refuses as [`CommitError::InconsistentPlan`].
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`CommitError::InconsistentPlan`]: self",
+    doc = "[`commit_preparation`]: self"
+)]
 fn claim_planned_note_at(
     minted: &mut [PlannedNote],
     minted_at: &BTreeMap<MintedAt, MintedOrdinal>,
@@ -1167,6 +1228,12 @@ fn claim_planned_note_at(
 /// First-fit on value is used for the TRANSFER funding notes and nothing else, because that is the
 /// one assignment the plan carries no coordinate for: a crossing names the value it needs, not the
 /// output that mints it. It is decided here, once, and indexed downstream.
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`CommitError::InconsistentPlan`]: self",
+    doc = "[`commit_preparation`]: self"
+)]
 fn claim_planned_note(minted: &mut [PlannedNote], value: Zatoshis) -> Option<MintedOrdinal> {
     let ordinal = minted
         .iter()
@@ -1182,6 +1249,11 @@ fn claim_planned_note(minted: &mut [PlannedNote], value: Zatoshis) -> Option<Min
 /// ([`MigrationPlan::planned_run`]). [`MigrationPlan::planned_transactions`] publishes the rows;
 /// [`commit_preparation`] takes both, which is what keeps "which transaction waits on which" and
 /// "which note each spends" from being two independent answers.
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`commit_preparation`]: self"
+)]
 struct PlannedRun {
     rows: Vec<PlannedTx>,
     /// Per preparation transaction, in row order: the note each of its
@@ -1339,6 +1411,11 @@ impl MigrationPlan {
     ///   ([`PreparationPlan::direct_funding_notes`]) waits on nothing.
     ///
     /// [`PreparationPlan::direct_funding_notes`]: crate::preparation::PreparationPlan::direct_funding_notes
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`commit_preparation`]: self"
+    )]
     pub fn planned_transactions(&self) -> Vec<PlannedTx> {
         self.planned_run().rows
     }
@@ -1475,6 +1552,12 @@ impl MigrationPlan {
     /// [`commit_preparation`] would itself reject as [`CommitError::InconsistentPlan`]. Such a
     /// transaction still gets a row, with no height, rather than being dropped: every id after it,
     /// and every dependency naming one, is defined by its POSITION in the list.
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`CommitError::InconsistentPlan`]: self",
+        doc = "[`commit_preparation`]: self"
+    )]
     fn prep_broadcast_height(&self, layer: usize, index: usize) -> Option<BlockHeight> {
         self.prep_schedule
             .get(layer)
@@ -2563,6 +2646,12 @@ pub enum ProveOutcome {
 /// wallet-side record has run. It also keeps the prove seam free of any store borrow — a
 /// wallet-backed prover and a wallet-database store borrow the same wallet mutably, so they can
 /// only ever be used in sequence, never side by side in one call.
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`prove_preparation`]: self",
+    doc = "[`prove_transfer`]: self"
+)]
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "a proved transaction is not durable (and its wallet record does not exist) until \
               it is handed to `PoolMigrationWrite::store_proved_transaction`"]
@@ -2589,6 +2678,11 @@ impl ProvedTransaction {
     /// Carried with the proof so the artifact and its reservation are recorded — and persisted —
     /// in the same act: a caller that persists after proving can never end up with a proved
     /// transaction whose locks it can no longer name.
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`MigrationProver::lock_spent_notes`]: self"
+    )]
     pub fn lock_owner(&self) -> Option<MigrationLockOwner> {
         self.lock_owner
     }

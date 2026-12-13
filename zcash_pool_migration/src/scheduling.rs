@@ -825,7 +825,7 @@ pub fn draw_anchor_boundary<R: Rng + CryptoRng>(
 /// replaced — instead of the funding constraints: every note witnessable in the prior boundary's
 /// tree state is witnessable in every later one, so the floor preserves provability without the
 /// funding-note heights this crate's state does not hold. (A funding note that POSTDATES the
-/// prior boundary is the separate staleness `prove_transfer` re-validates and re-draws for at
+/// prior boundary is the separate staleness [`prove_transfer`] re-validates and re-draws for at
 /// proving time, with the real mined heights in hand.) The prior boundary also subsumes the
 /// NU6.3-activation bound, which it satisfies by construction.
 ///
@@ -833,8 +833,16 @@ pub fn draw_anchor_boundary<R: Rng + CryptoRng>(
 /// recent boundary at `broadcast_height` — possible only when the prior boundary was itself
 /// drawn against a tip past the new schedule (a proving-time re-draw followed by a small shift);
 /// the caller keeps the prior boundary, which remains provable.
-///
-/// [`prove_transfer`]: crate::engine::prove_transfer
+#[cfg_attr(
+    feature = "orchard",
+    doc = "",
+    doc = "[`prove_transfer`]: crate::engine::prove_transfer"
+)]
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`prove_transfer`]: crate::engine"
+)]
 pub fn redraw_anchor_boundary<R: Rng + CryptoRng>(
     grid: AnchorGrid,
     prior_boundary: BlockHeight,
