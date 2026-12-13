@@ -223,14 +223,14 @@ impl Updater {
         Ok(self)
     }
 
-    /// Adds origins to the request for ZIP 333 public keys that the PCZT holds.
+    /// Adds origins to the request for post-quantum public keys that the PCZT holds.
     ///
     /// - Preconditions: none.
     /// - Inputs: `origins` holds the origins to request. An origin that the PCZT already
     ///   requests has no effect.
     /// - Outputs: the Updater, or one of these errors:
-    ///   - [`Error::InvalidOrigin`] if the coin type of the PCZT is not the coin type
-    ///     of Testnet and Regtest;
+    ///   - [`Error::InvalidOrigin`] if the coin type of an origin in `origins`, or of an
+    ///     origin that the PCZT already requests, is not the coin type of the PCZT;
     ///   - [`Error::MalformedRequest`] if the PCZT holds a malformed request;
     ///   - [`Error::TooManyOrigins`] if the PCZT would request more origins than the
     ///     [`pq_key_request`] module supports.
