@@ -90,8 +90,16 @@
 //! [`propose_transfer`]: crate::data_api::wallet::propose_transfer
 //! [`propose_standard_transfer_to_address`]: crate::data_api::wallet::propose_standard_transfer_to_address
 //! [`propose_send_max_transfer`]: crate::data_api::wallet::propose_send_max_transfer
-//! [`propose_shielding`]: crate::data_api::wallet::propose_shielding
-//! [`propose_shielding_coinbase`]: crate::data_api::wallet::propose_shielding_coinbase
+#![cfg_attr(
+    feature = "transparent-inputs",
+    doc = "[`propose_shielding`]: crate::data_api::wallet::propose_shielding",
+    doc = "[`propose_shielding_coinbase`]: crate::data_api::wallet::propose_shielding_coinbase"
+)]
+#![cfg_attr(
+    not(feature = "transparent-inputs"),
+    doc = "[`propose_shielding`]: crate::data_api::wallet",
+    doc = "[`propose_shielding_coinbase`]: crate::data_api::wallet"
+)]
 
 use std::collections::BTreeSet;
 use std::error;

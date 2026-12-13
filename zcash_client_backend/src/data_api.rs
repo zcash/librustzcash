@@ -59,7 +59,6 @@
 //! [`scan_cached_blocks`]: crate::data_api::chain::scan_cached_blocks
 //! [`zcash_client_sqlite`]: https://docs.rs/zcash_client_sqlite
 //! [`TransactionRequest`]: crate::zip321::TransactionRequest
-//! [`propose_shielding`]: crate::data_api::wallet::propose_shielding
 //! [`pczt`]: https://docs.rs/pczt
 
 use nonempty::NonEmpty;

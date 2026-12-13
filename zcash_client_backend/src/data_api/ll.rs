@@ -603,8 +603,7 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     ///
     /// This function prunes the entries recorded by
     /// [`track_block_sapling_nullifiers`](Self::track_block_sapling_nullifiers) and its
-    /// per-pool counterparts, and by
-    /// [`track_block_transparent_spends`](Self::track_block_transparent_spends), that were
+    /// per-pool counterparts, and by [`track_block_transparent_spends`], that were
     /// recorded at block heights less than `(fully_scanned_height - pruning_depth)`, where
     /// `fully_scanned_height` is the height of the wallet's fully scanned chain state. These
     /// entries are no longer needed because any wallet output they could have spent would
@@ -613,6 +612,16 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     /// # Parameters
     /// - `pruning_depth`: The number of blocks below the fully scanned height at which to
     ///   prune tracked spends.
+    #[cfg_attr(
+        feature = "transparent-inputs",
+        doc = "",
+        doc = "[`track_block_transparent_spends`]: Self::track_block_transparent_spends"
+    )]
+    #[cfg_attr(
+        not(feature = "transparent-inputs"),
+        doc = "",
+        doc = "[`track_block_transparent_spends`]: Self"
+    )]
     fn prune_tracked_spends(&mut self, pruning_depth: u32) -> Result<(), Self::Error>;
 
     /// Records information about a transaction output that your wallet created, from the constituent

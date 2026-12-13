@@ -328,6 +328,11 @@ impl UnifiedSpendingKey {
     /// - [`DerivationError::Empty`] if every part is `None`.
     /// - [`DerivationError::Transparent`] if transparent address derivation fails for the
     ///   transparent part.
+    #[cfg_attr(
+        not(feature = "transparent-inputs"),
+        doc = "",
+        doc = "[`DerivationError::Transparent`]: DerivationError"
+    )]
     pub fn from_parts(
         #[cfg(feature = "transparent-inputs")] transparent: Option<
             crate::keys::transparent::AccountPrivKey,

@@ -1625,6 +1625,11 @@ where
 ///
 /// `observation_height` is the height as of which the outputs were observed; see
 /// [`put_received_transparent_output`].
+#[cfg_attr(
+    not(feature = "transparent-inputs"),
+    doc = "",
+    doc = "[`put_received_transparent_output`]: self"
+)]
 fn put_transparent_outputs<DbT, P>(
     wallet_db: &mut DbT,
     params: &P,

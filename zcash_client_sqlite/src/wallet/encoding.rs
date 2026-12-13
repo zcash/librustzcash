@@ -118,8 +118,16 @@ pub(crate) enum KeyScope {
     Zip32(zip32::Scope),
     /// An ephemeral transparent address, which is derived from an account's transparent
     /// [`AccountPubKey`] with the BIP 44 path `change` level index set to the value `2`.
-    ///
-    /// [`AccountPubKey`]: zcash_keys::keys::transparent::AccountPubKey
+    #[cfg_attr(
+        feature = "transparent-inputs",
+        doc = "",
+        doc = "[`AccountPubKey`]: zcash_keys::keys::transparent::AccountPubKey"
+    )]
+    #[cfg_attr(
+        not(feature = "transparent-inputs"),
+        doc = "",
+        doc = "[`AccountPubKey`]: zcash_keys::keys::transparent"
+    )]
     Ephemeral,
     /// A transparent address that is logically associated with an account (i.e. funds
     /// controlled by the correponding secret key contribute to that account's balance)

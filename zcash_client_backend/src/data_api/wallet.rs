@@ -1742,6 +1742,11 @@ struct StepResult<AccountId> {
 /// When this value is dropped, the standalone transparent spending keys it holds are
 /// overwritten. Copies of those keys made elsewhere are not overwritten, because
 /// [`secp256k1::SecretKey`] is `Copy`.
+#[cfg_attr(
+    not(feature = "transparent-inputs"),
+    doc = "",
+    doc = "[`secp256k1::SecretKey`]: https://docs.rs/secp256k1/latest/secp256k1/struct.SecretKey.html"
+)]
 pub struct SpendingKeys {
     usk: UnifiedSpendingKey,
     #[cfg(feature = "transparent-key-import")]

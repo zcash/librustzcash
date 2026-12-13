@@ -4287,6 +4287,11 @@ where
     /// prover needs it at proving time to locate the note in the wallet's commitment tree (in
     /// production the wallet finds it by nullifier in its own note store). Surfaced through
     /// [`commit_preparation_with_funding`]; the normal commit path drops it.
+    #[cfg_attr(
+        not(all(feature = "orchard", any(test, feature = "test-dependencies"))),
+        doc = "",
+        doc = "[`commit_preparation_with_funding`]: self"
+    )]
     transfer_funding: Vec<(MigrationTransferId, SourceNote<C>)>,
 }
 
