@@ -1223,7 +1223,6 @@ pub(crate) mod tests {
             .with_initial_chain_state(|_, network| InitialChainState {
                 chain_state: initial_chain_state(network),
                 prior_sapling_roots: vec![],
-                #[cfg(feature = "orchard")]
                 prior_orchard_roots: vec![],
             })
             .build();

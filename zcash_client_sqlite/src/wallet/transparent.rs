@@ -6411,9 +6411,8 @@ mod tests {
         let account_id = get_account_ref(&tx, account_uuid).unwrap();
 
         // The lowest diversifier index at which this account has a shielded address, and the
-        // address itself. A Sapling receiver is required so that the address exists whether or
-        // not the `orchard` feature is enabled; the search skips the indices at which the
-        // account's Sapling key has no valid diversifier.
+        // address itself. A Sapling receiver is required, so the search skips the
+        // indices at which the account's Sapling key has no valid diversifier.
         let shielded_request = UnifiedAddressRequest::custom(
             ReceiverRequirement::Omit,
             ReceiverRequirement::Require,
@@ -7061,9 +7060,7 @@ mod tests {
 
         /// `note_version` for a seeded Ironwood note. Ironwood notes are obtained from version
         /// 3 note plaintexts ([ZIP 2005]), which is what
-        /// `crate::wallet::orchard::note_version_code(NoteVersion::V3)` encodes; that helper is
-        /// not reachable here because it lives behind the `orchard` feature, while the Ironwood
-        /// tables (and these tests) exist regardless of it.
+        /// `crate::wallet::orchard::note_version_code(NoteVersion::V3)` encodes.
         ///
         /// [ZIP 2005]: https://zips.z.cash/zip-2005
         const IRONWOOD_NOTE_VERSION: i64 = 3;

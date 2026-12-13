@@ -288,7 +288,6 @@ fn shielded_output_counts(tx: &Transaction) -> Vec<(PoolType, usize)> {
             .map_or(0, |bundle| bundle.shielded_outputs().len()),
     )];
 
-    #[cfg(feature = "orchard")]
     {
         counts.push((
             PoolType::Shielded(ShieldedPool::Orchard),
@@ -311,11 +310,8 @@ fn shielded_output_counts(tx: &Transaction) -> Vec<(PoolType, usize)> {
 /// output index, and every index a writer uses is below that pool's output count, so a pool
 /// holding as many rows as it has outputs holds one for each.
 ///
-/// Only the pools this build stores are counted, on either side. A build without `orchard`
-/// neither counts an Orchard action nor writes a recipient for one, and the rows an
-/// Orchard-capable build left behind say nothing about whether this build's own pools are
-/// complete: totalling across pools would let those rows stand in for a missing Sapling
-/// recipient, and skip the very repair this exists for.
+/// Totalling across pools would let surplus rows in one pool stand in for a missing recipient in
+/// another, and skip the very repair this exists for.
 fn has_unrecorded_shielded_recipient(
     conn: &rusqlite::Connection,
     tx_ref: TxRef,
@@ -383,7 +379,6 @@ fn attribute_shielded_outputs<P: consensus::Parameters>(
         funding_account,
     )?;
 
-    #[cfg(feature = "orchard")]
     {
         put_missing_sent_outputs(
             conn,
@@ -1065,13 +1060,9 @@ pub(crate) mod tests {
 
     /// Recipient rows belonging to one pool must not stand in for a missing recipient in another.
     ///
-    /// This is the shape a wallet takes across configurations: an Orchard-capable build records
-    /// recipients for a transaction's Orchard actions, and a build without `orchard` reopens the
-    /// wallet, sees those rows, and cannot see the actions they belong to. Totalling recipient
-    /// rows against a total output count lets them cover an unattributed Sapling output and skip
-    /// the replay for good. The fixture reproduces that arithmetic within one build by recording
-    /// Orchard recipients for a transaction that has no Orchard actions, which is what the
-    /// feature-off build's count amounts to.
+    /// Totalling recipient rows against a total output count would let surplus rows cover an
+    /// unattributed Sapling output and skip the replay for good. The fixture records Orchard
+    /// recipients for a transaction that has no Orchard actions.
     #[test]
     fn recipients_recorded_for_one_pool_do_not_mask_another() {
         let mut st = TestBuilder::new()

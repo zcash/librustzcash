@@ -490,7 +490,6 @@ impl<C: Borrow<Connection>> Store<C> {
     /// outside the store's own tables (for example resolving the account's viewing key when
     /// finalizing a proved migration transaction — an `orchard`-gated capability, hence the
     /// feature-conditional dead-code allowance).
-    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
     pub(crate) fn connection(&self) -> &Connection {
         self.conn.borrow()
     }

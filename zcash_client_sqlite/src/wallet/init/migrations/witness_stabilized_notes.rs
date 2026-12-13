@@ -9,11 +9,8 @@ use std::collections::HashSet;
 use rusqlite::named_params;
 use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
-use zcash_client_backend::data_api::SAPLING_SHARD_HEIGHT;
+use zcash_client_backend::data_api::{ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT};
 use zcash_protocol::consensus;
-
-#[cfg(feature = "orchard")]
-use zcash_client_backend::data_api::ORCHARD_SHARD_HEIGHT;
 
 use super::{account_delete_cascade, ironwood_shardtree};
 use crate::{
@@ -82,11 +79,8 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
         {
             let pruning_floor: u32 =
                 u32::from(max_scanned_height).saturating_sub(PRUNING_DEPTH - 1);
-            // With the `orchard` feature off the array holds one pool.
-            #[allow(clippy::single_element_loop)]
             for (pool, shard_height) in [
                 ("sapling", SAPLING_SHARD_HEIGHT),
-                #[cfg(feature = "orchard")]
                 ("orchard", ORCHARD_SHARD_HEIGHT),
             ] {
                 let sql = format!(
@@ -128,7 +122,7 @@ mod tests {
     use rusqlite::named_params;
     use secrecy::Secret;
     use tempfile::NamedTempFile;
-    use zcash_client_backend::data_api::SAPLING_SHARD_HEIGHT;
+    use zcash_client_backend::data_api::{ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT};
     use zcash_keys::keys::UnifiedSpendingKey;
     use zcash_protocol::consensus::Network;
 
@@ -139,9 +133,6 @@ mod tests {
     };
 
     use super::{DEPENDENCIES, MIGRATION_ID};
-
-    #[cfg(feature = "orchard")]
-    use zcash_client_backend::data_api::ORCHARD_SHARD_HEIGHT;
 
     #[test]
     fn migrate() {
@@ -303,10 +294,6 @@ mod tests {
         }
 
         // Orchard seed rows: identical coverage, with shard-height-appropriate positions.
-        // The `orchard` feature gates the `ORCHARD_SHARD_HEIGHT` constant, so without it
-        // this block is compiled out; the schema's `orchard_received_notes` table is
-        // still created unconditionally but no notes exist to stabilize.
-        #[cfg(feature = "orchard")]
         {
             let orchard_pos_shard_0: i64 = 1;
             let orchard_pos_shard_1: i64 = 1 << ORCHARD_SHARD_HEIGHT;
@@ -372,7 +359,6 @@ mod tests {
              subtree_end_height <= pruning_floor and no non-Scanned scan_queue overlap",
         );
 
-        #[cfg(feature = "orchard")]
         assert_eq!(
             read("orchard_received_notes", "action_index"),
             vec![(0, 1), (1, 0), (2, 0), (3, 0), (4, 0)],

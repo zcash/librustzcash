@@ -199,9 +199,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                         mined_height,
                         &tx,
                         vec![],
-                        #[cfg(feature = "orchard")]
                         vec![],
-                        #[cfg(feature = "orchard")]
                         vec![],
                     );
 
@@ -278,7 +276,6 @@ fn queue_unmined_tx_retrieval<AccountId>(
     d_tx: &DecryptedTransaction<Transaction, AccountId>,
 ) -> Result<(), SqliteClientError> {
     let detectable_via_scanning = d_tx.tx().sapling_bundle().is_some();
-    #[cfg(feature = "orchard")]
     let detectable_via_scanning = detectable_via_scanning | d_tx.tx().orchard_bundle().is_some();
 
     if d_tx.mined_height().is_none() && !detectable_via_scanning {

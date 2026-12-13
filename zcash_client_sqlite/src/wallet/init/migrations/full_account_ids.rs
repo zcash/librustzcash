@@ -176,10 +176,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                         .to_unified_incoming_viewing_key()
                         .encode(&self.params)?;
 
-                    #[cfg(feature = "orchard")]
                     let orchard_item = ufvk_parsed.orchard().map(|k| k.to_bytes());
-                    #[cfg(not(feature = "orchard"))]
-                    let orchard_item: Option<Vec<u8>> = None;
 
                     let sapling_item = ufvk_parsed.sapling().map(|k| k.to_bytes());
 

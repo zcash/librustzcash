@@ -74,11 +74,8 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                     })?
             };
 
-            #[cfg(feature = "orchard")]
             let orchard_ivk_item: Option<Vec<u8>> =
                 uivk.orchard().as_ref().map(|k| k.to_bytes().to_vec());
-            #[cfg(not(feature = "orchard"))]
-            let orchard_ivk_item: Option<Vec<u8>> = None;
 
             let sapling_ivk_item: Option<Vec<u8>> =
                 uivk.sapling().as_ref().map(|k| k.to_bytes().to_vec());

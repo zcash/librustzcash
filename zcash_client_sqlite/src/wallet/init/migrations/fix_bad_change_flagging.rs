@@ -7,15 +7,12 @@ use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
 
 use crate::{
-    SAPLING_TABLES_PREFIX,
+    ORCHARD_TABLES_PREFIX, SAPLING_TABLES_PREFIX,
     wallet::{
         KeyScope,
         init::{WalletMigrationError, migrations::fix_broken_commitment_trees},
     },
 };
-
-#[cfg(feature = "orchard")]
-use crate::ORCHARD_TABLES_PREFIX;
 
 /// Sets the `is_change` flag on output notes received by an internal key when input value was
 /// provided from the account corresponding to that key.
@@ -58,7 +55,6 @@ impl RusqliteMigration for Migration {
         };
 
         fix_change_flag(SAPLING_TABLES_PREFIX)?;
-        #[cfg(feature = "orchard")]
         fix_change_flag(ORCHARD_TABLES_PREFIX)?;
 
         Ok(())

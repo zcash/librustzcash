@@ -1199,7 +1199,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "orchard")]
     mod orchard {
         use zcash_client_backend::data_api::testing::{orchard::OrchardPoolTester, pool};
 

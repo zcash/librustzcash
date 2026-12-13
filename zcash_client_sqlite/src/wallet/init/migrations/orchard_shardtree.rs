@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, named_params};
 use schemerz_rusqlite::RusqliteMigration;
 use tracing::debug;
 use uuid::Uuid;
-use zcash_client_backend::data_api::scanning::ScanPriority;
+use zcash_client_backend::data_api::{ORCHARD_SHARD_HEIGHT, scanning::ScanPriority};
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
 
 use super::shardtree_support;
@@ -99,8 +99,8 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                         shard.subtree_end_height IS NULL
                     )
                 )",
-            16, // ORCHARD_SHARD_HEIGHT is only available when `feature = "orchard"` is enabled.
-            16, // ORCHARD_SHARD_HEIGHT is only available when `feature = "orchard"` is enabled.
+            ORCHARD_SHARD_HEIGHT,
+            ORCHARD_SHARD_HEIGHT,
             // NU5 might not be active in regtest mode.
             self.params
                 .activation_height(NetworkUpgrade::Nu5)

@@ -747,14 +747,27 @@ fn mark_note_spent(
 #[cfg(test)]
 pub(crate) mod tests {
 
+    use std::{collections::HashMap, convert::Infallible};
+
     use zcash_client_backend::{
         DecryptedOutput, TransferType,
-        data_api::testing::{TestBuilder, orchard::OrchardPoolTester, sapling::SaplingPoolTester},
+        data_api::{
+            Account, WalletRead,
+            testing::{
+                AddressType, IronwoodFvk, TestBuilder, orchard::OrchardPoolTester,
+                pool::ShieldedPoolTester, sapling::SaplingPoolTester,
+                single_output_change_strategy,
+            },
+            wallet::{ConfirmationsPolicy, input_selection::GreedyInputSelector},
+        },
+        decrypt_transaction,
+        fees::StandardFeeRule,
+        wallet::OvkPolicy,
     };
 
     use crate::{
         TxRef,
-        testing::{self, db::TestDbFactory},
+        testing::{self, BlockCache, db::TestDbFactory},
     };
     use orchard::{
         ValuePool,
@@ -763,29 +776,13 @@ pub(crate) mod tests {
         value::NoteValue,
     };
     use rusqlite::named_params;
+    use zcash_keys::address::Address;
     use zcash_primitives::block::BlockHash;
-    use zcash_protocol::{ShieldedPool, memo::MemoBytes};
-    #[cfg(feature = "orchard")]
-    use {
-        crate::testing::BlockCache,
-        std::{collections::HashMap, convert::Infallible},
-        zcash_client_backend::{
-            data_api::{
-                Account, WalletRead,
-                testing::{
-                    AddressType, IronwoodFvk, pool::ShieldedPoolTester,
-                    single_output_change_strategy,
-                },
-                wallet::{ConfirmationsPolicy, input_selection::GreedyInputSelector},
-            },
-            decrypt_transaction,
-            fees::StandardFeeRule,
-            wallet::OvkPolicy,
-        },
-        zcash_keys::address::Address,
-        zcash_protocol::{consensus::BlockHeight, local_consensus::LocalNetwork, value::Zatoshis},
-        zip321::{Payment, TransactionRequest},
+    use zcash_protocol::{
+        ShieldedPool, consensus::BlockHeight, local_consensus::LocalNetwork, memo::MemoBytes,
+        value::Zatoshis,
     };
+    use zip321::{Payment, TransactionRequest};
 
     #[test]
     fn send_single_step_proposed_transfer() {
@@ -1079,7 +1076,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_ironwood() {
         testing::pool::shield_transparent_to_pool::<OrchardPoolTester>(
             zcash_protocol::ShieldedPool::Ironwood,
@@ -1087,7 +1084,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_without_receiver_fails() {
         testing::pool::shield_transparent_to_pool_without_receiver_fails()
     }
@@ -1167,7 +1164,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_follows_ironwood_activation() {
         testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<OrchardPoolTester>()
     }
@@ -1567,7 +1564,6 @@ pub(crate) mod tests {
     /// `ironwood_received_notes` as note version 3, counts it in the wallet balance, persists the
     /// Ironwood note commitment tree, and records nothing in the Orchard tables.
     #[test]
-    #[cfg(feature = "orchard")]
     fn scan_block_stores_received_ironwood_note() {
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
@@ -1626,7 +1622,6 @@ pub(crate) mod tests {
     /// resulting transaction spends the Ironwood note (it carries an Ironwood bundle), pays a
     /// nonzero fee, records the note as spent, and reduces the account balance.
     #[test]
-    #[cfg(feature = "orchard")]
     fn spend_received_ironwood_note() {
         // A network on which Ironwood (NU6.3) is active from the same height as Sapling, so
         // received Ironwood notes are offered by input selection (which gates on NU6.3 activation)
@@ -1768,7 +1763,6 @@ pub(crate) mod tests {
     /// note-encryption domain, detecting a wallet-owned Ironwood output as an Ironwood note (and
     /// not as Orchard). Decrypting under the Orchard domain would silently detect nothing.
     #[test]
-    #[cfg(feature = "orchard")]
     fn decrypt_transaction_detects_ironwood_output() {
         let activation = BlockHeight::from_u32(100_000);
         let network = LocalNetwork {
@@ -1867,7 +1861,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn get_unspent_orchard_notes_at_historical_height_boundary_heights() {
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
@@ -1934,7 +1927,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn get_unspent_ironwood_notes_at_historical_height_boundary_heights() {
         let activation = BlockHeight::from_u32(100_000);
         let network = LocalNetwork {
@@ -2030,7 +2022,6 @@ pub(crate) mod tests {
     /// 3. Pools may be combined to fund a payment — including the legacy Orchard pool —
     ///    with change directed to the Orchard pool only when strictly less value returns to
     ///    that pool than the transaction's Orchard inputs remove from it.
-    #[cfg(feature = "orchard")]
     mod ironwood_privacy_invariants {
         use std::{collections::HashMap, convert::Infallible, num::NonZeroU32};
 
@@ -3331,7 +3322,6 @@ pub(crate) mod tests {
     /// tested. Refutation is not a weaker outcome than conformance here; it is the correct label,
     /// and the one a wallet filtering its own migration traffic needs.
     #[test]
-    #[cfg(feature = "orchard")]
     fn an_ordinary_send_is_classified_when_it_is_stored() {
         use zcash_protocol::zip318::Zip318Classification;
 

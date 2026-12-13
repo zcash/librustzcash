@@ -503,7 +503,6 @@ impl<P: consensus::Parameters, C: Clock, R: Rng> RusqliteMigration for Migration
 
         // Ensure that an address exists for each received Orchard note, and populate the
         // `address_id` column.
-        #[cfg(feature = "orchard")]
         {
             let mut stmt_rn_diversifiers = conn.prepare(
                 r#"

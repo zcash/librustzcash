@@ -851,8 +851,6 @@ pub(crate) mod tests {
     use std::collections::{HashMap, HashSet};
 
     // Used only by the orchard-gated note-generation strategies below.
-    #[cfg(feature = "orchard")]
-    use proptest::{prelude::any, prop_compose};
     use rusqlite::{Connection, named_params};
     use secrecy::Secret;
     use tempfile::NamedTempFile;
@@ -874,6 +872,7 @@ pub(crate) mod tests {
             init::WalletMigrator,
         },
     };
+    use proptest::{prelude::any, prop_compose};
     use schemerz::Migration;
 
     /// `CURRENT_LEAF_MIGRATIONS` must list exactly the leaves of the migration dependency graph
@@ -968,7 +967,6 @@ pub(crate) mod tests {
     /// The identity columns (`transaction_id`, `action_index`, `nf`) are assigned by the caller so
     /// that they stay unique; this strategy fuzzes only the note payload. Kept in the shared
     /// migration-test module so later migration tests can reuse it.
-    #[cfg(feature = "orchard")]
     #[derive(Clone, Debug)]
     pub(crate) struct ArbOrchardNote {
         pub(crate) value: i64,
@@ -979,7 +977,6 @@ pub(crate) mod tests {
         pub(crate) memo: Option<Vec<u8>>,
     }
 
-    #[cfg(feature = "orchard")]
     prop_compose! {
         /// A strategy generating arbitrary [`ArbOrchardNote`] payload values. Note values are
         /// constrained to the non-negative `i64` range, matching the on-chain 2^63 value bound.
@@ -1012,7 +1009,6 @@ pub(crate) mod tests {
     /// stay unique; this strategy fuzzes only the note payload.
     ///
     /// [ZIP 2005]: https://zips.z.cash/zip-2005
-    #[cfg(feature = "orchard")]
     #[derive(Clone, Debug)]
     pub(crate) struct ArbIronwoodNote {
         pub(crate) value: i64,
@@ -1023,7 +1019,6 @@ pub(crate) mod tests {
         pub(crate) memo: Option<Vec<u8>>,
     }
 
-    #[cfg(feature = "orchard")]
     prop_compose! {
         /// A strategy generating arbitrary [`ArbIronwoodNote`] payload values. Note values are
         /// constrained to the non-negative `i64` range, matching the on-chain 2^63 value bound.

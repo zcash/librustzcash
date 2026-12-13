@@ -6,7 +6,8 @@ use std::{num::NonZeroU64, rc::Rc};
 
 use zcash_client_backend::{
     data_api::{
-        MaxSpendMode, NoteFilter, NullifierQuery, PoolMeta, SAPLING_SHARD_HEIGHT, TargetValue,
+        IRONWOOD_SHARD_HEIGHT, MaxSpendMode, NoteFilter, NullifierQuery, ORCHARD_SHARD_HEIGHT,
+        PoolMeta, SAPLING_SHARD_HEIGHT, TargetValue,
         scanning::ScanPriority,
         wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
     },
@@ -20,7 +21,8 @@ use zcash_protocol::{
 };
 
 use crate::{
-    AccountUuid, ReceivedNoteId, SAPLING_TABLES_PREFIX,
+    AccountUuid, IRONWOOD_TABLES_PREFIX, ORCHARD_TABLES_PREFIX, ReceivedNoteId,
+    SAPLING_TABLES_PREFIX,
     error::SqliteClientError,
     wallet::{
         get_anchor_height,
@@ -31,13 +33,6 @@ use crate::{
         pool_code,
         scanning::priority_code,
     },
-};
-
-#[cfg(feature = "orchard")]
-use {
-    crate::IRONWOOD_TABLES_PREFIX, crate::ORCHARD_TABLES_PREFIX,
-    zcash_client_backend::data_api::IRONWOOD_SHARD_HEIGHT,
-    zcash_client_backend::data_api::ORCHARD_SHARD_HEIGHT,
 };
 
 pub(crate) struct TableConstants {
@@ -56,7 +51,6 @@ const SAPLING_TABLE_CONSTANTS: TableConstants = TableConstants {
     shard_height: SAPLING_SHARD_HEIGHT,
 };
 
-#[cfg(feature = "orchard")]
 const ORCHARD_TABLE_CONSTANTS: TableConstants = TableConstants {
     table_prefix: ORCHARD_TABLES_PREFIX,
     output_index_col: "action_index",
@@ -67,7 +61,6 @@ const ORCHARD_TABLE_CONSTANTS: TableConstants = TableConstants {
 
 // Ironwood notes are Orchard-shaped, so the Ironwood tables mirror the Orchard tables; they differ
 // only in the table prefix and the block-level action-count column.
-#[cfg(feature = "orchard")]
 const IRONWOOD_TABLE_CONSTANTS: TableConstants = TableConstants {
     table_prefix: IRONWOOD_TABLES_PREFIX,
     output_index_col: "action_index",
@@ -86,14 +79,8 @@ pub(crate) fn table_constants<E: ErrUnsupportedPool>(
 ) -> Result<TableConstants, E> {
     match shielded_protocol {
         ShieldedPool::Sapling => Ok(SAPLING_TABLE_CONSTANTS),
-        #[cfg(feature = "orchard")]
         ShieldedPool::Orchard => Ok(ORCHARD_TABLE_CONSTANTS),
-        #[cfg(not(feature = "orchard"))]
-        ShieldedPool::Orchard => Err(E::unsupported_pool_type(PoolType::ORCHARD)),
-        #[cfg(feature = "orchard")]
         ShieldedPool::Ironwood => Ok(IRONWOOD_TABLE_CONSTANTS),
-        #[cfg(not(feature = "orchard"))]
-        ShieldedPool::Ironwood => Err(E::unsupported_pool_type(PoolType::IRONWOOD)),
     }
 }
 
@@ -378,12 +365,8 @@ pub(crate) fn anchor_frontier_available(
 ) -> Result<bool, SqliteClientError> {
     let table_prefix = match protocol {
         ShieldedPool::Sapling => SAPLING_TABLES_PREFIX,
-        #[cfg(feature = "orchard")]
         ShieldedPool::Orchard => ORCHARD_TABLES_PREFIX,
-        #[cfg(feature = "orchard")]
         ShieldedPool::Ironwood => IRONWOOD_TABLES_PREFIX,
-        #[cfg(not(feature = "orchard"))]
-        ShieldedPool::Orchard | ShieldedPool::Ironwood => return Ok(false),
     };
     Ok(
         super::commitment_tree::get_checkpoint(conn, table_prefix, anchor_height)

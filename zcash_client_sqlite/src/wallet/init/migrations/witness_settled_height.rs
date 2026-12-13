@@ -16,24 +16,20 @@ use std::collections::HashSet;
 use rusqlite::named_params;
 use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
-use zcash_client_backend::data_api::{SAPLING_SHARD_HEIGHT, scanning::ScanPriority};
+use zcash_client_backend::data_api::{
+    IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT, scanning::ScanPriority,
+};
 use zcash_protocol::consensus;
-
-#[cfg(feature = "orchard")]
-use zcash_client_backend::data_api::{IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT};
 
 use super::{note_locking, witness_stabilized_notes};
 use crate::{
-    SAPLING_TABLES_PREFIX,
+    IRONWOOD_TABLES_PREFIX, ORCHARD_TABLES_PREFIX, SAPLING_TABLES_PREFIX,
     wallet::{
         chain_tip_height,
         init::WalletMigrationError,
         scanning::{priority_code, pruning_floor},
     },
 };
-
-#[cfg(feature = "orchard")]
-use crate::{IRONWOOD_TABLES_PREFIX, ORCHARD_TABLES_PREFIX};
 
 /// Replaces the `witness_stabilized` flag on received-note tables with a
 /// `witness_settled_height` column holding the block height at which the note's witness
@@ -132,10 +128,6 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                     ":scanned_priority": scanned_priority,
                 ],
             )?;
-            // The Orchard and Ironwood backfills follow the `witness_stabilized_notes` migration in
-            // running only when the `orchard` feature is enabled. A build without it leaves those
-            // settled heights unset, and `mark_stabilized_notes` sets them at the next scan.
-            #[cfg(feature = "orchard")]
             transaction.execute(
                 &backfill(ORCHARD_TABLES_PREFIX),
                 named_params![
@@ -144,7 +136,6 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                     ":scanned_priority": scanned_priority,
                 ],
             )?;
-            #[cfg(feature = "orchard")]
             transaction.execute(
                 &backfill(IRONWOOD_TABLES_PREFIX),
                 named_params![
@@ -153,8 +144,6 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                     ":scanned_priority": scanned_priority,
                 ],
             )?;
-            #[cfg(not(feature = "orchard"))]
-            let _ = backfill;
         }
 
         // Replace the old column and its index with one keyed on the new column.
@@ -190,7 +179,9 @@ mod tests {
     use rusqlite::named_params;
     use secrecy::Secret;
     use tempfile::NamedTempFile;
-    use zcash_client_backend::data_api::{SAPLING_SHARD_HEIGHT, scanning::ScanPriority};
+    use zcash_client_backend::data_api::{
+        IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT, scanning::ScanPriority,
+    };
     use zcash_keys::keys::UnifiedSpendingKey;
     use zcash_protocol::consensus::Network;
 
@@ -209,9 +200,6 @@ mod tests {
     };
 
     use super::{DEPENDENCIES, MIGRATION_ID};
-
-    #[cfg(feature = "orchard")]
-    use zcash_client_backend::data_api::{IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT};
 
     #[test]
     fn migrate() {
@@ -403,7 +391,6 @@ mod tests {
                 .unwrap();
         }
 
-        #[cfg(feature = "orchard")]
         {
             let orchard_pos_shard_1: i64 = 1 << ORCHARD_SHARD_HEIGHT;
             for (action_index, transaction_id, position) in [
@@ -428,7 +415,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "orchard")]
         {
             let ironwood_pos_shard_1: i64 = 1 << IRONWOOD_SHARD_HEIGHT;
             for (action_index, transaction_id, position) in [
@@ -490,14 +476,12 @@ mod tests {
              max(t.block, pruning_floor) in the tip shard, and NULL for positionless notes",
         );
 
-        #[cfg(feature = "orchard")]
         assert_eq!(
             read("orchard_received_notes", "action_index"),
             expected,
             "orchard backfill must match the sapling behavior",
         );
 
-        #[cfg(feature = "orchard")]
         assert_eq!(
             read("ironwood_received_notes", "action_index"),
             expected,

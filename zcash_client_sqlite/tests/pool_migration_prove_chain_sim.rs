@@ -23,7 +23,6 @@
 //! [`PoolMigrations`]: zcash_client_sqlite::pool_migration::orchard_ironwood::PoolMigrations
 //! [`advance_migration`]: zcash_pool_migration::satisfiability::advance_migration
 #![cfg(all(
-    feature = "orchard",
     feature = "pczt-tests",
     feature = "test-dependencies",
     feature = "expensive-tests"

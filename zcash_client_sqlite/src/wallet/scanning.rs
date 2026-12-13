@@ -9,7 +9,7 @@ use std::{
 use tracing::{debug, trace};
 
 use zcash_client_backend::data_api::{
-    SAPLING_SHARD_HEIGHT,
+    IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT,
     scanning::{ScanPriority, ScanRange, spanning_tree::SpanningTree},
 };
 use zcash_protocol::{
@@ -18,22 +18,15 @@ use zcash_protocol::{
 };
 
 use crate::{
-    PRUNING_DEPTH, SAPLING_TABLES_PREFIX, TableConstants, VERIFY_LOOKAHEAD,
+    IRONWOOD_TABLES_PREFIX, ORCHARD_TABLES_PREFIX, PRUNING_DEPTH, SAPLING_TABLES_PREFIX,
+    TableConstants, VERIFY_LOOKAHEAD,
     error::SqliteClientError,
     wallet::{block_height_extrema, chain_tip_height, init::WalletMigrationError},
 };
 
 use super::{common::table_constants, wallet_birthday};
 
-#[cfg(feature = "orchard")]
-use {
-    crate::{IRONWOOD_TABLES_PREFIX, ORCHARD_TABLES_PREFIX},
-    zcash_client_backend::data_api::{IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT},
-};
-
 use ScanPriority::*;
-#[cfg(not(feature = "orchard"))]
-use zcash_protocol::PoolType;
 
 pub(crate) fn priority_code(priority: &ScanPriority) -> i64 {
     match priority {
@@ -620,11 +613,9 @@ pub(crate) fn scan_complete<P: consensus::Parameters>(
         // the note commitment tree subtrees containing the positions of the discovered notes.
         // We will query by subtree index to find these bounds.
         let mut required_sapling_subtrees = BTreeSet::new();
-        #[cfg(feature = "orchard")]
         let mut required_orchard_subtrees = BTreeSet::new();
         // Ironwood note commitments are Orchard-shaped and use the Orchard shard height, but are
         // tracked in a separate commitment tree.
-        #[cfg(feature = "orchard")]
         let mut required_ironwood_subtrees = BTreeSet::new();
         for (protocol, position) in wallet_note_positions {
             match protocol {
@@ -634,26 +625,14 @@ pub(crate) fn scan_complete<P: consensus::Parameters>(
                     );
                 }
                 ShieldedPool::Orchard => {
-                    #[cfg(feature = "orchard")]
                     required_orchard_subtrees.insert(
                         Address::above_position(ORCHARD_SHARD_HEIGHT.into(), *position).index(),
                     );
-
-                    #[cfg(not(feature = "orchard"))]
-                    return Err(SqliteClientError::UnsupportedPoolType(PoolType::Shielded(
-                        *protocol,
-                    )));
                 }
                 ShieldedPool::Ironwood => {
-                    #[cfg(feature = "orchard")]
                     required_ironwood_subtrees.insert(
                         Address::above_position(IRONWOOD_SHARD_HEIGHT.into(), *position).index(),
                     );
-
-                    #[cfg(not(feature = "orchard"))]
-                    return Err(SqliteClientError::UnsupportedPoolType(PoolType::Shielded(
-                        *protocol,
-                    )));
                 }
             }
         }
@@ -667,7 +646,6 @@ pub(crate) fn scan_complete<P: consensus::Parameters>(
             wallet_birthday,
         )?;
 
-        #[cfg(feature = "orchard")]
         let extended_range = extend_range(
             conn,
             extended_range.as_ref().unwrap_or(&range),
@@ -679,7 +657,6 @@ pub(crate) fn scan_complete<P: consensus::Parameters>(
         .or(extended_range);
 
         // Ironwood's commitment tree activates at NU6.3.
-        #[cfg(feature = "orchard")]
         let extended_range = extend_range(
             conn,
             extended_range.as_ref().unwrap_or(&range),
@@ -932,7 +909,6 @@ pub(crate) fn mark_stabilized_notes(
             SAPLING_SHARD_HEIGHT,
             pruning_floor,
         )?;
-        #[cfg(feature = "orchard")]
         {
             first_time_stabilize(
                 conn,
@@ -1048,18 +1024,13 @@ pub(crate) fn update_chain_tip<P: consensus::Parameters>(
     // none is left behind. The Ironwood pool is included: post-NU6.3 it is sparse, so its last
     // shard can end well below the Sapling and Orchard tips.
     let sapling_shard_tip = tip_shard_end_height(conn, ShieldedPool::Sapling)?;
-    #[cfg(feature = "orchard")]
     let orchard_shard_tip = tip_shard_end_height(conn, ShieldedPool::Orchard)?;
-    #[cfg(feature = "orchard")]
     let ironwood_shard_tip = tip_shard_end_height(conn, ShieldedPool::Ironwood)?;
 
-    #[cfg(feature = "orchard")]
     let min_shard_tip = [sapling_shard_tip, orchard_shard_tip, ironwood_shard_tip]
         .into_iter()
         .flatten()
         .min();
-    #[cfg(not(feature = "orchard"))]
-    let min_shard_tip = sapling_shard_tip;
 
     // Create a scanning range for the fragment of the last shard leading up to new tip.
     // We set a lower bound at the wallet birthday (if known), because account creation
@@ -1186,28 +1157,34 @@ pub(crate) fn update_chain_tip<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::num::NonZeroU8;
+    use std::{collections::BTreeSet, convert::Infallible, num::NonZeroU8};
 
-    use incrementalmerkletree::{Hashable, Position, frontier::Frontier};
+    use incrementalmerkletree::{Hashable, Level, Position, frontier::Frontier};
 
-    use rusqlite::named_params;
+    use rusqlite::{Connection, named_params};
     use secrecy::{Secret, SecretVec};
     use tempfile::NamedTempFile;
-    use zcash_client_backend::data_api::{
-        Account as _, AccountBirthday, Ratio, WalletRead, WalletWrite,
-        chain::{ChainState, CommitmentTreeRoot},
-        scanning::{ScanPriority, spanning_tree::testing::scan_range},
-        testing::{
-            AddressType, FakeCompactOutput, InitialChainState, TestBuilder, TestState,
-            pool::ShieldedPoolTester, sapling::SaplingPoolTester,
+    use zcash_client_backend::{
+        data_api::{
+            Account as _, AccountBirthday, Ratio, WalletCommitmentTrees, WalletRead, WalletWrite,
+            chain::{ChainState, CommitmentTreeRoot},
+            scanning::{ScanPriority, spanning_tree::testing::scan_range},
+            testing::{
+                AddressType, FakeCompactOutput, InitialChainState, TestBuilder, TestState,
+                orchard::OrchardPoolTester, pool::ShieldedPoolTester, sapling::SaplingPoolTester,
+            },
+            wallet::{ConfirmationsPolicy, input_selection::GreedyInputSelector},
         },
-        wallet::ConfirmationsPolicy,
+        fees::{DustOutputPolicy, StandardFeeRule, standard},
+        wallet::OvkPolicy,
     };
     use zcash_keys::keys::UnifiedSpendingKey;
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::{
+        ShieldedPool,
         consensus::{BlockHeight, Network, NetworkUpgrade, Parameters},
         local_consensus::LocalNetwork,
+        memo::Memo,
         value::Zatoshis,
     };
 
@@ -1230,7 +1207,6 @@ pub(crate) mod tests {
     /// `extend_range` for the Ironwood pool must query the `ironwood_tree_shards` table (rather
     /// than the Orchard tree), extending the scan range to cover the subtrees containing the
     /// discovered notes.
-    #[cfg(feature = "orchard")]
     #[test]
     fn extend_range_uses_ironwood_tree_shards() {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -1267,22 +1243,7 @@ pub(crate) mod tests {
     }
 
     use ScanPriority::*;
-    #[cfg(feature = "orchard")]
-    use {
-        incrementalmerkletree::Level,
-        orchard::tree::MerkleHashOrchard,
-        rusqlite::Connection,
-        std::{collections::BTreeSet, convert::Infallible},
-        zcash_client_backend::{
-            data_api::{
-                WalletCommitmentTrees, testing::orchard::OrchardPoolTester,
-                wallet::input_selection::GreedyInputSelector,
-            },
-            fees::{DustOutputPolicy, StandardFeeRule, standard},
-            wallet::OvkPolicy,
-        },
-        zcash_protocol::{ShieldedPool, memo::Memo},
-    };
+    use orchard::tree::MerkleHashOrchard;
 
     #[test]
     fn sapling_scan_complete() {
@@ -1290,7 +1251,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn orchard_scan_complete() {
         scan_complete::<OrchardPoolTester>();
     }
@@ -1326,14 +1286,12 @@ pub(crate) mod tests {
                     })
                     .collect::<Vec<_>>();
 
-                #[cfg(feature = "orchard")]
                 let (prior_orchard_roots, orchard_initial_tree) =
                     Frontier::random_with_prior_subtree_roots(
                         rng,
                         initial_orchard_tree_size.into(),
                         NonZeroU8::new(16).unwrap(),
                     );
-                #[cfg(feature = "orchard")]
                 let prior_orchard_roots = prior_orchard_roots
                     .into_iter()
                     .zip(1u32..)
@@ -1345,7 +1303,6 @@ pub(crate) mod tests {
                 // No Ironwood notes are involved in this test, so its chain state carries an
                 // empty Ironwood tree.
 
-                #[cfg(feature = "orchard")]
                 let ironwood_initial_tree = Frontier::empty();
 
                 InitialChainState {
@@ -1353,13 +1310,10 @@ pub(crate) mod tests {
                         sapling_activation_height + initial_height_offset - 1,
                         prior_block_hash,
                         sapling_initial_tree,
-                        #[cfg(feature = "orchard")]
                         orchard_initial_tree,
-                        #[cfg(feature = "orchard")]
                         ironwood_initial_tree,
                     ),
                     prior_sapling_roots,
-                    #[cfg(feature = "orchard")]
                     prior_orchard_roots,
                 }
             })
@@ -1503,7 +1457,6 @@ pub(crate) mod tests {
                         (frontier_position + 1).into(),
                         NonZeroU8::new(16).unwrap(),
                     );
-                #[cfg(feature = "orchard")]
                 let (prior_orchard_roots, orchard_initial_tree) =
                     Frontier::random_with_prior_subtree_roots(
                         rng,
@@ -1514,7 +1467,6 @@ pub(crate) mod tests {
                 // No Ironwood notes are involved in this test, so its chain state carries an
                 // empty Ironwood tree.
 
-                #[cfg(feature = "orchard")]
                 let ironwood_initial_tree = Frontier::empty();
 
                 InitialChainState {
@@ -1522,9 +1474,7 @@ pub(crate) mod tests {
                         birthday_height,
                         prior_block_hash,
                         sapling_initial_tree,
-                        #[cfg(feature = "orchard")]
                         orchard_initial_tree,
-                        #[cfg(feature = "orchard")]
                         ironwood_initial_tree,
                     ),
                     prior_sapling_roots: if insert_prior_roots {
@@ -1535,7 +1485,6 @@ pub(crate) mod tests {
                     } else {
                         vec![]
                     },
-                    #[cfg(feature = "orchard")]
                     prior_orchard_roots: if insert_prior_roots {
                         prior_orchard_roots
                             .into_iter()
@@ -1562,7 +1511,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn orchard_create_account_creates_ignored_range() {
         create_account_creates_ignored_range::<OrchardPoolTester>();
     }
@@ -1638,7 +1586,6 @@ pub(crate) mod tests {
         update_chain_tip_with_no_subtree_roots::<SaplingPoolTester>();
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn orchard_update_chain_tip_with_no_subtree_roots() {
         update_chain_tip_with_no_subtree_roots::<OrchardPoolTester>();
@@ -1684,7 +1631,6 @@ pub(crate) mod tests {
         update_chain_tip_when_never_scanned::<SaplingPoolTester>();
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn orchard_update_chain_tip_when_never_scanned() {
         update_chain_tip_when_never_scanned::<OrchardPoolTester>();
@@ -1760,7 +1706,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn orchard_update_chain_tip_unstable_max_scanned() {
         update_chain_tip_unstable_max_scanned::<OrchardPoolTester>();
     }
@@ -1798,7 +1743,6 @@ pub(crate) mod tests {
                     .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 10, root))
                     .collect::<Vec<_>>();
 
-                #[cfg(feature = "orchard")]
                 let (prior_orchard_roots, orchard_initial_tree) =
                     Frontier::random_with_prior_subtree_roots(
                         rng,
@@ -1806,7 +1750,6 @@ pub(crate) mod tests {
                         NonZeroU8::new(16).unwrap(),
                     );
                 // There will only be one prior root
-                #[cfg(feature = "orchard")]
                 let prior_orchard_roots = prior_orchard_roots
                     .into_iter()
                     .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 10, root))
@@ -1815,7 +1758,6 @@ pub(crate) mod tests {
                 // No Ironwood notes are involved in this test, so its chain state carries an
                 // empty Ironwood tree.
 
-                #[cfg(feature = "orchard")]
                 let ironwood_initial_tree = Frontier::empty();
 
                 InitialChainState {
@@ -1823,13 +1765,10 @@ pub(crate) mod tests {
                         birthday_height - 1,
                         birthday_prior_block_hash,
                         sapling_initial_tree,
-                        #[cfg(feature = "orchard")]
                         orchard_initial_tree,
-                        #[cfg(feature = "orchard")]
                         ironwood_initial_tree,
                     ),
                     prior_sapling_roots,
-                    #[cfg(feature = "orchard")]
                     prior_orchard_roots,
                 }
             })
@@ -1910,9 +1849,7 @@ pub(crate) mod tests {
                 // fake a hash, the value doesn't matter
                 sapling::Node::empty_leaf(),
             )],
-            #[cfg(feature = "orchard")]
             1,
-            #[cfg(feature = "orchard")]
             &[CommitmentTreeRoot::from_parts(
                 last_shard_start,
                 // fake a hash, the value doesn't matter
@@ -1965,7 +1902,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn orchard_update_chain_tip_stable_max_scanned() {
         update_chain_tip_stable_max_scanned::<OrchardPoolTester>();
     }
@@ -2003,7 +1939,6 @@ pub(crate) mod tests {
                     .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 10, root))
                     .collect::<Vec<_>>();
 
-                #[cfg(feature = "orchard")]
                 let (prior_orchard_roots, orchard_initial_tree) =
                     Frontier::random_with_prior_subtree_roots(
                         rng,
@@ -2011,7 +1946,6 @@ pub(crate) mod tests {
                         NonZeroU8::new(16).unwrap(),
                     );
                 // There will only be one prior root
-                #[cfg(feature = "orchard")]
                 let prior_orchard_roots = prior_orchard_roots
                     .into_iter()
                     .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 10, root))
@@ -2020,7 +1954,6 @@ pub(crate) mod tests {
                 // No Ironwood notes are involved in this test, so its chain state carries an
                 // empty Ironwood tree.
 
-                #[cfg(feature = "orchard")]
                 let ironwood_initial_tree = Frontier::empty();
 
                 InitialChainState {
@@ -2028,13 +1961,10 @@ pub(crate) mod tests {
                         birthday_height - 1,
                         birthday_prior_block_hash,
                         sapling_initial_tree,
-                        #[cfg(feature = "orchard")]
                         orchard_initial_tree,
-                        #[cfg(feature = "orchard")]
                         ironwood_initial_tree,
                     ),
                     prior_sapling_roots,
-                    #[cfg(feature = "orchard")]
                     prior_orchard_roots,
                 }
             })
@@ -2114,7 +2044,6 @@ pub(crate) mod tests {
         // initial tree states), and is extrapolated from the scanned range.
         let expected_denom = 10
             + ((1234 + 10) * (prior_tip - max_scanned)) / (max_scanned - (birthday.height() - 10));
-        #[cfg(feature = "orchard")]
         let expected_denom = expected_denom * 2;
         let expected_denom = expected_denom + 1;
         assert_eq!(
@@ -2163,9 +2092,6 @@ pub(crate) mod tests {
                 .conn
                 .prepare("SELECT shard_index, subtree_end_height FROM orchard_tree_shards")
                 .unwrap();
-            #[cfg(not(feature = "orchard"))]
-            let expected_shards = 0;
-            #[cfg(feature = "orchard")]
             let expected_shards = 2;
             assert_eq!(
                 (shard_stmt
@@ -2207,7 +2133,6 @@ pub(crate) mod tests {
             + ((1 << 16) * (new_tip - last_shard_start))
                 / (last_shard_start - (birthday.height() - 10))
             - frontier_tree_size;
-        #[cfg(feature = "orchard")]
         let expected_denom = expected_denom
             + (10
                 + ((1234 + 10) * (new_tip - max_scanned))
@@ -2443,7 +2368,6 @@ pub(crate) mod tests {
     /// - `with_birthday_subtree_root`: When this is set to `true`, the wallet state will be
     ///   initialized such that the subtree root containing the wallet birthday has been inserted
     ///   into the note commitment tree.
-    #[cfg(feature = "orchard")]
     fn prepare_orchard_block_spanning_test(
         with_birthday_subtree_root: bool,
     ) -> TestState<BlockCache, TestDb, LocalNetwork> {
@@ -2590,7 +2514,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn orchard_block_spanning_tip_boundary_complete() {
         let mut st = prepare_orchard_block_spanning_test(true);
         let account = st.test_account().cloned().unwrap();
@@ -2681,7 +2604,6 @@ pub(crate) mod tests {
     /// This test verifies that missing a single block that is required for computing a witness is
     /// sufficient to prevent witness construction.
     #[test]
-    #[cfg(feature = "orchard")]
     fn orchard_block_spanning_tip_boundary_incomplete() {
         let mut st = prepare_orchard_block_spanning_test(false);
         let account = st.test_account().cloned().unwrap();
@@ -2775,7 +2697,6 @@ pub(crate) mod tests {
     /// pools. Without it, a wallet restoring from a subtree-root source cannot populate its
     /// Ironwood tree at all.
     #[test]
-    #[cfg(feature = "orchard")]
     fn put_ironwood_subtree_roots_records_the_shard_end_height() {
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
@@ -2815,7 +2736,6 @@ pub(crate) mod tests {
     /// ChainTip range starts at the higher Sapling/Orchard tip and the incomplete Ironwood shard
     /// is not scheduled for scanning at ChainTip priority.
     #[test]
-    #[cfg(feature = "orchard")]
     fn update_chain_tip_covers_the_ironwood_shard_tip() {
         let (mut st, _, birthday, _sap_active) =
             test_with_nu5_birthday_offset::<OrchardPoolTester>(76, 1000, BlockHash([0; 32]), true);
@@ -3303,7 +3223,6 @@ pub(crate) mod tests {
                 [],
             )
             .unwrap();
-        #[cfg(feature = "orchard")]
         db_data
             .conn
             .execute(
@@ -3339,7 +3258,6 @@ pub(crate) mod tests {
             "sapling note must not be stabilized while a non-Scanned scan_queue \
              range overlaps its containing shard's extent",
         );
-        #[cfg(feature = "orchard")]
         assert_eq!(
             read_stabilized(&db_data.conn, "orchard_received_notes", "action_index"),
             0,
@@ -3383,7 +3301,6 @@ pub(crate) mod tests {
             "sapling note must stabilize at its completed shard's end height once the gap is \
              filled",
         );
-        #[cfg(feature = "orchard")]
         assert_eq!(
             read_settled_height(&db_data.conn, "orchard_received_notes", "action_index"),
             Some(i64::from(shard_end_height)),
@@ -3803,7 +3720,6 @@ pub(crate) mod tests {
                 }
             };
             check("sapling");
-            #[cfg(feature = "orchard")]
             check("orchard");
         }
     }

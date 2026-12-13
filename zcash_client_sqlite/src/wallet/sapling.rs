@@ -470,12 +470,11 @@ pub(crate) fn put_received_note<
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use zcash_client_backend::data_api::testing::sapling::SaplingPoolTester;
+    use zcash_client_backend::data_api::testing::{
+        orchard::OrchardPoolTester, sapling::SaplingPoolTester,
+    };
 
     use crate::testing;
-
-    #[cfg(feature = "orchard")]
-    use zcash_client_backend::data_api::testing::orchard::OrchardPoolTester;
 
     #[test]
     fn send_single_step_proposed_transfer() {
@@ -538,13 +537,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn send_max_spends_inputs_across_pools() {
         testing::pool::send_max_spends_inputs_across_pools::<SaplingPoolTester, OrchardPoolTester>()
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn transfer_grows_across_pools_at_a_dust_shortfall() {
         testing::pool::transfer_grows_across_pools_at_a_dust_shortfall::<
             SaplingPoolTester,
@@ -553,7 +550,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn transfer_fails_across_pools_at_a_dust_shortfall() {
         testing::pool::transfer_fails_across_pools_at_a_dust_shortfall::<
             SaplingPoolTester,
@@ -564,19 +560,6 @@ pub(crate) mod tests {
     #[test]
     fn send_max_fails_when_balance_is_consumed_by_fees() {
         testing::pool::send_max_fails_when_balance_is_consumed_by_fees::<SaplingPoolTester>()
-    }
-
-    #[test]
-    #[cfg(not(feature = "orchard"))]
-    fn send_max_delivers_via_sapling_when_orchard_is_unavailable() {
-        testing::pool::send_max_delivers_via_sapling_when_orchard_is_unavailable::<SaplingPoolTester>(
-        )
-    }
-
-    #[test]
-    #[cfg(not(feature = "orchard"))]
-    fn send_max_to_orchard_only_ua_fails_without_orchard() {
-        testing::pool::send_max_to_orchard_only_ua_fails_without_orchard::<SaplingPoolTester>()
     }
 
     #[test]
@@ -735,7 +718,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_orchard() {
         testing::pool::shield_transparent_to_pool::<SaplingPoolTester>(
             zcash_protocol::ShieldedPool::Orchard,
@@ -743,7 +726,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_ironwood() {
         testing::pool::shield_transparent_to_pool::<SaplingPoolTester>(
             zcash_protocol::ShieldedPool::Ironwood,
@@ -817,13 +800,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_follows_ironwood_activation() {
         testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<SaplingPoolTester>()
     }
 
     #[test]
-    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_follows_nu5_activation() {
         zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_nu5_activation(
             crate::testing::db::TestDbFactory::default,
@@ -916,13 +899,11 @@ pub(crate) mod tests {
         testing::pool::anchor_checkpoints_retained_across_deep_scan::<SaplingPoolTester>()
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn empty_boundary_blocks_are_checkpointed_and_retained() {
         testing::pool::empty_boundary_blocks_are_checkpointed_and_retained::<SaplingPoolTester>()
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn retained_boundaries_below_window_are_usable_anchors_forward() {
         testing::pool::retained_boundaries_below_window_are_usable_anchors::<SaplingPoolTester>(
@@ -930,7 +911,6 @@ pub(crate) mod tests {
         )
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn retained_boundaries_below_window_are_usable_anchors_tip_first() {
         testing::pool::retained_boundaries_below_window_are_usable_anchors::<SaplingPoolTester>(
@@ -954,31 +934,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn pool_crossing_required() {
         testing::pool::pool_crossing_required::<SaplingPoolTester, OrchardPoolTester>()
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn fully_funded_fully_private() {
         testing::pool::fully_funded_fully_private::<SaplingPoolTester, OrchardPoolTester>()
     }
 
     #[test]
-    #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+    #[cfg(feature = "transparent-inputs")]
     fn fully_funded_send_to_t() {
         testing::pool::fully_funded_send_to_t::<SaplingPoolTester, OrchardPoolTester>()
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn multi_pool_checkpoint() {
         testing::pool::multi_pool_checkpoint::<SaplingPoolTester, OrchardPoolTester>()
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn multi_pool_checkpoints_with_pruning() {
         testing::pool::multi_pool_checkpoints_with_pruning::<SaplingPoolTester, OrchardPoolTester>()
     }
@@ -989,7 +965,7 @@ pub(crate) mod tests {
         testing::pool::pczt_single_step::<SaplingPoolTester, SaplingPoolTester>(None)
     }
 
-    #[cfg(all(feature = "orchard", feature = "pczt-tests"))]
+    #[cfg(feature = "pczt-tests")]
     #[test]
     fn pczt_single_step_sapling_to_orchard() {
         testing::pool::pczt_single_step::<SaplingPoolTester, OrchardPoolTester>(None)

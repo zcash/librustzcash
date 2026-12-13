@@ -40,7 +40,6 @@ pub enum Error {
     /// outputs cannot be recovered for the wallet's sent-transaction record.
     ViewingKeyUnavailable,
     /// Finalizing the proven PCZT into a `Transaction` failed.
-    #[cfg(feature = "orchard")]
     Finalize(FinalizeError),
     /// Persisting a finalized migration transaction to the wallet's own transaction tables failed.
     Wallet(Box<crate::error::SqliteClientError>),
@@ -48,7 +47,6 @@ pub enum Error {
 
 /// Why a proven migration PCZT could not be finalized into the `Transaction` the wallet's
 /// sent-transaction record stores.
-#[cfg(feature = "orchard")]
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum FinalizeError {
@@ -65,7 +63,6 @@ pub enum FinalizeError {
     Balance(zcash_protocol::value::BalanceError),
 }
 
-#[cfg(feature = "orchard")]
 impl fmt::Display for FinalizeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -115,7 +112,6 @@ impl fmt::Display for Error {
                 "pool-migration store: the account has no unified full viewing key to recover \
                  the finalized transaction's outputs with"
             ),
-            #[cfg(feature = "orchard")]
             Error::Finalize(e) => {
                 write!(f, "pool-migration store: {e}")
             }
@@ -139,7 +135,6 @@ impl std::error::Error for Error {
             | Error::UnknownTransaction(_)
             | Error::NotProved(_)
             | Error::ViewingKeyUnavailable => None,
-            #[cfg(feature = "orchard")]
             Error::Finalize(_) => None,
         }
     }

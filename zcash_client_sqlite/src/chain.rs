@@ -325,12 +325,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use zcash_client_backend::data_api::testing::sapling::SaplingPoolTester;
+    use zcash_client_backend::data_api::testing::{
+        orchard::OrchardPoolTester, sapling::SaplingPoolTester,
+    };
 
     use crate::testing;
-
-    #[cfg(feature = "orchard")]
-    use zcash_client_backend::data_api::testing::orchard::OrchardPoolTester;
 
     #[test]
     fn valid_chain_states_sapling() {
@@ -338,19 +337,16 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn valid_chain_states_orchard() {
         testing::pool::valid_chain_states::<OrchardPoolTester>()
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn invalid_chain_cache_disconnected_sapling() {
         testing::pool::invalid_chain_cache_disconnected::<SaplingPoolTester>()
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn invalid_chain_cache_disconnected_orchard() {
         testing::pool::invalid_chain_cache_disconnected::<OrchardPoolTester>()
     }
@@ -361,7 +357,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn data_db_truncation_orchard() {
         testing::pool::data_db_truncation::<OrchardPoolTester>()
     }
@@ -372,7 +367,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn truncate_to_chain_state_orchard() {
         testing::pool::truncate_to_chain_state::<OrchardPoolTester>()
     }
@@ -383,7 +377,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn truncate_to_chain_state_below_birthday_orchard() {
         testing::pool::truncate_to_chain_state_below_birthday::<OrchardPoolTester>()
     }
@@ -394,7 +387,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn truncate_to_chain_state_above_scanned_orchard() {
         testing::pool::truncate_to_chain_state_above_scanned::<OrchardPoolTester>()
     }
@@ -405,7 +397,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn truncate_to_chain_state_commitment_tree_error_orchard() {
         testing::pool::truncate_to_chain_state_commitment_tree_error::<OrchardPoolTester>()
     }
@@ -417,7 +408,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn put_blocks_commitment_tree_conflict_is_a_continuity_error_orchard() {
         testing::pool::put_blocks_commitment_tree_conflict_is_a_continuity_error::<OrchardPoolTester>(
         )
@@ -429,7 +419,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn rewind_to_chain_state_deep_orchard() {
         testing::pool::rewind_to_chain_state_deep::<OrchardPoolTester>()
     }
@@ -440,7 +429,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn rewind_to_chain_state_shallow_orchard() {
         testing::pool::rewind_to_chain_state_shallow::<OrchardPoolTester>()
     }
@@ -451,7 +439,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn rewind_after_non_contiguous_scan_orchard() {
         testing::pool::rewind_after_non_contiguous_scan::<OrchardPoolTester>()
     }
@@ -462,7 +449,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn b_note_stable_across_rewind_below_birthday_orchard() {
         testing::pool::b_note_stable_across_rewind_below_birthday::<OrchardPoolTester>()
     }
@@ -475,7 +461,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn completed_shard_note_spendable_across_older_birthday_import_orchard() {
         testing::pool::completed_shard_note_spendable_across_older_birthday_import::<
             OrchardPoolTester,
@@ -488,7 +473,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn open_shard_note_spendable_across_older_birthday_import_orchard() {
         testing::pool::open_shard_note_spendable_across_older_birthday_import::<OrchardPoolTester>()
     }
@@ -501,7 +485,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn completed_shard_note_spendable_after_rewind_once_window_rescanned_orchard() {
         testing::pool::completed_shard_note_spendable_after_rewind_once_window_rescanned::<
             OrchardPoolTester,
@@ -514,7 +497,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn stabilized_note_rewind_above_shard_end_orchard() {
         testing::pool::stabilized_note_rewind_above_shard_end::<OrchardPoolTester>()
     }
@@ -525,7 +507,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn stabilized_note_rewind_un_mines_shard_completion_orchard() {
         testing::pool::stabilized_note_rewind_un_mines_shard_completion::<OrchardPoolTester>()
     }
@@ -542,14 +523,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn note_in_recently_completed_shard_spendable_once_confirmed_orchard() {
         testing::pool::note_in_recently_completed_shard_spendable_once_confirmed::<OrchardPoolTester>(
         )
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn stabilized_note_spendable_across_small_tip_advance_orchard() {
         testing::pool::stabilized_note_spendable_across_small_tip_advance::<OrchardPoolTester>()
     }
@@ -560,7 +539,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn anchor_is_policy_depth_state_or_absent_orchard() {
         testing::pool::anchor_is_policy_depth_state_or_absent::<OrchardPoolTester>()
     }
@@ -571,7 +549,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn spendable_balance_agrees_with_note_selection_orchard() {
         testing::pool::spendable_balance_agrees_with_note_selection::<OrchardPoolTester>()
     }
@@ -582,7 +559,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn shard_completeness_derives_from_scan_queue_orchard() {
         testing::pool::shard_completeness_derives_from_scan_queue::<OrchardPoolTester>()
     }
@@ -595,7 +571,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn completed_shard_note_spendable_after_scanning_anchor_window_orchard() {
         testing::pool::completed_shard_note_spendable_after_scanning_anchor_window::<
             OrchardPoolTester,
@@ -609,7 +584,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn open_shard_note_spendable_across_commitment_free_stretch_orchard() {
         testing::pool::open_shard_note_spendable_across_commitment_free_stretch::<OrchardPoolTester>(
         )
@@ -622,7 +596,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn completed_shard_note_spendable_with_unscanned_gap_below_it_orchard() {
         testing::pool::completed_shard_note_spendable_with_unscanned_gap_below_it::<OrchardPoolTester>(
         )
@@ -634,7 +607,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn stabilized_note_settled_height_invalidated_by_reorg_orchard() {
         testing::pool::stabilized_note_settled_height_invalidated_by_reorg::<OrchardPoolTester>()
     }
@@ -645,7 +617,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn reorg_to_checkpoint_orchard() {
         testing::pool::reorg_to_checkpoint::<OrchardPoolTester>()
     }
@@ -656,7 +627,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn scan_cached_blocks_allows_blocks_out_of_order_orchard() {
         testing::pool::scan_cached_blocks_allows_blocks_out_of_order::<OrchardPoolTester>()
     }
@@ -667,7 +637,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn scan_cached_blocks_finds_received_notes_orchard() {
         testing::pool::scan_cached_blocks_finds_received_notes::<OrchardPoolTester>()
     }
@@ -678,7 +647,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn scan_cached_blocks_finds_change_notes_orchard() {
         testing::pool::scan_cached_blocks_finds_change_notes::<OrchardPoolTester>()
     }
@@ -689,7 +657,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn scan_cached_blocks_detects_spends_out_of_order_orchard() {
         testing::pool::scan_cached_blocks_detects_spends_out_of_order::<OrchardPoolTester>()
     }
@@ -700,7 +667,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn reorg_below_scanned_height_is_a_continuity_error_orchard() {
         testing::pool::reorg_below_scanned_height_is_a_continuity_error::<OrchardPoolTester>()
     }

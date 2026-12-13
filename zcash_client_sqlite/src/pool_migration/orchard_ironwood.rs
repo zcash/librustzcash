@@ -8,12 +8,20 @@
 
 use std::{
     borrow::{Borrow, BorrowMut},
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
 };
 
 use rusqlite::{Connection, OptionalExtension};
+use shardtree::error::ShardTreeError;
 use zcash_client_backend::{
-    data_api::anchor_retention::AnchorRetentionInterval, wallet::LockOwner,
+    data_api::{
+        Account as _, SentTransaction, SentTransactionOutput,
+        anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
+        wallet::TargetHeight,
+        zip318::classify_decrypted_tx,
+    },
+    decrypt_transaction,
+    wallet::{LockOwner, Note, Recipient},
 };
 use zcash_pool_migration::engine::{
     MigrationState, MigrationTransaction, MigrationTransferId, MigrationTxState, PoolMigrationRead,
@@ -21,24 +29,8 @@ use zcash_pool_migration::engine::{
 };
 use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
-use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
-
-#[cfg(feature = "orchard")]
-use {
-    shardtree::error::ShardTreeError,
-    std::collections::HashMap,
-    zcash_client_backend::{
-        data_api::{
-            Account as _, SentTransaction, SentTransactionOutput,
-            anchor_retention::PoolMigrationParams, wallet::TargetHeight,
-            zip318::classify_decrypted_tx,
-        },
-        decrypt_transaction,
-        wallet::{Note, Recipient},
-    },
-    zcash_protocol::value::Zatoshis,
-};
+use zcash_protocol::{TxId, value::Zatoshis};
 
 use crate::{AccountRef, AccountUuid, error::SqliteClientError};
 
@@ -47,7 +39,6 @@ use super::store::{self, Store, Tables};
 /// A failure reading or writing the pool-migration store.
 pub use super::error::Error;
 /// Why a proven migration PCZT could not be finalized into a `Transaction`.
-#[cfg(feature = "orchard")]
 pub use super::error::FinalizeError;
 
 /// The Orchard -> Ironwood table and index names this store operates over.
@@ -80,7 +71,6 @@ static TABLES: Tables = Tables {
 /// This reads the tree through the same `rusqlite::Transaction` the rest of the satisfiability
 /// answer is computed in, so every root compared and the `as_of_height` it is compared under come
 /// from one database snapshot.
-#[cfg(feature = "orchard")]
 fn orchard_anchor_at(
     view: &rusqlite::Transaction<'_>,
     height: zcash_protocol::consensus::BlockHeight,
@@ -110,7 +100,6 @@ fn orchard_anchor_at(
 /// [`orchard_anchor_at`] in the byte encoding the pool-agnostic store compares roots in: a shard
 /// tree is typed by its hash, so the generic store cannot name [`orchard::Anchor`] and the
 /// conversion happens here, at the facade boundary.
-#[cfg(feature = "orchard")]
 fn orchard_root_at(
     view: &rusqlite::Transaction<'_>,
     height: zcash_protocol::consensus::BlockHeight,
@@ -121,10 +110,7 @@ fn orchard_root_at(
 /// The source-pool tree access the satisfiability oracle's anchor-validity judgment needs, or
 /// `None` in a build that cannot read the Orchard commitment tree at all — in which case the
 /// judgment declines and the oracle keeps its conservative answer.
-#[cfg(feature = "orchard")]
 const SOURCE_ROOT_AT: Option<store::SourceRootAt> = Some(orchard_root_at);
-#[cfg(not(feature = "orchard"))]
-const SOURCE_ROOT_AT: Option<store::SourceRootAt> = None;
 
 /// Create the Orchard -> Ironwood pool-migration tables (and the due-transaction and account
 /// indexes) on `conn` in their CURRENT shape, as a wallet has them once every schema migration has
@@ -224,11 +210,8 @@ pub struct PoolMigrations<C, P, CL> {
     // The wallet context `PoolMigrationWrite::store_proved_transaction` (an `orchard`-gated capability)
     // finalizes under; carried unconditionally so the store's type does not change with the
     // feature.
-    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
     account: AccountUuid,
-    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
     params: P,
-    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
     clock: CL,
 }
 
@@ -314,8 +297,8 @@ impl<C: Borrow<Connection>, P, CL> PoolMigrations<C, P, CL> {
 /// Cancellation, the one inherent method that must WRITE, and so the one that cannot join the
 /// read-only inherent block above: those methods need only a shared `Borrow<Connection>`, and
 /// `BorrowMut` is a strict subtrait of it, so merging the two would force every reader to hold a
-/// mutable borrow. It does not join the `BorrowMut` block below either, which is gated on the
-/// `orchard` feature and additionally bounded by `P` and `CL`; cancel requires none of the three.
+/// mutable borrow. It does not join the `BorrowMut` block below either, which is additionally bounded
+/// by `P` and `CL`; cancel requires neither.
 impl<C, P, CL> PoolMigrations<C, P, CL>
 where
     C: BorrowMut<Connection>,
@@ -398,22 +381,6 @@ where
     ///
     /// [`ProvedTransaction::lock_owner`]:
     ///     zcash_pool_migration::engine::ProvedTransaction::lock_owner
-    #[cfg(feature = "orchard")]
-    fn store_proved_transaction(
-        &mut self,
-        state: &mut MigrationState,
-        proven: zcash_pool_migration::engine::ProvedTransaction,
-    ) -> Result<(), Self::Error> {
-        proven.apply(state);
-        self.replace_migration(state)
-    }
-
-    /// Without the `orchard` feature this wallet tracks no Orchard (or Ironwood) notes at all:
-    /// there is nothing the wallet's transaction tables could record about a migration
-    /// transaction, and no wallet-side spend the input marks would protect against. The
-    /// contract's no-wallet-tables form is therefore COMPLETE here, not a degraded stand-in:
-    /// apply the proof and persist the migration state alone.
-    #[cfg(not(feature = "orchard"))]
     fn store_proved_transaction(
         &mut self,
         state: &mut MigrationState,
@@ -425,7 +392,6 @@ where
 }
 
 /// Finalization of a proved migration transaction into the wallet's own transaction record.
-#[cfg(feature = "orchard")]
 impl<C, P, CL> PoolMigrations<C, P, CL>
 where
     C: BorrowMut<Connection>,
@@ -616,7 +582,7 @@ where
 /// This is the gap the interval-mismatch check alone leaves: that check compares intervals at
 /// proving time, but the damage is done at scan time, and reapplying the setting afterwards repairs
 /// the comparison without bringing the checkpoint back.
-#[cfg(all(test, feature = "orchard"))]
+#[cfg(test)]
 mod retention_follows_the_committed_migration {
     use core::num::NonZeroU32;
     use std::collections::BTreeSet;
@@ -788,7 +754,7 @@ mod retention_follows_the_committed_migration {
 /// tree; an empty nullifier cache on a non-mined row is corruption. The wallet fixture scans a
 /// genuine received note, so the nullifier under test is one the production scanner recorded, not
 /// a hand-computed stand-in, and the roots the anchor judgment compares are the tree's own.
-#[cfg(all(test, feature = "orchard"))]
+#[cfg(test)]
 mod check_step_satisfiability {
     use rusqlite::named_params;
 
@@ -1794,7 +1760,7 @@ mod check_step_satisfiability {
 /// chain-derived state, answered from the wallet's own `transactions` table and bounded by the
 /// fully-scanned height, on which `advance_migration` promotes an in-flight transaction to `Mined`
 /// with no consumer involvement.
-#[cfg(all(test, feature = "orchard"))]
+#[cfg(test)]
 mod mined_height {
     use rusqlite::named_params;
     use zcash_pool_migration::pools::crossing::OrchardToIronwood;
@@ -2086,7 +2052,7 @@ mod mined_height {
 }
 
 /// consumer has no reorg hook to remember.
-#[cfg(all(test, feature = "orchard"))]
+#[cfg(test)]
 mod truncation_follows_the_wallet {
     use zcash_client_backend::data_api::testing::{
         AddressType, TestBuilder, orchard::OrchardPoolTester, pool::ShieldedPoolTester,

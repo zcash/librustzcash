@@ -5,7 +5,7 @@
 use core::num::NonZeroU32;
 
 use crate::{
-    SAPLING_TABLES_PREFIX,
+    ORCHARD_TABLES_PREFIX, SAPLING_TABLES_PREFIX,
     error::SqliteClientError,
     testing::{BlockCache, db::TestDbFactory},
 };
@@ -15,6 +15,7 @@ use zcash_client_backend::data_api::{
     chain::{ChainState, error::Error},
     testing::{
         AddressType,
+        orchard::OrchardPoolTester,
         pool::{InputTrust, ShieldedPoolTester, dsl::TestDsl},
         sapling::SaplingPoolTester,
     },
@@ -23,14 +24,9 @@ use zcash_client_backend::data_api::{
 #[cfg(feature = "transparent-inputs")]
 use rusqlite::named_params;
 use zcash_protocol::{
+    ShieldedPool,
     consensus::{NetworkUpgrade, Parameters},
     value::Zatoshis,
-};
-#[cfg(feature = "orchard")]
-use {
-    crate::ORCHARD_TABLES_PREFIX,
-    zcash_client_backend::data_api::testing::orchard::OrchardPoolTester,
-    zcash_protocol::ShieldedPool,
 };
 
 pub(crate) trait ShieldedPoolPersistence {
@@ -41,7 +37,6 @@ impl ShieldedPoolPersistence for SaplingPoolTester {
     const TABLES_PREFIX: &'static str = SAPLING_TABLES_PREFIX;
 }
 
-#[cfg(feature = "orchard")]
 impl ShieldedPoolPersistence for OrchardPoolTester {
     const TABLES_PREFIX: &'static str = ORCHARD_TABLES_PREFIX;
 }
@@ -53,7 +48,6 @@ pub(crate) fn send_single_step_proposed_transfer<T: ShieldedPoolTester>() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn send_max_to_pq_p2sh_only_address() {
     zcash_client_backend::data_api::testing::pool::pq_p2sh::send_max_to_pq_p2sh_only_address(
         TestDbFactory::default(),
@@ -61,7 +55,6 @@ pub(crate) fn send_max_to_pq_p2sh_only_address() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn proposal_to_pq_p2sh_receiver_survives_encoding() {
     zcash_client_backend::data_api::testing::pool::pq_p2sh::proposal_to_pq_p2sh_receiver_survives_encoding(
         TestDbFactory::default(),
@@ -69,7 +62,6 @@ pub(crate) fn proposal_to_pq_p2sh_receiver_survives_encoding() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn pay_p2pkh_and_pq_p2sh_together() {
     zcash_client_backend::data_api::testing::pool::pq_p2sh::pay_p2pkh_and_pq_p2sh_together(
         TestDbFactory::default(),
@@ -77,7 +69,6 @@ pub(crate) fn pay_p2pkh_and_pq_p2sh_together() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn pay_pq_p2sh_only_address() {
     zcash_client_backend::data_api::testing::pool::pq_p2sh::pay_pq_p2sh_only_address(
         TestDbFactory::default(),
@@ -85,7 +76,7 @@ pub(crate) fn pay_pq_p2sh_only_address() {
     )
 }
 
-#[cfg(all(feature = "orchard", feature = "pczt-tests"))]
+#[cfg(feature = "pczt-tests")]
 pub(crate) fn pczt_paying_pq_p2sh_receiver_is_an_error() {
     zcash_client_backend::data_api::testing::pool::pq_p2sh::pczt_paying_pq_p2sh_receiver_is_an_error(
         TestDbFactory::default(),
@@ -93,7 +84,6 @@ pub(crate) fn pczt_paying_pq_p2sh_receiver_is_an_error() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn proposal_to_pq_p2sh_only_address_is_unsupported() {
     zcash_client_backend::data_api::testing::pool::pq_p2sh::proposal_to_pq_p2sh_only_address_is_unsupported(
         TestDbFactory::default(),
@@ -139,7 +129,6 @@ pub(crate) fn dust_threshold_follows_marginal_fee_at_target_height<T: ShieldedPo
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn canonical_crossing_fee_follows_marginal_fee_at_target_height() {
     zcash_client_backend::data_api::testing::pool::canonical_crossing_fee_follows_marginal_fee_at_target_height(
         TestDbFactory::default(),
@@ -167,7 +156,6 @@ pub(crate) fn spend_everything_single_step_proposed_transfer<T: ShieldedPoolTest
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn send_max_spends_inputs_across_pools<
     P0: ShieldedPoolTester,
     P1: ShieldedPoolTester,
@@ -178,7 +166,6 @@ pub(crate) fn send_max_spends_inputs_across_pools<
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn transfer_grows_across_pools_at_a_dust_shortfall<
     P0: ShieldedPoolTester,
     P1: ShieldedPoolTester,
@@ -189,7 +176,6 @@ pub(crate) fn transfer_grows_across_pools_at_a_dust_shortfall<
     >(TestDbFactory::default(), BlockCache::new())
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn transfer_fails_across_pools_at_a_dust_shortfall<
     P0: ShieldedPoolTester,
     P1: ShieldedPoolTester,
@@ -229,20 +215,6 @@ pub(crate) fn fails_to_send_max_to_transparent_with_memo<T: ShieldedPoolTester>(
         TestDbFactory::default(),
         BlockCache::new(),
     )
-}
-
-#[cfg(not(feature = "orchard"))]
-pub(crate) fn send_max_delivers_via_sapling_when_orchard_is_unavailable<T: ShieldedPoolTester>() {
-    zcash_client_backend::data_api::testing::pool::send_max_delivers_via_sapling_when_orchard_is_unavailable::<
-        T,
-    >(TestDbFactory::default(), BlockCache::new())
-}
-
-#[cfg(not(feature = "orchard"))]
-pub(crate) fn send_max_to_orchard_only_ua_fails_without_orchard<T: ShieldedPoolTester>() {
-    zcash_client_backend::data_api::testing::pool::send_max_to_orchard_only_ua_fails_without_orchard::<
-        T,
-    >(TestDbFactory::default(), BlockCache::new())
 }
 
 pub(crate) fn send_max_fails_when_balance_is_consumed_by_fees<T: ShieldedPoolTester>() {
@@ -502,7 +474,7 @@ pub(crate) fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolT
     >(TestDbFactory::default(), BlockCache::new())
 }
 
-#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+#[cfg(feature = "transparent-inputs")]
 pub(crate) fn shield_transparent_to_pool_without_receiver_fails() {
     zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_without_receiver_fails(
         TestDbFactory::default(),
@@ -510,7 +482,7 @@ pub(crate) fn shield_transparent_to_pool_without_receiver_fails() {
     )
 }
 
-#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+#[cfg(feature = "transparent-inputs")]
 pub(crate) fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<T, _, _>(
         TestDbFactory::default,
@@ -695,7 +667,6 @@ pub(crate) fn oldest_note_is_selected_first<T: ShieldedPoolTester>() {
 
 /// Runs the empty-boundary retention check at a short interval, so a handful of filler blocks
 /// crosses two boundaries.
-#[cfg(feature = "orchard")]
 pub(crate) fn empty_boundary_blocks_are_checkpointed_and_retained<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::empty_boundary_blocks_are_checkpointed_and_retained::<
         T,
@@ -709,7 +680,6 @@ pub(crate) fn empty_boundary_blocks_are_checkpointed_and_retained<T: ShieldedPoo
 
 /// Runs the below-window retention check at a short interval, so a handful of filler blocks
 /// crosses two boundaries.
-#[cfg(feature = "orchard")]
 pub(crate) fn retained_boundaries_below_window_are_usable_anchors<T: ShieldedPoolTester>(
     scan_order: zcash_client_backend::data_api::testing::pool::BoundaryScanOrder,
 ) {
@@ -724,7 +694,6 @@ pub(crate) fn retained_boundaries_below_window_are_usable_anchors<T: ShieldedPoo
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn canonical_crossing_is_bucketed_and_unpadded() {
     zcash_client_backend::data_api::testing::pool::canonical_crossing_is_bucketed_and_unpadded(
         TestDbFactory::default(),
@@ -732,7 +701,6 @@ pub(crate) fn canonical_crossing_is_bucketed_and_unpadded() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn canonical_crossing_builds_at_empty_boundary_block() {
     zcash_client_backend::data_api::testing::pool::canonical_crossing_builds_at_empty_boundary_block(
         TestDbFactory::default(),
@@ -743,7 +711,6 @@ pub(crate) fn canonical_crossing_builds_at_empty_boundary_block() {
 /// Deletes every checkpoint record at `height`, simulating a wallet that scanned past NU6.3
 /// activation before boundary checkpointing was repaired and so is permanently missing the
 /// boundary.
-#[cfg(feature = "orchard")]
 pub(crate) fn canonical_crossing_abandoned_without_anchor_checkpoint() {
     zcash_client_backend::data_api::testing::pool::canonical_crossing_abandoned_without_anchor_checkpoint(
         TestDbFactory::default(),
@@ -768,7 +735,6 @@ pub(crate) fn canonical_crossing_abandoned_without_anchor_checkpoint() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn canonical_crossing_prefers_single_note() {
     zcash_client_backend::data_api::testing::pool::canonical_crossing_prefers_single_note(
         TestDbFactory::default(),
@@ -776,7 +742,6 @@ pub(crate) fn canonical_crossing_prefers_single_note() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn multi_note_crossing_is_not_bucketed() {
     zcash_client_backend::data_api::testing::pool::multi_note_crossing_is_not_bucketed(
         TestDbFactory::default(),
@@ -784,7 +749,6 @@ pub(crate) fn multi_note_crossing_is_not_bucketed() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn self_migration_keeps_spending_orchard() {
     zcash_client_backend::data_api::testing::pool::self_migration_keeps_spending_orchard(
         TestDbFactory::default(),
@@ -792,7 +756,6 @@ pub(crate) fn self_migration_keeps_spending_orchard() {
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn pool_crossing_required<P0: ShieldedPoolTester, P1: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::pool_crossing_required::<P0, P1>(
         TestDbFactory::default(),
@@ -800,7 +763,6 @@ pub(crate) fn pool_crossing_required<P0: ShieldedPoolTester, P1: ShieldedPoolTes
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn fully_funded_fully_private<P0: ShieldedPoolTester, P1: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::fully_funded_fully_private::<P0, P1>(
         TestDbFactory::default(),
@@ -808,7 +770,7 @@ pub(crate) fn fully_funded_fully_private<P0: ShieldedPoolTester, P1: ShieldedPoo
     )
 }
 
-#[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+#[cfg(feature = "transparent-inputs")]
 pub(crate) fn fully_funded_send_to_t<P0: ShieldedPoolTester, P1: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::fully_funded_send_to_t::<P0, P1>(
         TestDbFactory::default(),
@@ -816,7 +778,6 @@ pub(crate) fn fully_funded_send_to_t<P0: ShieldedPoolTester, P1: ShieldedPoolTes
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn multi_pool_checkpoint<P0: ShieldedPoolTester, P1: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::multi_pool_checkpoint::<P0, P1>(
         TestDbFactory::default(),
@@ -824,7 +785,6 @@ pub(crate) fn multi_pool_checkpoint<P0: ShieldedPoolTester, P1: ShieldedPoolTest
     )
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn multi_pool_checkpoints_with_pruning<
     P0: ShieldedPoolTester,
     P1: ShieldedPoolTester,
@@ -966,9 +926,7 @@ pub(crate) fn truncate_to_chain_state_commitment_tree_error<T: ShieldedPoolTeste
 
     // Claim wallet A's captured height/hash, but substitute wallet B's frontier for pool `T`.
     // Neither wallet holds Ironwood notes, so the Ironwood tree is empty in either case.
-    #[cfg(feature = "orchard")]
     let ironwood_initial_tree = incrementalmerkletree::frontier::Frontier::empty();
-    #[cfg(feature = "orchard")]
     let bad_chain_state = match T::SHIELDED_PROTOCOL {
         ShieldedPool::Sapling => ChainState::new(
             capture_height,
@@ -992,12 +950,6 @@ pub(crate) fn truncate_to_chain_state_commitment_tree_error<T: ShieldedPoolTeste
             foreign.final_ironwood_tree().clone(),
         ),
     };
-    #[cfg(not(feature = "orchard"))]
-    let bad_chain_state = ChainState::new(
-        capture_height,
-        captured.block_hash(),
-        foreign.final_sapling_tree().clone(),
-    );
 
     match wallet_a
         .wallet_mut()
@@ -1085,9 +1037,7 @@ pub(crate) fn put_blocks_commitment_tree_conflict_is_a_continuity_error<T: Shiel
     // Build a `from_state` claiming wallet A's last-scanned height/hash, but substituting wallet
     // B's frontier for pool `T`.
     // Neither wallet holds Ironwood notes, so the Ironwood tree is empty in either case.
-    #[cfg(feature = "orchard")]
     let ironwood_initial_tree = incrementalmerkletree::frontier::Frontier::empty();
-    #[cfg(feature = "orchard")]
     let bad_from_state = match T::SHIELDED_PROTOCOL {
         ShieldedPool::Sapling => ChainState::new(
             from_height - 1,
@@ -1111,12 +1061,6 @@ pub(crate) fn put_blocks_commitment_tree_conflict_is_a_continuity_error<T: Shiel
             foreign.final_ironwood_tree().clone(),
         ),
     };
-    #[cfg(not(feature = "orchard"))]
-    let bad_from_state = ChainState::new(
-        from_height - 1,
-        captured.block_hash(),
-        foreign.final_sapling_tree().clone(),
-    );
 
     match wallet_a.try_scan_cached_blocks_with_state(
         from_height,
@@ -1436,11 +1380,7 @@ pub(crate) fn propose_and_build_shielding_coinbase_succeeds<T: ShieldedPoolTeste
     >(TestDbFactory::default(), BlockCache::new());
 }
 
-#[cfg(all(
-    feature = "orchard",
-    feature = "pczt-tests",
-    feature = "transparent-inputs"
-))]
+#[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
 pub(crate) fn shielding_coinbase_to_orchard_receiver_delivers_via_ironwood() {
     zcash_client_backend::data_api::testing::pool::shielding_coinbase_to_orchard_receiver_delivers_via_ironwood(
         TestDbFactory::default(),
@@ -1448,7 +1388,6 @@ pub(crate) fn shielding_coinbase_to_orchard_receiver_delivers_via_ironwood() {
     );
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn orchard_to_ironwood_payment_reports_net_value_delta() {
     zcash_client_backend::data_api::testing::pool::orchard_to_ironwood_payment_reports_net_value_delta(
         TestDbFactory::default(),
@@ -1456,7 +1395,6 @@ pub(crate) fn orchard_to_ironwood_payment_reports_net_value_delta() {
     );
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn orchard_to_ironwood_self_migration_reports_fee_only_delta() {
     zcash_client_backend::data_api::testing::pool::orchard_to_ironwood_self_migration_reports_fee_only_delta(
         TestDbFactory::default(),
@@ -1464,7 +1402,6 @@ pub(crate) fn orchard_to_ironwood_self_migration_reports_fee_only_delta() {
     );
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn propose_v5_payment_to_orchard_receiver_is_rejected() {
     zcash_client_backend::data_api::testing::pool::propose_v5_payment_to_orchard_receiver_is_rejected(
         TestDbFactory::default(),
@@ -1472,7 +1409,7 @@ pub(crate) fn propose_v5_payment_to_orchard_receiver_is_rejected() {
     );
 }
 
-#[cfg(all(feature = "orchard", feature = "pczt-tests"))]
+#[cfg(feature = "pczt-tests")]
 pub(crate) fn create_pczt_supports_ironwood_output() {
     zcash_client_backend::data_api::testing::pool::create_pczt_supports_ironwood_output(
         TestDbFactory::default(),
@@ -1480,7 +1417,6 @@ pub(crate) fn create_pczt_supports_ironwood_output() {
     );
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) fn proposal_records_and_serializes_proposed_version() {
     zcash_client_backend::data_api::testing::pool::proposal_records_and_serializes_proposed_version(
         TestDbFactory::default(),

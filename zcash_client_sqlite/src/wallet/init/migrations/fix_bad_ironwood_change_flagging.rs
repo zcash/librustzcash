@@ -58,10 +58,6 @@ impl RusqliteMigration for Migration {
     type Error = WalletMigrationError;
 
     fn up(&self, transaction: &rusqlite::Transaction) -> Result<(), Self::Error> {
-        // The Ironwood tables exist in the schema regardless of whether the `orchard` feature is
-        // enabled, so this repair is not feature-gated: a wallet whose notes were written by an
-        // Orchard-enabled build is repaired even when the build applying the migration is not.
-        //
         // `is_change` only ever moves from 0 to 1, so this is idempotent: applying it twice, or
         // applying it to a wallet that was never affected, changes nothing.
         let table_prefix = IRONWOOD_TABLES_PREFIX;

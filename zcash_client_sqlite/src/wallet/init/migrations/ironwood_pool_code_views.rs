@@ -158,26 +158,23 @@ impl RusqliteMigration for Migration {
 
 #[cfg(test)]
 mod tests {
-    use crate::wallet::init::migrations::tests::test_migrate;
-    #[cfg(feature = "orchard")]
-    use {
-        crate::{
-            WalletDb,
-            testing::db::{test_clock, test_rng},
-            wallet::init::{
-                WalletMigrator,
-                migrations::tests::{
-                    ArbIronwoodNote, ArbOrchardNote, arb_ironwood_note, arb_orchard_note,
-                },
+    use crate::{
+        WalletDb,
+        testing::db::{test_clock, test_rng},
+        wallet::init::{
+            WalletMigrator,
+            migrations::tests::{
+                ArbIronwoodNote, ArbOrchardNote, arb_ironwood_note, arb_orchard_note, test_migrate,
             },
         },
-        proptest::{prelude::ProptestConfig, prop_assert_eq, test_runner::TestRunner},
-        rusqlite::named_params,
-        secrecy::Secret,
-        tempfile::NamedTempFile,
-        zcash_keys::keys::UnifiedSpendingKey,
-        zcash_protocol::{consensus::Network},
     };
+
+    use proptest::{prelude::ProptestConfig, prop_assert_eq, test_runner::TestRunner};
+    use rusqlite::named_params;
+    use secrecy::Secret;
+    use tempfile::NamedTempFile;
+    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_protocol::consensus::Network;
 
     #[test]
     fn migrate() {
@@ -189,7 +186,6 @@ mod tests {
     /// 3 and 4 respectively. The pre-existing Orchard row must keep pool code 3, and the two rows
     /// must be distinct even though they share `(transaction_id, action_index)`, because they live
     /// in separate pool tables.
-    #[cfg(feature = "orchard")]
     #[test]
     fn ironwood_and_orchard_notes_appear_in_received_outputs() {
         let network = Network::TestNetwork;

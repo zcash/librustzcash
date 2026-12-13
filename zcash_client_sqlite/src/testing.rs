@@ -6,17 +6,15 @@
 use prost::Message;
 use rusqlite::params;
 
+use shardtree::{error::ShardTreeError, store::ShardStore};
 use zcash_client_backend::{
-    data_api::testing::{CacheInsertionResult, NoteCommitments, TestCache},
+    data_api::{
+        WalletCommitmentTrees,
+        testing::{CacheInsertionResult, NoteCommitments, TestCache},
+    },
     proto::compact_formats::CompactBlock,
 };
-use zcash_protocol::TxId;
-#[cfg(feature = "orchard")]
-use {
-    shardtree::{error::ShardTreeError, store::ShardStore},
-    zcash_client_backend::data_api::WalletCommitmentTrees,
-    zcash_protocol::consensus::BlockHeight,
-};
+use zcash_protocol::{TxId, consensus::BlockHeight};
 
 use crate::{chain::init::init_cache_database, error::SqliteClientError};
 
@@ -126,7 +124,6 @@ impl TestCache for BlockCache {
 /// `None` if there is none at or below `from`. Right after scanning, the tip checkpoint is not yet
 /// rooted, so a spend anchors to the newest settled checkpoint below it (every note mined at or
 /// before that height is still witnessable there).
-#[cfg(feature = "orchard")]
 pub fn highest_rooted_orchard_checkpoint<W>(db: &mut W, from: BlockHeight) -> Option<BlockHeight>
 where
     W: zcash_client_backend::data_api::WalletCommitmentTrees,

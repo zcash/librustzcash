@@ -81,12 +81,10 @@
 
 use std::collections::HashSet;
 
-#[cfg(feature = "orchard")]
-use zcash_pool_migration::pczt_txid::stored_pczt_txid;
-
 use rusqlite::named_params;
 use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
+use zcash_pool_migration::pczt_txid::stored_pczt_txid;
 
 use super::orchard_ironwood_migration_anchor_interval;
 use crate::wallet::init::WalletMigrationError;
@@ -146,8 +144,7 @@ impl schemerz::Migration<Uuid> for Migration {
 /// this wallet holds — into the cache, and the satisfiability oracle would then ask the wallet
 /// about notes it has never seen and answer `NotYetSatisfiable` forever. `zcash_pool_migration`'s
 /// `pczt_spends` module is the canonical statement of the rule and pins it with a proptest over
-/// builder-produced PCZTs; this is its feature-free mirror, because a wallet schema migration must
-/// run in a build without this crate's `orchard` feature.
+/// builder-produced PCZTs.
 fn real_spend_nullifiers(pczt_bytes: &[u8]) -> Result<Vec<[u8; 32]>, WalletMigrationError> {
     let pczt = pczt::Pczt::parse(pczt_bytes).map_err(|e| {
         WalletMigrationError::CorruptedData(format!(
@@ -175,7 +172,6 @@ fn real_spend_nullifiers(pczt_bytes: &[u8]) -> Result<Vec<[u8; 32]>, WalletMigra
 /// signing, after signing, and after proving. Deriving it therefore works for every row whatever
 /// its lifecycle state, and — unlike recovering a mined row's id by matching its spends against the
 /// wallet's own records — does not depend on the wallet still holding evidence of the spend.
-#[cfg(feature = "orchard")]
 fn backfill_txids(conn: &rusqlite::Transaction) -> Result<(), WalletMigrationError> {
     let rows: Vec<(i64, u32, Vec<u8>)> = {
         let mut stmt = conn.prepare(
@@ -319,7 +315,6 @@ impl RusqliteMigration for Migration {
             }
         }
 
-        #[cfg(feature = "orchard")]
         backfill_txids(transaction)?;
 
         // `replan_threshold` lives on the other table (`orchard_ironwood_migrations`), which no
@@ -494,7 +489,6 @@ mod tests {
     /// The stored transfers carry a REAL PCZT (which is what ties this test to the `orchard`
     /// feature): the nullifier backfill runs over every row a database arrives with, so a fixture
     /// row's `pczt` must be bytes that backfill can parse, exactly as a real wallet's is.
-    #[cfg(feature = "orchard")]
     #[test]
     fn the_dependency_cascade_survives_the_rename() {
         let (pczt_bytes, _) = built_transfer_pczt();
@@ -596,7 +590,6 @@ mod tests {
 
     /// A REAL serialized migration transfer (built by `zcash_pool_migration`'s builder against a
     /// local network with NU6.3 active), paired with its one real spend's nullifier.
-    #[cfg(feature = "orchard")]
     fn built_transfer_pczt() -> (Vec<u8>, [u8; 32]) {
         use orchard::keys::{FullViewingKey, Scope, SpendingKey};
         use orchard::note::{Note, NoteVersion, RandomSeed, Rho};
@@ -690,7 +683,6 @@ mod tests {
     /// is the structural effect proving has on the stored bytes, so the deferred-witness rule no
     /// longer identifies any real spend. The paths are arbitrary (single-leaf trees); nothing
     /// under test inspects them.
-    #[cfg(feature = "orchard")]
     fn proven_shaped(pczt_bytes: &[u8]) -> Vec<u8> {
         use incrementalmerkletree::{Hashable, Level};
         use orchard::tree::{MerkleHashOrchard, MerklePath};
@@ -729,7 +721,6 @@ mod tests {
     /// none of these columns carried neither an unsatisfiability observation nor a
     /// broadcast-failure report, so there is nothing for them to say. The row's transfer ordinal
     /// arrives under its new name, with nothing left answering to the old one.
-    #[cfg(feature = "orchard")]
     #[test]
     fn backfills_real_spend_nullifiers_from_the_stored_pczt() {
         let (pczt_bytes, expected_nullifier) = built_transfer_pczt();
@@ -781,7 +772,6 @@ mod tests {
     /// migration loudly: the deferred-witness rule extracts nothing from proven bytes, so the
     /// nullifier cache cannot be reconstructed, and writing it empty would silently exempt the
     /// transaction from unsatisfiability detection.
-    #[cfg(feature = "orchard")]
     #[test]
     fn a_proven_pczt_on_a_non_mined_row_fails_the_migration() {
         let (pczt_bytes, _) = built_transfer_pczt();
@@ -803,7 +793,6 @@ mod tests {
     /// The wallet-owned tables the txid recovery reads, plus the `accounts` row a pool-migration
     /// store is scoped by: a minimal stand-in for the wallet schema these unit fixtures build
     /// their pre-fix pool-migration tables beside.
-    #[cfg(feature = "orchard")]
     fn create_wallet_tables(conn: &Connection) {
         conn.execute_batch(
             "CREATE TABLE accounts (
@@ -829,7 +818,6 @@ mod tests {
 
     /// Record the wallet's own view of a mined transaction `txid` at `mined_height` spending the
     /// note whose nullifier is `nf` — exactly the evidence the txid recovery reads back.
-    #[cfg(feature = "orchard")]
     fn record_wallet_spend(conn: &Connection, txid: [u8; 32], mined_height: u32, nf: [u8; 32]) {
         conn.execute(
             "INSERT INTO transactions (txid, mined_height) VALUES (:txid, :mined_height)",
@@ -864,7 +852,6 @@ mod tests {
     /// The wallet's record of the spend is deliberately NOT what the repair reads. A transaction's
     /// id is a function of the transaction, so the stored bytes answer for every row whatever its
     /// lifecycle state — including one whose spend evidence the wallet no longer holds.
-    #[cfg(feature = "orchard")]
     #[test]
     fn a_mined_row_keeps_its_empty_cache_and_regains_its_txid() {
         use uuid::Uuid;
@@ -985,7 +972,6 @@ mod tests {
     /// row's id by matching the transaction's spends against the wallet's own records, and so
     /// failed whenever the wallet no longer held that evidence; deriving the id from the stored
     /// bytes has no such dependency, and succeeds for every row whose PCZT parses.
-    #[cfg(feature = "orchard")]
     #[test]
     fn an_underivable_txid_fails_the_migration() {
         let mut conn = Connection::open_in_memory().unwrap();

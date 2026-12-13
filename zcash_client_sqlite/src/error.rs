@@ -4,13 +4,10 @@ use std::error;
 use std::fmt;
 use std::ops::Range;
 
-#[cfg(feature = "orchard")]
-use incrementalmerkletree::Position;
 use nonempty::NonEmpty;
-#[cfg(feature = "orchard")]
-use shardtree::error::InsertionError;
-use shardtree::error::ShardTreeError;
+use shardtree::error::{InsertionError, ShardTreeError};
 
+use incrementalmerkletree::Position;
 #[cfg(feature = "transparent-key-import")]
 use uuid::Uuid;
 use zcash_address::ParseError;
@@ -189,7 +186,6 @@ pub enum SqliteClientError {
     /// crate::WalletDb::generate_orchard_witnesses_at_historical_height
     /// [`WalletDb::generate_ironwood_witnesses_at_historical_height`]:
     /// crate::WalletDb::generate_ironwood_witnesses_at_historical_height
-    #[cfg(feature = "orchard")]
     HistoricalFrontierInvalid(InsertionError),
 
     /// A witness could not be generated for the specified position at the
@@ -204,7 +200,6 @@ pub enum SqliteClientError {
     /// crate::WalletDb::generate_orchard_witnesses_at_historical_height
     /// [`WalletDb::generate_ironwood_witnesses_at_historical_height`]:
     /// crate::WalletDb::generate_ironwood_witnesses_at_historical_height
-    #[cfg(feature = "orchard")]
     HistoricalWitnessUnavailable {
         /// The note commitment tree position for which a witness was
         /// requested.
@@ -477,7 +472,6 @@ impl error::Error for SqliteClientError {
             SqliteClientError::BalanceError(e) => Some(e),
             SqliteClientError::AddressGeneration(e) => Some(e),
             SqliteClientError::UnifiedEncoding(e) => Some(e),
-            #[cfg(feature = "orchard")]
             SqliteClientError::HistoricalFrontierInvalid(e) => Some(e),
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::FeeRuleError(e) => Some(&**e),
@@ -625,12 +619,10 @@ impl fmt::Display for SqliteClientError {
                 "An error occurred updating the {pool:?} note commitment tree while truncating the wallet to height {}: {error}.",
                 u32::from(*height),
             ),
-            #[cfg(feature = "orchard")]
             SqliteClientError::HistoricalFrontierInvalid(err) => write!(
                 f,
                 "The frontier supplied to historical witness generation is inconsistent with the wallet's shard data: {err}"
             ),
-            #[cfg(feature = "orchard")]
             SqliteClientError::HistoricalWitnessUnavailable { position, height } => write!(
                 f,
                 "No witness is available for position {} at height {height} (the wallet may need to sync through this height).",

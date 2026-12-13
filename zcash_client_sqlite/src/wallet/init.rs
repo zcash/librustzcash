@@ -305,7 +305,6 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         SqliteClientError::StandaloneImportConflict(_) => {
             unreachable!("we do not import standalone transparent addresses in migrations")
         }
-        #[cfg(feature = "orchard")]
         SqliteClientError::HistoricalFrontierInvalid(_)
         | SqliteClientError::HistoricalWitnessUnavailable { .. } => {
             unreachable!("we do not generate historical witnesses in migrations")
@@ -1668,8 +1667,6 @@ mod tests {
                 assert_eq!(DiversifierIndex::from(tv.diversifier_index), di);
                 assert_eq!(tvua.transparent(), ua.transparent());
                 assert_eq!(tvua.sapling(), ua.sapling());
-                #[cfg(not(feature = "orchard"))]
-                assert_eq!(ua.encode(&Network::MainNetwork), tv.unified_addr);
 
                 db_data
                     .get_next_available_address(account_id, ua_request)

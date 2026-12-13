@@ -10,15 +10,15 @@ use std::{
     sync::Arc,
 };
 
-use incrementalmerkletree::{Address, Hashable, Level, Position, Retention};
+use incrementalmerkletree::{Address, Hashable, Level, Marking, Position, Retention};
 use shardtree::{
-    LocatedPrunableTree, LocatedTree, PrunableTree, RetentionFlags,
+    LocatedPrunableTree, LocatedTree, PrunableTree, RetentionFlags, ShardTree,
     error::{QueryError, ShardTreeError},
-    store::{Checkpoint, ShardStore, TreeState},
+    store::{Checkpoint, ShardStore, TreeState, memory::MemoryShardStore},
 };
 
 use zcash_client_backend::{
-    data_api::chain::CommitmentTreeRoot,
+    data_api::{ORCHARD_SHARD_HEIGHT, chain::CommitmentTreeRoot},
     serialization::shardtree::{read_shard, write_shard},
 };
 use zcash_primitives::merkle_tree::HashSer;
@@ -27,14 +27,9 @@ use zcash_protocol::{
     consensus::{self, BlockHeight},
 };
 
-use crate::{error::SqliteClientError, sapling_tree};
-
-#[cfg(feature = "orchard")]
-use {
-    crate::{IRONWOOD_TABLES_PREFIX, ORCHARD_TABLES_PREFIX, ironwood_tree, orchard_tree},
-    incrementalmerkletree::Marking,
-    shardtree::{ShardTree, store::memory::MemoryShardStore},
-    zcash_client_backend::data_api::ORCHARD_SHARD_HEIGHT,
+use crate::{
+    IRONWOOD_TABLES_PREFIX, ORCHARD_TABLES_PREFIX, error::SqliteClientError, ironwood_tree,
+    orchard_tree, sapling_tree,
 };
 
 /// Errors that can appear in SQLite-back [`ShardStore`] implementation operations.
@@ -1351,7 +1346,6 @@ pub(crate) fn check_witnesses<P: consensus::Parameters>(
         scan_ranges.extend(range);
     }
 
-    #[cfg(feature = "orchard")]
     {
         let unspent_orchard_note_meta =
             super::orchard::select_unspent_note_meta(conn, params, wallet_birthday, anchor_height)?;
@@ -1442,7 +1436,6 @@ pub(crate) fn check_witnesses<P: consensus::Parameters>(
 /// - [`SqliteClientError::HistoricalWitnessUnavailable`] if a witness cannot
 ///   be generated for one of the requested positions at `height` (most
 ///   commonly because the wallet has not yet synced through that height).
-#[cfg(feature = "orchard")]
 pub(crate) fn generate_orchard_witnesses_at_historical_height(
     conn: &rusqlite::Connection,
     note_positions: &[Position],
@@ -1472,7 +1465,6 @@ pub(crate) fn generate_orchard_witnesses_at_historical_height(
 ///
 /// This is identical to [`generate_orchard_witnesses_at_historical_height`],
 /// except that it reconstructs witness paths from the Ironwood shard tables.
-#[cfg(feature = "orchard")]
 pub(crate) fn generate_ironwood_witnesses_at_historical_height(
     conn: &rusqlite::Connection,
     note_positions: &[Position],
@@ -1498,7 +1490,6 @@ pub(crate) fn generate_ironwood_witnesses_at_historical_height(
     )
 }
 
-#[cfg(feature = "orchard")]
 fn generate_orchard_like_witnesses_at_historical_height(
     conn: &rusqlite::Connection,
     table_prefix: &'static str,
@@ -1616,14 +1607,17 @@ fn generate_orchard_like_witnesses_at_historical_height(
 mod tests {
     use tempfile::NamedTempFile;
 
-    use incrementalmerkletree::{Marking, Position, Retention};
+    use ::orchard::tree::MerkleHashOrchard;
+    use incrementalmerkletree::{Marking, Position, Retention, frontier::Frontier};
     use incrementalmerkletree_testing::{
         check_append, check_checkpoint_rewind, check_remove_mark, check_rewind_remove_mark,
         check_root_hashes, check_witness_consistency, check_witnesses,
     };
+    use rand::SeedableRng;
+    use rand_chacha::ChaChaRng;
     use shardtree::{ShardTree, error::ShardTreeError, store::ShardStore};
     use zcash_client_backend::data_api::{
-        WalletCommitmentTrees,
+        ORCHARD_SHARD_HEIGHT, WalletCommitmentTrees,
         chain::CommitmentTreeRoot,
         testing::{pool::ShieldedPoolTester, sapling::SaplingPoolTester},
     };
@@ -1632,6 +1626,7 @@ mod tests {
     use super::SqliteShardStore;
     use crate::{
         WalletDb,
+        error::SqliteClientError,
         testing::{
             db::{test_clock, test_rng},
             pool::ShieldedPoolPersistence,
@@ -1640,12 +1635,6 @@ mod tests {
     };
     // Used only by the orchard-gated `HistoricalWitnessGenerator` type alias below.
     use std::collections::BTreeSet;
-    #[cfg(feature = "orchard")]
-    use {
-        crate::error::SqliteClientError, ::orchard::tree::MerkleHashOrchard,
-        incrementalmerkletree::frontier::Frontier, rand::SeedableRng, rand_chacha::ChaChaRng,
-        zcash_client_backend::data_api::ORCHARD_SHARD_HEIGHT,
-    };
 
     fn new_tree<T: ShieldedPoolTester + ShieldedPoolPersistence>(
         m: usize,
@@ -1691,7 +1680,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "orchard")]
     mod orchard {
         use super::new_tree;
         use zcash_client_backend::data_api::testing::orchard::OrchardPoolTester;
@@ -1787,7 +1775,6 @@ mod tests {
         })
         .unwrap();
 
-        #[cfg(feature = "orchard")]
         {
             db.with_orchard_tree_mut(|tree| {
                 for h in [100u32, 200, 300] {
@@ -1820,7 +1807,6 @@ mod tests {
 
         // The retained checkpoints must be pruned in the Orchard and Ironwood trees as well, not
         // just Sapling.
-        #[cfg(feature = "orchard")]
         {
             let orchard_remaining = db
                 .with_orchard_tree_mut(|tree| {
@@ -1955,7 +1941,6 @@ mod tests {
 
     /// Test that `generate_orchard_witnesses_at_historical_height` produces valid
     /// witnesses when given a frontier extracted from an earlier tree state.
-    #[cfg(feature = "orchard")]
     fn witnesses_at_historical_height() {
         witnesses_at_historical_height_for_table(
             crate::ORCHARD_TABLES_PREFIX,
@@ -1965,7 +1950,6 @@ mod tests {
 
     /// Test that `generate_ironwood_witnesses_at_historical_height` uses the
     /// Ironwood shard tables rather than the Orchard shard tables.
-    #[cfg(feature = "orchard")]
     fn ironwood_witnesses_at_historical_height() {
         witnesses_at_historical_height_for_table(
             crate::IRONWOOD_TABLES_PREFIX,
@@ -1973,17 +1957,14 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "orchard")]
     type OrchardFrontier =
         incrementalmerkletree::frontier::NonEmptyFrontier<::orchard::tree::MerkleHashOrchard>;
 
-    #[cfg(feature = "orchard")]
     type OrchardMerklePath = incrementalmerkletree::MerklePath<
         ::orchard::tree::MerkleHashOrchard,
         { ::orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
     >;
 
-    #[cfg(feature = "orchard")]
     type HistoricalWitnessGenerator = fn(
         &rusqlite::Connection,
         &[Position],
@@ -1991,7 +1972,6 @@ mod tests {
         BlockHeight,
     ) -> Result<Vec<OrchardMerklePath>, SqliteClientError>;
 
-    #[cfg(feature = "orchard")]
     fn witnesses_at_historical_height_for_table(
         table_prefix: &'static str,
         generate_witnesses: HistoricalWitnessGenerator,
@@ -2106,7 +2086,6 @@ mod tests {
     /// historical checkpoint would be pruned and `witness_at_checkpoint_id`
     /// would return `None`, surfacing the regression as
     /// `SqliteClientError::HistoricalWitnessUnavailable`.
-    #[cfg(feature = "orchard")]
     fn witnesses_at_historical_height_with_many_wallet_checkpoints() {
         // Wallet tree capacity << number of blocks we sync, so the historical
         // checkpoint is forcibly pruned from the wallet's own ShardTree before

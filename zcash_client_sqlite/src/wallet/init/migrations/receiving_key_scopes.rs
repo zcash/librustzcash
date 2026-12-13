@@ -671,9 +671,7 @@ mod tests {
                 height - 1,
                 prev_hash,
                 Some(0),
-                #[cfg(feature = "orchard")]
                 Some(0),
-                #[cfg(feature = "orchard")]
                 Some(0),
             )),
             #[cfg(feature = "transparent-inputs")]
@@ -714,9 +712,7 @@ mod tests {
                         block.block_time(),
                         block.sapling().final_tree_size(),
                         block.sapling().commitments().len().try_into().unwrap(),
-                        #[cfg(feature = "orchard")]
                         block.orchard().final_tree_size(),
-                        #[cfg(feature = "orchard")]
                         block.orchard().commitments().len().try_into().unwrap(),
                     )?;
 
@@ -820,8 +816,8 @@ mod tests {
         block_time: u32,
         sapling_commitment_tree_size: u32,
         sapling_output_count: u32,
-        #[cfg(feature = "orchard")] orchard_commitment_tree_size: u32,
-        #[cfg(feature = "orchard")] orchard_action_count: u32,
+        orchard_commitment_tree_size: u32,
+        orchard_action_count: u32,
     ) -> Result<(), SqliteClientError> {
         let block_hash_data = conn
             .query_row(
@@ -874,11 +870,6 @@ mod tests {
                 orchard_commitment_tree_size = :orchard_commitment_tree_size,
                 orchard_action_count = :orchard_action_count",
         )?;
-
-        #[cfg(not(feature = "orchard"))]
-        let orchard_commitment_tree_size: Option<u32> = None;
-        #[cfg(not(feature = "orchard"))]
-        let orchard_action_count: Option<u32> = None;
 
         stmt_upsert_block.execute(named_params![
             ":height": u32::from(block_height),

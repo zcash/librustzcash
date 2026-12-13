@@ -50,12 +50,6 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
     type Error = WalletMigrationError;
 
     fn up(&self, transaction: &rusqlite::Transaction) -> Result<(), WalletMigrationError> {
-        #[cfg(not(feature = "orchard"))]
-        let max_height_query = r#"
-            SELECT MAX(height) FROM blocks
-            JOIN sapling_tree_checkpoints sc ON sc.checkpoint_id = height
-        "#;
-        #[cfg(feature = "orchard")]
         let max_height_query = r#"
             SELECT MAX(height) FROM blocks
             JOIN sapling_tree_checkpoints sc ON sc.checkpoint_id = height
@@ -106,14 +100,6 @@ fn truncate_to_height<P: consensus::Parameters>(
     max_height: BlockHeight,
 ) -> Result<BlockHeight, SqliteClientError> {
     // Determine a checkpoint to which we can rewind, if any.
-    #[cfg(not(feature = "orchard"))]
-    let truncation_height_query = r#"
-        SELECT MAX(height) FROM blocks
-        JOIN sapling_tree_checkpoints ON checkpoint_id = blocks.height
-        WHERE blocks.height <= :block_height
-    "#;
-
-    #[cfg(feature = "orchard")]
     let truncation_height_query = r#"
         SELECT MAX(height) FROM blocks
         JOIN sapling_tree_checkpoints sc ON sc.checkpoint_id = blocks.height
@@ -134,10 +120,6 @@ fn truncate_to_height<P: consensus::Parameters>(
                 // If we don't have a checkpoint at a height less than or equal to the requested
                 // truncation height, query for the minimum height to which it's possible for us to
                 // truncate so that we can report it to the caller.
-                #[cfg(not(feature = "orchard"))]
-                let min_checkpoint_height_query =
-                    "SELECT MIN(checkpoint_id) FROM sapling_tree_checkpoints";
-                #[cfg(feature = "orchard")]
                 let min_checkpoint_height_query = "SELECT MIN(sc.checkpoint_id)
                      FROM sapling_tree_checkpoints sc
                      JOIN orchard_tree_checkpoints oc
@@ -221,7 +203,6 @@ fn truncate_to_height<P: consensus::Parameters>(
             tree.truncate_to_checkpoint(&truncation_height)?;
             Ok::<_, SqliteClientError>(())
         })?;
-        #[cfg(feature = "orchard")]
         wdb.with_orchard_tree_mut(|tree| {
             tree.truncate_to_checkpoint(&truncation_height)?;
             Ok::<_, SqliteClientError>(())

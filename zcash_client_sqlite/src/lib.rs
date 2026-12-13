@@ -57,21 +57,23 @@ use zcash_client_backend::{
     TransferType,
     data_api::{
         self, Account, AccountBirthday, AccountMeta, AccountPurpose, AccountSource, AddressInfo,
-        BlockMetadata, ChangeReceivers, DecryptedTransaction, InputSource, NoteFilter,
-        NullifierQuery, OutputLockStore, PutBlocksError, ReceivedNotes, ReceivedTransactionOutput,
-        SAPLING_SHARD_HEIGHT, ScannedBlock, SeedRelevance, SentTransaction, TargetValue,
-        TransactionDataRequest, WalletCommitmentTrees, WalletRead, WalletSummary, WalletWrite,
-        Zip32Derivation,
+        BlockMetadata, ChangeReceivers, DecryptedTransaction, IRONWOOD_SHARD_HEIGHT, InputSource,
+        NoteFilter, NullifierQuery, ORCHARD_SHARD_HEIGHT, OutputLockStore, PutBlocksError,
+        ReceivedNotes, ReceivedTransactionOutput, SAPLING_SHARD_HEIGHT, ScannedBlock,
+        SeedRelevance, SentTransaction, TargetValue, TransactionDataRequest, WalletCommitmentTrees,
+        WalletRead, WalletSummary, WalletWrite, Zip32Derivation,
         anchor_retention::{AnchorRetention, AnchorRetentionInterval},
         chain::{BlockSource, ChainState, CommitmentTreeRoot},
         error::{FindAccountForAddressError, LockError, RewindError},
         ll::{
             self, LowLevelWalletRead, LowLevelWalletWrite, PutBlockMetaError,
-            ReceivedSaplingOutput, wallet::store_decrypted_tx,
+            ReceivedOrchardOutput, ReceivedSaplingOutput, wallet::store_decrypted_tx,
         },
         scanning::{ScanPriority, ScanRange},
         wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+        zip318::classify_decrypted_tx,
     },
+    decrypt_transaction,
     proto::compact_formats::CompactBlock,
     wallet::{LockOwner, Note, NoteId, OutputRef, ReceivedNote, WalletTransparentOutput, WalletTx},
 };
@@ -103,15 +105,6 @@ use wallet::{
     commitment_tree::{self, put_shard_roots},
     common::{TableConstants, unspent_notes_meta},
     scanning::replace_queue_entries,
-};
-
-#[cfg(feature = "orchard")]
-use zcash_client_backend::{
-    data_api::{
-        IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT, ll::ReceivedOrchardOutput,
-        zip318::classify_decrypted_tx,
-    },
-    decrypt_transaction,
 };
 
 #[cfg(feature = "transparent-inputs")]
@@ -153,7 +146,7 @@ use {
 #[cfg(any(test, feature = "test-dependencies", feature = "transparent-inputs"))]
 use {crate::wallet::encoding::KeyScope, zcash_keys::address::Address};
 
-#[cfg(any(test, feature = "test-dependencies", not(feature = "orchard")))]
+#[cfg(any(test, feature = "test-dependencies"))]
 use zcash_protocol::PoolType;
 
 use rusqlite::hooks::{AuthAction, Authorization};
@@ -185,16 +178,10 @@ pub(crate) const PRUNING_DEPTH: u32 = 100;
 /// The number of blocks to verify ahead when the chain tip is updated.
 pub(crate) const VERIFY_LOOKAHEAD: u32 = 10;
 
-// The Orchard and Ironwood tables exist in the schema (and so may be named in queries)
-// regardless of whether the `orchard` feature is enabled; they are only written to when it
-// is.
 pub(crate) const SAPLING_TABLES_PREFIX: &str = "sapling";
 pub(crate) const ORCHARD_TABLES_PREFIX: &str = "orchard";
 pub(crate) const IRONWOOD_TABLES_PREFIX: &str = "ironwood";
 
-#[cfg(not(feature = "orchard"))]
-pub(crate) const UA_ORCHARD: ReceiverRequirement = ReceiverRequirement::Omit;
-#[cfg(feature = "orchard")]
 pub(crate) const UA_ORCHARD: ReceiverRequirement = ReceiverRequirement::Require;
 
 #[cfg(not(feature = "transparent-inputs"))]
@@ -316,9 +303,7 @@ pub struct WalletSnapshot<AccountId: Eq + std::hash::Hash> {
     chain_tip_height: BlockHeight,
     fully_scanned_height: BlockHeight,
     next_sapling_subtree_index: u64,
-    #[cfg(feature = "orchard")]
     next_orchard_subtree_index: u64,
-    #[cfg(feature = "orchard")]
     next_ironwood_subtree_index: u64,
 }
 
@@ -329,17 +314,15 @@ impl<AccountId: Eq + std::hash::Hash> WalletSnapshot<AccountId> {
         chain_tip_height: BlockHeight,
         fully_scanned_height: BlockHeight,
         next_sapling_subtree_index: u64,
-        #[cfg(feature = "orchard")] next_orchard_subtree_index: u64,
-        #[cfg(feature = "orchard")] next_ironwood_subtree_index: u64,
+        next_orchard_subtree_index: u64,
+        next_ironwood_subtree_index: u64,
     ) -> Self {
         Self {
             account_balances,
             chain_tip_height,
             fully_scanned_height,
             next_sapling_subtree_index,
-            #[cfg(feature = "orchard")]
             next_orchard_subtree_index,
-            #[cfg(feature = "orchard")]
             next_ironwood_subtree_index,
         }
     }
@@ -368,13 +351,11 @@ impl<AccountId: Eq + std::hash::Hash> WalletSnapshot<AccountId> {
     }
 
     /// Returns the Orchard subtree index that should start the next range of subtree roots.
-    #[cfg(feature = "orchard")]
     pub fn next_orchard_subtree_index(&self) -> u64 {
         self.next_orchard_subtree_index
     }
 
     /// Returns the Ironwood subtree index that should start the next range of subtree roots.
-    #[cfg(feature = "orchard")]
     pub fn next_ironwood_subtree_index(&self) -> u64 {
         self.next_ironwood_subtree_index
     }
@@ -399,9 +380,7 @@ impl<AccountId: Eq + std::hash::Hash> WalletSnapshot<AccountId> {
             self.fully_scanned_height,
             progress,
             self.next_sapling_subtree_index,
-            #[cfg(feature = "orchard")]
             self.next_orchard_subtree_index,
-            #[cfg(feature = "orchard")]
             self.next_ironwood_subtree_index,
         )
     }
@@ -897,50 +876,38 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
                 lock_filter,
             )
             .map(|opt| opt.map(|n| n.map_note(Note::Sapling))),
-            ShieldedPool::Orchard => {
-                #[cfg(feature = "orchard")]
-                return wallet::orchard::get_spendable_orchard_note(
-                    self.conn.borrow(),
-                    &self.params,
-                    txid,
-                    index,
-                    target_height,
-                    lock_filter,
-                )
-                .map(|opt| {
-                    opt.map(|n| {
-                        n.map_note(|note| Note::Orchard {
-                            note,
-                            pool: ::orchard::ValuePool::Orchard,
-                        })
+            ShieldedPool::Orchard => wallet::orchard::get_spendable_orchard_note(
+                self.conn.borrow(),
+                &self.params,
+                txid,
+                index,
+                target_height,
+                lock_filter,
+            )
+            .map(|opt| {
+                opt.map(|n| {
+                    n.map_note(|note| Note::Orchard {
+                        note,
+                        pool: ::orchard::ValuePool::Orchard,
                     })
-                });
-
-                #[cfg(not(feature = "orchard"))]
-                return Err(SqliteClientError::UnsupportedPoolType(PoolType::ORCHARD));
-            }
-            ShieldedPool::Ironwood => {
-                #[cfg(feature = "orchard")]
-                return wallet::orchard::get_spendable_ironwood_note(
-                    self.conn.borrow(),
-                    &self.params,
-                    txid,
-                    index,
-                    target_height,
-                    lock_filter,
-                )
-                .map(|opt| {
-                    opt.map(|n| {
-                        n.map_note(|note| Note::Orchard {
-                            note,
-                            pool: ::orchard::ValuePool::Ironwood,
-                        })
+                })
+            }),
+            ShieldedPool::Ironwood => wallet::orchard::get_spendable_ironwood_note(
+                self.conn.borrow(),
+                &self.params,
+                txid,
+                index,
+                target_height,
+                lock_filter,
+            )
+            .map(|opt| {
+                opt.map(|n| {
+                    n.map_note(|note| Note::Orchard {
+                        note,
+                        pool: ::orchard::ValuePool::Ironwood,
                     })
-                });
-
-                #[cfg(not(feature = "orchard"))]
-                return Err(SqliteClientError::UnsupportedPoolType(PoolType::IRONWOOD));
-            }
+                })
+            }),
         }
     }
 
@@ -977,7 +944,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             } else {
                 vec![]
             },
-            #[cfg(feature = "orchard")]
             if sources.contains(&ShieldedPool::Orchard) {
                 wallet::orchard::select_spendable_orchard_notes(
                     self.conn.borrow(),
@@ -992,7 +958,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             } else {
                 vec![]
             },
-            #[cfg(feature = "orchard")]
             if sources.contains(&ShieldedPool::Ironwood) {
                 wallet::orchard::select_spendable_ironwood_notes(
                     self.conn.borrow(),
@@ -1035,16 +1000,9 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
                         exclude,
                         lock_filter,
                     )? {
-                        return Ok(ReceivedNotes::new(
-                            vec![note],
-                            #[cfg(feature = "orchard")]
-                            vec![],
-                            #[cfg(feature = "orchard")]
-                            vec![],
-                        ));
+                        return Ok(ReceivedNotes::new(vec![note], vec![], vec![]));
                     }
                 }
-                #[cfg(feature = "orchard")]
                 ShieldedPool::Orchard => {
                     if let Some(note) = wallet::orchard::select_single_spendable_orchard_note(
                         self.conn.borrow(),
@@ -1059,7 +1017,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
                         return Ok(ReceivedNotes::new(vec![], vec![note], vec![]));
                     }
                 }
-                #[cfg(feature = "orchard")]
                 ShieldedPool::Ironwood => {
                     if let Some(note) = wallet::orchard::select_single_spendable_ironwood_note(
                         self.conn.borrow(),
@@ -1074,8 +1031,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
                         return Ok(ReceivedNotes::new(vec![], vec![], vec![note]));
                     }
                 }
-                #[cfg(not(feature = "orchard"))]
-                ShieldedPool::Orchard | ShieldedPool::Ironwood => {}
             }
         }
         Ok(ReceivedNotes::empty())
@@ -1106,7 +1061,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             } else {
                 vec![]
             },
-            #[cfg(feature = "orchard")]
             if sources.contains(&ShieldedPool::Orchard) {
                 wallet::common::select_unspent_notes(
                     self.conn.borrow(),
@@ -1123,7 +1077,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             } else {
                 vec![]
             },
-            #[cfg(feature = "orchard")]
             if sources.contains(&ShieldedPool::Ironwood) {
                 wallet::common::select_unspent_notes(
                     self.conn.borrow(),
@@ -1268,7 +1221,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             lock_filter,
         )?;
 
-        #[cfg(feature = "orchard")]
         let orchard_pool_meta = unspent_notes_meta(
             self.conn.borrow(),
             &self.params,
@@ -1279,10 +1231,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             exclude,
             lock_filter,
         )?;
-        #[cfg(not(feature = "orchard"))]
-        let orchard_pool_meta = None;
 
-        #[cfg(feature = "orchard")]
         let ironwood_pool_meta = unspent_notes_meta(
             self.conn.borrow(),
             &self.params,
@@ -1293,8 +1242,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             exclude,
             lock_filter,
         )?;
-        #[cfg(not(feature = "orchard"))]
-        let ironwood_pool_meta = None;
 
         Ok(AccountMeta::new(
             sapling_pool_meta,
@@ -1547,7 +1494,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         wallet::sapling::get_sapling_nullifiers(self.conn.borrow(), query)
     }
 
-    #[cfg(feature = "orchard")]
     fn get_orchard_nullifiers(
         &self,
         query: NullifierQuery,
@@ -1555,7 +1501,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         wallet::orchard::get_orchard_nullifiers(self.conn.borrow(), query)
     }
 
-    #[cfg(feature = "orchard")]
     fn get_ironwood_nullifiers(
         &self,
         query: NullifierQuery,
@@ -2712,7 +2657,6 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         // paying another account of this same wallet could be judged send-to-self here and not
         // send-to-self once it mined, which is precisely the relabelling the classification's
         // monotonicity contract forbids.
-        #[cfg(feature = "orchard")]
         let ufvks = self.get_unified_full_viewing_keys()?;
         // The wallet's OWN grid, not the specified default. Unlike the enhance path — which cannot
         // reach it through `LowLevelWalletRead` and documents that it settles for the defaults
@@ -2720,13 +2664,10 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         // it can simply ask. That keeps it correct by construction rather than by an argument that
         // would have to be revisited if `PoolMigrationParams` ever gained a second overridable
         // value.
-        #[cfg(feature = "orchard")]
         let zip318 = self.pool_migration_params(&self.params);
-        #[cfg(feature = "orchard")]
         let chain_tip = chain_tip_height(self.conn.0)?;
 
         for sent_tx in transactions {
-            #[cfg_attr(not(feature = "orchard"), allow(unused_variables))]
             let tx_ref = wallet::store_transaction_to_be_sent(
                 self.conn.0,
                 &self.params,
@@ -2752,7 +2693,6 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             //
             // The transaction is not mined, so no mined height is available; the enhance path
             // passes the chain tip in the same situation.
-            #[cfg(feature = "orchard")]
             {
                 let decrypted =
                     decrypt_transaction(&self.params, None, chain_tip, sent_tx.tx(), &ufvks);
@@ -3016,7 +2956,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
             .map_err(SqliteClientError::from)
     }
 
-    #[cfg(feature = "orchard")]
     fn detect_accounts_orchard<'t>(
         &self,
         spends: impl Iterator<Item = &'t orchard::note::Nullifier>,
@@ -3025,7 +2964,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
             .map_err(SqliteClientError::from)
     }
 
-    #[cfg(feature = "orchard")]
     fn detect_accounts_ironwood<'t>(
         &self,
         spends: impl Iterator<Item = &'t orchard::note::Nullifier>,
@@ -3070,7 +3008,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         )
     }
 
-    #[cfg(feature = "orchard")]
     fn detect_orchard_spend(
         &self,
         nf: &::orchard::note::Nullifier,
@@ -3082,7 +3019,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         )
     }
 
-    #[cfg(feature = "orchard")]
     fn detect_ironwood_spend(
         &self,
         nf: &::orchard::note::Nullifier,
@@ -3139,10 +3075,10 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         block_time: u32,
         sapling_commitment_tree_size: u32,
         sapling_output_count: u32,
-        #[cfg(feature = "orchard")] orchard_commitment_tree_size: u32,
-        #[cfg(feature = "orchard")] orchard_action_count: u32,
-        #[cfg(feature = "orchard")] ironwood_commitment_tree_size: u32,
-        #[cfg(feature = "orchard")] ironwood_action_count: u32,
+        orchard_commitment_tree_size: u32,
+        orchard_action_count: u32,
+        ironwood_commitment_tree_size: u32,
+        ironwood_action_count: u32,
     ) -> Result<(), PutBlockMetaError<Self::Error>> {
         // A block stored at this height with a different hash means that the chain has
         // reorganized below the scanned range. Report that before anything is overwritten.
@@ -3159,13 +3095,9 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
             block_time,
             sapling_commitment_tree_size,
             sapling_output_count,
-            #[cfg(feature = "orchard")]
             orchard_commitment_tree_size,
-            #[cfg(feature = "orchard")]
             orchard_action_count,
-            #[cfg(feature = "orchard")]
             ironwood_commitment_tree_size,
-            #[cfg(feature = "orchard")]
             ironwood_action_count,
         )
         .map_err(PutBlockMetaError::Storage)
@@ -3269,7 +3201,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         wallet::insert_nullifier_map(self.conn.borrow(), block_height, ShieldedPool::Sapling, nfs)
     }
 
-    #[cfg(feature = "orchard")]
     fn put_received_orchard_note<T: ReceivedOrchardOutput<AccountId = Self::AccountId>>(
         &mut self,
         output: &T,
@@ -3299,7 +3230,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         Ok(())
     }
 
-    #[cfg(feature = "orchard")]
     fn put_received_ironwood_note<T: ReceivedOrchardOutput<AccountId = Self::AccountId>>(
         &mut self,
         output: &T,
@@ -3329,7 +3259,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         Ok(())
     }
 
-    #[cfg(feature = "orchard")]
     fn mark_orchard_note_spent(
         &mut self,
         nf: &::orchard::note::Nullifier,
@@ -3340,7 +3269,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         })
     }
 
-    #[cfg(feature = "orchard")]
     fn mark_ironwood_note_spent(
         &mut self,
         nf: &::orchard::note::Nullifier,
@@ -3351,7 +3279,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         })
     }
 
-    #[cfg(feature = "orchard")]
     fn track_block_orchard_nullifiers(
         &mut self,
         block_height: BlockHeight,
@@ -3367,7 +3294,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         )
     }
 
-    #[cfg(feature = "orchard")]
     fn track_block_ironwood_nullifiers(
         &mut self,
         block_height: BlockHeight,
@@ -3574,18 +3500,15 @@ where
     ))
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) type OrchardShardStore<C> =
     SqliteShardStore<C, orchard::tree::MerkleHashOrchard, ORCHARD_SHARD_HEIGHT>;
 
-#[cfg(feature = "orchard")]
 pub(crate) type OrchardCommitmentTree<C> = ShardTree<
     OrchardShardStore<C>,
     { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
     ORCHARD_SHARD_HEIGHT,
 >;
 
-#[cfg(feature = "orchard")]
 pub(crate) fn orchard_tree<C>(
     conn: C,
 ) -> Result<OrchardCommitmentTree<C>, ShardTreeError<commitment_tree::Error>>
@@ -3605,11 +3528,9 @@ where
 /// Ironwood note commitments are Orchard-shaped, so this reuses the Orchard hash type and shard
 /// height; only the backing table prefix differs (see [`IRONWOOD_TABLES_PREFIX`]). It is defined
 /// as a distinct alias to make Ironwood usage self-documenting at call sites.
-#[cfg(feature = "orchard")]
 pub(crate) type IronwoodShardStore<C> =
     SqliteShardStore<C, orchard::tree::MerkleHashOrchard, IRONWOOD_SHARD_HEIGHT>;
 
-#[cfg(feature = "orchard")]
 pub(crate) type IronwoodCommitmentTree<C> = ShardTree<
     IronwoodShardStore<C>,
     { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
@@ -3617,7 +3538,6 @@ pub(crate) type IronwoodCommitmentTree<C> = ShardTree<
 >;
 
 /// Returns a handle to the Ironwood note commitment tree.
-#[cfg(feature = "orchard")]
 pub(crate) fn ironwood_tree<C>(
     conn: C,
 ) -> Result<IronwoodCommitmentTree<C>, ShardTreeError<commitment_tree::Error>>
@@ -3688,14 +3608,12 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL, R> Wallet
             .map_err(ShardTreeError::Storage)
     }
 
-    #[cfg(feature = "orchard")]
     type OrchardShardStore<'a> = SqliteShardStore<
         &'a rusqlite::Transaction<'a>,
         orchard::tree::MerkleHashOrchard,
         ORCHARD_SHARD_HEIGHT,
     >;
 
-    #[cfg(feature = "orchard")]
     fn with_orchard_tree_mut<F, A, E>(&mut self, mut callback: F) -> Result<A, E>
     where
         for<'a> F:
@@ -3717,7 +3635,6 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL, R> Wallet
         Ok(result)
     }
 
-    #[cfg(feature = "orchard")]
     fn put_orchard_subtree_roots(
         &mut self,
         start_index: u64,
@@ -3739,7 +3656,6 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL, R> Wallet
         Ok(())
     }
 
-    #[cfg(feature = "orchard")]
     fn get_orchard_subtree_root(
         &mut self,
         index: u64,
@@ -3748,7 +3664,6 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL, R> Wallet
             .map_err(ShardTreeError::Storage)
     }
 
-    #[cfg(feature = "orchard")]
     fn put_ironwood_subtree_roots(
         &mut self,
         start_index: u64,
@@ -3770,7 +3685,6 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL, R> Wallet
         Ok(())
     }
 
-    #[cfg(feature = "orchard")]
     fn get_ironwood_subtree_root(
         &mut self,
         index: u64,
@@ -3779,7 +3693,6 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL, R> Wallet
             .map_err(ShardTreeError::Storage)
     }
 
-    #[cfg(feature = "orchard")]
     fn with_ironwood_tree_mut<F, A, E>(&mut self, mut callback: F) -> Result<Option<A>, E>
     where
         for<'a> F:
@@ -3841,10 +3754,8 @@ impl<P: consensus::Parameters, CL, R> WalletCommitmentTrees
             .map_err(ShardTreeError::Storage)
     }
 
-    #[cfg(feature = "orchard")]
     type OrchardShardStore<'a> = crate::OrchardShardStore<&'a rusqlite::Transaction<'a>>;
 
-    #[cfg(feature = "orchard")]
     fn with_orchard_tree_mut<F, A, E>(&mut self, mut callback: F) -> Result<A, E>
     where
         for<'a> F:
@@ -3857,7 +3768,6 @@ impl<P: consensus::Parameters, CL, R> WalletCommitmentTrees
         Ok(result)
     }
 
-    #[cfg(feature = "orchard")]
     fn put_orchard_subtree_roots(
         &mut self,
         start_index: u64,
@@ -3871,7 +3781,6 @@ impl<P: consensus::Parameters, CL, R> WalletCommitmentTrees
         )
     }
 
-    #[cfg(feature = "orchard")]
     fn get_orchard_subtree_root(
         &mut self,
         index: u64,
@@ -3880,7 +3789,6 @@ impl<P: consensus::Parameters, CL, R> WalletCommitmentTrees
             .map_err(ShardTreeError::Storage)
     }
 
-    #[cfg(feature = "orchard")]
     fn put_ironwood_subtree_roots(
         &mut self,
         start_index: u64,
@@ -3894,7 +3802,6 @@ impl<P: consensus::Parameters, CL, R> WalletCommitmentTrees
         )
     }
 
-    #[cfg(feature = "orchard")]
     fn get_ironwood_subtree_root(
         &mut self,
         index: u64,
@@ -3903,7 +3810,6 @@ impl<P: consensus::Parameters, CL, R> WalletCommitmentTrees
             .map_err(ShardTreeError::Storage)
     }
 
-    #[cfg(feature = "orchard")]
     fn with_ironwood_tree_mut<F, A, E>(&mut self, mut callback: F) -> Result<Option<A>, E>
     where
         for<'a> F:
@@ -3969,7 +3875,6 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     }
 }
 
-#[cfg(feature = "orchard")]
 impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletDb<C, P, CL, R> {
     /// Return all Orchard notes received at or before `height`
     /// and unspent as of that height, for the given account.
@@ -4394,13 +4299,12 @@ mod tests {
 
     use secrecy::{ExposeSecret, Secret, SecretVec};
     use uuid::Uuid;
-    #[cfg(feature = "orchard")]
-    use zcash_client_backend::data_api::error::FindAccountForAddressError;
     use zcash_client_backend::{
         data_api::{
             Account, AccountBirthday, AccountPurpose, AccountSource, MaxSpendMode,
             SAPLING_SHARD_HEIGHT, WalletCommitmentTrees, WalletRead, WalletTest, WalletWrite,
             chain::{ChainState, CommitmentTreeRoot},
+            error::{Error, FindAccountForAddressError},
             testing::{AddressType, TestBuilder, TestState},
             wallet::ConfirmationsPolicy,
         },
@@ -4415,10 +4319,8 @@ mod tests {
         },
     };
     use zcash_primitives::block::BlockHash;
-    use zcash_protocol::{consensus, local_consensus::LocalNetwork, value::Zatoshis};
+    use zcash_protocol::{PoolType, consensus, local_consensus::LocalNetwork, value::Zatoshis};
     use zip32::DiversifierIndex;
-    #[cfg(feature = "orchard")]
-    use {zcash_client_backend::data_api::error::Error, zcash_protocol::PoolType};
 
     use crate::{
         AccountUuid,
@@ -4437,7 +4339,7 @@ mod tests {
         crate::testing::FsBlockCache, zcash_keys::keys::sapling,
         zcash_protocol::consensus::NetworkConstants,
     };
-    #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+    #[cfg(feature = "transparent-inputs")]
     use {
         crate::{AccountRef, wallet::transparent},
         zcash_client_backend::data_api::TransactionExpiry,
@@ -4957,10 +4859,7 @@ mod tests {
 
         // Perform similar tests for shielded-only addresses. These should be timestamp-based; we
         // will tick the clock between each generation.
-        #[cfg(feature = "orchard")]
         let shielded_only_request = UnifiedAddressRequest::unsafe_custom(Require, Require, Omit);
-        #[cfg(not(feature = "orchard"))]
-        let shielded_only_request = UnifiedAddressRequest::unsafe_custom(Omit, Require, Omit);
 
         let cur_shielded_only = st
             .wallet()
@@ -5084,13 +4983,9 @@ mod tests {
         #[cfg(feature = "transparent-inputs")]
         {
             assert!(ufvk.p2pkh().is_some());
-            let subset_ufvk = UnifiedFullViewingKey::new(
-                None,
-                ufvk.sapling().cloned(),
-                #[cfg(feature = "orchard")]
-                ufvk.orchard().cloned(),
-            )
-            .unwrap();
+            let subset_ufvk =
+                UnifiedFullViewingKey::new(None, ufvk.sapling().cloned(), ufvk.orchard().cloned())
+                    .unwrap();
             assert_matches!(
                 st.wallet_mut().import_account_ufvk(
                     "",
@@ -5104,7 +4999,6 @@ mod tests {
         }
 
         // Remove the Orchard component: still a collision since existing has Orchard.
-        #[cfg(feature = "orchard")]
         {
             assert!(ufvk.orchard().is_some());
             let subset_ufvk = UnifiedFullViewingKey::new(
@@ -5180,7 +5074,6 @@ mod tests {
             #[cfg(feature = "transparent-inputs")]
             None,
             seed_derived_usk.sapling().cloned(),
-            #[cfg(feature = "orchard")]
             None,
         )
         .unwrap();
@@ -5238,7 +5131,6 @@ mod tests {
 
     /// A spending key that holds only a Sapling key cannot spend an Orchard note, even though
     /// its viewing key identifies an account that holds that note.
-    #[cfg(feature = "orchard")]
     #[test]
     fn sapling_only_spending_key_cannot_spend_orchard_notes() {
         let mut st = TestBuilder::new()
@@ -5386,13 +5278,7 @@ mod tests {
             AccountPrivKey::from_seed(&network, &[7u8; 32], zip32::AccountId::ZERO)
                 .unwrap()
                 .to_account_pubkey();
-        let ufvk = UnifiedFullViewingKey::new(
-            Some(account_pubkey),
-            None,
-            #[cfg(feature = "orchard")]
-            None,
-        )
-        .unwrap();
+        let ufvk = UnifiedFullViewingKey::new(Some(account_pubkey), None, None).unwrap();
 
         let account = st
             .wallet_mut()
@@ -5573,7 +5459,6 @@ mod tests {
             #[cfg(feature = "transparent-inputs")]
             None,
             full_uivk.sapling().clone(),
-            #[cfg(feature = "orchard")]
             None,
             vec![],
             None,
@@ -5799,7 +5684,6 @@ mod tests {
     /// Tests that importing a UIVK with additional items over an existing IVK-only
     /// account succeeds as an additive upgrade. Only meaningful when features provide
     /// more than one shielded pool (e.g. `orchard`).
-    #[cfg(feature = "orchard")]
     #[test]
     pub(crate) fn ivk_over_ivk_additive_upgrade() {
         let mut st = TestBuilder::new()
@@ -6209,7 +6093,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+    #[cfg(feature = "transparent-inputs")]
     #[test]
     fn find_account_for_ua_finds_via_transparent_receiver_cache() {
         // Create a test wallet with one account
@@ -6328,18 +6212,8 @@ mod tests {
             .expect("UA must have sapling receiver");
 
         let address = Address::Unified(Box::new(
-            {
-                #[cfg(feature = "orchard")]
-                {
-                    UnifiedAddress::from_receivers(None, Some(sapling_receiver), None, None, None)
-                }
-
-                #[cfg(not(feature = "orchard"))]
-                {
-                    UnifiedAddress::from_receivers(Some(sapling_receiver), None, None, None)
-                }
-            }
-            .expect("sapling-only UA must be valid"),
+            UnifiedAddress::from_receivers(None, Some(sapling_receiver), None, None, None)
+                .expect("sapling-only UA must be valid"),
         ));
 
         // Asserts that the account is still found via the shielded receiver flags path
@@ -6350,7 +6224,6 @@ mod tests {
         assert_eq!(result.unwrap(), Some(acc1_id));
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn find_account_for_ua_finds_via_orchard() {
         // Create a test wallet with one account
@@ -6395,7 +6268,6 @@ mod tests {
 
     /// A UA whose Sapling receiver belongs to account 1 and whose Orchard receiver
     /// belongs to account 2 must produce a `UnifiedAddressConflict` error.
-    #[cfg(feature = "orchard")]
     #[test]
     fn find_account_for_ua_errors_when_receivers_map_to_different_accounts() {
         // Create a test wallet with two different accounts
@@ -6511,7 +6383,7 @@ mod tests {
         address
     }
 
-    #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+    #[cfg(feature = "transparent-inputs")]
     fn delete_account_addresses(
         state: &mut TestState<(), TestDb, LocalNetwork>,
         account_id: AccountUuid,

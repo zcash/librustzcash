@@ -1384,7 +1384,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn orchard_address_discovery_recognizes_stored_involvement() {
         check_address_discovery(TestBuilder::<(), ()>::DEFAULT_NETWORK, |st, ufvk, index| {
             let (height, _, _) = st.generate_next_block(
@@ -1397,7 +1396,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn ironwood_address_discovery_recognizes_stored_involvement() {
         let activation = Some(BlockHeight::from(100_000));
         let network = LocalNetwork {
@@ -3397,13 +3395,11 @@ pub(crate) mod tests {
             sapling::PaymentAddress,
             u64,
         ),
-        #[cfg(feature = "orchard")]
         Orchard(
             Option<orchard::keys::OutgoingViewingKey>,
             orchard::Address,
             u64,
         ),
-        #[cfg(feature = "orchard")]
         Ironwood(
             Option<orchard::keys::OutgoingViewingKey>,
             orchard::Address,
@@ -3416,9 +3412,7 @@ pub(crate) mod tests {
         fn value(&self) -> u64 {
             match self {
                 ShieldedPayment::Sapling(_, _, value) => *value,
-                #[cfg(feature = "orchard")]
                 ShieldedPayment::Orchard(_, _, value) => *value,
-                #[cfg(feature = "orchard")]
                 ShieldedPayment::Ironwood(_, _, value) => *value,
             }
         }
@@ -3481,7 +3475,6 @@ pub(crate) mod tests {
                         MemoBytes::empty(),
                     )
                     .unwrap(),
-                #[cfg(feature = "orchard")]
                 ShieldedPayment::Orchard(ovk, recipient, value) => builder
                     .add_orchard_output::<zip317::FeeError>(
                         ovk.clone(),
@@ -3490,7 +3483,6 @@ pub(crate) mod tests {
                         MemoBytes::empty(),
                     )
                     .unwrap(),
-                #[cfg(feature = "orchard")]
                 ShieldedPayment::Ironwood(ovk, recipient, value) => builder
                     .add_ironwood_output::<zip317::FeeError>(
                         ovk.clone(),
@@ -3945,7 +3937,6 @@ pub(crate) mod tests {
     /// classification is one generic function, but the pools are dispatched to it one by one, and
     /// a pool left out of that dispatch is a pool whose outputs are never attributed.
     #[test]
-    #[cfg(feature = "orchard")]
     fn shielding_transfer_is_attributed_in_the_orchard_pool() {
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
@@ -4003,7 +3994,6 @@ pub(crate) mod tests {
     /// activated, which the default test network never does, so the wallet is built on a network
     /// that activates it alongside Sapling.
     #[test]
-    #[cfg(feature = "orchard")]
     fn shielding_transfer_is_attributed_in_the_ironwood_pool() {
         let activation = BlockHeight::from_u32(100_000);
         let ironwood_active_network = LocalNetwork {
