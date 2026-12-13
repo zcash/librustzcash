@@ -274,6 +274,30 @@ pub struct SignablePqInput<'a, V> {
     pub(crate) coin: &'a pq::Output<V>,
 }
 
+impl<'a, V> SignablePqInput<'a, V> {
+    /// Constructs a signable input from the PQ input at `index` and the `coin` it spends.
+    ///
+    /// Returns an error if `index` is out of range for [`Bundle::pq_inputs`].
+    pub fn from_parts<A: Authorization>(
+        bundle: &Bundle<A, V>,
+        index: usize,
+        coin: &'a pq::Output<V>,
+    ) -> Result<Self, InvalidInputIndex> {
+        let inputs = bundle.pq_inputs();
+        let txin = inputs.get(index).ok_or(InvalidInputIndex {
+            index,
+            input_count: inputs.len(),
+        })?;
+
+        Ok(Self {
+            index,
+            prevout: txin.prevout().clone(),
+            sequence: txin.sequence(),
+            coin,
+        })
+    }
+}
+
 /// An input of a transparent bundle, legacy or PQ, whose signature digest a signer needs.
 #[derive(Debug)]
 pub enum SignableTransparentInput<'a, V> {
@@ -287,7 +311,7 @@ pub enum SignableTransparentInput<'a, V> {
 mod tests {
 
     use super::{
-        InvalidInputIndex, SighashPolicy, SighashType, SignableInput,
+        InvalidInputIndex, SighashPolicy, SighashType, SignableInput, SignablePqInput,
         TransparentAuthorizingContext, TransparentSigningContext,
     };
     use crate::{
@@ -295,7 +319,7 @@ mod tests {
         bundle::{Bundle, EffectsOnly, OutPoint, TxIn, TxOut, pq},
     };
 
-    /// The value of the input in the test below. The test does not depend on it.
+    /// An arbitrary input value for the signable input tests.
     const INPUT_VALUE: u64 = 0;
 
     #[test]
@@ -385,6 +409,40 @@ mod tests {
             InvalidInputIndex {
                 index: 1,
                 input_count: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn signable_pq_input_uses_the_pq_list_index() {
+        let prevout = OutPoint::new([2; 32], 3);
+        let bundle: Bundle<EffectsOnly, u64> = Bundle::from_parts(
+            vec![TxIn::from_parts(OutPoint::fake(), (), u32::MAX)],
+            vec![],
+            vec![
+                pq::Input::new(OutPoint::new([1; 32], 0), (), 1).unwrap(),
+                pq::Input::new(prevout.clone(), (), 42).unwrap(),
+            ],
+            vec![],
+            EffectsOnly,
+        );
+        let coin = pq::Output::new(
+            INPUT_VALUE,
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([3; pq::COMMITMENT_BYTES]),
+        );
+
+        let input = SignablePqInput::from_parts(&bundle, 1, &coin).unwrap();
+        assert_eq!(*input.index(), 1);
+        assert_eq!(input.prevout(), &prevout);
+        assert_eq!(*input.sequence(), 42);
+        assert_eq!(*input.coin(), &coin);
+
+        assert_eq!(
+            SignablePqInput::from_parts(&bundle, 2, &coin).unwrap_err(),
+            InvalidInputIndex {
+                index: 2,
+                input_count: 2,
             }
         );
     }
