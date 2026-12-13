@@ -239,6 +239,13 @@ expensive-tests = []
 ## Marks expensive tests as ignored without removing them from compilation. Test-only.
 ignore-expensive-tests = []
 
+## Enables tests that derive post-quantum transparent keys from a seed, through
+## `zcash_keys/pq-transparent`. Test-only: the wallet never derives post-quantum keys.
+pq-transparent-tests = [
+    "transparent-inputs",
+    "zcash_keys/pq-transparent",
+]
+
 ## A feature used to enable PCZT-specific tests. Test-only.
 ##
 ## This enables this crate's `orchard` and `transparent-inputs` features, because

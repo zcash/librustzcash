@@ -491,7 +491,12 @@ pub(crate) fn add_account<P: consensus::Parameters>(
             (ViewingKey::Incoming(_), None) => {
                 // IVK-over-IVK: the upgrade function validates that the new
                 // UIVK strictly adds capability.
-                return upgrade_account_uivk(conn, params, &existing_account, &uivk);
+                let account = upgrade_account_uivk(conn, params, &existing_account, &uivk)?;
+                // The new UIVK may extend the post-quantum P2SH list; the stored receivers
+                // must agree with it at every index that both hold.
+                #[cfg(feature = "transparent-inputs")]
+                transparent::pq::store_uivk_receivers(conn, params, account.internal_id(), &uivk)?;
+                return Ok(account);
             }
         }
     }
@@ -727,6 +732,10 @@ pub(crate) fn add_account<P: consensus::Parameters>(
             false,
         )?;
     }
+
+    // Store the post-quantum P2SH receivers that the viewing key carries.
+    #[cfg(feature = "transparent-inputs")]
+    transparent::pq::store_uivk_receivers(conn, params, account_id, &uivk)?;
 
     // Check every address the wallet now holds against transparent involvement it observed
     // before this account existed. The gap generation above reconciles the windows it derives,

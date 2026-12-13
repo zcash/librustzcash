@@ -40,7 +40,8 @@ use {
     zcash_keys::{
         encoding::{TransparentCodecError, UnifiedDecodingError},
         keys::transparent::{
-            TransparentKeyScope, gap_limits::GapAddressesError, window::SETTLEMENT_DEPTH,
+            TransparentKeyScope, gap_limits::GapAddressesError, pq::PqKeyIndex,
+            window::SETTLEMENT_DEPTH,
         },
     },
 };
@@ -318,6 +319,29 @@ pub enum SqliteClientError {
     /// [`FeeRule`]: zcash_primitives::transaction::fees::FeeRule
     #[cfg(feature = "transparent-inputs")]
     FeeRuleError(Box<dyn error::Error + Send + Sync>),
+
+    /// [`WalletWrite::store_pq_p2sh_receivers`] was given receivers that start at key index
+    /// `start`, after `provisioned_end`, the first key index of the account without a stored
+    /// receiver.
+    ///
+    /// [`WalletWrite::store_pq_p2sh_receivers`]: zcash_client_backend::data_api::WalletWrite::store_pq_p2sh_receivers
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiverGap {
+        /// The first key index of the account without a stored receiver.
+        provisioned_end: PqKeyIndex,
+        /// The key index of the first given receiver.
+        start: PqKeyIndex,
+    },
+
+    /// A post-quantum P2SH receiver given for this key index differs from the receiver that
+    /// the wallet stores at the same key index.
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiverMismatch(PqKeyIndex),
+
+    /// A post-quantum P2SH receiver given for this key index is already stored at another key
+    /// index or for another account.
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiverConflict(PqKeyIndex),
 
     /// A `zcash_client_backend` error value carried a variant that this crate has no
     /// translation for; the wrapped value carries the error itself.
@@ -706,6 +730,30 @@ impl fmt::Display for SqliteClientError {
             }
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::FeeRuleError(e) => write!(f, "Fee rule error: {e}"),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiverGap {
+                provisioned_end,
+                start,
+            } => write!(
+                f,
+                "Post-quantum P2SH receivers starting at key index {} were given, but the wallet \
+                 stores no receiver at key index {}",
+                start.to_u32(),
+                provisioned_end.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiverMismatch(index) => write!(
+                f,
+                "The post-quantum P2SH receiver given for key index {} differs from the stored one",
+                index.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiverConflict(index) => write!(
+                f,
+                "The post-quantum P2SH receiver given for key index {} is already stored at \
+                 another key index or for another account",
+                index.to_u32()
+            ),
             SqliteClientError::BackendError(e) => write!(
                 f,
                 "The zcash_client_backend error reported for {e} is not one this version of \
