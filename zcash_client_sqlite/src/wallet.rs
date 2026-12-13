@@ -119,7 +119,7 @@ use zcash_keys::{
     address::{Address, Receiver, TransparentReceiver, UnifiedAddress},
     encoding::AddressCodec,
     keys::{
-        AddressGenerationError, ReceiverRequirement, UnifiedAddressRequest, UnifiedFullViewingKey,
+        AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey,
         UnifiedIncomingViewingKey, UnifiedSpendingKey,
     },
 };
@@ -158,13 +158,13 @@ use {
         address::TransparentAddress,
         bundle::{OutPoint, TxOut},
     },
-    ReceiverRequirement::*,
     rusqlite::types::Value,
     std::rc::Rc,
     zcash_client_backend::{
         data_api::DecryptedTransaction,
         wallet::{WalletTransparentOutput, transparent_address_observations},
     },
+    zcash_keys::keys::ReceiverRequirement::*,
     zcash_keys::keys::transparent::{
         IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope,
     },
@@ -1275,7 +1275,7 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
     // This will also ensure that the provided request can be satisfied by the account's UIVK
     let requirements = account.uivk().receiver_requirements(request)?;
 
-    let (addr, diversifier_index) = if requirements.p2pkh() == ReceiverRequirement::Require {
+    let (addr, diversifier_index) = if account.uivk().derives_at_transparent_index(&requirements) {
         #[cfg(not(feature = "transparent-inputs"))]
         {
             return Err(SqliteClientError::AddressGeneration(
@@ -1285,8 +1285,8 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
             ));
         }
 
-        // If a p2pkh receiver is required, return the first un-exposed address from within the
-        // transparent gap limit.
+        // The address is derived at a transparent child index, so return the first un-exposed
+        // address from within the transparent gap limit.
         #[cfg(feature = "transparent-inputs")]
         {
             // The count only bounds the selection, so a gap limit that exceeds `usize` may
@@ -9166,6 +9166,236 @@ mod tests {
             assert_eq!(recipient.total_spent(), Zatoshis::ZERO);
             assert_eq!(recipient.total_received(), paid);
             assert_eq!(recipient.received_note_count(), 1);
+        }
+    }
+
+    /// Properties of [`get_next_available_address`] for requests that allow a transparent
+    /// receiver.
+    ///
+    /// [`get_next_available_address`]: super::get_next_available_address
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) mod transparent_requests {
+        use std::collections::BTreeSet;
+
+        use proptest::{
+            array::uniform32, collection::vec, prelude::*, strategy::ValueTree,
+            test_runner::TestRunner,
+        };
+        use rusqlite::named_params;
+        use transparent::address::TransparentAddress;
+        use zcash_address::unified::{
+            Encoding as _, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision, Uitem, Uivk,
+        };
+        use zcash_client_backend::data_api::{
+            Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletWrite,
+            chain::ChainState,
+            testing::{TestBuilder, TestState},
+        };
+        use zcash_keys::{
+            address::TransparentReceiver,
+            keys::{
+                AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey,
+                UnifiedIncomingViewingKey,
+                testing::{arb_transparent_allowing_request, arb_unified_spending_key},
+                transparent::{
+                    IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope,
+                },
+            },
+        };
+        use zcash_primitives::block::BlockHash;
+        use zcash_protocol::{
+            consensus::{Network, NetworkType, Parameters as _},
+            local_consensus::LocalNetwork,
+        };
+
+        use crate::{
+            AccountUuid, GapLimits,
+            error::SqliteClientError,
+            testing::db::{TestDb, TestDbFactory, test_clock},
+            wallet::{
+                ViewingKey, add_account, encoding::KeyScope, get_account_ref,
+                get_next_available_address,
+            },
+        };
+
+        /// Returns a test state without accounts, and a birthday at the height just below
+        /// Sapling activation.
+        fn test_state() -> (TestState<(), TestDb, LocalNetwork>, AccountBirthday) {
+            let st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .build();
+            let birthday = AccountBirthday::from_parts(
+                ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+                None,
+            );
+            (st, birthday)
+        }
+
+        /// Draws one value from `strategy`, for a fixture that a whole property shares.
+        fn draw<S: Strategy>(strategy: S) -> S::Value {
+            strategy
+                .new_tree(&mut TestRunner::default())
+                .expect("the strategy generates a value")
+                .current()
+        }
+
+        /// Asserts that an account whose key has only a transparent item serves any sequence
+        /// of requests that allow a transparent receiver from the transparent issue window.
+        ///
+        /// Call `i` returns the `i`-th unexposed index of the issue window, which is `[0, W)`
+        /// since no payment is settled, with `derive(index)` as its transparent receiver. Once
+        /// those indices are used, a call returns [`SqliteClientError::ReachedGapLimit`] at the
+        /// window end. Each case runs in a transaction that is rolled back.
+        pub(crate) fn check_transparent_only_issuance(
+            st: &TestState<(), TestDb, LocalNetwork>,
+            account_uuid: AccountUuid,
+            derive: impl Fn(NonHardenedChildIndex) -> TransparentAddress,
+        ) {
+            let gap_limits = GapLimits::default();
+            let window_len = gap_limits.external().get();
+            let max_calls = usize::try_from(window_len).unwrap() + 1;
+            TestRunner::default()
+                .run(
+                    &vec(arb_transparent_allowing_request(), 1..=max_calls),
+                    |requests| {
+                        let tx = st.wallet().db().conn.unchecked_transaction().unwrap();
+                        let account_ref = get_account_ref(&tx, account_uuid).unwrap();
+                        let exposed: BTreeSet<u32> = tx
+                            .prepare(
+                                "SELECT transparent_child_index FROM addresses
+                                 WHERE account_id = :account_id AND key_scope = :key_scope
+                                 AND exposed_at_height IS NOT NULL
+                                 AND transparent_child_index IS NOT NULL",
+                            )
+                            .unwrap()
+                            .query_map(
+                                named_params![
+                                    ":account_id": account_ref.0,
+                                    ":key_scope": KeyScope::EXTERNAL.encode(),
+                                ],
+                                |row| row.get(0),
+                            )
+                            .unwrap()
+                            .collect::<Result<_, _>>()
+                            .unwrap();
+                        let mut exp_indices = (0..window_len).filter(|i| !exposed.contains(i));
+
+                        for request in requests {
+                            let result = get_next_available_address(
+                                &tx,
+                                st.network(),
+                                &test_clock(),
+                                account_uuid,
+                                request,
+                                &gap_limits,
+                            );
+                            match exp_indices.next() {
+                                Some(exp_index) => {
+                                    let (ua, j) = result
+                                        .map_err(|e| {
+                                            TestCaseError::fail(format!("{request:?}: {e:?}"))
+                                        })?
+                                        .expect("the account exists");
+                                    let index = NonHardenedChildIndex::try_from(j).unwrap();
+                                    prop_assert_eq!(index.index(), exp_index);
+                                    prop_assert_eq!(
+                                        ua.transparent().and_then(TransparentReceiver::legacy),
+                                        Some(&derive(index))
+                                    );
+                                }
+                                None => prop_assert!(
+                                    matches!(
+                                        result,
+                                        Err(SqliteClientError::ReachedGapLimit(
+                                            TransparentKeyScope::EXTERNAL,
+                                            end,
+                                        )) if end == window_len
+                                    ),
+                                    "{:?}: the issue window is used up",
+                                    request
+                                ),
+                            }
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+
+        /// An account imported from a P2PKH-only UFVK serves every request that allows a
+        /// transparent receiver from the transparent issue window.
+        #[test]
+        fn p2pkh_only_account_serves_transparent_allowing_requests_from_the_issue_window() {
+            let (mut st, birthday) = test_state();
+            let usk = draw(arb_unified_spending_key(Network::TestNetwork));
+            let pubkey = usk
+                .to_unified_full_viewing_key()
+                .p2pkh()
+                .cloned()
+                .expect("the key has a transparent item");
+            let ufvk = UnifiedFullViewingKey::new(
+                Some(pubkey.clone()),
+                None,
+                #[cfg(feature = "orchard")]
+                None,
+            )
+            .unwrap();
+            let account = st
+                .wallet_mut()
+                .import_account_ufvk("p2pkh", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+                .unwrap();
+            st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+            let external = pubkey.derive_external_ivk().unwrap();
+            check_transparent_only_issuance(&st, account.id(), |index| {
+                external.derive_address(index).unwrap()
+            });
+        }
+
+        /// An account whose key has only a post-quantum P2SH list has no transparent item, so
+        /// it reports that no receiver satisfies a request that allows P2PKH, instead of
+        /// reporting a full transparent window.
+        #[test]
+        fn pq_p2sh_only_account_reports_no_satisfiable_receiver() {
+            let (mut st, birthday) = test_state();
+            let commitments = draw((uniform32(any::<u8>()), uniform32(any::<u8>())));
+            let receivers = PqP2shReceivers::from_receivers(&[
+                PqP2shReceiver::from_parts(PqScheme::BONSAI, commitments.0),
+                PqP2shReceiver::from_parts(PqScheme::BONSAI, commitments.1),
+            ])
+            .unwrap();
+            let container =
+                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::PqP2sh(receivers))])
+                    .unwrap();
+            let network_type: NetworkType = st.network().network_type();
+            let uivk =
+                UnifiedIncomingViewingKey::decode(st.network(), &container.encode(&network_type))
+                    .unwrap();
+            let account = st
+                .wallet_mut()
+                .db_mut()
+                .transactionally(|wdb| {
+                    add_account(
+                        wdb.conn.0,
+                        &wdb.params,
+                        "pq-only",
+                        &AccountSource::Imported {
+                            purpose: AccountPurpose::ViewOnly,
+                            key_source: None,
+                        },
+                        ViewingKey::Incoming(Box::new(uivk)),
+                        &birthday,
+                        &GapLimits::default(),
+                    )
+                })
+                .unwrap();
+            st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+            assert!(matches!(
+                st.wallet_mut()
+                    .get_next_available_address(account.id(), UnifiedAddressRequest::ALLOW_ALL),
+                Err(SqliteClientError::AddressGeneration(
+                    AddressGenerationError::NoSatisfiableReceiver
+                ))
+            ));
         }
     }
 }
