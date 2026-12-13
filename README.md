@@ -211,7 +211,7 @@ graph TB
   - unified address, fvk & ivk containers
   - no dependencies on protocol-specific types
   - serialization API definitions
-* `zip321`: Parsing & serizalization for ZIP 321 payment requests
+* `zip321`: Parsing & serialization for ZIP 321 payment requests
 * `zcash_keys`: Spending Keys, Viewing Keys, & Addresses
   - protocol-specific & Unified address types
   - ZIP 32 key & address derivation implementations
