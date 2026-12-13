@@ -441,9 +441,7 @@ pub struct ScanSummary {
     pub(crate) scanned_range: Range<BlockHeight>,
     pub(crate) spent_sapling_note_count: usize,
     pub(crate) received_sapling_note_count: usize,
-    #[cfg(feature = "orchard")]
     pub(crate) spent_orchard_note_count: usize,
-    #[cfg(feature = "orchard")]
     pub(crate) received_orchard_note_count: usize,
 }
 
@@ -454,9 +452,7 @@ impl ScanSummary {
             scanned_range,
             spent_sapling_note_count: 0,
             received_sapling_note_count: 0,
-            #[cfg(feature = "orchard")]
             spent_orchard_note_count: 0,
-            #[cfg(feature = "orchard")]
             received_orchard_note_count: 0,
         }
     }
@@ -486,7 +482,6 @@ impl ScanSummary {
     /// in blocks in the scanned range. If we have not yet detected a particular note as ours, for
     /// example because we are scanning the chain in reverse height order, we will not detect it
     /// being spent at this time.
-    #[cfg(feature = "orchard")]
     pub fn spent_orchard_note_count(&self) -> usize {
         self.spent_orchard_note_count
     }
@@ -495,7 +490,6 @@ impl ScanSummary {
     /// the scanned range. Note that depending upon the scanning order, it is possible that some of
     /// the received notes counted here may already have been spent in later blocks closer to the
     /// chain tip.
-    #[cfg(feature = "orchard")]
     pub fn received_orchard_note_count(&self) -> usize {
         self.received_orchard_note_count
     }
@@ -507,12 +501,10 @@ pub struct ChainState {
     block_height: BlockHeight,
     block_hash: BlockHash,
     final_sapling_tree: Frontier<sapling::Node, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>,
-    #[cfg(feature = "orchard")]
     final_orchard_tree:
         Frontier<orchard::tree::MerkleHashOrchard, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>,
     // The Ironwood note commitment tree is Orchard-shaped, but Ironwood is a distinct pool with
     // its own tree, tracked separately from Orchard.
-    #[cfg(feature = "orchard")]
     final_ironwood_tree:
         Frontier<orchard::tree::MerkleHashOrchard, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>,
 }
@@ -524,9 +516,7 @@ impl ChainState {
             block_height,
             block_hash,
             final_sapling_tree: Frontier::empty(),
-            #[cfg(feature = "orchard")]
             final_orchard_tree: Frontier::empty(),
-            #[cfg(feature = "orchard")]
             final_ironwood_tree: Frontier::empty(),
         }
     }
@@ -536,11 +526,11 @@ impl ChainState {
         block_height: BlockHeight,
         block_hash: BlockHash,
         final_sapling_tree: Frontier<sapling::Node, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>,
-        #[cfg(feature = "orchard")] final_orchard_tree: Frontier<
+        final_orchard_tree: Frontier<
             orchard::tree::MerkleHashOrchard,
             { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
         >,
-        #[cfg(feature = "orchard")] final_ironwood_tree: Frontier<
+        final_ironwood_tree: Frontier<
             orchard::tree::MerkleHashOrchard,
             { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 },
         >,
@@ -549,9 +539,7 @@ impl ChainState {
             block_height,
             block_hash,
             final_sapling_tree,
-            #[cfg(feature = "orchard")]
             final_orchard_tree,
-            #[cfg(feature = "orchard")]
             final_ironwood_tree,
         }
     }
@@ -576,7 +564,6 @@ impl ChainState {
 
     /// Returns the frontier of the Orchard note commitment tree as of the end of the block at
     /// [`Self::block_height`].
-    #[cfg(feature = "orchard")]
     pub fn final_orchard_tree(
         &self,
     ) -> &Frontier<orchard::tree::MerkleHashOrchard, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>
@@ -586,7 +573,6 @@ impl ChainState {
 
     /// Returns the frontier of the Ironwood note commitment tree as of the end of the block at
     /// [`Self::block_height`].
-    #[cfg(feature = "orchard")]
     pub fn final_ironwood_tree(
         &self,
     ) -> &Frontier<orchard::tree::MerkleHashOrchard, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>
@@ -694,7 +680,6 @@ where
             for wtx in &scanned_block.transactions {
                 scan_summary.spent_sapling_note_count += wtx.sapling_spends().len();
                 scan_summary.received_sapling_note_count += wtx.sapling_outputs().len();
-                #[cfg(feature = "orchard")]
                 {
                     scan_summary.spent_orchard_note_count += wtx.orchard_spends().len();
                     scan_summary.received_orchard_note_count += wtx.orchard_outputs().len();

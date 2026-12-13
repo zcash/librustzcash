@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 
+use orchard::note_encryption::{
+    DomainVersion, IronwoodVersion, NoteEncryptionDomain, OrchardVersion,
+};
 use sapling::note_encryption::{PreparedIncomingViewingKey, SaplingDomain};
 use zcash_keys::keys::{OutgoingViewingKey, UnifiedFullViewingKey};
 use zcash_note_encryption::{try_note_decryption, try_output_recovery_with_ovk};
@@ -15,11 +18,6 @@ use zcash_protocol::{
 use zip32::Scope;
 
 use crate::data_api::DecryptedTransaction;
-
-#[cfg(feature = "orchard")]
-use orchard::note_encryption::{
-    DomainVersion, IronwoodVersion, NoteEncryptionDomain, OrchardVersion,
-};
 
 /// An enumeration of the possible relationships a TXO can have to the wallet.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -108,7 +106,6 @@ impl<A> DecryptedOutput<sapling::Note, A> {
     }
 }
 
-#[cfg(feature = "orchard")]
 impl<A> DecryptedOutput<orchard::note::Note, A> {
     pub fn note_value(&self) -> Zatoshis {
         Zatoshis::from_u64(self.note.value().inner())
@@ -133,7 +130,6 @@ fn candidate_ovks(ufvk: &UnifiedFullViewingKey) -> Vec<OutgoingViewingKey> {
     // first; correctness does not depend upon the order.
     let mut ovks = Vec::with_capacity(6);
 
-    #[cfg(feature = "orchard")]
     if let Some(fvk) = ufvk.orchard() {
         ovks.push(fvk.to_ovk(Scope::External).into());
         ovks.push(fvk.to_ovk(Scope::Internal).into());
@@ -262,7 +258,6 @@ pub fn decrypt_transaction<'a, P: consensus::Parameters, AccountId: Copy>(
     // (selected by `V`: version 2 for [`OrchardVersion`], version 3 for [`IronwoodVersion`]) and
     // in the value pool their notes belong to. Decrypting a bundle under the other kind's domain
     // would silently detect nothing.
-    #[cfg(feature = "orchard")]
     fn decrypt_orchard_protocol_bundle<V: DomainVersion, AccountId: Copy>(
         ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
         bundle: &orchard::bundle::Bundle<
@@ -336,7 +331,6 @@ pub fn decrypt_transaction<'a, P: consensus::Parameters, AccountId: Copy>(
         })
     }
 
-    #[cfg(feature = "orchard")]
     let orchard_outputs = tx
         .orchard_bundle()
         .iter()
@@ -349,7 +343,6 @@ pub fn decrypt_transaction<'a, P: consensus::Parameters, AccountId: Copy>(
         })
         .collect();
 
-    #[cfg(feature = "orchard")]
     let ironwood_outputs = tx
         .ironwood_bundle()
         .iter()
@@ -366,9 +359,7 @@ pub fn decrypt_transaction<'a, P: consensus::Parameters, AccountId: Copy>(
         mined_height,
         tx,
         sapling_outputs,
-        #[cfg(feature = "orchard")]
         orchard_outputs,
-        #[cfg(feature = "orchard")]
         ironwood_outputs,
     )
 }
@@ -427,7 +418,6 @@ mod tests {
     fn zip316_sender_ovks(ufvk: &UnifiedFullViewingKey) -> Vec<(&'static str, OutgoingViewingKey)> {
         let mut ovks: Vec<(&'static str, OutgoingViewingKey)> = Vec::new();
 
-        #[cfg(feature = "orchard")]
         {
             let fvk = ufvk.orchard().expect("UFVK has an Orchard item");
             ovks.push(("Orchard external", fvk.to_ovk(Scope::External).into()));
@@ -589,7 +579,6 @@ mod tests {
     /// The action's spend half is vestigial here: it carries an arbitrary nullifier, whose only
     /// role is to seed the note's `rho`. The zero-knowledge proof and signatures are dummies;
     /// none of them participates in note decryption or outgoing-ciphertext recovery.
-    #[cfg(feature = "orchard")]
     fn orchard_tx_paying(
         recipient: ::orchard::Address,
         ovk: OutgoingViewingKey,
@@ -694,7 +683,6 @@ mod tests {
 
     /// Recovers the wallet's view of a transaction, returning the transfer type and value of each
     /// Orchard output that could be decrypted.
-    #[cfg(feature = "orchard")]
     fn decrypt_orchard_with(
         ufvk: UnifiedFullViewingKey,
         tx: &Transaction,
@@ -721,7 +709,6 @@ mod tests {
         .collect()
     }
 
-    #[cfg(feature = "orchard")]
     fn decrypt_orchard(tx: &Transaction) -> Vec<(TransferType, Zatoshis)> {
         decrypt_orchard_with(wallet_ufvk(), tx)
     }
@@ -731,7 +718,6 @@ mod tests {
     /// spending from those pools uses. This is the cross-pool case: an OVK is pool-agnostic input
     /// to the outgoing-ciphertext KDF, so the pool an output lands in says nothing about which key
     /// encrypted it.
-    #[cfg(feature = "orchard")]
     #[test]
     fn orchard_action_recovered_with_every_zip316_ovk() {
         let mut rng = ChaChaRng::seed_from_u64(2);
@@ -751,7 +737,6 @@ mod tests {
     }
 
     /// An outgoing ciphertext that no wallet key can open is not reported.
-    #[cfg(feature = "orchard")]
     #[test]
     fn orchard_action_not_recovered_with_foreign_ovk() {
         let mut rng = ChaChaRng::seed_from_u64(3);
@@ -768,7 +753,6 @@ mod tests {
     /// from its Sapling notes. Having no Orchard item only means the account cannot be the
     /// *recipient* of an Orchard action; it can still be the sender, in which case the outgoing
     /// ciphertext is encrypted under its Sapling OVK.
-    #[cfg(feature = "orchard")]
     #[test]
     fn orchard_action_recovered_by_ufvk_without_orchard_item() {
         let mut rng = ChaChaRng::seed_from_u64(4);
@@ -783,7 +767,6 @@ mod tests {
             #[cfg(feature = "transparent-inputs")]
             None,
             Some(dfvk.clone()),
-            #[cfg(feature = "orchard")]
             None,
         )
         .expect("a Sapling-only UFVK is valid");

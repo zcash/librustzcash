@@ -27,7 +27,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 zcash_address.workspace = true
-zcash_client_backend = { workspace = true, features = ["orchard", "unstable-serialization", "unstable-spanning-tree"] }
+zcash_client_backend = { workspace = true, features = ["unstable-serialization", "unstable-spanning-tree"] }
 zcash_encoding.workspace = true
 zcash_keys = { workspace = true, features = ["orchard", "sapling"] }
 zcash_pool_migration = { workspace = true, features = ["wallet"] }

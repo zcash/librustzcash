@@ -1,6 +1,6 @@
 use std::{
     cmp::Eq,
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     convert::Infallible,
     hash::Hash,
     num::{NonZeroU8, NonZeroU32, NonZeroU64, NonZeroUsize},
@@ -21,7 +21,8 @@ use zcash_keys::{
 use zcash_primitives::{
     block::BlockHash,
     transaction::{
-        Transaction,
+        Transaction, TxVersion,
+        builder::BundlePadding,
         fees::zip317::{FeeRule as Zip317FeeRule, marginal_fee, minimum_fee},
     },
 };
@@ -34,6 +35,7 @@ use zcash_protocol::{
     local_consensus::LocalNetwork,
     memo::{Memo, MemoBytes},
     value::{COIN, MAX_MONEY, Zatoshis},
+    zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
 };
 use zip32::Scope;
 use zip321::{Payment, TransactionRequest};
@@ -41,8 +43,8 @@ use zip321::{Payment, TransactionRequest};
 use crate::{
     data_api::{
         self, Account as _, AccountBirthday, BoundedU8, DecryptedTransaction, InputSource,
-        MaxSpendMode, NoteFilter, Ratio, SAPLING_SHARD_HEIGHT, TargetValue, WalletCommitmentTrees,
-        WalletRead, WalletSummary, WalletTest, WalletWrite,
+        MaxSpendMode, NoteFilter, ORCHARD_SHARD_HEIGHT, Ratio, SAPLING_SHARD_HEIGHT, TargetValue,
+        WalletCommitmentTrees, WalletRead, WalletSummary, WalletTest, WalletWrite,
         anchor_retention::AnchorRetentionInterval,
         chain::{self, BlockSource, ChainState, CommitmentTreeRoot, ScanSummary},
         error::{AddressExpiryError, Error},
@@ -53,7 +55,8 @@ use crate::{
         },
         wallet::{
             ConfirmationsPolicy, TargetHeight, TransferErrT, decrypt_and_store_transaction,
-            input_selection::{GreedyInputSelector, LockFilter},
+            input_selection::{GreedyInputSelector, LockFilter, SpendPolicy},
+            propose_transfer,
         },
     },
     decrypt_transaction,
@@ -65,7 +68,7 @@ use crate::{
     wallet::{Note, NoteId, OvkPolicy, ReceivedNote},
 };
 
-use super::{DataStoreFactory, Reset, TestCache, TestFvk, TestState};
+use super::{DataStoreFactory, Reset, TestCache, TestFvk, TestState, orchard::OrchardPoolTester};
 
 #[cfg(all(feature = "transparent-inputs", feature = "test-dependencies"))]
 mod shielding;
@@ -86,28 +89,12 @@ use std::collections::BTreeSet;
 use zcash_primitives::block::{Block, BlockHeaderData};
 use zcash_protocol::PoolType;
 
-#[cfg(feature = "orchard")]
-use {
-    super::orchard::OrchardPoolTester,
-    crate::data_api::{ORCHARD_SHARD_HEIGHT, wallet::propose_transfer},
-    zcash_primitives::transaction::{TxVersion, builder::BundlePadding},
-    zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
-};
-
-#[cfg(not(feature = "orchard"))]
-use zcash_address::{
-    ZcashAddress,
-    unified::{self, Encoding as _, Receiver, Revision, Uitem},
-};
-
 // `ProposalError` also reaches this module through the `transparent-inputs` group below,
 // so this arm covers only the configuration in which that group is absent.
-#[cfg(all(feature = "orchard", not(feature = "transparent-inputs")))]
+#[cfg(not(feature = "transparent-inputs"))]
 use crate::proposal::ProposalError;
 
 // `SpendPolicy` and `BTreeMap` are used only by scenarios behind one of these two features.
-#[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
-use {crate::data_api::wallet::input_selection::SpendPolicy, std::collections::BTreeMap};
 
 #[cfg(feature = "transparent-inputs")]
 use {
@@ -167,7 +154,6 @@ use dsl::{TestDsl, TestNoteConfig, TestScenario};
 pub mod locking;
 pub use locking::*;
 
-#[cfg(feature = "orchard")]
 pub mod pq_p2sh;
 
 /// Value of the single wallet note placed in shard 1 by the
@@ -228,7 +214,6 @@ where
     // Sapling and Orchard shards have the same height, so one shard size positions the
     // frontier of each pool.
     const SHARD_POSITIONS: u32 = 1 << SAPLING_SHARD_HEIGHT;
-    #[cfg(feature = "orchard")]
     const _: () = assert!(SAPLING_SHARD_HEIGHT == ORCHARD_SHARD_HEIGHT);
 
     // Matches the hard-coded seed used by
@@ -259,21 +244,18 @@ where
                 .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
                 .collect::<Vec<_>>();
 
-            #[cfg(feature = "orchard")]
             let (prior_orchard_roots, orchard_initial_tree) =
                 Frontier::random_with_prior_subtree_roots(
                     rng,
                     initial_tree_size.into(),
                     NonZeroU8::new(ORCHARD_SHARD_HEIGHT).unwrap(),
                 );
-            #[cfg(feature = "orchard")]
             let prior_orchard_roots = prior_orchard_roots
                 .into_iter()
                 .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
                 .collect::<Vec<_>>();
 
             // Ironwood is not active at these test heights, so its tree is empty.
-            #[cfg(feature = "orchard")]
             let ironwood_initial_tree = Frontier::empty();
 
             InitialChainState {
@@ -281,13 +263,10 @@ where
                     birthday_height - 1 - PRE_BIRTHDAY_BLOCKS,
                     BlockHash([5; 32]),
                     sapling_initial_tree,
-                    #[cfg(feature = "orchard")]
                     orchard_initial_tree,
-                    #[cfg(feature = "orchard")]
                     ironwood_initial_tree,
                 ),
                 prior_sapling_roots,
-                #[cfg(feature = "orchard")]
                 prior_orchard_roots,
             }
         })
@@ -576,7 +555,6 @@ where
     // Sapling and Orchard shards have the same height, so one shard size positions the
     // frontier of each pool.
     const SHARD_POSITIONS: u32 = 1 << SAPLING_SHARD_HEIGHT;
-    #[cfg(feature = "orchard")]
     const _: () = assert!(SAPLING_SHARD_HEIGHT == ORCHARD_SHARD_HEIGHT);
 
     // Matches the hard-coded seed used by
@@ -606,21 +584,18 @@ where
                 .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
                 .collect::<Vec<_>>();
 
-            #[cfg(feature = "orchard")]
             let (prior_orchard_roots, orchard_initial_tree) =
                 Frontier::random_with_prior_subtree_roots(
                     rng,
                     initial_tree_size.into(),
                     NonZeroU8::new(ORCHARD_SHARD_HEIGHT).unwrap(),
                 );
-            #[cfg(feature = "orchard")]
             let prior_orchard_roots = prior_orchard_roots
                 .into_iter()
                 .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
                 .collect::<Vec<_>>();
 
             // Ironwood is not active at these test heights, so its tree is empty.
-            #[cfg(feature = "orchard")]
             let ironwood_initial_tree = Frontier::empty();
 
             InitialChainState {
@@ -628,13 +603,10 @@ where
                     birthday_height - 1,
                     BlockHash([5; 32]),
                     sapling_initial_tree,
-                    #[cfg(feature = "orchard")]
                     orchard_initial_tree,
-                    #[cfg(feature = "orchard")]
                     ironwood_initial_tree,
                 ),
                 prior_sapling_roots,
-                #[cfg(feature = "orchard")]
                 prior_orchard_roots,
             }
         })
@@ -804,14 +776,7 @@ pub(crate) fn assert_send_max_consumes_balance<T, Cache, DbT, ParamsT, AccountId
 /// [`OrchardPoolTester`] as appropriate.
 ///
 /// [`SaplingPoolTester`]: super::sapling::SaplingPoolTester
-#[cfg_attr(
-    feature = "orchard",
-    doc = "[`OrchardPoolTester`]: super::orchard::OrchardPoolTester"
-)]
-#[cfg_attr(
-    not(feature = "orchard"),
-    doc = "[`OrchardPoolTester`]: https://github.com/zcash/librustzcash/blob/0777cbc2def6ba6b99f96333eaf96c314c1f3a37/zcash_client_backend/src/data_api/testing/orchard.rs#L33"
-)]
+/// [`OrchardPoolTester`]: super::orchard::OrchardPoolTester
 pub trait ShieldedPoolTester {
     const SHIELDED_PROTOCOL: ShieldedPool;
 
@@ -1137,15 +1102,8 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
     .unwrap();
     let block = Block::from_parts(header, NonEmpty::singleton(tx), h);
 
-    let prior_block_metadata = BlockMetadata::from_parts(
-        h - 1,
-        BlockHash([0; 32]),
-        Some(0),
-        #[cfg(feature = "orchard")]
-        Some(0),
-        #[cfg(feature = "orchard")]
-        Some(0),
-    );
+    let prior_block_metadata =
+        BlockMetadata::from_parts(h - 1, BlockHash([0; 32]), Some(0), Some(0), Some(0));
 
     // Phase 1: decrypt the block's shielded outputs.
     let (header, vtx) = decrypt_block(&network, block, &scanning_keys);
@@ -1183,9 +1141,7 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
         .iter()
         .map(|wtx| {
             let n = wtx.sapling_outputs().len();
-            #[cfg(feature = "orchard")]
-            let n = n + wtx.orchard_outputs().len();
-            n
+            n + wtx.orchard_outputs().len()
         })
         .sum();
     assert_eq!(received_outputs, 1);
@@ -1195,12 +1151,10 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
     // empty prior tree. The outputs all belong to the pool under test; the other pool (if
     // compiled in) sees no outputs.
     let total_commitments = scanned.sapling().commitments().len();
-    #[cfg(feature = "orchard")]
     let total_commitments = total_commitments + scanned.orchard().commitments().len();
     assert_eq!(total_commitments, 2);
 
     let total_final_tree_size = scanned.sapling().final_tree_size();
-    #[cfg(feature = "orchard")]
     let total_final_tree_size = total_final_tree_size + scanned.orchard().final_tree_size();
     assert_eq!(total_final_tree_size, 2);
 
@@ -1209,7 +1163,6 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
     // "last outputs in the block" boundary wrong is the most error-prone part of position
     // tracking, so we assert it explicitly.
     let last_retention = scanned.sapling().commitments().last().map(|(_, r)| *r);
-    #[cfg(feature = "orchard")]
     let last_retention = scanned
         .orchard()
         .commitments()
@@ -1784,7 +1737,6 @@ pub fn send_max_fee_overflow_is_an_error<T: ShieldedPoolTester>(
 /// - Verifies that the proposal consists of a single step spending both notes and paying
 ///   the whole balance, less the fee, to the recipient.
 /// - Builds the transaction, mines it, and verifies that the wallet is left empty.
-#[cfg(feature = "orchard")]
 pub fn send_max_spends_inputs_across_pools<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     ds_factory: impl DataStoreFactory,
     cache: impl TestCache,
@@ -1865,20 +1817,16 @@ pub fn send_max_spends_inputs_across_pools<P0: ShieldedPoolTester, P1: ShieldedP
 
 /// The value of the `P0` note of the across-pools dust shortfall scenario, which covers the
 /// payment alone.
-#[cfg(feature = "orchard")]
 const DUST_SHORTFALL_P0_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(60_000);
 /// The payment of the across-pools dust shortfall scenario. The `P0` note alone would leave
 /// change of 3000 zatoshis, below the dust threshold of one marginal fee, so the `P1` note is
 /// drawn on as well: two bundles, each padded to two logical actions.
-#[cfg(feature = "orchard")]
 const DUST_SHORTFALL_PAYMENT: Zatoshis = Zatoshis::const_from_u64(47_000);
 /// A `P1` note that covers its bundle's share of the two-bundle fee, so that both notes
 /// together fund the payment.
-#[cfg(feature = "orchard")]
 const DUST_SHORTFALL_P1_NOTE_COVERING_FEE: Zatoshis = Zatoshis::const_from_u64(20_000);
 /// A `P1` note that falls short of its bundle's share of the two-bundle fee, so that both
 /// notes together fall 1000 zatoshis short of the payment plus that fee.
-#[cfg(feature = "orchard")]
 const DUST_SHORTFALL_P1_NOTE_BELOW_FEE: Zatoshis = Zatoshis::const_from_u64(6_000);
 
 /// Returns the ZIP 317 marginal fee in effect at the [`proposal_target_height`] of `st`.
@@ -1910,7 +1858,6 @@ fn proposal_target_height<C: TestCache, D: WalletTest + WalletWrite, P: Paramete
 
 /// The ZIP 317 fee of a transaction spending from two shielded pools, each bundle padded to
 /// two logical actions.
-#[cfg(feature = "orchard")]
 fn two_bundle_fee<C: TestCache, D: WalletTest + WalletWrite, P: Parameters>(
     st: &TestState<C, D, P>,
 ) -> Zatoshis {
@@ -1922,7 +1869,6 @@ fn two_bundle_fee<C: TestCache, D: WalletTest + WalletWrite, P: Parameters>(
 /// The across-pools dust shortfall scenario: an account holding a `P0` note and a smaller `P1`
 /// note, and a transfer to a `P0` recipient of an amount the `P0` note covers alone, but whose
 /// change from that note alone would fall below the dust threshold.
-#[cfg(feature = "orchard")]
 struct DustShortfallScenario<P0: ShieldedPoolTester, Cache, Dsf: DataStoreFactory> {
     st: TestDsl<dsl::TestScenario<P0, Cache, Dsf>>,
     recipient: Address,
@@ -1933,7 +1879,6 @@ struct DustShortfallScenario<P0: ShieldedPoolTester, Cache, Dsf: DataStoreFactor
 
 /// Builds the across-pools dust shortfall scenario with a `P1` note of `p1_note_value`, both
 /// notes scanned into the wallet.
-#[cfg(feature = "orchard")]
 fn dust_shortfall_across_pools<P0, P1, Cache, Dsf>(
     ds_factory: Dsf,
     cache: Cache,
@@ -1975,7 +1920,6 @@ where
 /// - Verifies that the proposal spends both notes, at the two-bundle fee, and that the
 ///   change is the remainder of both.
 /// - Builds and mines the transaction, and verifies that the change is all that remains.
-#[cfg(feature = "orchard")]
 pub fn transfer_grows_across_pools_at_a_dust_shortfall<
     P0: ShieldedPoolTester,
     P1: ShieldedPoolTester,
@@ -2035,7 +1979,6 @@ pub fn transfer_grows_across_pools_at_a_dust_shortfall<
 ///   two-bundle fee.
 /// - Verifies that the proposal fails with `InsufficientFunds`, requiring the amount plus
 ///   the two-bundle fee and reporting the value of both notes as available.
-#[cfg(feature = "orchard")]
 pub fn transfer_fails_across_pools_at_a_dust_shortfall<
     P0: ShieldedPoolTester,
     P1: ShieldedPoolTester,
@@ -2087,113 +2030,6 @@ pub fn send_max_to_tex_fails_without_transparent_inputs<T: ShieldedPoolTester>(
         ),
         Err(data_api::error::Error::NoteSelection(
             GreedyInputSelectorError::UnsupportedTexAddress
-        ))
-    );
-}
-
-/// Tests that a send-max proposal to a unified address having both Sapling and Orchard
-/// receivers is delivered via the Sapling receiver when the `orchard` feature is not
-/// enabled, rather than failing.
-#[cfg(not(feature = "orchard"))]
-pub fn send_max_delivers_via_sapling_when_orchard_is_unavailable<T: ShieldedPoolTester>(
-    dsf: impl DataStoreFactory,
-    cache: impl TestCache,
-) {
-    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<T>();
-
-    // Add funds to the wallet in a single note
-    let value = Zatoshis::const_from_u64(60000);
-    st.add_a_single_note_checking_balance(value);
-
-    let account = st.test_account().cloned().unwrap();
-
-    // Construct a unified address carrying both a Sapling receiver and an Orchard
-    // receiver. Without the `orchard` feature, the Orchard receiver's contents are
-    // not parsed, so arbitrary receiver bytes suffice.
-    let sapling_receiver = match T::sk_default_address(&T::sk(&[0xf5; 32])) {
-        Address::Sapling(addr) => addr.to_bytes(),
-        _ => panic!("expected a Sapling address"),
-    };
-    let ua = unified::Address::try_from_items(
-        Revision::R0,
-        vec![
-            Uitem::Data(Receiver::Sapling(sapling_receiver)),
-            Uitem::Data(Receiver::Orchard([0xab; 43])),
-        ],
-    )
-    .unwrap();
-    let addy = ZcashAddress::try_from_encoded(&ua.encode(&st.network().network_type())).unwrap();
-
-    let fee_rule = StandardFeeRule::Zip317;
-
-    // The proposed transaction carries one Sapling spend and one requested Sapling
-    // output (padded to two logical actions under ZIP 317).
-    let expected_fee = minimum_fee_at_target(&st);
-    let expected_payment = (value - expected_fee).unwrap();
-
-    let proposal = st
-        .propose_send_max_transfer(
-            account.id(),
-            &fee_rule,
-            addy,
-            None,
-            MaxSpendMode::Everything,
-            ConfirmationsPolicy::MIN,
-        )
-        .unwrap();
-
-    let steps: Vec<_> = proposal.steps().iter().cloned().collect();
-    assert_eq!(steps.len(), 1);
-    assert_eq!(steps[0].balance().fee_required(), expected_fee);
-    assert_eq!(
-        steps[0].payment_pools(),
-        &std::collections::BTreeMap::from([(0, PoolType::SAPLING)])
-    );
-    assert_matches!(
-        steps[0].transaction_request().payments().get(&0),
-        Some(payment) if payment.amount() == Some(expected_payment)
-    );
-
-    st.create_proposed_expecting(&proposal, 1);
-}
-
-/// Tests that a send-max proposal to a unified address whose only receiver cannot be
-/// paid by this build (an Orchard-only address, without the `orchard` feature) fails
-/// with `GreedyInputSelectorError::UnsupportedAddress`.
-#[cfg(not(feature = "orchard"))]
-pub fn send_max_to_orchard_only_ua_fails_without_orchard<T: ShieldedPoolTester>(
-    dsf: impl DataStoreFactory,
-    cache: impl TestCache,
-) {
-    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<T>();
-
-    // Add funds to the wallet in a single note
-    st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(60000));
-
-    let account = st.test_account().cloned().unwrap();
-
-    // Without the `orchard` feature, the Orchard receiver's contents are not parsed,
-    // so arbitrary receiver bytes suffice.
-    let ua = unified::Address::try_from_items(
-        Revision::R0,
-        vec![Uitem::Data(Receiver::Orchard([0xab; 43]))],
-    )
-    .unwrap();
-    let addy = ZcashAddress::try_from_encoded(&ua.encode(&st.network().network_type())).unwrap();
-
-    let fee_rule = StandardFeeRule::Zip317;
-
-    assert_matches!(
-        st.propose_send_max_transfer(
-            account.id(),
-            &fee_rule,
-            addy,
-            None,
-            MaxSpendMode::Everything,
-            ConfirmationsPolicy::MIN,
-        ),
-        Err(data_api::error::Error::NoteSelection(
-            GreedyInputSelectorError::UnsupportedAddress(_)
         ))
     );
 }
@@ -5444,7 +5280,7 @@ pub fn shield_transparent_to_pool_follows_nu8_activation<Dsf, C>(
 
 /// Checks that `propose_shielding_to_pool` rejects a pool that cannot accept value at the
 /// target height before NU5, and permits an Orchard transaction at NU5 activation.
-#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+#[cfg(feature = "transparent-inputs")]
 pub fn shield_transparent_to_pool_follows_nu5_activation<Dsf, C>(
     ds_factory: impl Fn() -> Dsf,
     cache: impl Fn() -> C,
@@ -5515,7 +5351,7 @@ pub fn shield_transparent_to_pool_follows_nu5_activation<Dsf, C>(
 /// without locking the inputs it selected, and accepts the pool that can.
 ///
 /// Each case builds a fresh wallet from `ds_factory` and `cache`.
-#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+#[cfg(feature = "transparent-inputs")]
 pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTester, Dsf, C>(
     ds_factory: impl Fn() -> Dsf,
     cache: impl Fn() -> C,
@@ -6365,7 +6201,7 @@ pub fn shield_transparent_to_pool_counts_immature_coinbase<T: ShieldedPoolTester
 /// key with transparent and Sapling components cannot shield into the Orchard pool, but can
 /// shield into the Sapling pool, and an account imported from a viewing key with only a
 /// transparent component cannot shield into any pool.
-#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+#[cfg(feature = "transparent-inputs")]
 pub fn shield_transparent_to_pool_without_receiver_fails<Dsf, C>(ds_factory: Dsf, cache: C)
 where
     Dsf: DataStoreFactory,
@@ -6565,13 +6401,10 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
                     birthday_height - 1,
                     BlockHash([5; 32]),
                     Frontier::empty(),
-                    #[cfg(feature = "orchard")]
                     Frontier::empty(),
-                    #[cfg(feature = "orchard")]
                     Frontier::empty(),
                 ),
                 prior_sapling_roots: vec![],
-                #[cfg(feature = "orchard")]
                 prior_orchard_roots: vec![],
             }
         })
@@ -6750,7 +6583,6 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
     }
     // A change output in a vanilla pool can be paired with a wallet-controlled zero-value
     // spend, which the account's spend authorizing key signs.
-    #[cfg(feature = "orchard")]
     {
         let ask = ::orchard::keys::SpendAuthorizingKey::from(account.usk().orchard().unwrap());
         for index in 0.. {
@@ -8032,7 +7864,6 @@ pub fn birthday_in_anchor_shard<T: ShieldedPoolTester>(
                 .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
                 .collect::<Vec<_>>();
 
-            #[cfg(feature = "orchard")]
             let (prior_orchard_roots, orchard_initial_tree) =
                 Frontier::random_with_prior_subtree_roots(
                     rng,
@@ -8040,14 +7871,12 @@ pub fn birthday_in_anchor_shard<T: ShieldedPoolTester>(
                     NonZeroU8::new(16).unwrap(),
                 );
             // There will only be one prior root
-            #[cfg(feature = "orchard")]
             let prior_orchard_roots = prior_orchard_roots
                 .into_iter()
                 .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
                 .collect::<Vec<_>>();
 
             // Ironwood is not active at these test heights, so its tree is empty.
-            #[cfg(feature = "orchard")]
             let ironwood_initial_tree = Frontier::empty();
 
             InitialChainState {
@@ -8055,13 +7884,10 @@ pub fn birthday_in_anchor_shard<T: ShieldedPoolTester>(
                     birthday_height - 1,
                     BlockHash([5; 32]),
                     sapling_initial_tree,
-                    #[cfg(feature = "orchard")]
                     orchard_initial_tree,
-                    #[cfg(feature = "orchard")]
                     ironwood_initial_tree,
                 ),
                 prior_sapling_roots,
-                #[cfg(feature = "orchard")]
                 prior_orchard_roots,
             }
         })
@@ -8373,7 +8199,6 @@ pub fn anchor_checkpoints_retained_across_deep_scan<
             .wallet_mut()
             .with_sapling_tree_mut(|tree| tree_anchor_state(tree, note_position, anchor_height))
             .unwrap(),
-        #[cfg(feature = "orchard")]
         ShieldedPool::Orchard => st
             .wallet_mut()
             .with_orchard_tree_mut(|tree| tree_anchor_state(tree, note_position, anchor_height))
@@ -8432,7 +8257,6 @@ pub fn anchor_checkpoints_retained_across_deep_scan<
 /// The scan must cover the boundaries in a SINGLE batch: scanning block-by-block masks the gap,
 /// because every batch checkpoints its starting frontier, so each height gets a checkpoint as the
 /// next block's batch begins.
-#[cfg(feature = "orchard")]
 pub fn empty_boundary_blocks_are_checkpointed_and_retained<
     T: ShieldedPoolTester,
     Dsf: DataStoreFactory,
@@ -8572,7 +8396,6 @@ pub fn empty_boundary_blocks_are_checkpointed_and_retained<
 
 /// The order in which [`retained_boundaries_below_window_are_usable_anchors`] scans the batch
 /// that holds the anchor-retention boundaries.
-#[cfg(feature = "orchard")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundaryScanOrder {
     /// The wallet learns of a distant chain tip, then scans the batch that holds the boundaries.
@@ -8585,7 +8408,6 @@ pub enum BoundaryScanOrder {
 
 /// Whether a tree holds a checkpoint at an anchor height, retains it, and can compute a note's
 /// witness at it.
-#[cfg(feature = "orchard")]
 #[derive(Debug, PartialEq, Eq)]
 struct RetainedAnchorState {
     checkpointed: bool,
@@ -8596,7 +8418,6 @@ struct RetainedAnchorState {
 /// Returns the [`RetainedAnchorState`] of `tree` at `anchor_height` for the note at
 /// `note_position`. A witness that the tree cannot compute, for any reason, counts as not
 /// computable.
-#[cfg(feature = "orchard")]
 fn retained_anchor_state<S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
     tree: &mut ShardTree<S, DEPTH, SHARD_HEIGHT>,
     note_position: Position,
@@ -8628,7 +8449,6 @@ where
 }
 
 /// Returns, for each retained checkpoint of `tree`, whether the tree can compute its root.
-#[cfg(feature = "orchard")]
 fn retained_checkpoint_roots<S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
     tree: &mut ShardTree<S, DEPTH, SHARD_HEIGHT>,
 ) -> Result<BTreeMap<BlockHeight, bool>, ShardTreeError<S::Error>>
@@ -8652,7 +8472,6 @@ where
 /// note commitment, are checkpointed and retained in every tree, and each such checkpoint is a
 /// usable anchor: its root is computable, and the received note has a witness there. This holds
 /// whether the wallet scans the boundaries before or after the checkpoint window at the tip.
-#[cfg(feature = "orchard")]
 pub fn retained_boundaries_below_window_are_usable_anchors<
     T: ShieldedPoolTester,
     Dsf: DataStoreFactory,
@@ -8872,7 +8691,6 @@ pub fn retained_boundaries_below_window_are_usable_anchors<
     }
 }
 
-#[cfg(feature = "orchard")]
 pub fn pool_crossing_required<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     ds_factory: impl DataStoreFactory,
     cache: impl TestCache,
@@ -8954,7 +8772,6 @@ pub fn pool_crossing_required<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     );
 }
 
-#[cfg(feature = "orchard")]
 pub fn fully_funded_fully_private<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     ds_factory: impl DataStoreFactory,
     cache: impl TestCache,
@@ -9039,7 +8856,7 @@ pub fn fully_funded_fully_private<P0: ShieldedPoolTester, P1: ShieldedPoolTester
     );
 }
 
-#[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+#[cfg(feature = "transparent-inputs")]
 pub fn fully_funded_send_to_t<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     ds_factory: impl DataStoreFactory,
     cache: impl TestCache,
@@ -9124,7 +8941,6 @@ pub fn fully_funded_send_to_t<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     );
 }
 
-#[cfg(feature = "orchard")]
 pub fn multi_pool_checkpoint<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     ds_factory: impl DataStoreFactory,
     cache: impl TestCache,
@@ -9286,7 +9102,6 @@ pub fn multi_pool_checkpoint<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     assert_eq!(p1_checkpoints.to_vec(), expected_checkpoints_p1);
 }
 
-#[cfg(feature = "orchard")]
 pub fn multi_pool_checkpoints_with_pruning<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     ds_factory: impl DataStoreFactory,
     cache: impl TestCache,
@@ -9612,17 +9427,14 @@ pub fn truncate_to_chain_state_below_birthday<T: ShieldedPoolTester, Dsf>(
                 .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 100, root))
                 .collect::<Vec<_>>();
 
-            #[cfg(feature = "orchard")]
             let (prior_orchard_roots, orchard_initial_tree) =
                 Frontier::random_with_prior_subtree_roots(rng, 1u64, NonZeroU8::new(16).unwrap());
-            #[cfg(feature = "orchard")]
             let prior_orchard_roots = prior_orchard_roots
                 .into_iter()
                 .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 100, root))
                 .collect::<Vec<_>>();
 
             // Ironwood is not active at these test heights, so its tree is empty.
-            #[cfg(feature = "orchard")]
             let ironwood_initial_tree = Frontier::empty();
 
             InitialChainState {
@@ -9630,13 +9442,10 @@ pub fn truncate_to_chain_state_below_birthday<T: ShieldedPoolTester, Dsf>(
                     birthday_height - 1,
                     BlockHash([5; 32]),
                     sapling_initial_tree,
-                    #[cfg(feature = "orchard")]
                     orchard_initial_tree,
-                    #[cfg(feature = "orchard")]
                     ironwood_initial_tree,
                 ),
                 prior_sapling_roots,
-                #[cfg(feature = "orchard")]
                 prior_orchard_roots,
             }
         })
@@ -9763,23 +9572,19 @@ pub fn truncate_to_chain_state_above_scanned<T: ShieldedPoolTester, Dsf>(
         shard_2_tree_size,
         NonZeroU8::new(16).unwrap(),
     );
-    #[cfg(feature = "orchard")]
     let (_, shard2_orchard_frontier) = Frontier::random_with_prior_subtree_roots(
         st.rng_mut(),
         shard_2_tree_size,
         NonZeroU8::new(16).unwrap(),
     );
     // Ironwood is not active at these test heights, so its tree is empty.
-    #[cfg(feature = "orchard")]
     let shard2_ironwood_frontier = Frontier::empty();
 
     let target_chain_state = ChainState::new(
         target_height,
         BlockHash([7; 32]),
         shard2_sapling_frontier,
-        #[cfg(feature = "orchard")]
         shard2_orchard_frontier,
-        #[cfg(feature = "orchard")]
         shard2_ironwood_frontier,
     );
 
@@ -11984,7 +11789,6 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
             );
 
             // Ironwood is not active at these test heights, so its tree is empty.
-            #[cfg(feature = "orchard")]
             let ironwood_initial_tree = Frontier::empty();
 
             InitialChainState {
@@ -11992,13 +11796,10 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
                     birthday_height - 1,
                     BlockHash([5; 32]),
                     Frontier::empty(),
-                    #[cfg(feature = "orchard")]
                     Frontier::empty(),
-                    #[cfg(feature = "orchard")]
                     ironwood_initial_tree,
                 ),
                 prior_sapling_roots: vec![],
-                #[cfg(feature = "orchard")]
                 prior_orchard_roots: vec![],
             }
         })
@@ -13278,7 +13079,7 @@ pub fn propose_and_build_shielding_coinbase_succeeds<T: ShieldedPoolTester, Dsf>
 /// Verifies that once Ironwood is active, `propose_shielding_coinbase` resolves a destination
 /// with an Orchard receiver to the Ironwood pool — the payment is delivered to the Orchard
 /// receiver via the Ironwood bundle — and that the proposed transaction builds.
-#[cfg(all(feature = "orchard", feature = "pczt", feature = "transparent-inputs"))]
+#[cfg(all(feature = "pczt", feature = "transparent-inputs"))]
 pub fn shielding_coinbase_to_orchard_receiver_delivers_via_ironwood<Dsf>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -13424,7 +13225,6 @@ pub fn shielding_coinbase_to_orchard_receiver_delivers_via_ironwood<Dsf>(
 /// transaction — which has no Ironwood bundle — for such a payment must be rejected at proposal
 /// time with [`ProposalError::OrchardReceiverRequiresIronwood`], rather than producing a proposal
 /// that could only fail later at build time.
-#[cfg(feature = "orchard")]
 pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -13495,7 +13295,7 @@ pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
 /// After NU6.3 a payment to an Orchard receiver is delivered through the Ironwood pool, so
 /// `create_pczt_from_proposal` realizes such a proposal as a version 6 PCZT that carries a
 /// populated Ironwood bundle.
-#[cfg(all(feature = "orchard", feature = "pczt"))]
+#[cfg(feature = "pczt")]
 pub fn create_pczt_supports_ironwood_output<Dsf>(ds_factory: Dsf, cache: impl TestCache)
 where
     Dsf: DataStoreFactory,
@@ -14011,7 +13811,6 @@ where
 /// through the Ironwood pool reports the amount that left the account (payment plus fee) as
 /// its balance delta, not the total value of the notes spent, which would ignore the change
 /// returned to the wallet.
-#[cfg(feature = "orchard")]
 pub fn orchard_to_ironwood_payment_reports_net_value_delta<Dsf>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -14155,7 +13954,6 @@ pub fn orchard_to_ironwood_payment_reports_net_value_delta<Dsf>(
 /// is not recorded at transaction-creation time (it is an address payment, which the wallet
 /// expects to detect by scanning), so this exercises detection of the wallet's own Ironwood
 /// outputs in the scanning path.
-#[cfg(feature = "orchard")]
 pub fn orchard_to_ironwood_self_migration_reports_fee_only_delta<Dsf>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -14305,7 +14103,6 @@ pub fn orchard_to_ironwood_self_migration_reports_fee_only_delta<Dsf>(
 /// across serialization, so that transaction building honors it. A proposal serialized without a
 /// version request (as older serializers produced) decodes with no requested version and falls
 /// back to the target-height version at build time.
-#[cfg(feature = "orchard")]
 pub fn proposal_records_and_serializes_proposed_version<Dsf>(ds_factory: Dsf, cache: impl TestCache)
 where
     Dsf: DataStoreFactory,
@@ -14374,7 +14171,6 @@ where
 /// is proposed against a bucketed anchor and built with a single unpadded Ironwood action — the
 /// shape of a ZIP 318 migration transfer. Everything else keeps the ordinary anchor and the
 /// two-action floor.
-#[cfg(feature = "orchard")]
 pub fn canonical_crossing_is_bucketed_and_unpadded<Dsf: DataStoreFactory>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -14599,7 +14395,6 @@ pub fn canonical_crossing_is_bucketed_and_unpadded<Dsf: DataStoreFactory>(
 /// selects and anchors there regardless; unless the boundary checkpoint was ensured at scan time
 /// — the boundary block itself contributed no note commitment to create one — building would
 /// fail attempting to construct witnesses at a checkpoint that does not exist.
-#[cfg(feature = "orchard")]
 pub fn canonical_crossing_builds_at_empty_boundary_block<Dsf: DataStoreFactory>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -14726,7 +14521,6 @@ pub fn canonical_crossing_builds_at_empty_boundary_block<Dsf: DataStoreFactory>(
 /// decision is therefore made before the proposal is kept: had it been made by falling back only
 /// on insufficient funds, this transaction would have funded perfectly well from several notes and
 /// been left carrying an anchor up to a full interval older than necessary, for no benefit.
-#[cfg(feature = "orchard")]
 pub fn multi_note_crossing_is_not_bucketed<Dsf: DataStoreFactory>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -14831,7 +14625,6 @@ pub fn multi_note_crossing_is_not_bucketed<Dsf: DataStoreFactory>(
 ///
 /// [`NoteSelection::PreferSingle`]:
 ///     crate::data_api::wallet::input_selection::NoteSelection::PreferSingle
-#[cfg(feature = "orchard")]
 pub fn canonical_crossing_prefers_single_note<Dsf: DataStoreFactory>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -14956,7 +14749,6 @@ pub fn canonical_crossing_prefers_single_note<Dsf: DataStoreFactory>(
 /// `remove_checkpoint` deletes the wallet's checkpoint records at the given height, simulating
 /// the legacy wallet state; it is supplied by the backend-specific caller because corrupting
 /// stored state is necessarily a backend-level operation.
-#[cfg(feature = "orchard")]
 pub fn canonical_crossing_abandoned_without_anchor_checkpoint<Dsf, TC>(
     ds_factory: Dsf,
     cache: TC,
@@ -15085,7 +14877,6 @@ pub fn canonical_crossing_abandoned_without_anchor_checkpoint<Dsf, TC>(
 /// selector — which prefers to avoid crossing pools — would fund the next Ironwood-destined
 /// payment from Ironwood, crossing nothing and capping the total that can ever be migrated. The
 /// canonical path selects from Orchard only, so each transfer keeps moving value across.
-#[cfg(feature = "orchard")]
 pub fn self_migration_keeps_spending_orchard<Dsf: DataStoreFactory>(
     ds_factory: Dsf,
     cache: impl TestCache,
@@ -15256,7 +15047,6 @@ pub fn create_to_address_respects_recipient_expiry<T: ShieldedPoolTester>(
         .unwrap();
     let with_expiry = |expiry_height: Option<BlockHeight>, expiry_time: Option<u64>| {
         UnifiedAddress::from_receivers(
-            #[cfg(feature = "orchard")]
             default_addr.orchard().copied(),
             default_addr.sapling().copied(),
             default_addr
@@ -15776,7 +15566,6 @@ where
 /// reduced fee from it.
 ///
 /// [ZIP 2009]: https://zips.z.cash/zip-2009
-#[cfg(feature = "orchard")]
 pub fn canonical_crossing_fee_follows_marginal_fee_at_target_height<Dsf: DataStoreFactory>(
     ds_factory: Dsf,
     cache: impl TestCache,

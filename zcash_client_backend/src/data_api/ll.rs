@@ -31,7 +31,7 @@ use zip32::Scope;
 use super::{Account, TransactionStatus, wallet::TargetHeight};
 use crate::{
     DecryptedOutput, TransferType,
-    wallet::{Recipient, WalletSaplingOutput, WalletTx},
+    wallet::{Recipient, WalletOrchardOutput, WalletSaplingOutput, WalletTx},
 };
 
 #[cfg(feature = "transparent-inputs")]
@@ -43,9 +43,6 @@ use {
         transparent::{TransparentKeyScope, gap_limits::GapLimits},
     },
 };
-
-#[cfg(feature = "orchard")]
-use crate::wallet::WalletOrchardOutput;
 
 pub mod wallet;
 
@@ -60,14 +57,12 @@ pub trait TxMeta {
     fn sapling_spent_note_nullifiers(&self) -> impl Iterator<Item = &::sapling::Nullifier>;
 
     /// Returns an iterator over the nullifiers of Orchard notes spent in this transaction.
-    #[cfg(feature = "orchard")]
     fn orchard_spent_note_nullifiers(&self) -> impl Iterator<Item = &::orchard::note::Nullifier>;
 
     /// Returns an iterator over the nullifiers of Ironwood notes spent in this transaction.
     ///
     /// Ironwood nullifiers share the Orchard nullifier type, but identify notes in the Ironwood
     /// pool (the transaction's Ironwood bundle, distinct from its Orchard bundle).
-    #[cfg(feature = "orchard")]
     fn ironwood_spent_note_nullifiers(&self) -> impl Iterator<Item = &::orchard::note::Nullifier>;
 
     /// Returns the fee paid by this transaction, given a function that can retrieve the value of
@@ -104,14 +99,12 @@ impl TxMeta for Transaction {
         })
     }
 
-    #[cfg(feature = "orchard")]
     fn orchard_spent_note_nullifiers(&self) -> impl Iterator<Item = &::orchard::note::Nullifier> {
         self.orchard_bundle()
             .into_iter()
             .flat_map(|bundle| bundle.actions().iter().map(|action| action.nullifier()))
     }
 
-    #[cfg(feature = "orchard")]
     fn ironwood_spent_note_nullifiers(&self) -> impl Iterator<Item = &::orchard::note::Nullifier> {
         self.ironwood_bundle()
             .into_iter()
@@ -176,10 +169,8 @@ pub trait LowLevelWalletRead {
 
         funding_accounts.extend(self.detect_accounts_sapling(tx.sapling_spent_note_nullifiers())?);
 
-        #[cfg(feature = "orchard")]
         funding_accounts.extend(self.detect_accounts_orchard(tx.orchard_spent_note_nullifiers())?);
 
-        #[cfg(feature = "orchard")]
         funding_accounts
             .extend(self.detect_accounts_ironwood(tx.ironwood_spent_note_nullifiers())?);
 
@@ -251,7 +242,6 @@ pub trait LowLevelWalletRead {
     /// transaction.
     ///
     /// [`Nullifier`]: orchard::note::Nullifier
-    #[cfg(feature = "orchard")]
     fn detect_accounts_orchard<'a>(
         &self,
         spends: impl Iterator<Item = &'a orchard::note::Nullifier>,
@@ -265,7 +255,6 @@ pub trait LowLevelWalletRead {
     /// distinct from [`LowLevelWalletRead::detect_accounts_orchard`].
     ///
     /// [`Nullifier`]: orchard::note::Nullifier
-    #[cfg(feature = "orchard")]
     fn detect_accounts_ironwood<'a>(
         &self,
         spends: impl Iterator<Item = &'a orchard::note::Nullifier>,
@@ -304,7 +293,6 @@ pub trait LowLevelWalletRead {
 
     /// Finds the reference to the transaction that reveals the given Orchard nullifier in the
     /// backing data store, if known.
-    #[cfg(feature = "orchard")]
     fn detect_orchard_spend(
         &self,
         nf: &::orchard::note::Nullifier,
@@ -313,7 +301,6 @@ pub trait LowLevelWalletRead {
     /// Finds the reference to the transaction that reveals the given Ironwood nullifier in the
     /// backing data store, if known. Ironwood nullifiers are Orchard-shaped but are tracked as a
     /// separate pool.
-    #[cfg(feature = "orchard")]
     fn detect_ironwood_spend(
         &self,
         nf: &::orchard::note::Nullifier,
@@ -373,10 +360,10 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
         block_time: u32,
         sapling_commitment_tree_size: u32,
         sapling_output_count: u32,
-        #[cfg(feature = "orchard")] orchard_commitment_tree_size: u32,
-        #[cfg(feature = "orchard")] orchard_action_count: u32,
-        #[cfg(feature = "orchard")] ironwood_commitment_tree_size: u32,
-        #[cfg(feature = "orchard")] ironwood_action_count: u32,
+        orchard_commitment_tree_size: u32,
+        orchard_action_count: u32,
+        ironwood_commitment_tree_size: u32,
+        ironwood_action_count: u32,
     ) -> Result<(), PutBlockMetaError<Self::Error>>;
 
     /// Add metadata about a transaction to the wallet data store.
@@ -490,7 +477,6 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
 
     /// Adds information about a received Orchard note to the wallet, or updates any existing
     /// record for that output.
-    #[cfg(feature = "orchard")]
     fn put_received_orchard_note<T: ReceivedOrchardOutput<AccountId = Self::AccountId>>(
         &mut self,
         output: &T,
@@ -502,7 +488,6 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     /// Adds information about a received Ironwood note to the wallet, or updates any existing
     /// record for that output. Ironwood notes are Orchard-shaped but are stored as a separate
     /// pool.
-    #[cfg(feature = "orchard")]
     fn put_received_ironwood_note<T: ReceivedOrchardOutput<AccountId = Self::AccountId>>(
         &mut self,
         output: &T,
@@ -519,7 +504,6 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     /// implementations of this method must return an error.
     ///
     /// Returns `Ok(true)` if a a new record was added to the data store.
-    #[cfg(feature = "orchard")]
     fn mark_orchard_note_spent(
         &mut self,
         nf: &::orchard::note::Nullifier,
@@ -529,7 +513,6 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     /// Updates the backing store to indicate that the Ironwood output having the given nullifier is
     /// spent in the transaction referenced by `spent_in_tx`. Behaves like
     /// [`mark_orchard_note_spent`](Self::mark_orchard_note_spent) but for the Ironwood pool.
-    #[cfg(feature = "orchard")]
     fn mark_ironwood_note_spent(
         &mut self,
         nf: &::orchard::note::Nullifier,
@@ -553,7 +536,6 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     ///   - The transaction ID of the transaction revealing the nullifiers.
     ///   - The index of the transaction within the block.
     ///   - The vector of nullifiers revealed by the actions in that transaction.
-    #[cfg(feature = "orchard")]
     fn track_block_orchard_nullifiers(
         &mut self,
         block_height: BlockHeight,
@@ -563,7 +545,6 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     /// Causes the given Ironwood output nullifiers to be tracked by the wallet. Behaves like
     /// [`track_block_orchard_nullifiers`](Self::track_block_orchard_nullifiers) but for the
     /// Ironwood pool.
-    #[cfg(feature = "orchard")]
     fn track_block_ironwood_nullifiers(
         &mut self,
         block_height: BlockHeight,
@@ -921,18 +902,15 @@ impl<AccountId: Copy> ReceivedShieldedOutput for DecryptedOutput<::sapling::Note
 }
 
 /// This trait provides a generalization over shielded Orchard output representations.
-#[cfg(feature = "orchard")]
 pub trait ReceivedOrchardOutput:
     ReceivedShieldedOutput<Note = ::orchard::Note, Nullifier = ::orchard::note::Nullifier>
 {
 }
-#[cfg(feature = "orchard")]
 impl<T: ReceivedShieldedOutput<Note = ::orchard::Note, Nullifier = ::orchard::note::Nullifier>>
     ReceivedOrchardOutput for T
 {
 }
 
-#[cfg(feature = "orchard")]
 impl<AccountId: Copy> ReceivedShieldedOutput for WalletOrchardOutput<AccountId> {
     type AccountId = AccountId;
     type Note = ::orchard::Note;
@@ -978,7 +956,6 @@ impl<AccountId: Copy> ReceivedShieldedOutput for WalletOrchardOutput<AccountId> 
     }
 }
 
-#[cfg(feature = "orchard")]
 impl<AccountId: Copy> ReceivedShieldedOutput
     for DecryptedOutput<(::orchard::Note, ::orchard::ValuePool), AccountId>
 {

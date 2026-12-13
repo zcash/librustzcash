@@ -1,14 +1,13 @@
 use core::cmp::{Ordering, max, min};
 use std::num::{NonZeroU64, NonZeroUsize};
 
-#[cfg(feature = "orchard")]
-use zcash_primitives::transaction::builder::BundlePadding;
-use zcash_primitives::transaction::fees::{
-    FeeRule, transparent,
-    zip317::{P2PKH_STANDARD_OUTPUT_SIZE, minimum_fee},
+use zcash_primitives::transaction::{
+    builder::BundlePadding,
+    fees::{
+        FeeRule, transparent,
+        zip317::{P2PKH_STANDARD_OUTPUT_SIZE, minimum_fee},
+    },
 };
-#[cfg(feature = "orchard")]
-use zcash_protocol::zip318::PoolMigrationConstants;
 
 use crate::data_api::anchor_retention::PoolMigrationParams;
 use zcash_protocol::{
@@ -16,17 +15,18 @@ use zcash_protocol::{
     consensus::{self, BlockHeight, NetworkUpgrade},
     memo::MemoBytes,
     value::{BalanceError, Zatoshis},
+    zip318::PoolMigrationConstants,
 };
 
 use crate::data_api::{AccountMeta, ChangeReceivers, wallet::TargetHeight};
 
 use super::{
     ChangeError, ChangeValue, DummyOutputCounts, DustAction, DustOutputPolicy, EphemeralBalance,
-    SplitPolicy, TransactionBalance, sapling as sapling_fees,
+    SplitPolicy, TransactionBalance,
+    orchard::{self as orchard_fees, OutputView as _},
+    sapling as sapling_fees,
 };
 
-#[cfg(feature = "orchard")]
-use super::orchard::{self as orchard_fees, OutputView as _};
 #[cfg(feature = "transparent-inputs")]
 use {super::TransparentChangePolicy, crate::data_api::TransparentChangeKind};
 
@@ -80,8 +80,8 @@ pub(crate) fn calculate_net_flows<NoteRefT: Clone, F: FeeRule, E>(
     transparent_inputs: &[impl transparent::InputView],
     transparent_outputs: &[impl transparent::OutputView],
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
-    #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-    #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+    orchard: &impl orchard_fees::BundleView<NoteRefT>,
+    ironwood: &impl orchard_fees::BundleView<NoteRefT>,
     ephemeral_balance: Option<EphemeralBalance>,
 ) -> Result<NetFlows, ChangeError<E, NoteRefT>>
 where
@@ -114,45 +114,33 @@ where
         .sum::<Option<_>>()
         .ok_or_else(overflow)?;
 
-    #[cfg(feature = "orchard")]
     let orchard_in = orchard
         .inputs()
         .iter()
         .map(orchard_fees::InputView::<NoteRefT>::value)
         .sum::<Option<_>>()
         .ok_or_else(overflow)?;
-    #[cfg(not(feature = "orchard"))]
-    let orchard_in = Zatoshis::ZERO;
 
-    #[cfg(feature = "orchard")]
     let orchard_out = orchard
         .outputs()
         .iter()
         .map(orchard_fees::OutputView::value)
         .sum::<Option<_>>()
         .ok_or_else(overflow)?;
-    #[cfg(not(feature = "orchard"))]
-    let orchard_out = Zatoshis::ZERO;
 
-    #[cfg(feature = "orchard")]
     let ironwood_in = ironwood
         .inputs()
         .iter()
         .map(orchard_fees::InputView::<NoteRefT>::value)
         .sum::<Option<_>>()
         .ok_or_else(overflow)?;
-    #[cfg(not(feature = "orchard"))]
-    let ironwood_in = Zatoshis::ZERO;
 
-    #[cfg(feature = "orchard")]
     let ironwood_out = ironwood
         .outputs()
         .iter()
         .map(orchard_fees::OutputView::value)
         .sum::<Option<_>>()
         .ok_or_else(overflow)?;
-    #[cfg(not(feature = "orchard"))]
-    let ironwood_out = Zatoshis::ZERO;
 
     Ok(NetFlows {
         t_in,
@@ -188,7 +176,6 @@ pub(crate) fn select_change_pool(
     _max_change_value: Zatoshis,
 ) -> ShieldedPool {
     // TODO: implement a less naive strategy for selecting the pool to which change will be sent.
-    #[cfg(feature = "orchard")]
     {
         // The pools with flows in this transaction, in order of preference. Orchard comes
         // first. Ironwood comes before Sapling, so that change from an Ironwood spend stays
@@ -238,8 +225,6 @@ pub(crate) fn select_change_pool(
             preferred
         }
     }
-    #[cfg(not(feature = "orchard"))]
-    ShieldedPool::Sapling
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -270,7 +255,6 @@ impl OutputManifest {
         self.ironwood
     }
 
-    #[cfg(feature = "orchard")]
     pub(crate) fn transparent(&self) -> usize {
         self.transparent
     }
@@ -352,8 +336,8 @@ pub(crate) fn single_pool_output_balance<P: consensus::Parameters, NoteRefT: Clo
     transparent_inputs: &[impl transparent::InputView],
     transparent_outputs: &[impl transparent::OutputView],
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
-    #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-    #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+    orchard: &impl orchard_fees::BundleView<NoteRefT>,
+    ironwood: &impl orchard_fees::BundleView<NoteRefT>,
     // The transactional bundle padding the transaction builder will use for the Orchard and
     // Ironwood bundles respectively; the action counts computed here must match them so the
     // builder's exact-balance check succeeds (see `orchard_fees::transactional_action_count`).
@@ -365,7 +349,7 @@ pub(crate) fn single_pool_output_balance<P: consensus::Parameters, NoteRefT: Clo
     //
     // There is no matching Ironwood parameter. That bundle's padding is DERIVED from the
     // transaction's shape (see `ironwood_is_canonical_crossing` below), not chosen by the caller.
-    #[cfg(feature = "orchard")] orchard_padding: BundlePadding,
+    orchard_padding: BundlePadding,
     // The anchor the shielded bundles will be proved against, and the ZIP 318 parameters in force
     // for the wallet proposing the transaction. A canonical crossing must be anchored to a
     // boundary of the bucket grid, so the padding decision depends on both. The grid comes from
@@ -391,9 +375,7 @@ where
         transparent_inputs,
         transparent_outputs,
         sapling,
-        #[cfg(feature = "orchard")]
         orchard,
-        #[cfg(feature = "orchard")]
         ironwood,
         ephemeral_balance,
     )?;
@@ -453,7 +435,6 @@ where
             .map_err(ChangeError::BundleError)
     };
 
-    #[cfg(feature = "orchard")]
     let orchard_action_count = |change_count| {
         orchard_fees::transactional_action_count(
             orchard_padding.bundle_type(),
@@ -462,16 +443,6 @@ where
             orchard.outputs().len() + change_count,
         )
         .map_err(ChangeError::BundleError)
-    };
-    #[cfg(not(feature = "orchard"))]
-    let orchard_action_count = |change_count: usize| -> Result<usize, ChangeError<E, NoteRefT>> {
-        if change_count != 0 {
-            Err(ChangeError::BundleError(
-                "Nonzero Orchard change requested but the `orchard` feature is not enabled.",
-            ))
-        } else {
-            Ok(0)
-        }
     };
 
     // The Ironwood bundle is accounted separately from Orchard: a V6 transaction
@@ -491,7 +462,6 @@ where
     // an Ironwood change value is what this function is in the middle of solving for. That costs
     // nothing: with a change output there are two real Ironwood outputs, so the bundle is at or
     // above the default floor and the padding is irrelevant.
-    #[cfg(feature = "orchard")]
     let ironwood_is_canonical_crossing = |change: OutputManifest| {
         let constants = _zip318;
         orchard.inputs().len() == 1
@@ -512,7 +482,6 @@ where
             && constants
                 .anchor_grid().is_boundary(_anchor_height)
     };
-    #[cfg(feature = "orchard")]
     let ironwood_action_count = |change: OutputManifest| {
         // The Ironwood bundle drops its padding exactly when doing so makes the transaction look
         // like a migration transfer, and is padded otherwise. This is not the caller's to choose.
@@ -529,17 +498,6 @@ where
         )
         .map_err(ChangeError::BundleError)
     };
-    #[cfg(not(feature = "orchard"))]
-    let ironwood_action_count =
-        |change: OutputManifest| -> Result<usize, ChangeError<E, NoteRefT>> {
-            if change.ironwood() != 0 {
-                Err(ChangeError::BundleError(
-                    "Nonzero Ironwood change requested but the `orchard` feature is not enabled.",
-                ))
-            } else {
-                Ok(0)
-            }
-        };
 
     let transparent_input_sizes = transparent_inputs
         .iter()
@@ -671,15 +629,10 @@ where
             transparent_inputs,
             transparent_outputs,
             sapling,
-            #[cfg(feature = "orchard")]
             orchard,
-            #[cfg(feature = "orchard")]
             ironwood,
-            #[cfg(feature = "orchard")]
             orchard_padding,
-            #[cfg(feature = "orchard")]
             _anchor_height,
-            #[cfg(feature = "orchard")]
             _zip318,
             cfg.marginal_fee,
             cfg.grace_actions,
@@ -923,11 +876,9 @@ where
     let sapling_dummy_outputs = sapling_output_count(final_change.sapling())?
         .checked_sub(sapling_real_outputs)
         .expect("the Sapling action count includes every real output");
-    #[cfg(feature = "orchard")]
     let orchard_dummy_outputs = orchard_action_count(final_change.orchard())?
         .checked_sub(orchard.outputs().len() + final_change.orchard())
         .expect("the Orchard action count includes every real output");
-    #[cfg(feature = "orchard")]
     let ironwood_dummy_outputs = ironwood_action_count(final_change)?
         .checked_sub(ironwood.outputs().len() + final_change.ironwood())
         .expect("the Ironwood action count includes every real output");
@@ -936,9 +887,7 @@ where
         .map(|balance| {
             balance.with_dummy_outputs(DummyOutputCounts::new(
                 sapling_dummy_outputs,
-                #[cfg(feature = "orchard")]
                 orchard_dummy_outputs,
-                #[cfg(feature = "orchard")]
                 ironwood_dummy_outputs,
             ))
         })
@@ -976,13 +925,13 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
     transparent_inputs: &[impl transparent::InputView],
     transparent_outputs: &[impl transparent::OutputView],
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
-    #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-    #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+    orchard: &impl orchard_fees::BundleView<NoteRefT>,
+    ironwood: &impl orchard_fees::BundleView<NoteRefT>,
     // The Orchard-pool bundle type the builder will use; the action counts computed
     // for the grace-input check must match it (see `single_pool_output_balance`).
-    #[cfg(feature = "orchard")] orchard_padding: BundlePadding,
-    #[cfg(feature = "orchard")] anchor_height: BlockHeight,
-    #[cfg(feature = "orchard")] zip318: &PoolMigrationParams,
+    orchard_padding: BundlePadding,
+    anchor_height: BlockHeight,
+    zip318: &PoolMigrationParams,
     marginal_fee: Zatoshis,
     grace_actions: usize,
     possible_change: &[OutputManifest],
@@ -1013,7 +962,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         })
         .collect();
 
-    #[cfg(feature = "orchard")]
     let mut o_dust: Vec<NoteRefT> = orchard
         .inputs()
         .iter()
@@ -1025,10 +973,7 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
             }
         })
         .collect();
-    #[cfg(not(feature = "orchard"))]
-    let mut o_dust: Vec<NoteRefT> = vec![];
 
-    #[cfg(feature = "orchard")]
     let mut i_dust: Vec<NoteRefT> = ironwood
         .inputs()
         .iter()
@@ -1040,8 +985,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
             }
         })
         .collect();
-    #[cfg(not(feature = "orchard"))]
-    let mut i_dust: Vec<NoteRefT> = vec![];
 
     // If we don't have any dust inputs, there is nothing to check.
     if t_dust.is_empty() && s_dust.is_empty() && o_dust.is_empty() && i_dust.is_empty() {
@@ -1053,14 +996,8 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         transparent_outputs.len() + usize::from(ephemeral_balance.is_some_and(|b| b.is_output())),
     );
     let (s_inputs_len, s_outputs_len) = (sapling.inputs().len(), sapling.outputs().len());
-    #[cfg(feature = "orchard")]
     let (o_inputs_len, o_outputs_len) = (orchard.inputs().len(), orchard.outputs().len());
-    #[cfg(not(feature = "orchard"))]
-    let (o_inputs_len, o_outputs_len) = (0usize, 0usize);
-    #[cfg(feature = "orchard")]
     let (i_inputs_len, i_outputs_len) = (ironwood.inputs().len(), ironwood.outputs().len());
-    #[cfg(not(feature = "orchard"))]
-    let (i_inputs_len, i_outputs_len) = (0usize, 0usize);
 
     let t_non_dust = t_inputs_len.checked_sub(t_dust.len()).unwrap();
     let s_non_dust = s_inputs_len.checked_sub(s_dust.len()).unwrap();
@@ -1101,9 +1038,7 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         // We'll be spending the non-dust and allowed dust in each pool.
         let t_req_inputs = t_non_dust + t_allowed;
         let s_req_inputs = s_non_dust + s_allowed;
-        #[cfg(feature = "orchard")]
         let o_req_inputs = o_non_dust + o_allowed;
-        #[cfg(feature = "orchard")]
         let i_req_inputs = i_non_dust + i_allowed;
 
         // This calculates the hypothetical number of actions with given extra inputs,
@@ -1124,7 +1059,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
                 .num_outputs(s_req_inputs + s_extra, s_outputs_len + change.sapling)
                 .map_err(ChangeError::BundleError)?;
 
-            #[cfg(feature = "orchard")]
             let o_action_count = orchard_fees::transactional_action_count(
                 orchard_padding.bundle_type(),
                 orchard.bundle_version(),
@@ -1132,13 +1066,10 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
                 o_outputs_len + change.orchard,
             )
             .map_err(ChangeError::BundleError)?;
-            #[cfg(not(feature = "orchard"))]
-            let o_action_count = 0;
 
             // The Ironwood padding is derived here on the same rule as in
             // `single_pool_output_balance`, over this hypothetical change manifest rather than the
             // chosen one, so that the two agree about what each candidate would cost.
-            #[cfg(feature = "orchard")]
             let i_padding = {
                 let constants = zip318;
                 let canonical = o_req_inputs + _o_extra == 1
@@ -1155,7 +1086,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
                     BundlePadding::DEFAULT
                 }
             };
-            #[cfg(feature = "orchard")]
             let i_action_count = orchard_fees::transactional_action_count(
                 i_padding.bundle_type(),
                 ironwood.bundle_version(),
@@ -1163,8 +1093,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
                 i_outputs_len + change.ironwood,
             )
             .map_err(ChangeError::BundleError)?;
-            #[cfg(not(feature = "orchard"))]
-            let i_action_count = 0;
 
             // To calculate the number of unused actions, we assume that transparent inputs
             // and outputs are P2PKH.
@@ -1236,15 +1164,13 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         Err(ChangeError::DustInputs {
             transparent: t_dust,
             sapling: s_dust,
-            #[cfg(feature = "orchard")]
             orchard: o_dust,
-            #[cfg(feature = "orchard")]
             ironwood: i_dust,
         })
     }
 }
 
-#[cfg(all(test, feature = "orchard"))]
+#[cfg(test)]
 mod tests {
     use super::{NetFlows, select_change_pool};
     use crate::data_api::ChangeReceivers;

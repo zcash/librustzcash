@@ -27,7 +27,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 zcash_address.workspace = true
 zcash_encoding.workspace = true
-zcash_keys = { workspace = true, features = ["std", "sapling"] }
+zcash_keys = { workspace = true, features = ["std", "orchard", "sapling"] }
 zcash_note_encryption.workspace = true
 zcash_primitives = { workspace = true, features = ["std", "circuits"] }
 zcash_protocol.workspace = true
@@ -151,6 +151,7 @@ assert_matches.workspace = true
 gumdrop = "0.8"
 incrementalmerkletree = { workspace = true, features = ["test-dependencies"] }
 jubjub.workspace = true
+pasta_curves.workspace = true
 proptest.workspace = true
 rand = { workspace = true, features = ["sys_rng"] }
 rand_chacha.workspace = true
@@ -166,7 +167,7 @@ zcash_proofs = { workspace = true, features = ["bundled-prover"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 
 [features]
-default = ["time/default", "orchard", "zeroize"]
+default = ["time/default", "zeroize"]
 
 ## Erases shielded spending key material from memory on drop.
 zeroize = ["zcash_keys/zeroize"]
@@ -213,19 +214,11 @@ zip-48 = ["transparent-inputs"]
 ## `TransactionsInvolvingAddress` requests for transparent spend detection.
 spend-index = ["transparent-inputs"]
 
-## Enables receiving and spending Orchard funds.
-##
-## The `orchard` crate itself is linked through `zcash_primitives`, which this
-## crate depends on with both protocol features; this feature gates the wallet's
-## Orchard note-handling code, not the crate linkage.
-orchard = ["dep:pasta_curves", "zcash_keys/orchard"]
-
 ## Enables compatibility with legacy zcashd wallet data
 zcashd-compat = ["zcash_keys/zcashd-compat"]
 
 ## Enables creating partially-constructed transactions for use in hardware wallet and multisig scenarios.
 pczt = [
-  "orchard",
   "transparent-inputs",
   "pczt/zcp-builder",
   "pczt/io-finalizer",
@@ -294,6 +287,7 @@ test-dependencies = [
     "dep:assert_matches",
     "dep:proptest",
     "dep:jubjub",
+    "dep:pasta_curves",
     "dep:rand",
     "rand/sys_rng",
     "dep:rand_chacha",

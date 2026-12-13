@@ -37,7 +37,7 @@ use {
     zcash_protocol::consensus::{BlockHeight, Parameters},
 };
 
-#[cfg(all(feature = "sync", feature = "orchard"))]
+#[cfg(feature = "sync")]
 use orchard::tree::MerkleHashOrchard;
 
 #[cfg(all(feature = "sync", feature = "transparent-inputs"))]
@@ -276,7 +276,6 @@ where
         .put_sapling_subtree_roots(0, &sapling_roots)
         .map_err(Error::WalletTrees)?;
 
-    #[cfg(feature = "orchard")]
     {
         let orchard_roots: Vec<CommitmentTreeRoot<MerkleHashOrchard>> =
             download_subtree_roots(client, service::ShieldedProtocol::Orchard).await?;
@@ -634,7 +633,7 @@ impl<CaErr, DbErr, TrErr> From<tonic::Status> for Error<CaErr, DbErr, TrErr> {
     }
 }
 
-#[cfg(all(test, feature = "sync", feature = "orchard"))]
+#[cfg(all(test, feature = "sync"))]
 mod tests {
     use std::{
         convert::Infallible,

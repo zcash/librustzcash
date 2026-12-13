@@ -6,23 +6,29 @@ use std::{
 };
 
 use nonempty::NonEmpty;
+use orchard::Proof;
 #[cfg(feature = "transparent-inputs")]
 use transparent::address::TransparentAddress;
 use transparent::bundle::pq;
-#[cfg(feature = "orchard")]
-use zcash_primitives::transaction::components::orchard::{
-    ACTION_SIZE as ORCHARD_ACTION_SIZE, BUNDLE_OVERHEAD as ORCHARD_BUNDLE_OVERHEAD,
-    SPEND_AUTH_SIG_SIZE as ORCHARD_AUTH_SIG_SIZE,
-};
 use zcash_primitives::transaction::{
     TxId, TxVersion,
-    components::sapling::{
-        BUNDLE_OVERHEAD as SAPLING_BUNDLE_OVERHEAD, OUTPUT_DESCRIPTION_SIZE, SPEND_DESCRIPTION_SIZE,
+    builder::BundlePadding,
+    components::{
+        orchard::{
+            ACTION_SIZE as ORCHARD_ACTION_SIZE, BUNDLE_OVERHEAD as ORCHARD_BUNDLE_OVERHEAD,
+            SPEND_AUTH_SIG_SIZE as ORCHARD_AUTH_SIG_SIZE,
+        },
+        sapling::{
+            BUNDLE_OVERHEAD as SAPLING_BUNDLE_OVERHEAD, OUTPUT_DESCRIPTION_SIZE,
+            SPEND_DESCRIPTION_SIZE,
+        },
     },
-    fees::transparent as transparent_fees,
-    fees::zip317::{
-        MAX_TRANSPARENT_INPUT_SIZE, P2PKH_STANDARD_INPUT_SIZE, P2PKH_STANDARD_OUTPUT_SIZE,
-        TRANSPARENT_BUNDLE_OVERHEAD, TX_HEADER_SIZE,
+    fees::{
+        transparent as transparent_fees,
+        zip317::{
+            MAX_TRANSPARENT_INPUT_SIZE, P2PKH_STANDARD_INPUT_SIZE, P2PKH_STANDARD_OUTPUT_SIZE,
+            TRANSPARENT_BUNDLE_OVERHEAD, TX_HEADER_SIZE,
+        },
     },
 };
 use zcash_protocol::{
@@ -30,13 +36,9 @@ use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
     constants::MAX_BLOCK_BYTES,
     value::Zatoshis,
+    zip318::PoolMigrationConstants,
 };
 use zip321::{TransactionRequest, Zip321Error};
-#[cfg(feature = "orchard")]
-use {
-    orchard::Proof, zcash_primitives::transaction::builder::BundlePadding,
-    zcash_protocol::zip318::PoolMigrationConstants,
-};
 
 use crate::{
     data_api::wallet::{ConfirmationsPolicy, TargetHeight},
@@ -159,7 +161,6 @@ pub enum ProposalError {
     /// (Payments may never be directed to the Orchard pool after Ironwood activation;
     /// payment classification maintains that invariant, and step construction enforces it
     /// via [`ProposalError::OrchardPoolPayment`].)
-    #[cfg(feature = "orchard")]
     OrchardPoolValueCreation {
         /// The total value of the Orchard notes spent by the step.
         input_total: Zatoshis,
@@ -170,7 +171,6 @@ pub enum ProposalError {
     /// transaction request was directed to the Orchard pool. The turnstile only permits
     /// value to leave the pool, so no payment may be directed to it; payment
     /// classification routes Orchard-receiver payments to the Ironwood pool instead.
-    #[cfg(feature = "orchard")]
     OrchardPoolPayment(usize),
     /// The transaction the step describes would exceed the maximum size a Zcash block may
     /// carry, and so cannot be included in any block. The serialized size of the step's
@@ -201,10 +201,8 @@ pub enum ProposalError {
         /// bytes; the different shielded pools have very different per-input costs.
         sapling_input_count: usize,
         /// The number of Orchard inputs the step spends, including prior-step inputs.
-        #[cfg(feature = "orchard")]
         orchard_input_count: usize,
         /// The number of Ironwood inputs the step spends, including prior-step inputs.
-        #[cfg(feature = "orchard")]
         ironwood_input_count: usize,
     },
 }
@@ -319,7 +317,6 @@ impl Display for ProposalError {
                 "The shielding would leave {} zatoshis of transparent outputs unspent.",
                 u64::from(*value_left)
             ),
-            #[cfg(feature = "orchard")]
             ProposalError::OrchardPoolValueCreation {
                 input_total,
                 output_total,
@@ -329,7 +326,6 @@ impl Display for ProposalError {
                 u64::from(*input_total),
                 u64::from(*output_total),
             ),
-            #[cfg(feature = "orchard")]
             ProposalError::OrchardPoolPayment(index) => write!(
                 f,
                 "After Ironwood activation, no payment may be directed to the Orchard pool (payment index {index})."
@@ -358,18 +354,14 @@ impl Display for ProposalError {
                 estimated_size,
                 limit,
                 sapling_input_count,
-                #[cfg(feature = "orchard")]
                 orchard_input_count,
-                #[cfg(feature = "orchard")]
                 ironwood_input_count,
             } => {
-                #[cfg(feature = "orchard")]
                 let _ = (orchard_input_count, ironwood_input_count);
                 write!(
                     f,
                     "The proposed transaction's estimated serialized size ({estimated_size} bytes) exceeds the maximum block size ({limit} bytes). It spends {sapling_input_count} Sapling inputs"
                 )?;
-                #[cfg(feature = "orchard")]
                 {
                     write!(
                         f,
@@ -533,7 +525,7 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         min_target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
         is_shielding: bool,
-        #[cfg(feature = "orchard")] ironwood_active: bool,
+        ironwood_active: bool,
     ) -> Result<Self, ProposalError> {
         Ok(Self {
             fee_rule,
@@ -550,7 +542,6 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
                 vec![],
                 balance,
                 is_shielding,
-                #[cfg(feature = "orchard")]
                 ironwood_active,
             )?),
         })
@@ -657,7 +648,6 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
                             Self::resolve_prior_output_pool(steps, s_ref) == PoolType::SAPLING
                         })
                         .count();
-                #[cfg(feature = "orchard")]
                 let orchard_input_count = step.input_count_in_pool(PoolType::ORCHARD)
                     + step
                         .prior_step_inputs()
@@ -666,7 +656,6 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
                             Self::resolve_prior_output_pool(steps, s_ref) == PoolType::ORCHARD
                         })
                         .count();
-                #[cfg(feature = "orchard")]
                 let ironwood_input_count = step.input_count_in_pool(PoolType::IRONWOOD)
                     + step
                         .prior_step_inputs()
@@ -679,9 +668,7 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
                     estimated_size,
                     limit: MAX_BLOCK_BYTES,
                     sapling_input_count,
-                    #[cfg(feature = "orchard")]
                     orchard_input_count,
-                    #[cfg(feature = "orchard")]
                     ironwood_input_count,
                 });
             }
@@ -833,7 +820,7 @@ impl<NoteRef> Step<NoteRef> {
         prior_step_inputs: Vec<StepOutput>,
         balance: TransactionBalance,
         is_shielding: bool,
-        #[cfg(feature = "orchard")] ironwood_active: bool,
+        ironwood_active: bool,
     ) -> Result<Self, ProposalError> {
         // Verify that the set of payment pools matches exactly a set of valid payment recipients
         if transaction_request.payments().len() != payment_pools.len() {
@@ -925,7 +912,6 @@ impl<NoteRef> Step<NoteRef> {
         // the pool: payments may not be directed to the Orchard pool, and change may be
         // returned to it only when strictly less value returns than the step's Orchard
         // inputs remove.
-        #[cfg(feature = "orchard")]
         if ironwood_active {
             // With Ironwood active, payment classification routes every Orchard-receiver
             // payment to the Ironwood pool before a step is constructed, so a payment
@@ -1139,7 +1125,6 @@ impl<NoteRef> Step<NoteRef> {
     /// change value is precisely the unknown it is solving for. That costs nothing: a step with
     /// Ironwood change alongside an Ironwood payment has two real Ironwood outputs, so its bundle
     /// already meets the default action floor and the padding makes no difference.
-    #[cfg(feature = "orchard")]
     fn sole_ironwood_payment_value(&self) -> Option<Zatoshis> {
         let mut payments = self
             .payment_pools()
@@ -1188,7 +1173,6 @@ impl<NoteRef> Step<NoteRef> {
     /// a disguise.
     ///
     /// [ZIP 318]: https://zips.z.cash/zip-0318
-    #[cfg(feature = "orchard")]
     pub fn is_canonical_crossing<P: PoolMigrationConstants>(
         &self,
         params: &P,
@@ -1232,7 +1216,6 @@ impl<NoteRef> Step<NoteRef> {
     /// fee is itself canonical.
     ///
     /// [`ChangeStrategy`]: crate::fees::ChangeStrategy
-    #[cfg(feature = "orchard")]
     pub fn ironwood_bundle_padding(&self) -> BundlePadding {
         let Some(dummy_outputs) = self.balance().dummy_outputs() else {
             return BundlePadding::DEFAULT;
@@ -1253,7 +1236,6 @@ impl<NoteRef> Step<NoteRef> {
         })
     }
 
-    #[cfg(feature = "orchard")]
     fn orchard_style_action_count(
         &self,
         pool_type: PoolType,
@@ -1293,7 +1275,6 @@ impl<NoteRef> Step<NoteRef> {
     /// the given padding and version.
     ///
     /// [`bundle_version_for_branch`]: zcash_primitives::transaction::components::orchard::bundle_version_for_branch
-    #[cfg(feature = "orchard")]
     pub fn orchard_action_count(
         &self,
         padding: BundlePadding,
@@ -1313,7 +1294,6 @@ impl<NoteRef> Step<NoteRef> {
     ///
     /// Returns an error if this step's Ironwood spend and output counts are incompatible with
     /// the given padding and version.
-    #[cfg(feature = "orchard")]
     pub fn ironwood_action_count(
         &self,
         padding: BundlePadding,
@@ -1369,7 +1349,6 @@ impl<NoteRef> Step<NoteRef> {
         resolve_prior_pool: &impl Fn(&StepOutput) -> PoolType,
     ) -> usize {
         // The maximum padding the default Orchard/Ironwood bundle type applies.
-        #[cfg(feature = "orchard")]
         const ORCHARD_PADDING_ACTIONS: usize = 2;
 
         // Single-pass tally of shielded inputs by pool, counting both the step's own
@@ -1469,7 +1448,6 @@ impl<NoteRef> Step<NoteRef> {
         // per-action spend authorization signature; the bundle proof is
         // `Proof::expected_proof_size(num_actions)` (a fixed base plus a per-action
         // share), computed via the orchard crate's own `pub const fn`.
-        #[cfg(feature = "orchard")]
         let orchard_bundle_bytes = orchard_style_bundle_bytes(
             orchard_spends,
             self.output_count_in_pool(PoolType::ORCHARD)
@@ -1477,12 +1455,7 @@ impl<NoteRef> Step<NoteRef> {
             dummy.map_or(0, |d| d.orchard()),
             ORCHARD_PADDING_ACTIONS,
         );
-        #[cfg(not(feature = "orchard"))]
-        let orchard_bundle_bytes: usize = 0;
-        #[cfg(not(feature = "orchard"))]
-        let _ = (orchard_spends, ironwood_spends);
 
-        #[cfg(feature = "orchard")]
         let ironwood_bundle_bytes = orchard_style_bundle_bytes(
             ironwood_spends,
             self.output_count_in_pool(PoolType::IRONWOOD)
@@ -1490,8 +1463,6 @@ impl<NoteRef> Step<NoteRef> {
             dummy.map_or(0, |d| d.ironwood()),
             ORCHARD_PADDING_ACTIONS,
         );
-        #[cfg(not(feature = "orchard"))]
-        let ironwood_bundle_bytes: usize = 0;
 
         TX_HEADER_SIZE
             + (transparent_present as usize) * TRANSPARENT_BUNDLE_OVERHEAD
@@ -1512,7 +1483,6 @@ impl<NoteRef> Step<NoteRef> {
 /// outputs the step directs to that pool. The action count is
 /// `max(spends + outputs + padding, outputs + dummy)`, so a nonzero dummy count is
 /// never under-counted.
-#[cfg(feature = "orchard")]
 fn orchard_style_bundle_bytes(
     spends: usize,
     outputs: usize,
@@ -1548,7 +1518,7 @@ impl<NoteRef> Debug for Step<NoteRef> {
     }
 }
 
-#[cfg(all(test, feature = "orchard"))]
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -1985,9 +1955,7 @@ mod tests {
                 estimated_size,
                 limit,
                 sapling_input_count,
-                #[cfg(feature = "orchard")]
                 orchard_input_count,
-                #[cfg(feature = "orchard")]
                 ironwood_input_count,
             }) if limit == MAX_BLOCK_BYTES
                 && estimated_size > MAX_BLOCK_BYTES

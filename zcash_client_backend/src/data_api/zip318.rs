@@ -31,7 +31,6 @@ use crate::decrypt::{DecryptedOutput, TransferType};
 ///
 /// [ZIP 318]: https://zips.z.cash/zip-0318
 /// [`DecryptedTransaction`]: crate::data_api::DecryptedTransaction
-#[cfg(feature = "orchard")]
 pub fn classify_decrypted_tx<AccountId, C>(
     tx: &Transaction,
     orchard_outputs: &[DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>],
@@ -48,7 +47,6 @@ where
 }
 
 /// The evidence behind [`classify_decrypted_tx`].
-#[cfg(feature = "orchard")]
 fn evidence_from_decrypted_tx<AccountId, C>(
     tx: &Transaction,
     orchard_outputs: &[DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>],
@@ -82,7 +80,6 @@ where
 
 /// Whether the transaction carries a transparent or Sapling bundle. No ZIP 318 transaction carries
 /// either, so this is a refutation on its own.
-#[cfg(feature = "orchard")]
 fn other_bundles_present(tx: &Transaction) -> bool {
     tx.transparent_bundle().is_some_and(|b| !b.is_empty())
         || tx
@@ -97,7 +94,6 @@ fn other_bundles_present(tx: &Transaction) -> bool {
 /// the ones it cannot classify, and a padding dummy is one of those. What it can say is that the
 /// wallet received something on its own internal address here and received nothing on an external
 /// one, which is the strongest sound reading available from chain data.
-#[cfg(feature = "orchard")]
 fn is_send_to_self<AccountId>(
     orchard_outputs: &[DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>],
 ) -> bool {
@@ -120,7 +116,6 @@ fn is_send_to_self<AccountId>(
 /// A crossing the wallet cannot decrypt at all yields `None` (unknown), not a refutation: a
 /// stranger's canonical crossing is invisible here, and claiming otherwise would be a judgement on
 /// evidence we do not have.
-#[cfg(feature = "orchard")]
 fn sole_destination_value<AccountId>(
     ironwood_outputs: &[DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>],
 ) -> Option<Zatoshis> {
@@ -133,7 +128,7 @@ fn sole_destination_value<AccountId>(
     Zatoshis::from_u64(note.value().inner()).ok()
 }
 
-#[cfg(all(test, feature = "orchard"))]
+#[cfg(test)]
 mod tests {
     use transparent::{
         address::Script,

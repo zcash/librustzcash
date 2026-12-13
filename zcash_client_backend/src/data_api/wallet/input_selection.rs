@@ -49,10 +49,12 @@ use zip321::TransactionRequest;
 use crate::{
     data_api::{
         InputSource, MaxSpendMode, ReceivedNotes, SimpleNoteRetention, TargetValue,
-        anchor_retention::PoolMigrationParams, wallet::TargetHeight,
+        anchor_retention::PoolMigrationParams,
+        wallet::{TargetHeight, ironwood_active_at},
     },
     fees::{
-        ChangeError, ChangeStrategy, DustAction, EphemeralBalance, TransactionBalance, sapling,
+        ChangeError, ChangeStrategy, DustAction, EphemeralBalance, TransactionBalance,
+        orchard as orchard_fees, sapling,
     },
     proposal::{Proposal, ProposalError, ShieldedInputs},
     wallet::{ReceivedNote, WalletTransparentOutput},
@@ -61,9 +63,6 @@ use crate::{
 pub use crate::data_api::locking::{LockFilter, LockedInputPolicy};
 
 use super::ConfirmationsPolicy;
-
-#[cfg(feature = "orchard")]
-use crate::{data_api::wallet::ironwood_active_at, fees::orchard as orchard_fees};
 
 /// Returns whether a transaction mined at `target_height` can pay a PQ receiver, which needs a
 /// version 7 transaction.
@@ -522,18 +521,15 @@ impl sapling::OutputView for SaplingPayment {
     }
 }
 
-#[cfg(feature = "orchard")]
 pub(crate) struct OrchardPayment(Zatoshis);
 
 #[cfg(test)]
-#[cfg(feature = "orchard")]
 impl OrchardPayment {
     pub(crate) fn new(amount: Zatoshis) -> Self {
         OrchardPayment(amount)
     }
 }
 
-#[cfg(feature = "orchard")]
 impl orchard_fees::OutputView for OrchardPayment {
     fn value(&self) -> Zatoshis {
         self.0
@@ -624,9 +620,7 @@ impl Default for SpendPolicy {
     fn default() -> Self {
         Self::shielded_pools([
             ShieldedPool::Sapling,
-            #[cfg(feature = "orchard")]
             ShieldedPool::Orchard,
-            #[cfg(feature = "orchard")]
             ShieldedPool::Ironwood,
         ])
     }
@@ -997,24 +991,16 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 let branch_id =
                     consensus::BranchId::for_height(params, BlockHeight::from(target_height));
                 if v.valid_in_branch(branch_id) {
-                    Ok((
-                        v.has_sapling(),
-                        cfg!(feature = "orchard") && v.has_orchard(),
-                    ))
+                    Ok((v.has_sapling(), v.has_orchard()))
                 } else {
                     Err(ProposalError::IncompatibleTxVersion(branch_id))
                 }
             })?;
-        // Without the `orchard` feature there are no Orchard-family pools to select from, so
-        // `orchard_supported` (always false) is only referenced by Orchard-gated code.
-        #[cfg(not(feature = "orchard"))]
-        let _ = orchard_supported;
 
         let pq_supported = pq_receivers_supported(params, target_height);
         let mut pays_pq_receiver = false;
         let mut transparent_outputs = vec![];
         let mut sapling_outputs = vec![];
-        #[cfg(feature = "orchard")]
         let mut orchard_outputs = vec![];
         let mut payment_pools = BTreeMap::new();
 
@@ -1079,7 +1065,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     sapling_outputs.push(SaplingPayment(payment_amount));
                 }
                 Address::Unified(addr) => {
-                    #[cfg(feature = "orchard")]
                     if addr.has_orchard() && orchard_supported {
                         // Represent an Orchard-receiver payment as an Ironwood-pool output once
                         // Ironwood is active (its value is accounted to the Ironwood bundle
@@ -1197,7 +1182,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         // lead: once NU6.3 is active such payments are constructed in the Ironwood
         // bundle — moving their value into the Ironwood pool — so Ironwood is
         // preferred, with the legacy Orchard pool last within the family.
-        #[cfg(feature = "orchard")]
         let mut pool_preference = selectable_pool_preference(
             params,
             target_height,
@@ -1205,14 +1189,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             orchard_supported,
             !orchard_outputs.is_empty(),
         );
-        #[cfg(not(feature = "orchard"))]
-        let mut pool_preference = {
-            let mut pools = vec![];
-            if sapling_supported {
-                pools.push(ShieldedPool::Sapling);
-            }
-            pools
-        };
 
         // Restrict selection to the shielded pools the caller's spend policy permits. Crossing a
         // pool boundary is privacy-breaking, so a pool the policy does not name is never drawn
@@ -1233,11 +1209,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             // `balance_input_value` is the value of the selected notes in the pools in use: the
             // value the balance below is computed over, and the one the check at the bottom
             // measures the next selection against.
-            #[cfg(not(feature = "orchard"))]
-            let sapling_bundle_required = true;
-            #[cfg(not(feature = "orchard"))]
-            let balance_input_value = shielded_inputs.total_value()?;
-            #[cfg(feature = "orchard")]
             let (
                 sapling_bundle_required,
                 orchard_bundle_required,
@@ -1298,7 +1269,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 vec![]
             };
 
-            #[cfg(feature = "orchard")]
             let orchard_inputs = if orchard_bundle_required {
                 shielded_inputs
                     .orchard()
@@ -1311,7 +1281,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
 
             // Ironwood inputs are attributed to the Ironwood bundle for action-count and fee
             // purposes.
-            #[cfg(feature = "orchard")]
             let ironwood_inputs = if ironwood_bundle_required {
                 shielded_inputs
                     .ironwood()
@@ -1323,10 +1292,8 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             };
 
             let selected_input_ids = sapling_inputs.iter().map(|(id, _)| id);
-            #[cfg(feature = "orchard")]
             let selected_input_ids =
                 selected_input_ids.chain(orchard_inputs.iter().map(|(id, _)| id));
-            #[cfg(feature = "orchard")]
             let selected_input_ids =
                 selected_input_ids.chain(ironwood_inputs.iter().map(|(id, _)| id));
 
@@ -1357,13 +1324,11 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     // strategy may still model hypothetical shielded change against these
                     // views, so they carry the bundle versions in effect at the target
                     // height rather than a fixed default.
-                    #[cfg(feature = "orchard")]
                     let empty_orchard_view = (
                         orchard_bundle_version_for_height(params, target_height),
                         &[] as &[Infallible],
                         &[] as &[Infallible],
                     );
-                    #[cfg(feature = "orchard")]
                     let empty_ironwood_view = (
                         ironwood_bundle_version_for_height(params, target_height),
                         &[] as &[Infallible],
@@ -1383,9 +1348,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
                             &tr1_transparent_outputs,
                             &sapling::EmptyBundleView,
-                            #[cfg(feature = "orchard")]
                             &empty_orchard_view,
-                            #[cfg(feature = "orchard")]
                             &empty_ironwood_view,
                             Some(EphemeralBalance::Input(Zatoshis::ZERO)),
                             &wallet_meta,
@@ -1424,9 +1387,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
                         &tr1_transparent_outputs,
                         &sapling::EmptyBundleView,
-                        #[cfg(feature = "orchard")]
                         &empty_orchard_view,
-                        #[cfg(feature = "orchard")]
                         &empty_ironwood_view,
                         Some(EphemeralBalance::Input(tr1_required_input_value)),
                         &wallet_meta,
@@ -1442,7 +1403,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             // (version 3) spends, and its outputs when routing is active. Attributing each pool's
             // spends to its own bundle keeps the action counts (and hence the fee) matching the
             // transaction the builder produces.
-            #[cfg(feature = "orchard")]
             let orchard_view = (
                 orchard_bundle_version_for_height(params, target_height),
                 &orchard_inputs[..],
@@ -1452,7 +1412,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     &orchard_outputs[..]
                 },
             );
-            #[cfg(feature = "orchard")]
             let ironwood_view = (
                 ironwood_bundle_version_for_height(params, target_height),
                 &ironwood_inputs[..],
@@ -1498,9 +1457,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     &sapling_inputs[..],
                     &sapling_outputs[..],
                 ),
-                #[cfg(feature = "orchard")]
                 &orchard_view,
-                #[cfg(feature = "orchard")]
                 &ironwood_view,
                 ephemeral_output_value.map(EphemeralBalance::Output),
                 &wallet_meta,
@@ -1513,9 +1470,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     let shielded_inputs =
                         NonEmpty::from_vec(shielded_inputs.into_vec(&SimpleNoteRetention {
                             sapling: sapling_bundle_required,
-                            #[cfg(feature = "orchard")]
                             orchard: orchard_bundle_required,
-                            #[cfg(feature = "orchard")]
                             ironwood: ironwood_bundle_required,
                         }))
                         .map(ShieldedInputs::from_parts);
@@ -1530,7 +1485,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         transparent_inputs,
                         transaction_request,
                         payment_pools,
-                        #[cfg(feature = "orchard")]
                         ironwood_active_at(params, target_height),
                         #[cfg(feature = "transparent-inputs")]
                         ephemeral_output_value.zip(tr1_balance_opt).map(
@@ -1555,16 +1509,13 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     #[cfg(feature = "transparent-inputs")]
                     transparent,
                     mut sapling,
-                    #[cfg(feature = "orchard")]
                     mut orchard,
-                    #[cfg(feature = "orchard")]
                     mut ironwood,
                     ..
                 }) => {
                     // A named note the change strategy was given leaves the next selection once
                     // excluded; one it was not given breaks the strategy's contract.
                     let named = sapling.iter();
-                    #[cfg(feature = "orchard")]
                     let named = named.chain(orchard.iter()).chain(ironwood.iter());
                     let mut other_named = false;
                     for note in named {
@@ -1575,9 +1526,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         }
                     }
                     exclude.append(&mut sapling);
-                    #[cfg(feature = "orchard")]
                     exclude.append(&mut orchard);
-                    #[cfg(feature = "orchard")]
                     exclude.append(&mut ironwood);
                     #[cfg(feature = "transparent-inputs")]
                     {
@@ -1765,7 +1714,6 @@ fn check_selection<NoteRef: PartialEq>(
         Ok(())
     }
     check_pool(notes.sapling(), ShieldedPool::Sapling, sources, exclude)?;
-    #[cfg(feature = "orchard")]
     {
         check_pool(notes.orchard(), ShieldedPool::Orchard, sources, exclude)?;
         check_pool(notes.ironwood(), ShieldedPool::Ironwood, sources, exclude)?;
@@ -1782,7 +1730,6 @@ fn check_selection<NoteRef: PartialEq>(
 /// via the Ironwood bundle once Ironwood is active — and for other payments it is
 /// Sapling. The legacy Orchard pool comes last otherwise, so that it is drawn upon
 /// only when the more current pools cannot cover the required amount.
-#[cfg(feature = "orchard")]
 fn selectable_pool_preference<ParamsT: consensus::Parameters>(
     params: &ParamsT,
     target_height: TargetHeight,
@@ -1818,7 +1765,6 @@ fn selectable_pool_preference<ParamsT: consensus::Parameters>(
 
 /// Returns the Orchard bundle version whose action-count policy applies to
 /// transactions constructed for the given target height.
-#[cfg(feature = "orchard")]
 fn orchard_bundle_version_for_height<ParamsT: consensus::Parameters, H: Into<BlockHeight>>(
     params: &ParamsT,
     target_height: H,
@@ -1835,7 +1781,6 @@ fn orchard_bundle_version_for_height<ParamsT: consensus::Parameters, H: Into<Blo
 
 /// Returns the Ironwood bundle version whose action-count policy applies to
 /// transactions constructed for the given target height.
-#[cfg(feature = "orchard")]
 fn ironwood_bundle_version_for_height<ParamsT: consensus::Parameters, H: Into<BlockHeight>>(
     params: &ParamsT,
     target_height: H,
@@ -1901,14 +1846,8 @@ where
 
     let mut payment_pools = BTreeMap::new();
 
-    // An Orchard receiver takes delivery precedence over a Sapling receiver only when
-    // this build is able to produce Orchard-family outputs; without the `orchard`
-    // feature, a payment to a recipient having both receivers is delivered via the
-    // Sapling receiver.
-    #[cfg(feature = "orchard")]
+    // An Orchard receiver takes delivery precedence over a Sapling receiver.
     let orchard_receiver_payable = recipient.can_receive_as(PoolType::ORCHARD);
-    #[cfg(not(feature = "orchard"))]
-    let orchard_receiver_payable = false;
 
     let sapling_output_count = {
         // we require a sapling output if the recipient has a Sapling receiver and its
@@ -1931,9 +1870,7 @@ where
     // A payment to an Orchard receiver is represented in the proposal as an Ironwood-pool output
     // once Ironwood is active (delivered to the Orchard receiver via the Ironwood bundle), and as
     // an Orchard-pool output otherwise. The per-bundle action counts below reflect that split.
-    #[cfg(feature = "orchard")]
     let orchard_receivers_fill_ironwood = ironwood_active_at(params, target_height);
-    #[cfg(feature = "orchard")]
     if orchard_receiver_payable {
         payment_pools.insert(
             0,
@@ -1945,7 +1882,6 @@ where
         );
     }
 
-    #[cfg(feature = "orchard")]
     let orchard_action_count = orchard_fees::transactional_action_count(
         // Input selection estimates fees with the padded default bundle type; the
         // unpadded opt-in is applied later by the change strategy.
@@ -1955,13 +1891,9 @@ where
         usize::from(orchard_receiver_payable && !orchard_receivers_fill_ironwood),
     )
     .map_err(|e| InputSelectorError::Change(ChangeError::BundleError(e)))?;
-    #[cfg(not(feature = "orchard"))]
-    let orchard_action_count: usize = 0;
 
-    #[cfg(feature = "orchard")]
     let orchard_bundle_required = orchard_action_count > 0;
 
-    #[cfg(feature = "orchard")]
     let ironwood_action_count = orchard_fees::transactional_action_count(
         ::orchard::builder::BundleType::DEFAULT,
         ironwood_bundle_version_for_height(params, target_height),
@@ -1969,10 +1901,7 @@ where
         usize::from(orchard_receiver_payable && orchard_receivers_fill_ironwood),
     )
     .map_err(|s| InputSelectorError::Change(ChangeError::BundleError(s)))?;
-    #[cfg(not(feature = "orchard"))]
-    let ironwood_action_count: usize = 0;
 
-    #[cfg(feature = "orchard")]
     let ironwood_bundle_required = ironwood_action_count > 0;
 
     let recipient_address: Address = recipient
@@ -2000,10 +1929,9 @@ where
     }
 
     // A unified address that has been assigned no payment pool by this point contains
-    // no receiver that this build is able to pay (for example, an address containing
-    // only an Orchard receiver, in a build made without the `orchard` feature). Other
-    // recipient kinds always receive an assignment above, except for TEX addresses,
-    // whose payment is delivered by the ephemeral second step.
+    // no receiver that this build is able to pay. Other recipient kinds always receive
+    // an assignment above, except for TEX addresses, whose payment is delivered by the
+    // ephemeral second step.
     if payment_pools.is_empty()
         && let Address::Unified(addr) = &recipient_address
     {
@@ -2162,9 +2090,7 @@ where
 
     let shielded_inputs = NonEmpty::from_vec(spendable_notes.into_vec(&SimpleNoteRetention {
         sapling: sapling_bundle_required,
-        #[cfg(feature = "orchard")]
         orchard: orchard_bundle_required,
-        #[cfg(feature = "orchard")]
         ironwood: ironwood_bundle_required,
     }))
     .map(ShieldedInputs::from_parts);
@@ -2179,7 +2105,6 @@ where
         vec![],
         transaction_request,
         payment_pools,
-        #[cfg(feature = "orchard")]
         ironwood_active_at(params, target_height),
         #[cfg(feature = "transparent-inputs")]
         ephemeral_output_value
@@ -2215,7 +2140,7 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
     transparent_inputs: Vec<WalletTransparentOutput<()>>,
     transaction_request: TransactionRequest,
     payment_pools: BTreeMap<usize, PoolType>,
-    #[cfg(feature = "orchard")] ironwood_active: bool,
+    ironwood_active: bool,
     #[cfg(feature = "transparent-inputs")] ephemeral_step_opt: Option<EphemeralStepConfig>,
 ) -> Result<Proposal<FeeRuleT, NoteRef>, ProposalError> {
     #[cfg(feature = "transparent-inputs")]
@@ -2267,7 +2192,6 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
             vec![],
             tr0_balance,
             false,
-            #[cfg(feature = "orchard")]
             ironwood_active,
         )?;
         steps.push(step0);
@@ -2284,7 +2208,6 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
             vec![ephemeral_stepoutput],
             tr1_balance,
             false,
-            #[cfg(feature = "orchard")]
             ironwood_active,
         )?;
         steps.push(step1);
@@ -2308,7 +2231,6 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
         target_height,
         confirmations_policy,
         false,
-        #[cfg(feature = "orchard")]
         ironwood_active,
     )
 }
@@ -2404,7 +2326,6 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
                 target_height,
                 confirmations_policy,
                 true,
-                #[cfg(feature = "orchard")]
                 ironwood_active_at(params, target_height),
             )
             .map_err(InputSelectorError::Proposal)
@@ -2476,7 +2397,6 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
                 }
                 // A pre-NU6.3 payment to an Orchard receiver; after Ironwood activation,
                 // `resolve_shielded_destination` assigns such payments to the Ironwood pool.
-                #[cfg(feature = "orchard")]
                 PoolType::ORCHARD => {
                     let count = orchard_fees::transactional_action_count(
                         ::orchard::builder::BundleType::DEFAULT,
@@ -2489,7 +2409,6 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
                 }
                 // A post-NU6.3 payment to an Orchard receiver, delivered via the Ironwood
                 // bundle and charged to its action count.
-                #[cfg(feature = "orchard")]
                 PoolType::IRONWOOD => {
                     let count = orchard_fees::transactional_action_count(
                         ::orchard::builder::BundleType::DEFAULT,
@@ -2582,7 +2501,6 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             // not matter for an input-less step.
             ConfirmationsPolicy::default(),
             false,
-            #[cfg(feature = "orchard")]
             ironwood_active_at(params, target_height),
         )
         .map_err(InputSelectorError::Proposal)
@@ -2702,9 +2620,6 @@ where
     DbT: InputSource,
     ParamsT: consensus::Parameters,
 {
-    #[cfg(not(feature = "orchard"))]
-    let _ = target_height;
-
     let resolved: Address = addr
         .clone()
         .convert_if_network(params.network_type())
@@ -2714,7 +2629,6 @@ where
         // A payment to an Orchard-protocol receiver is an Ironwood-pool output once
         // Ironwood is active (delivered to the recipient's Orchard receiver via the
         // Ironwood bundle), and an Orchard-pool output otherwise.
-        #[cfg(feature = "orchard")]
         Address::Unified(ua) if ua.has_orchard() => {
             Ok(if ironwood_active_at(params, target_height) {
                 PoolType::IRONWOOD
@@ -2819,13 +2733,11 @@ where
     ChangeT: ChangeStrategy<MetaSource = DbT>,
     ParamsT: consensus::Parameters,
 {
-    #[cfg(feature = "orchard")]
     let empty_orchard_view = (
         orchard_bundle_version_for_height(params, target_height),
         &[] as &[Infallible],
         &[] as &[Infallible],
     );
-    #[cfg(feature = "orchard")]
     let empty_ironwood_view = (
         ironwood_bundle_version_for_height(params, target_height),
         &[] as &[Infallible],
@@ -2840,9 +2752,7 @@ where
         transparent_inputs,
         &[] as &[TxOut<Zatoshis>],
         &sapling::EmptyBundleView,
-        #[cfg(feature = "orchard")]
         &empty_orchard_view,
-        #[cfg(feature = "orchard")]
         &empty_ironwood_view,
         None,
         wallet_meta,
@@ -2878,7 +2788,6 @@ mod spend_policy_tests {
     fn default_permits_all_shielded_pools_and_no_transparent() {
         let policy = SpendPolicy::default();
         assert!(policy.permits_shielded(ShieldedPool::Sapling));
-        #[cfg(feature = "orchard")]
         {
             assert!(policy.permits_shielded(ShieldedPool::Orchard));
             assert!(policy.permits_shielded(ShieldedPool::Ironwood));
@@ -3063,7 +2972,6 @@ mod greedy_selection_tests {
 
     /// The scenario in which the change from the preferred pool's note alone would be dust, so
     /// a standard change strategy draws on a note in another pool as well.
-    #[cfg(feature = "orchard")]
     mod across_pools {
         use super::*;
 
@@ -3203,9 +3111,9 @@ mod greedy_selection_tests {
         };
 
         use super::*;
-        #[cfg(feature = "orchard")]
-        use crate::fees::orchard::InputView as _;
-        use crate::fees::{DustOutputPolicy, MetaSource, sapling::InputView as _};
+        use crate::fees::{
+            DustOutputPolicy, MetaSource, orchard::InputView as _, sapling::InputView as _,
+        };
 
         /// A single Sapling note that covers the payment.
         fn single_sapling_note() -> FixedNotes {
@@ -3216,11 +3124,10 @@ mod greedy_selection_tests {
         /// The total value of the shielded inputs a change strategy was given.
         fn given_value<NoteRefT>(
             sapling: &impl sapling::BundleView<NoteRefT>,
-            #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-            #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+            orchard: &impl orchard_fees::BundleView<NoteRefT>,
+            ironwood: &impl orchard_fees::BundleView<NoteRefT>,
         ) -> Zatoshis {
             let given = sapling.inputs().iter().map(|input| input.value());
-            #[cfg(feature = "orchard")]
             let given = given
                 .chain(orchard.inputs().iter().map(|input| input.value()))
                 .chain(ironwood.inputs().iter().map(|input| input.value()));
@@ -3269,19 +3176,13 @@ mod greedy_selection_tests {
                 _transparent_inputs: &[impl transparent_fees::InputView],
                 _transparent_outputs: &[impl transparent_fees::OutputView],
                 sapling: &impl sapling::BundleView<NoteRefT>,
-                #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-                #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+                orchard: &impl orchard_fees::BundleView<NoteRefT>,
+                ironwood: &impl orchard_fees::BundleView<NoteRefT>,
                 _ephemeral_balance: Option<EphemeralBalance>,
                 _wallet_meta: &Self::AccountMetaT,
             ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
                 Err(ChangeError::InsufficientFunds {
-                    available: given_value(
-                        sapling,
-                        #[cfg(feature = "orchard")]
-                        orchard,
-                        #[cfg(feature = "orchard")]
-                        ironwood,
-                    ),
+                    available: given_value(sapling, orchard, ironwood),
                     required: PAYMENT_VALUE,
                 })
             }
@@ -3332,18 +3233,12 @@ mod greedy_selection_tests {
                 _transparent_inputs: &[impl transparent_fees::InputView],
                 _transparent_outputs: &[impl transparent_fees::OutputView],
                 sapling: &impl sapling::BundleView<NoteRefT>,
-                #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-                #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+                orchard: &impl orchard_fees::BundleView<NoteRefT>,
+                ironwood: &impl orchard_fees::BundleView<NoteRefT>,
                 _ephemeral_balance: Option<EphemeralBalance>,
                 _wallet_meta: &Self::AccountMetaT,
             ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
-                let given = given_value(
-                    sapling,
-                    #[cfg(feature = "orchard")]
-                    orchard,
-                    #[cfg(feature = "orchard")]
-                    ironwood,
-                );
+                let given = given_value(sapling, orchard, ironwood);
                 if given == Zatoshis::ZERO {
                     Err(ChangeError::InsufficientFunds {
                         available: given,
@@ -3362,9 +3257,7 @@ mod greedy_selection_tests {
                     Err(ChangeError::DustInputs {
                         transparent: self.transparent.clone(),
                         sapling,
-                        #[cfg(feature = "orchard")]
                         orchard: vec![],
-                        #[cfg(feature = "orchard")]
                         ironwood: vec![],
                     })
                 }
@@ -3462,11 +3355,7 @@ mod greedy_selection_tests {
         fn pq_address(scheme: PqScheme) -> ZcashAddress {
             let receiver = PqP2shReceiver::from_parts(scheme, [0x5a; 32]);
             Address::Unified(Box::new(UnifiedAddress::from_pq_p2sh_receiver(
-                #[cfg(feature = "orchard")]
-                None,
-                receiver,
-                None,
-                None,
+                None, receiver, None, None,
             )))
             .to_zcash_address(&Network::TestNetwork)
         }
@@ -3478,17 +3367,12 @@ mod greedy_selection_tests {
 
         fn orchard_pq_address() -> ZcashAddress {
             let orchard_bytes = {
-                #[cfg(feature = "orchard")]
                 {
                     let sk: ::orchard::keys::SpendingKey =
                         Option::from(::orchard::keys::SpendingKey::from_bytes([0x2a; 32])).unwrap();
                     ::orchard::keys::FullViewingKey::from(&sk)
                         .address_at(0u32, zip32::Scope::External)
                         .to_raw_address_bytes()
-                }
-                #[cfg(not(feature = "orchard"))]
-                {
-                    [1; 43]
                 }
             };
             let ua = EncodedUa::try_from_items(
@@ -3598,7 +3482,6 @@ mod greedy_selection_tests {
             assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
         }
 
-        #[cfg(feature = "orchard")]
         #[test]
         fn an_orchard_receiver_is_preferred_to_a_pq_receiver() {
             let sk: ::orchard::keys::SpendingKey =
@@ -3631,26 +3514,6 @@ mod greedy_selection_tests {
             assert_eq!(proposal.proposed_version(), None);
         }
 
-        #[cfg(not(feature = "orchard"))]
-        #[test]
-        fn orchard_pq_memo_is_rejected_when_pq_is_selected() {
-            let recipient = orchard_pq_address();
-            assert!(recipient.can_receive_memo());
-            assert_matches!(
-                propose_with_memo(
-                    recipient,
-                    PAYMENT,
-                    Some(MemoBytes::empty()),
-                    DustAction::Reject,
-                    NetworkUpgrade::Nu8,
-                    None,
-                ),
-                Err(InputSelectorError::Proposal(ProposalError::Zip321(
-                    zip321::Zip321Error::TransparentMemo(0)
-                )))
-            );
-        }
-
         #[test]
         fn direct_step_rejects_transparent_assigned_memo_at_its_payment_index() {
             let request = TransactionRequest::from_indexed(BTreeMap::from([(
@@ -3677,7 +3540,6 @@ mod greedy_selection_tests {
                     vec![],
                     TransactionBalance::new(vec![], Zatoshis::ZERO).unwrap(),
                     false,
-                    #[cfg(feature = "orchard")]
                     false,
                 ),
                 Err(ProposalError::Zip321(zip321::Zip321Error::TransparentMemo(
@@ -3686,33 +3548,6 @@ mod greedy_selection_tests {
             );
         }
 
-        #[cfg(not(feature = "orchard"))]
-        #[test]
-        fn send_max_rejects_memo_on_orchard_pq_when_pq_is_selected() {
-            let params = Network::TestNetwork;
-            let target_height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
-            assert_matches!(
-                propose_send_max(
-                    &params,
-                    &sapling_note(),
-                    &Zip317FeeRule::standard(),
-                    ACCOUNT,
-                    &[ShieldedPool::Sapling],
-                    TargetHeight::from(target_height),
-                    target_height - 1,
-                    MaxSpendMode::Everything,
-                    ConfirmationsPolicy::default(),
-                    orchard_pq_address(),
-                    Some(MemoBytes::empty()),
-                    &LockedInputPolicy::Exclude,
-                ),
-                Err(InputSelectorError::Proposal(ProposalError::Zip321(
-                    zip321::Zip321Error::TransparentMemo(0)
-                )))
-            );
-        }
-
-        #[cfg(feature = "orchard")]
         #[test]
         fn orchard_pq_memo_is_accepted_for_shielded_delivery() {
             let proposal = propose_with_memo(

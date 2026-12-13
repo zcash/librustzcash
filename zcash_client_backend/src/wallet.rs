@@ -24,10 +24,10 @@ use zcash_protocol::{
 use zcash_script::script;
 use zip32::Scope;
 
-use crate::{TransferType, fees::sapling as sapling_fees};
-
-#[cfg(feature = "orchard")]
-use crate::fees::orchard as orchard_fees;
+use crate::{
+    TransferType,
+    fees::{orchard as orchard_fees, sapling as sapling_fees},
+};
 
 #[cfg(feature = "transparent-inputs")]
 use {std::time::SystemTime, zcash_keys::keys::transparent::NonHardenedChildIndex};
@@ -182,13 +182,9 @@ pub struct WalletTx<AccountId> {
     transparent_address_observations: Vec<TransparentAddressObservation>,
     sapling_spends: Vec<WalletSaplingSpend<AccountId>>,
     sapling_outputs: Vec<WalletSaplingOutput<AccountId>>,
-    #[cfg(feature = "orchard")]
     orchard_spends: Vec<WalletOrchardSpend<AccountId>>,
-    #[cfg(feature = "orchard")]
     orchard_outputs: Vec<WalletOrchardOutput<AccountId>>,
-    #[cfg(feature = "orchard")]
     ironwood_spends: Vec<WalletIronwoodSpend<AccountId>>,
-    #[cfg(feature = "orchard")]
     ironwood_outputs: Vec<WalletIronwoodOutput<AccountId>>,
 }
 
@@ -205,14 +201,10 @@ impl<AccountId> WalletTx<AccountId> {
         >,
         sapling_spends: Vec<WalletSaplingSpend<AccountId>>,
         sapling_outputs: Vec<WalletSaplingOutput<AccountId>>,
-        #[cfg(feature = "orchard")] orchard_spends: Vec<
-            WalletSpend<orchard::note::Nullifier, AccountId>,
-        >,
-        #[cfg(feature = "orchard")] orchard_outputs: Vec<WalletOrchardOutput<AccountId>>,
-        #[cfg(feature = "orchard")] ironwood_spends: Vec<
-            WalletSpend<orchard::note::Nullifier, AccountId>,
-        >,
-        #[cfg(feature = "orchard")] ironwood_outputs: Vec<WalletIronwoodOutput<AccountId>>,
+        orchard_spends: Vec<WalletSpend<orchard::note::Nullifier, AccountId>>,
+        orchard_outputs: Vec<WalletOrchardOutput<AccountId>>,
+        ironwood_spends: Vec<WalletSpend<orchard::note::Nullifier, AccountId>>,
+        ironwood_outputs: Vec<WalletIronwoodOutput<AccountId>>,
     ) -> Self {
         Self {
             txid,
@@ -223,13 +215,9 @@ impl<AccountId> WalletTx<AccountId> {
             transparent_address_observations,
             sapling_spends,
             sapling_outputs,
-            #[cfg(feature = "orchard")]
             orchard_spends,
-            #[cfg(feature = "orchard")]
             orchard_outputs,
-            #[cfg(feature = "orchard")]
             ironwood_spends,
-            #[cfg(feature = "orchard")]
             ironwood_outputs,
         }
     }
@@ -283,28 +271,24 @@ impl<AccountId> WalletTx<AccountId> {
 
     /// Returns a record for each Orchard note belonging to the wallet that was spent in the
     /// transaction.
-    #[cfg(feature = "orchard")]
     pub fn orchard_spends(&self) -> &[WalletOrchardSpend<AccountId>] {
         self.orchard_spends.as_ref()
     }
 
     /// Returns a record for each Orchard note received or produced by the wallet in the
     /// transaction.
-    #[cfg(feature = "orchard")]
     pub fn orchard_outputs(&self) -> &[WalletOrchardOutput<AccountId>] {
         self.orchard_outputs.as_ref()
     }
 
     /// Returns a record for each Ironwood note belonging to the wallet that was spent in the
     /// transaction.
-    #[cfg(feature = "orchard")]
     pub fn ironwood_spends(&self) -> &[WalletIronwoodSpend<AccountId>] {
         self.ironwood_spends.as_ref()
     }
 
     /// Returns a record for each Ironwood note received or produced by the wallet in the
     /// transaction.
-    #[cfg(feature = "orchard")]
     pub fn ironwood_outputs(&self) -> &[WalletIronwoodOutput<AccountId>] {
         self.ironwood_outputs.as_ref()
     }
@@ -727,14 +711,12 @@ impl<Nf, AccountId> WalletSpend<Nf, AccountId> {
 pub type WalletSaplingSpend<AccountId> = WalletSpend<sapling::Nullifier, AccountId>;
 
 /// A type alias for Orchard [`WalletSpend`]s.
-#[cfg(feature = "orchard")]
 pub type WalletOrchardSpend<AccountId> = WalletSpend<orchard::note::Nullifier, AccountId>;
 
 /// A type alias for Ironwood [`WalletSpend`]s.
 ///
 /// Ironwood notes are Orchard-shaped and therefore share the Orchard nullifier type, but Ironwood
 /// is a distinct pool from Orchard.
-#[cfg(feature = "orchard")]
 pub type WalletIronwoodSpend<AccountId> = WalletSpend<orchard::note::Nullifier, AccountId>;
 
 /// A reference to a transparent output belonging to the wallet that is spent within a
@@ -859,14 +841,12 @@ pub type WalletSaplingOutput<AccountId> =
 /// The output part of an Orchard [`Action`] that was decrypted in the process of scanning.
 ///
 /// [`Action`]: orchard::Action
-#[cfg(feature = "orchard")]
 pub type WalletOrchardOutput<AccountId> =
     WalletOutput<(orchard::note::Note, orchard::ValuePool), orchard::note::Nullifier, AccountId>;
 
 /// The output part of an Ironwood [`Action`] that was decrypted in the process of scanning.
 ///
 /// [`Action`]: orchard::Action
-#[cfg(feature = "orchard")]
 pub type WalletIronwoodOutput<AccountId> =
     WalletOutput<(orchard::note::Note, orchard::ValuePool), orchard::note::Nullifier, AccountId>;
 
@@ -874,7 +854,6 @@ pub type WalletIronwoodOutput<AccountId> =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     Sapling(sapling::Note),
-    #[cfg(feature = "orchard")]
     Orchard {
         note: orchard::Note,
         pool: orchard::ValuePool,
@@ -886,7 +865,6 @@ impl Note {
     pub fn receiver(&self) -> Receiver {
         match self {
             Note::Sapling(n) => Receiver::Sapling(n.recipient()),
-            #[cfg(feature = "orchard")]
             Note::Orchard { note, .. } => Receiver::Orchard(note.recipient()),
         }
     }
@@ -896,7 +874,6 @@ impl Note {
             Note::Sapling(n) => n.value().inner().try_into().expect(
                 "Sapling notes must have values in the range of valid non-negative ZEC values.",
             ),
-            #[cfg(feature = "orchard")]
             Note::Orchard { note, .. } => Zatoshis::from_u64(note.value().inner()).expect(
                 "Orchard notes must have values in the range of valid non-negative ZEC values.",
             ),
@@ -907,7 +884,6 @@ impl Note {
     pub fn pool(&self) -> ShieldedPool {
         match self {
             Note::Sapling(_) => ShieldedPool::Sapling,
-            #[cfg(feature = "orchard")]
             Note::Orchard { pool, .. } => shielded_pool_for_value_pool(*pool),
         }
     }
@@ -916,7 +892,6 @@ impl Note {
 /// Returns the shielded pool corresponding to an Orchard-protocol value pool. The Orchard protocol
 /// serves both the Orchard pool (version-2 notes) and the Ironwood pool (version-3 notes); this is
 /// the single point at which that classification is made.
-#[cfg(feature = "orchard")]
 pub(crate) fn shielded_pool_for_value_pool(pool: orchard::ValuePool) -> ShieldedPool {
     match pool {
         orchard::ValuePool::Orchard => ShieldedPool::Orchard,
@@ -1038,7 +1013,6 @@ impl<NoteRef: Debug> Debug for ReceivedNote<NoteRef, sapling::Note> {
     }
 }
 
-#[cfg(feature = "orchard")]
 impl<NoteRef: Debug> Debug for ReceivedNote<NoteRef, orchard::note::Note> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReceivedNote")
@@ -1062,7 +1036,6 @@ impl<NoteRef> ReceivedNote<NoteRef, sapling::Note> {
     }
 }
 
-#[cfg(feature = "orchard")]
 impl<NoteRef> ReceivedNote<NoteRef, orchard::note::Note> {
     pub fn note_value(&self) -> Result<Zatoshis, BalanceError> {
         self.note.value().inner().try_into()
@@ -1096,7 +1069,6 @@ impl<NoteRef> sapling_fees::InputView<NoteRef> for ReceivedNote<NoteRef, sapling
     }
 }
 
-#[cfg(feature = "orchard")]
 impl<NoteRef> orchard_fees::InputView<NoteRef> for (NoteRef, orchard::value::NoteValue) {
     fn note_id(&self) -> &NoteRef {
         &self.0
@@ -1110,7 +1082,6 @@ impl<NoteRef> orchard_fees::InputView<NoteRef> for (NoteRef, orchard::value::Not
     }
 }
 
-#[cfg(feature = "orchard")]
 impl<NoteRef> orchard_fees::InputView<NoteRef> for ReceivedNote<NoteRef, orchard::Note> {
     fn note_id(&self) -> &NoteRef {
         &self.note_id

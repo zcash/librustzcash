@@ -3057,15 +3057,8 @@ where
     // The block is scanned in isolation, so the note commitment trees are treated as empty as
     // of the immediately preceding block. The block contains no shielded outputs, so they
     // remain empty afterwards.
-    let prior_block_metadata = BlockMetadata::from_parts(
-        height - 1,
-        BlockHash([0; 32]),
-        Some(0),
-        #[cfg(feature = "orchard")]
-        Some(0),
-        #[cfg(feature = "orchard")]
-        Some(0),
-    );
+    let prior_block_metadata =
+        BlockMetadata::from_parts(height - 1, BlockHash([0; 32]), Some(0), Some(0), Some(0));
 
     let scanning_keys =
         ScanningKeys::from_account_ufvks(wallet.get_unified_full_viewing_keys().unwrap());
@@ -4374,7 +4367,6 @@ where
         .unwrap()
         .expect("the created transaction is retrievable");
     assert!(tx.sapling_bundle().is_none());
-    #[cfg(feature = "orchard")]
     assert!(tx.orchard_bundle().is_none());
     let bundle = tx
         .transparent_bundle()

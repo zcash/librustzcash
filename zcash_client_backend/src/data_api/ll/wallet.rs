@@ -6,9 +6,6 @@ use std::{
 
 use shardtree::store::Checkpoint;
 
-#[cfg(feature = "orchard")]
-use crate::data_api::ORCHARD_SHARD_HEIGHT;
-
 use rayon::{
     iter::{IndexedParallelIterator as _, ParallelIterator},
     slice::ParallelSlice as _,
@@ -34,8 +31,10 @@ use zcash_script::solver::ScriptKind;
 use crate::{
     TransferType,
     data_api::{
-        DecryptedTransaction, SAPLING_SHARD_HEIGHT, ScannedBlock, TransactionStatus,
-        WalletCommitmentTrees, anchor_retention::AnchorRetention, chain::ChainState,
+        DecryptedTransaction, ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT, ScannedBlock,
+        TransactionStatus, WalletCommitmentTrees,
+        anchor_retention::{AnchorRetention, AnchorRetentionInterval, PoolMigrationParams},
+        chain::ChainState,
         ll::ReceivedShieldedOutput,
     },
     scanning::ScanError,
@@ -43,9 +42,6 @@ use crate::{
 };
 
 use super::{LowLevelWalletRead, LowLevelWalletWrite, PutBlockMetaError, TxMeta};
-
-#[cfg(feature = "orchard")]
-use crate::data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationParams};
 
 #[cfg(feature = "transparent-inputs")]
 use {
@@ -295,11 +291,9 @@ pub struct PutBlocksRows {
     pub sapling_commitments: Vec<(sapling::Node, Retention<BlockHeight>)>,
     /// The ordered vector of note commitments for Orchard outputs, beginning at the position
     /// following the final Orchard tree state of the `from_state` argument.
-    #[cfg(feature = "orchard")]
     pub orchard_commitments: Vec<(orchard::tree::MerkleHashOrchard, Retention<BlockHeight>)>,
     /// The ordered vector of note commitments for Ironwood outputs, beginning at the position
     /// following the final Ironwood tree state of the `from_state` argument.
-    #[cfg(feature = "orchard")]
     pub ironwood_commitments: Vec<(orchard::tree::MerkleHashOrchard, Retention<BlockHeight>)>,
     /// The note commitment tree positions of outputs received by the wallet, for use with
     /// [`LowLevelWalletWrite::notify_scan_complete`].
@@ -375,7 +369,6 @@ where
             + u64::try_from(initial_block.sapling().commitments().len()).unwrap()
             == u64::from(initial_block.sapling().final_tree_size());
     }
-    #[cfg(feature = "orchard")]
     {
         initial_block_sequential &= from_state.final_orchard_tree().tree_size()
             + u64::try_from(initial_block.orchard().commitments().len()).unwrap()
@@ -400,9 +393,7 @@ where
     );
 
     let mut sapling_commitments = vec![];
-    #[cfg(feature = "orchard")]
     let mut orchard_commitments = vec![];
-    #[cfg(feature = "orchard")]
     let mut ironwood_commitments = vec![];
     let mut last_scanned_height = None;
     let mut note_positions = vec![];
@@ -429,13 +420,9 @@ where
                 block.block_time(),
                 block.sapling().final_tree_size(),
                 block.sapling().commitments().len().try_into().unwrap(),
-                #[cfg(feature = "orchard")]
                 block.orchard().final_tree_size(),
-                #[cfg(feature = "orchard")]
                 block.orchard().commitments().len().try_into().unwrap(),
-                #[cfg(feature = "orchard")]
                 block.ironwood().final_tree_size(),
-                #[cfg(feature = "orchard")]
                 block.ironwood().commitments().len().try_into().unwrap(),
             )
             .map_err(|error| match error {
@@ -479,9 +466,7 @@ where
                 #[cfg(feature = "transparent-inputs")]
                 tx.transparent_spends().iter().map(|spend| spend.outpoint()),
                 tx.sapling_spends().iter().map(|spend| spend.nf()),
-                #[cfg(feature = "orchard")]
                 tx.orchard_spends().iter().map(|spend| spend.nf()),
-                #[cfg(feature = "orchard")]
                 tx.ironwood_spends().iter().map(|spend| spend.nf()),
             )
             .map_err(PutBlocksError::Storage)?;
@@ -513,7 +498,6 @@ where
             )
             .map_err(PutBlocksError::Storage)?;
 
-            #[cfg(feature = "orchard")]
             put_shielded_outputs(
                 wallet_db,
                 params,
@@ -541,7 +525,6 @@ where
             )
             .map_err(PutBlocksError::Storage)?;
 
-            #[cfg(feature = "orchard")]
             put_shielded_outputs(
                 wallet_db,
                 params,
@@ -595,12 +578,10 @@ where
                 .track_block_sapling_nullifiers(block.height(), block.sapling().nullifier_map())
                 .map_err(PutBlocksError::Storage)?;
 
-            #[cfg(feature = "orchard")]
             wallet_db
                 .track_block_orchard_nullifiers(block.height(), block.orchard().nullifier_map())
                 .map_err(PutBlocksError::Storage)?;
 
-            #[cfg(feature = "orchard")]
             wallet_db
                 .track_block_ironwood_nullifiers(block.height(), block.ironwood().nullifier_map())
                 .map_err(PutBlocksError::Storage)?;
@@ -616,20 +597,16 @@ where
                 .sapling_outputs()
                 .iter()
                 .map(|out| (ShieldedPool::Sapling, out.note_commitment_tree_position()));
-            #[cfg(feature = "orchard")]
             let iter = iter.chain(
                 wtx.orchard_outputs()
                     .iter()
                     .map(|out| (ShieldedPool::Orchard, out.note_commitment_tree_position())),
             );
-            #[cfg(feature = "orchard")]
-            let iter = iter.chain(
+            iter.chain(
                 wtx.ironwood_outputs()
                     .iter()
                     .map(|out| (ShieldedPool::Ironwood, out.note_commitment_tree_position())),
-            );
-
-            iter
+            )
         }));
 
         last_scanned_height = Some(block.height());
@@ -643,7 +620,6 @@ where
                 .map(|(_, r)| *r)
                 .collect::<Vec<_>>()
         );
-        #[cfg(feature = "orchard")]
         trace!(
             "Orchard commitments for {:?}: {:?}",
             last_scanned_height,
@@ -655,9 +631,7 @@ where
         );
 
         sapling_commitments.extend(block_commitments.sapling);
-        #[cfg(feature = "orchard")]
         orchard_commitments.extend(block_commitments.orchard);
-        #[cfg(feature = "orchard")]
         ironwood_commitments.extend(block_commitments.ironwood);
     }
 
@@ -685,9 +659,7 @@ where
 
     Ok(PutBlocksRows {
         sapling_commitments,
-        #[cfg(feature = "orchard")]
         orchard_commitments,
-        #[cfg(feature = "orchard")]
         ironwood_commitments,
         note_positions,
         last_scanned_height,
@@ -746,9 +718,7 @@ where
     )?;
 
     let mut sapling_commitments = rows.sapling_commitments;
-    #[cfg(feature = "orchard")]
     let mut orchard_commitments = rows.orchard_commitments;
-    #[cfg(feature = "orchard")]
     let mut ironwood_commitments = rows.ironwood_commitments;
     let note_positions = rows.note_positions;
     let last_scanned_height = rows.last_scanned_height;
@@ -762,9 +732,7 @@ where
             chain_tip,
             anchor_retention,
             &sapling_commitments,
-            #[cfg(feature = "orchard")]
             &orchard_commitments,
-            #[cfg(feature = "orchard")]
             &ironwood_commitments,
         );
         let checkpoint_floor = checkpoints.checkpoint_floor;
@@ -776,7 +744,6 @@ where
             anchor_retention,
             &mut checkpoints.sapling,
         );
-        #[cfg(feature = "orchard")]
         assign_block_end_retention(
             &mut orchard_commitments,
             Position::from(from_state.final_orchard_tree().tree_size()),
@@ -784,7 +751,6 @@ where
             anchor_retention,
             &mut checkpoints.orchard,
         );
-        #[cfg(feature = "orchard")]
         assign_block_end_retention(
             &mut ironwood_commitments,
             Position::from(from_state.final_ironwood_tree().tree_size()),
@@ -801,7 +767,6 @@ where
             CHUNK_SIZE,
         );
 
-        #[cfg(feature = "orchard")]
         let orchard_subtrees = build_subtrees::<_, ORCHARD_SHARD_HEIGHT>(
             Position::from(from_state.final_orchard_tree().tree_size()),
             &orchard_commitments,
@@ -810,7 +775,6 @@ where
 
         // The Ironwood note commitment tree is Orchard-shaped and so uses the Orchard shard
         // height, but is a distinct pool with its own tree.
-        #[cfg(feature = "orchard")]
         let ironwood_subtrees = build_subtrees::<_, ORCHARD_SHARD_HEIGHT>(
             Position::from(from_state.final_ironwood_tree().tree_size()),
             &ironwood_commitments,
@@ -844,7 +808,6 @@ where
         }
 
         // Update the Orchard note commitment tree with all newly read note commitments
-        #[cfg(feature = "orchard")]
         {
             let mut orchard_subtrees = orchard_subtrees.into_iter();
             let mut missing_checkpoints = checkpoints.orchard.into_iter();
@@ -871,7 +834,6 @@ where
         }
 
         // Update the Ironwood note commitment tree with all newly read note commitments
-        #[cfg(feature = "orchard")]
         {
             let mut ironwood_subtrees = ironwood_subtrees.into_iter();
             let mut missing_checkpoints = checkpoints.ironwood.into_iter();
@@ -1058,7 +1020,6 @@ where
     // does not expose it, and adding a second accessor for a grid the store is the authority on is
     // exactly how two call sites come to disagree. Thread the store's parameters in here if a
     // future clause ever consults the grid.
-    #[cfg(feature = "orchard")]
     {
         let migration_params = PoolMigrationParams::new(
             zcash_protocol::zip318::BlockSpacing::for_network(params),
@@ -1083,13 +1044,11 @@ where
             .iter()
             .flat_map(|b| b.shielded_spends().iter())
             .map(|spend| spend.nullifier()),
-        #[cfg(feature = "orchard")]
         d_tx.tx()
             .orchard_bundle()
             .iter()
             .flat_map(|b| b.actions().iter())
             .map(|action| action.nullifier()),
-        #[cfg(feature = "orchard")]
         d_tx.tx()
             .ironwood_bundle()
             .iter()
@@ -1106,7 +1065,6 @@ where
     {
         tx_has_wallet_outputs |= !d_tx.sapling_outputs().is_empty();
 
-        #[cfg(feature = "orchard")]
         {
             tx_has_wallet_outputs |= !d_tx.orchard_outputs().is_empty();
             tx_has_wallet_outputs |= !d_tx.ironwood_outputs().is_empty();
@@ -1141,7 +1099,6 @@ where
         },
     )?;
 
-    #[cfg(feature = "orchard")]
     put_shielded_outputs(
         wallet_db,
         params,
@@ -1160,7 +1117,6 @@ where
 
     // Ironwood outputs are Orchard-shaped but belong to a distinct pool; store them in the
     // Ironwood tables rather than misfiling them alongside Orchard notes.
-    #[cfg(feature = "orchard")]
     put_shielded_outputs(
         wallet_db,
         params,
@@ -1361,8 +1317,8 @@ fn mark_notes_spent<'a, DbT>(
         Item = &'a transparent::bundle::OutPoint,
     >,
     sapling_nfs: impl Iterator<Item = &'a sapling::Nullifier>,
-    #[cfg(feature = "orchard")] orchard_nfs: impl Iterator<Item = &'a orchard::note::Nullifier>,
-    #[cfg(feature = "orchard")] ironwood_nfs: impl Iterator<Item = &'a orchard::note::Nullifier>,
+    orchard_nfs: impl Iterator<Item = &'a orchard::note::Nullifier>,
+    ironwood_nfs: impl Iterator<Item = &'a orchard::note::Nullifier>,
 ) -> Result<bool, <DbT as LowLevelWalletRead>::Error>
 where
     DbT: LowLevelWalletWrite,
@@ -1381,13 +1337,11 @@ where
     }
 
     // Mark Orchard notes as spent when we observe their nullifiers.
-    #[cfg(feature = "orchard")]
     for nf in orchard_nfs {
         has_wallet_shielded_spend |= wallet_db.mark_orchard_note_spent(nf, tx_ref)?;
     }
 
     // Mark Ironwood notes as spent when we observe their nullifiers.
-    #[cfg(feature = "orchard")]
     for nf in ironwood_nfs {
         has_wallet_shielded_spend |= wallet_db.mark_ironwood_note_spent(nf, tx_ref)?;
     }
@@ -2079,10 +2033,8 @@ pub struct BatchCheckpoints {
     /// The checkpoints to add to the Sapling tree, each at the tree position it refers to.
     pub sapling: Vec<(BlockHeight, Checkpoint)>,
     /// The checkpoints to add to the Orchard tree.
-    #[cfg(feature = "orchard")]
     pub orchard: Vec<(BlockHeight, Checkpoint)>,
     /// The checkpoints to add to the Ironwood tree.
-    #[cfg(feature = "orchard")]
     pub ironwood: Vec<(BlockHeight, Checkpoint)>,
 }
 
@@ -2109,14 +2061,14 @@ pub struct BatchCheckpoints {
 /// in bulk, or building shards out of band) applies the same rule rather than rediscovering
 /// it. Such a caller assigns the block-end retentions of the commitments it builds with
 /// [`assign_block_end_retention`], then hands the entries that remain to [`update_tree`].
-pub fn batch_checkpoints<SH, #[cfg(feature = "orchard")] OH>(
+pub fn batch_checkpoints<SH, OH>(
     from_state: &ChainState,
     last_scanned_height: BlockHeight,
     chain_tip: Option<BlockHeight>,
     anchor_retention: Option<&AnchorRetention>,
     sapling_commitments: &[(SH, Retention<BlockHeight>)],
-    #[cfg(feature = "orchard")] orchard_commitments: &[(OH, Retention<BlockHeight>)],
-    #[cfg(feature = "orchard")] ironwood_commitments: &[(OH, Retention<BlockHeight>)],
+    orchard_commitments: &[(OH, Retention<BlockHeight>)],
+    ironwood_commitments: &[(OH, Retention<BlockHeight>)],
 ) -> BatchCheckpoints {
     let checkpoint_floor = checkpoint_floor(chain_tip, last_scanned_height);
 
@@ -2125,12 +2077,10 @@ pub fn batch_checkpoints<SH, #[cfg(feature = "orchard")] OH>(
         Position::from(from_state.final_sapling_tree().tree_size()),
         sapling_commitments,
     );
-    #[cfg(feature = "orchard")]
     let orchard_block_ends = block_end_positions(
         Position::from(from_state.final_orchard_tree().tree_size()),
         orchard_commitments,
     );
-    #[cfg(feature = "orchard")]
     let ironwood_block_ends = block_end_positions(
         Position::from(from_state.final_ironwood_tree().tree_size()),
         ironwood_commitments,
@@ -2145,12 +2095,8 @@ pub fn batch_checkpoints<SH, #[cfg(feature = "orchard")] OH>(
             .collect::<BTreeSet<BlockHeight>>()
     };
     let sapling_created = created_heights(&sapling_block_ends);
-    #[cfg(feature = "orchard")]
     let orchard_created = created_heights(&orchard_block_ends);
-    #[cfg(feature = "orchard")]
     let ironwood_created = created_heights(&ironwood_block_ends);
-    #[cfg(not(feature = "orchard"))]
-    let (orchard_created, ironwood_created) = (BTreeSet::new(), BTreeSet::new());
 
     let window_heights = (u32::from(from_state.block_height()) + 1
         ..=u32::from(last_scanned_height))
@@ -2166,8 +2112,6 @@ pub fn batch_checkpoints<SH, #[cfg(feature = "orchard")] OH>(
         from_state.block_height() + 1..=last_scanned_height,
         &window_heights,
     );
-    #[cfg(not(feature = "orchard"))]
-    let _ = (ensure_orchard, ensure_ironwood);
 
     BatchCheckpoints {
         checkpoint_floor,
@@ -2177,14 +2121,12 @@ pub fn batch_checkpoints<SH, #[cfg(feature = "orchard")] OH>(
             &sapling_block_ends,
             from_state.final_sapling_tree(),
         ),
-        #[cfg(feature = "orchard")]
         orchard: ensure_checkpoints(
             ensure_orchard.iter(),
             &orchard_created,
             &orchard_block_ends,
             from_state.final_orchard_tree(),
         ),
-        #[cfg(feature = "orchard")]
         ironwood: ensure_checkpoints(
             ensure_ironwood.iter(),
             &ironwood_created,
@@ -2262,12 +2204,10 @@ pub fn assign_block_end_retention<H>(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "orchard")]
-    use {super::cross_pool_ensure_heights, std::collections::BTreeSet};
 
     use core::num::NonZeroU32;
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         sync::atomic::{AtomicUsize, Ordering},
     };
 
@@ -2279,11 +2219,9 @@ mod tests {
     };
     use zcash_protocol::consensus::BlockHeight;
 
-    #[cfg(feature = "orchard")]
-    use super::batch_ensure_heights;
     use super::{
-        SPEND_MAP_RETENTION_BLOCKS, build_subtrees, should_retain_anchor, should_track_spends,
-        spend_tracking_floor,
+        SPEND_MAP_RETENTION_BLOCKS, batch_ensure_heights, build_subtrees,
+        cross_pool_ensure_heights, should_retain_anchor, should_track_spends, spend_tracking_floor,
     };
     use crate::data_api::{
         SAPLING_SHARD_HEIGHT,
@@ -2396,7 +2334,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "orchard")]
     prop_compose! {
         /// An arbitrary set of note-commitment-tree checkpoint block heights.
         fn arb_heights()(
@@ -2406,7 +2343,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "orchard")]
     fn union(a: &BTreeSet<BlockHeight>, b: &BTreeSet<BlockHeight>) -> BTreeSet<BlockHeight> {
         a.union(b).copied().collect()
     }
@@ -2417,7 +2353,6 @@ mod tests {
         /// set of checkpoint heights. This is the invariant that keeps cross-pool rewinds
         /// consistent.
         #[test]
-        #[cfg(feature = "orchard")]
         fn ensure_heights_align_all_pools(
             sapling in arb_heights(),
             orchard in arb_heights(),
@@ -2443,7 +2378,6 @@ mod tests {
         /// the Sapling and Orchard trees is unchanged from the prior two-pool behavior: each
         /// ensures the other's heights, and the empty Ironwood tree ensures the union of both.
         #[test]
-        #[cfg(feature = "orchard")]
         fn ensure_heights_degrade_to_two_pools(
             sapling in arb_heights(),
             orchard in arb_heights(),
@@ -2465,7 +2399,6 @@ mod tests {
     /// checkpoint, it never creates one. So the boundary is checkpointed by this step or by nothing,
     /// and "by nothing" is silent — the wallet keeps scanning, balances stay correct, and only a
     /// transaction pre-signed against that boundary ever notices, by being unprovable forever.
-    #[cfg(feature = "orchard")]
     #[test]
     fn retained_boundary_on_a_commitment_free_block_is_ensured() {
         let h = BlockHeight::from;
@@ -2517,7 +2450,6 @@ mod tests {
     /// The retention step is additive, never substitutive: with no policy the result is EXACTLY
     /// `cross_pool_ensure_heights`. This is what makes the composition safe to adopt at every call
     /// site — a consumer that does not pre-sign against boundaries sees byte-identical behaviour.
-    #[cfg(feature = "orchard")]
     #[test]
     fn no_retention_policy_is_exactly_cross_pool() {
         let h = BlockHeight::from;

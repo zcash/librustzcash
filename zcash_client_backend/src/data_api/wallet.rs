@@ -50,6 +50,7 @@ use crate::{
     data_api::{
         Account, MaxSpendMode, NoteCommitmentTree, SentTransaction, SentTransactionOutput,
         WalletCommitmentTrees, WalletRead, WalletWrite,
+        anchor_retention::PoolMigrationParams,
         error::{AddressExpiryError, Error},
         wallet::input_selection::propose_send_max,
     },
@@ -83,21 +84,13 @@ use zcash_primitives::transaction::{
 };
 use zcash_protocol::{
     PoolType, ShieldedPool,
-    consensus::{self, BlockHeight},
+    consensus::{self, BlockHeight, NetworkUpgrade},
     memo::MemoBytes,
     value::Zatoshis,
-    zip318::AnchorGrid,
+    zip318::{AnchorGrid, PoolMigrationConstants},
 };
 use zip32::Scope;
 use zip321::Payment;
-#[cfg(feature = "orchard")]
-use {
-    crate::data_api::anchor_retention::PoolMigrationParams,
-    zcash_protocol::zip318::PoolMigrationConstants,
-};
-
-#[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
-use zcash_protocol::consensus::NetworkUpgrade;
 
 #[cfg(feature = "transparent-inputs")]
 use {
@@ -171,7 +164,6 @@ const PROPRIETARY_PROPOSAL_INFO: &str = "zcash_client_backend:proposal_info";
 #[cfg(feature = "pczt")]
 const PROPRIETARY_OUTPUT_INFO: &str = "zcash_client_backend:output_info";
 
-#[cfg(feature = "orchard")]
 fn ironwood_active_at<ParamsT: consensus::Parameters, H: Into<BlockHeight>>(
     params: &ParamsT,
     target_height: H,
@@ -875,12 +867,10 @@ where
     // will actually be built against. The STANDARD ZIP 317 rule is asked, not the caller's: a
     // proposal built on a fixed non-standard rule would otherwise be compared against its own fee
     // and always agree, which is precisely the case ZIP 318 forbids.
-    #[cfg(feature = "orchard")]
     let canonical_fee = crate::fees::canonical_crossing_fee(params, target_height.into()).ok();
 
     // The whole attempt is Orchard-gated: without that feature there is no Ironwood pool to cross
     // into, so there is no canonical crossing to construct.
-    #[cfg(feature = "orchard")]
     let bucketed_policy = canonical_crossing_candidate(params, &zip318, &request, target_height)
         .then(|| params.activation_height(NetworkUpgrade::Nu6_3))
         .flatten()
@@ -900,7 +890,6 @@ where
     // whose build must fail with `AnchorNotFound`. Under repaired retention the miss is
     // temporary: freshly scanned boundaries rotate into the age-1 position within about a grid
     // interval of upgrading.
-    #[cfg(feature = "orchard")]
     let bucketed_policy = match bucketed_policy {
         Some(policy) => wallet_db
             .anchor_computable(ShieldedPool::Orchard, policy.anchor_height(target_height))
@@ -909,7 +898,6 @@ where
         None => None,
     };
 
-    #[cfg(feature = "orchard")]
     let canonical_attempt = bucketed_policy.map(|bucketed_policy| {
         // Single-note funding is PREFERRED, not merely hoped for: a migration transfer
         // spends exactly one note, and accumulation reaches the target through several
@@ -943,7 +931,6 @@ where
     // parsing, sync state — describes a condition the ordinary attempt would meet just the same,
     // so suppressing it here would replace a precise diagnosis with a silently different
     // transaction, or with an identical failure reported from a second, wasted selection pass.
-    #[cfg(feature = "orchard")]
     let canonical_proposal = match canonical_attempt {
         Some(Ok(proposal)) => {
             // The authoritative test is the one the builder will also apply, so that there is
@@ -959,9 +946,6 @@ where
         Some(Err(InputSelectorError::InsufficientFunds { .. })) | None => None,
         Some(Err(other)) => return Err(other.into()),
     };
-
-    #[cfg(not(feature = "orchard"))]
-    let canonical_proposal = None;
 
     let proposal = match canonical_proposal {
         Some(proposal) => proposal,
@@ -1001,7 +985,6 @@ where
 /// resulting proposal, so a request that passes here but produces a non-canonical proposal is
 /// simply discarded. Keeping the gate loose avoids duplicating address-resolution logic that would
 /// then have to be kept in step with input selection.
-#[cfg(feature = "orchard")]
 fn canonical_crossing_candidate<ParamsT: consensus::Parameters>(
     params: &ParamsT,
     zip318: &PoolMigrationParams,
@@ -1023,7 +1006,6 @@ fn canonical_crossing_candidate<ParamsT: consensus::Parameters>(
 /// Shared by every path that builds a proposal, so that each asks the same question of the same
 /// data. `create_pczt_from_proposal` in particular applies its expiry override after the builder
 /// has run, and so cannot rely on the check inside `build_proposed_transaction`.
-#[cfg(feature = "orchard")]
 fn step_is_canonical_crossing<DbT, ParamsT, N>(
     wallet_db: &DbT,
     params: &ParamsT,
@@ -1380,15 +1362,11 @@ where
 
     let pool_open = match to_pool {
         ShieldedPool::Sapling => !params.is_nu_active(NetworkUpgrade::Nu8, target_height.into()),
-        #[cfg(feature = "orchard")]
         ShieldedPool::Orchard => {
             params.is_nu_active(NetworkUpgrade::Nu5, target_height.into())
                 && !ironwood_active_at(params, target_height)
         }
-        #[cfg(feature = "orchard")]
         ShieldedPool::Ironwood => ironwood_active_at(params, target_height),
-        #[cfg(not(feature = "orchard"))]
-        ShieldedPool::Orchard | ShieldedPool::Ironwood => false,
     };
     if !pool_open {
         return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
@@ -2039,13 +2017,11 @@ struct BuildState<P, AccountId> {
     builder: Builder<P, ()>,
     #[cfg(feature = "transparent-inputs")]
     transparent_input_addresses: HashMap<TransparentAddress, TransparentAddressMetadata>,
-    #[cfg(feature = "orchard")]
     orchard_output_meta: Vec<(
         ShieldedBuildRecipient<AccountId>,
         Zatoshis,
         Option<MemoBytes>,
     )>,
-    #[cfg(feature = "orchard")]
     ironwood_output_meta: Vec<(
         ShieldedBuildRecipient<AccountId>,
         Zatoshis,
@@ -2236,7 +2212,6 @@ where
                                 })
                                 .map_err(Error::from)
                                 .transpose(),
-                            #[cfg(feature = "orchard")]
                             Note::Orchard { .. } => None,
                         })
                         .collect::<Result<Vec<_>, Error<_, _, _, _, _, _>>>()
@@ -2250,7 +2225,6 @@ where
         (None, vec![])
     };
 
-    #[cfg(feature = "orchard")]
     let (orchard_anchor, orchard_inputs) = if proposal_step
         .involves(PoolType::Shielded(ShieldedPool::Orchard))
     {
@@ -2294,8 +2268,6 @@ where
     } else {
         (None, vec![])
     };
-    #[cfg(not(feature = "orchard"))]
-    let orchard_anchor = None;
 
     // The Ironwood bundle is required exactly when the step involves the Ironwood pool, mirroring
     // the Sapling and Orchard gating above. A payment to an Orchard-protocol receiver post-NU6.3
@@ -2303,7 +2275,6 @@ where
     // is therefore captured by `involves(Ironwood)`. Transactions with no Ironwood-pool inputs or
     // outputs (for example a pure-Sapling spend or a transparent-to-Sapling shielding) must not
     // require an Ironwood anchor, even once Ironwood is active.
-    #[cfg(feature = "orchard")]
     let (ironwood_anchor, ironwood_inputs) =
         if proposal_step.involves(PoolType::Shielded(ShieldedPool::Ironwood)) {
             wallet_db
@@ -2350,9 +2321,6 @@ where
             (None, vec![])
         };
 
-    #[cfg(not(feature = "orchard"))]
-    let ironwood_anchor = None;
-
     // Create the transaction. The type of the proposal ensures that there
     // The Ironwood bundle's padding is DERIVED from the step, independently of the Orchard
     // bundle's: it is unpadded for a canonical ZIP 318 crossing and padded otherwise. The two
@@ -2361,10 +2329,7 @@ where
     // from a migration transfer. The fee model reaches the same conclusion from the same data (see
     // `fees::common::single_pool_output_balance`), which is what keeps the computed fee and the
     // built bundle in agreement.
-    #[cfg(feature = "orchard")]
     let ironwood_padding = proposal_step.ironwood_bundle_padding();
-    #[cfg(not(feature = "orchard"))]
-    let ironwood_padding = orchard_pool_padding;
 
     // are no possible transparent inputs, so we ignore those here.
     let mut builder = Builder::new(
@@ -2384,7 +2349,6 @@ where
     // bucketed anchor were chosen to produce. A caller-supplied expiry is refused rather than
     // silently overridden: the padding and anchor are already fixed by this point, so honouring it
     // would emit a transaction that is canonical in every respect but one.
-    #[cfg(feature = "orchard")]
     let expiry_height = {
         if step_is_canonical_crossing(wallet_db, params, proposal_step, min_target_height) {
             match expiry_height {
@@ -2416,9 +2380,7 @@ where
         builder.propose_version(version)?;
     }
 
-    #[cfg(all(feature = "transparent-inputs", not(feature = "orchard")))]
-    let has_shielded_inputs = !sapling_inputs.is_empty();
-    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    #[cfg(feature = "transparent-inputs")]
     let has_shielded_inputs =
         !(sapling_inputs.is_empty() && orchard_inputs.is_empty() && ironwood_inputs.is_empty());
 
@@ -2427,7 +2389,6 @@ where
         if !sapling_inputs.is_empty() {
             sources.push(PoolType::SAPLING);
         }
-        #[cfg(feature = "orchard")]
         if !orchard_inputs.is_empty() || !ironwood_inputs.is_empty() {
             sources.push(PoolType::ORCHARD);
         }
@@ -2458,7 +2419,6 @@ where
 
     // Post-NU6.3 the Orchard bundle enforces the cross-address restriction, so Orchard-pool
     // change must be returned to a spent Orchard note's own address to remain in the Orchard pool
-    #[cfg(feature = "orchard")]
     for (orchard_note, merkle_path) in orchard_inputs.into_iter() {
         builder.add_orchard_spend(
             ufvk.orchard()
@@ -2469,7 +2429,6 @@ where
         )?;
     }
 
-    #[cfg(feature = "orchard")]
     for (ironwood_note, merkle_path) in ironwood_inputs.into_iter() {
         builder.add_ironwood_spend(
             ufvk.orchard()
@@ -2639,15 +2598,10 @@ where
         OvkPolicy::Discard => (None, None),
     };
 
-    #[cfg(feature = "orchard")]
     let mut orchard_output_meta: Vec<(ShieldedBuildRecipient<_>, Zatoshis, Option<MemoBytes>)> =
         vec![];
-    #[cfg(feature = "orchard")]
-    let mut ironwood_output_meta: Vec<(
-        ShieldedBuildRecipient<_>,
-        Zatoshis,
-        Option<MemoBytes>,
-    )> = vec![];
+    let mut ironwood_output_meta: Vec<(ShieldedBuildRecipient<_>, Zatoshis, Option<MemoBytes>)> =
+        vec![];
     let mut sapling_output_meta: Vec<(ShieldedBuildRecipient<_>, Zatoshis, Option<MemoBytes>)> =
         vec![];
     let mut transparent_output_meta: Vec<(
@@ -2694,7 +2648,6 @@ where
                 Ok(())
             };
 
-        #[cfg(feature = "orchard")]
         let add_orchard_output =
             |builder: &mut Builder<_, _>,
              orchard_output_meta: &mut Vec<_>,
@@ -2718,7 +2671,6 @@ where
                 Ok(())
             };
 
-        #[cfg(feature = "orchard")]
         let add_ironwood_output =
             |builder: &mut Builder<_, _>,
              ironwood_output_meta: &mut Vec<_>,
@@ -2784,11 +2736,6 @@ where
             // `zcash_address` recognizes, not against `ua`. Each arm therefore reports a
             // missing receiver as an error.
             Address::Unified(ua) => match output_pool {
-                #[cfg(not(feature = "orchard"))]
-                PoolType::Shielded(ShieldedPool::Orchard) => {
-                    return Err(Error::ProposalNotSupported);
-                }
-                #[cfg(feature = "orchard")]
                 PoolType::Shielded(ShieldedPool::Orchard) => {
                     // Legacy Orchard payment (pre-NU6.3). Once Ironwood is active, input
                     // selection assigns Orchard-receiver payments the Ironwood output pool
@@ -2821,16 +2768,11 @@ where
                         }
                     }
                 }
-                #[cfg(feature = "orchard")]
                 PoolType::Shielded(ShieldedPool::Ironwood) => {
                     // Ironwood payment (post-NU6.3): delivered to the recipient's Orchard
                     // receiver, but through the Ironwood bundle, a pool distinct from Orchard.
                     let to = *ua.orchard().ok_or(ProposalError::PaymentPoolsMismatch)?;
                     add_ironwood_output(&mut builder, &mut ironwood_output_meta, to)?;
-                }
-                #[cfg(not(feature = "orchard"))]
-                PoolType::Shielded(ShieldedPool::Ironwood) => {
-                    return Err(Error::ProposalNotSupported);
                 }
             },
             Address::Sapling(to) => {
@@ -2880,10 +2822,6 @@ where
                 ))
             }
             PoolType::Shielded(ShieldedPool::Orchard) => {
-                #[cfg(not(feature = "orchard"))]
-                return Err(Error::UnsupportedChangeType(output_pool));
-
-                #[cfg(feature = "orchard")]
                 {
                     let orchard_fvk = ufvk
                         .orchard()
@@ -2939,33 +2877,26 @@ where
                 return Err(Error::UnsupportedChangeType(output_pool));
             }
             PoolType::Shielded(ShieldedPool::Ironwood) => {
-                #[cfg(not(feature = "orchard"))]
-                return Err(Error::UnsupportedChangeType(output_pool));
+                let orchard_fvk = ufvk
+                    .orchard()
+                    .ok_or(Error::KeyNotAvailable(PoolType::ORCHARD))?;
 
-                #[cfg(feature = "orchard")]
-                {
-                    let orchard_fvk = ufvk
-                        .orchard()
-                        .ok_or(Error::KeyNotAvailable(PoolType::ORCHARD))?;
+                let change_address = orchard_fvk.address_at(0u32, orchard::keys::Scope::Internal);
 
-                    let change_address =
-                        orchard_fvk.address_at(0u32, orchard::keys::Scope::Internal);
-
-                    builder.add_ironwood_output(
-                        internal_ovk.map(|k| k.into()),
-                        change_address,
-                        change_value.value(),
-                        memo.clone(),
-                    )?;
-                    ironwood_output_meta.push((
-                        ShieldedBuildRecipient::InternalShielded {
-                            receiving_account: account_id,
-                            external_address: None,
-                        },
-                        change_value.value(),
-                        Some(memo),
-                    ))
-                }
+                builder.add_ironwood_output(
+                    internal_ovk.map(|k| k.into()),
+                    change_address,
+                    change_value.value(),
+                    memo.clone(),
+                )?;
+                ironwood_output_meta.push((
+                    ShieldedBuildRecipient::InternalShielded {
+                        receiving_account: account_id,
+                        external_address: None,
+                    },
+                    change_value.value(),
+                    Some(memo),
+                ))
             }
         }
     }
@@ -3081,9 +3012,7 @@ where
         builder,
         #[cfg(feature = "transparent-inputs")]
         transparent_input_addresses,
-        #[cfg(feature = "orchard")]
         orchard_output_meta,
-        #[cfg(feature = "orchard")]
         ironwood_output_meta,
         sapling_output_meta,
         transparent_output_meta,
@@ -3201,15 +3130,12 @@ where
         ],
         None => vec![],
     };
-    #[cfg(feature = "orchard")]
     let orchard_saks: Vec<orchard::keys::SpendAuthorizingKey> = spending_keys
         .usk
         .orchard()
         .map(|sk| sk.into())
         .into_iter()
         .collect();
-    #[cfg(not(feature = "orchard"))]
-    let orchard_saks = vec![];
     let build_result = build_state.builder.build(
         &transparent_signing_set,
         &transparent::builder::NoPqKeys,
@@ -3223,21 +3149,17 @@ where
 
     // The builder adds wallet-internal outputs only to pools for which the spending key holds
     // a key, so the IVK for each such output is present.
-    #[cfg(feature = "orchard")]
     let orchard_fvk: Option<orchard::keys::FullViewingKey> =
         spending_keys.usk.orchard().map(|sk| sk.into());
-    #[cfg(feature = "orchard")]
     let orchard_internal_ivk = orchard_fvk
         .as_ref()
         .map(|fvk| fvk.to_ivk(orchard::keys::Scope::Internal));
     // Same-address Orchard change (post-NU6.3, when spending Orchard notes) is returned to a spent
     // note's own address, which may be external-scoped; try the external IVK as well so such change
     // outputs remain decryptable for recording.
-    #[cfg(feature = "orchard")]
     let orchard_external_ivk = orchard_fvk
         .as_ref()
         .map(|fvk| fvk.to_ivk(orchard::keys::Scope::External));
-    #[cfg(feature = "orchard")]
     let orchard_outputs = build_state.orchard_output_meta.into_iter().enumerate().map(
         |(i, (recipient, value, memo))| {
             let output_index = build_result
@@ -3276,7 +3198,6 @@ where
         },
     );
 
-    #[cfg(feature = "orchard")]
     let ironwood_outputs = build_state
         .ironwood_output_meta
         .into_iter()
@@ -3411,9 +3332,7 @@ where
     );
 
     let mut outputs: Vec<SentTransactionOutput<_>> = vec![];
-    #[cfg(feature = "orchard")]
     outputs.extend(orchard_outputs);
-    #[cfg(feature = "orchard")]
     outputs.extend(ironwood_outputs);
     outputs.extend(sapling_outputs);
     outputs.extend(transparent_outputs);
@@ -3575,7 +3494,6 @@ where
 
     let io_finalized = IoFinalizer::new(created).finalize_io(rng)?;
 
-    #[cfg(feature = "orchard")]
     let orchard_outputs = build_state
         .orchard_output_meta
         .into_iter()
@@ -3593,7 +3511,6 @@ where
         })
         .collect::<HashMap<_, _>>();
 
-    #[cfg(feature = "orchard")]
     let ironwood_outputs = build_state
         .ironwood_output_meta
         .into_iter()
@@ -4533,7 +4450,7 @@ pub fn extract_and_store_transaction_from_pczt<DbT, N>(
         &sapling::circuit::SpendVerifyingKey,
         &sapling::circuit::OutputVerifyingKey,
     )>,
-    #[cfg(feature = "orchard")] orchard_vk: Option<&orchard::circuit::VerifyingKey>,
+    orchard_vk: Option<&orchard::circuit::VerifyingKey>,
 ) -> Result<TxId, ExtractErrT<DbT, N>>
 where
     DbT: WalletWrite + WalletCommitmentTrees,
@@ -4798,7 +4715,6 @@ where
         ))
     }
 
-    #[cfg(feature = "orchard")]
     let orchard_outputs = transaction
         .orchard_bundle()
         .map(|bundle| {
@@ -4832,7 +4748,6 @@ where
         })
         .transpose()?;
 
-    #[cfg(feature = "orchard")]
     let ironwood_outputs = transaction
         .ironwood_bundle()
         .map(|bundle| {
@@ -4971,9 +4886,7 @@ where
         .transpose()?;
 
     let mut outputs: Vec<SentTransactionOutput<_>> = vec![];
-    #[cfg(feature = "orchard")]
     outputs.extend(orchard_outputs.into_iter().flatten());
-    #[cfg(feature = "orchard")]
     outputs.extend(ironwood_outputs.into_iter().flatten());
     outputs.extend(sapling_outputs.into_iter().flatten());
     outputs.extend(transparent_outputs.into_iter().flatten());

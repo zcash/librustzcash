@@ -22,8 +22,6 @@
 //! [`MigrationCrypto`]: zcash_pool_migration::engine::MigrationCrypto
 //! [`zcash_client_memory`]: https://docs.rs/zcash_client_memory
 
-#![cfg(feature = "orchard")]
-
 use core::cell::Cell;
 use std::collections::BTreeMap;
 

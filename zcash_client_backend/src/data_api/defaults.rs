@@ -79,14 +79,7 @@ pub fn find_account_for_address<W: WalletRead, P: consensus::Parameters>(
     let shielded_ua: Option<&UnifiedAddress> = match address {
         Address::Unified(ua) => Some(ua),
         Address::Sapling(pa) => {
-            synthesized_ua = UnifiedAddress::from_receivers(
-                #[cfg(feature = "orchard")]
-                None,
-                Some(**pa),
-                None,
-                None,
-                None,
-            );
+            synthesized_ua = UnifiedAddress::from_receivers(None, Some(**pa), None, None, None);
             synthesized_ua.as_ref()
         }
         Address::Transparent(_) | Address::Tex(_) => None,

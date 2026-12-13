@@ -24,7 +24,6 @@ use crate::data_api::{
 pub mod common;
 #[cfg(feature = "non-standard-fees")]
 pub mod fixed;
-#[cfg(feature = "orchard")]
 pub mod orchard;
 pub mod sapling;
 pub mod standard;
@@ -161,13 +160,11 @@ impl ChangeValue {
     }
 
     /// Constructs a new change value that will be created as an Orchard output.
-    #[cfg(feature = "orchard")]
     pub fn orchard(value: Zatoshis, memo: Option<MemoBytes>) -> Self {
         Self::shielded(ShieldedPool::Orchard, value, memo)
     }
 
     /// Constructs a new change value that will be created as an Ironwood output.
-    #[cfg(feature = "orchard")]
     pub fn ironwood(value: Zatoshis, memo: Option<MemoBytes>) -> Self {
         Self::shielded(ShieldedPool::Ironwood, value, memo)
     }
@@ -224,11 +221,9 @@ impl ChangeValue {
 
 /// Orchard actions in a canonical ZIP 318 crossing: the spend and its change, or a padding dummy
 /// when the note's value exactly covers the crossing and its fee.
-#[cfg(feature = "orchard")]
 const CANONICAL_CROSSING_ORCHARD_ACTIONS: usize = 2;
 
 /// Ironwood actions in a canonical ZIP 318 crossing: the single unpadded output.
-#[cfg(feature = "orchard")]
 const CANONICAL_CROSSING_IRONWOOD_ACTIONS: usize = 1;
 
 /// The canonical ZIP 318 crossing's fee under the ZIP 317 marginal fee in effect at
@@ -242,7 +237,6 @@ const CANONICAL_CROSSING_IRONWOOD_ACTIONS: usize = 1;
 /// would otherwise be compared against its own fee and always agree.
 ///
 /// [`zip317::marginal_fee`]: zcash_primitives::transaction::fees::zip317::marginal_fee
-#[cfg(feature = "orchard")]
 pub fn canonical_crossing_fee<P: consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
@@ -281,24 +275,16 @@ pub struct TransactionBalance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DummyOutputCounts {
     sapling: usize,
-    #[cfg(feature = "orchard")]
     orchard: usize,
-    #[cfg(feature = "orchard")]
     ironwood: usize,
 }
 
 impl DummyOutputCounts {
     /// Constructs per-pool dummy-output counts.
-    pub fn new(
-        sapling: usize,
-        #[cfg(feature = "orchard")] orchard: usize,
-        #[cfg(feature = "orchard")] ironwood: usize,
-    ) -> Self {
+    pub fn new(sapling: usize, orchard: usize, ironwood: usize) -> Self {
         Self {
             sapling,
-            #[cfg(feature = "orchard")]
             orchard,
-            #[cfg(feature = "orchard")]
             ironwood,
         }
     }
@@ -309,13 +295,11 @@ impl DummyOutputCounts {
     }
 
     /// Returns the number of Orchard dummy outputs.
-    #[cfg(feature = "orchard")]
     pub fn orchard(&self) -> usize {
         self.orchard
     }
 
     /// Returns the number of Ironwood dummy outputs.
-    #[cfg(feature = "orchard")]
     pub fn ironwood(&self) -> usize {
         self.ironwood
     }
@@ -402,11 +386,9 @@ pub enum ChangeError<E, NoteRefT> {
         sapling: Vec<NoteRefT>,
         /// The identifiers for Orchard inputs that could not be determined to
         /// have economic value in the context of this input selection.
-        #[cfg(feature = "orchard")]
         orchard: Vec<NoteRefT>,
         /// The identifiers for Ironwood inputs that could not be determined to
         /// have economic value in the context of this input selection.
-        #[cfg(feature = "orchard")]
         ironwood: Vec<NoteRefT>,
     },
     /// The change strategy would send change to a pool in which the account cannot receive
@@ -434,15 +416,10 @@ impl<CE: fmt::Display, N: fmt::Display> fmt::Display for ChangeError<CE, N> {
             ChangeError::DustInputs {
                 transparent,
                 sapling,
-                #[cfg(feature = "orchard")]
                 orchard,
-                #[cfg(feature = "orchard")]
                 ironwood,
             } => {
-                #[cfg(feature = "orchard")]
                 let orchard_len = orchard.len() + ironwood.len();
-                #[cfg(not(feature = "orchard"))]
-                let orchard_len = 0;
 
                 // we can't encode the UA to its string representation because we
                 // don't have network parameters here
@@ -774,7 +751,7 @@ pub trait ChangeStrategy {
     /// the inputs from most to least preferred to spend within each pool, so that the most
     /// preferred ones are less likely to be indicated to remove.
     ///
-    /// - `ironwood`: the Ironwood bundle view (behind the `orchard` feature). A V6
+    /// - `ironwood`: the Ironwood bundle view. A V6
     ///   transaction carries a separate Ironwood bundle, distinct from `orchard`,
     ///   with its own action count; pass an empty view when nothing targets the
     ///   Ironwood pool.
@@ -798,8 +775,8 @@ pub trait ChangeStrategy {
         transparent_inputs: &[impl transparent::InputView],
         transparent_outputs: &[impl transparent::OutputView],
         sapling: &impl sapling::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] orchard: &impl orchard::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] ironwood: &impl orchard::BundleView<NoteRefT>,
+        orchard: &impl orchard::BundleView<NoteRefT>,
+        ironwood: &impl orchard::BundleView<NoteRefT>,
         ephemeral_balance: Option<EphemeralBalance>,
         wallet_meta: &Self::AccountMetaT,
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>>;
@@ -817,7 +794,7 @@ pub(crate) mod tests {
     use zcash_primitives::transaction::fees::{
         FeeRule as _,
         transparent::{self, InputSize},
-        zip317::{GRACE_ACTIONS, minimum_fee},
+        zip317::{GRACE_ACTIONS, marginal_fee, minimum_fee},
     };
     use zcash_protocol::{
         consensus::{Network, NetworkUpgrade, Parameters},
@@ -828,9 +805,6 @@ pub(crate) mod tests {
         data_api::{ChangeReceivers, testing::pool::nu7_activating_network},
         fees::{SplitPolicy, StandardFeeRule, zip317::Zip317FeeRule as _},
     };
-
-    #[cfg(feature = "orchard")]
-    use zcash_primitives::transaction::fees::zip317::marginal_fee;
 
     /// The seed of the account of [`all_change_receivers`].
     const ALL_RECEIVERS_SEED: [u8; 32] = [0; 32];
@@ -907,7 +881,6 @@ pub(crate) mod tests {
             100_000
         );
 
-        #[cfg(feature = "orchard")]
         {
             /// The number of logical actions in a canonical ZIP 318 crossing: two Orchard
             /// actions plus one unpadded Ironwood action, which together exceed the grace
@@ -968,13 +941,11 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(feature = "orchard")]
     pub(crate) struct TestOrchardInput {
         pub note_id: u32,
         pub value: Zatoshis,
     }
 
-    #[cfg(feature = "orchard")]
     impl super::orchard::InputView<u32> for TestOrchardInput {
         fn note_id(&self) -> &u32 {
             &self.note_id

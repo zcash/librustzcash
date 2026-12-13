@@ -151,7 +151,6 @@ pub use locking::OutputLockStore;
 pub use locking::ambassador_impl_OutputLockStore;
 pub mod scanning;
 pub mod wallet;
-#[cfg(feature = "orchard")]
 pub mod zip318;
 
 #[cfg(any(test, feature = "test-dependencies"))]
@@ -181,14 +180,12 @@ pub const SAPLING_SHARD_HEIGHT: u8 = sapling::NOTE_COMMITMENT_TREE_DEPTH / 2;
 ///
 /// This conforms to the structure of subtree data returned by
 /// `lightwalletd` when using the `GetSubtreeRoots` GRPC call.
-#[cfg(feature = "orchard")]
 pub const ORCHARD_SHARD_HEIGHT: u8 = { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 } / 2;
 
 /// The height of subtree roots in the Ironwood note commitment tree.
 ///
 /// This conforms to the structure of subtree data returned by
 /// `lightwalletd` when using the `GetSubtreeRoots` GRPC call.
-#[cfg(feature = "orchard")]
 pub const IRONWOOD_SHARD_HEIGHT: u8 = { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 } / 2;
 
 /// An enumeration of constraints that can be applied when querying for nullifiers for notes
@@ -949,9 +946,7 @@ pub struct WalletSummary<AccountId: Eq + Hash> {
     fully_scanned_height: BlockHeight,
     progress: Progress,
     next_sapling_subtree_index: u64,
-    #[cfg(feature = "orchard")]
     next_orchard_subtree_index: u64,
-    #[cfg(feature = "orchard")]
     next_ironwood_subtree_index: u64,
 }
 
@@ -963,8 +958,8 @@ impl<AccountId: Eq + Hash> WalletSummary<AccountId> {
         fully_scanned_height: BlockHeight,
         progress: Progress,
         next_sapling_subtree_index: u64,
-        #[cfg(feature = "orchard")] next_orchard_subtree_index: u64,
-        #[cfg(feature = "orchard")] next_ironwood_subtree_index: u64,
+        next_orchard_subtree_index: u64,
+        next_ironwood_subtree_index: u64,
     ) -> Self {
         Self {
             account_balances,
@@ -972,9 +967,7 @@ impl<AccountId: Eq + Hash> WalletSummary<AccountId> {
             fully_scanned_height,
             progress,
             next_sapling_subtree_index,
-            #[cfg(feature = "orchard")]
             next_orchard_subtree_index,
-            #[cfg(feature = "orchard")]
             next_ironwood_subtree_index,
         }
     }
@@ -1022,14 +1015,12 @@ impl<AccountId: Eq + Hash> WalletSummary<AccountId> {
 
     /// Returns the Orchard subtree index that should start the next range of subtree
     /// roots passed to [`WalletCommitmentTrees::put_orchard_subtree_roots`].
-    #[cfg(feature = "orchard")]
     pub fn next_orchard_subtree_index(&self) -> u64 {
         self.next_orchard_subtree_index
     }
 
     /// Returns the Ironwood subtree index that should start the next range of subtree
     /// roots passed to [`WalletCommitmentTrees::put_ironwood_subtree_roots`].
-    #[cfg(feature = "orchard")]
     pub fn next_ironwood_subtree_index(&self) -> u64 {
         self.next_ironwood_subtree_index
     }
@@ -1046,19 +1037,15 @@ pub trait NoteRetention<NoteRef> {
     /// Returns whether the specified Sapling note should be retained.
     fn should_retain_sapling(&self, note: &ReceivedNote<NoteRef, sapling::Note>) -> bool;
     /// Returns whether the specified Orchard note should be retained.
-    #[cfg(feature = "orchard")]
     fn should_retain_orchard(&self, note: &ReceivedNote<NoteRef, orchard::note::Note>) -> bool;
     /// Returns whether the specified Ironwood note should be retained. Ironwood notes are
     /// Orchard-shaped, so this uses the same note type as Orchard.
-    #[cfg(feature = "orchard")]
     fn should_retain_ironwood(&self, note: &ReceivedNote<NoteRef, orchard::note::Note>) -> bool;
 }
 
 pub(crate) struct SimpleNoteRetention {
     pub(crate) sapling: bool,
-    #[cfg(feature = "orchard")]
     pub(crate) orchard: bool,
-    #[cfg(feature = "orchard")]
     pub(crate) ironwood: bool,
 }
 
@@ -1067,12 +1054,10 @@ impl<NoteRef> NoteRetention<NoteRef> for SimpleNoteRetention {
         self.sapling
     }
 
-    #[cfg(feature = "orchard")]
     fn should_retain_orchard(&self, _: &ReceivedNote<NoteRef, orchard::note::Note>) -> bool {
         self.orchard
     }
 
-    #[cfg(feature = "orchard")]
     fn should_retain_ironwood(&self, _: &ReceivedNote<NoteRef, orchard::note::Note>) -> bool {
         self.ironwood
     }
@@ -1082,38 +1067,28 @@ impl<NoteRef> NoteRetention<NoteRef> for SimpleNoteRetention {
 #[derive(Debug)]
 pub struct ReceivedNotes<NoteRef> {
     sapling: Vec<ReceivedNote<NoteRef, sapling::Note>>,
-    #[cfg(feature = "orchard")]
     orchard: Vec<ReceivedNote<NoteRef, orchard::note::Note>>,
     // Ironwood notes are Orchard-shaped `orchard::note::Note` values (note plaintext version 3),
     // but are tracked as a distinct pool so that Orchard and Ironwood value and bundle action
     // counts are accounted for separately.
-    #[cfg(feature = "orchard")]
     ironwood: Vec<ReceivedNote<NoteRef, orchard::note::Note>>,
 }
 
 impl<NoteRef> ReceivedNotes<NoteRef> {
     /// Construct a new empty [`ReceivedNotes`].
     pub fn empty() -> Self {
-        Self::new(
-            vec![],
-            #[cfg(feature = "orchard")]
-            vec![],
-            #[cfg(feature = "orchard")]
-            vec![],
-        )
+        Self::new(vec![], vec![], vec![])
     }
 
     /// Construct a new [`ReceivedNotes`] from its constituent parts.
     pub fn new(
         sapling: Vec<ReceivedNote<NoteRef, sapling::Note>>,
-        #[cfg(feature = "orchard")] orchard: Vec<ReceivedNote<NoteRef, orchard::note::Note>>,
-        #[cfg(feature = "orchard")] ironwood: Vec<ReceivedNote<NoteRef, orchard::note::Note>>,
+        orchard: Vec<ReceivedNote<NoteRef, orchard::note::Note>>,
+        ironwood: Vec<ReceivedNote<NoteRef, orchard::note::Note>>,
     ) -> Self {
         Self {
             sapling,
-            #[cfg(feature = "orchard")]
             orchard,
-            #[cfg(feature = "orchard")]
             ironwood,
         }
     }
@@ -1129,25 +1104,21 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
     }
 
     /// Returns the set of spendable Orchard notes.
-    #[cfg(feature = "orchard")]
     pub fn orchard(&self) -> &[ReceivedNote<NoteRef, orchard::note::Note>] {
         self.orchard.as_ref()
     }
 
     /// Consumes this value and returns the Orchard notes contained within it.
-    #[cfg(feature = "orchard")]
     pub fn take_orchard(self) -> Vec<ReceivedNote<NoteRef, orchard::note::Note>> {
         self.orchard
     }
 
     /// Returns the set of spendable Ironwood notes.
-    #[cfg(feature = "orchard")]
     pub fn ironwood(&self) -> &[ReceivedNote<NoteRef, orchard::note::Note>] {
         self.ironwood.as_ref()
     }
 
     /// Consumes this value and returns the Ironwood notes contained within it.
-    #[cfg(feature = "orchard")]
     pub fn take_ironwood(self) -> Vec<ReceivedNote<NoteRef, orchard::note::Note>> {
         self.ironwood
     }
@@ -1160,7 +1131,6 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
     }
 
     /// Computes the total value of Orchard notes.
-    #[cfg(feature = "orchard")]
     pub fn orchard_value(&self) -> Result<Zatoshis, BalanceError> {
         self.orchard.iter().try_fold(Zatoshis::ZERO, |acc, n| {
             (acc + n.note_value()?).ok_or(BalanceError::Overflow)
@@ -1168,7 +1138,6 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
     }
 
     /// Computes the total value of Ironwood notes.
-    #[cfg(feature = "orchard")]
     pub fn ironwood_value(&self) -> Result<Zatoshis, BalanceError> {
         self.ironwood.iter().try_fold(Zatoshis::ZERO, |acc, n| {
             (acc + n.note_value()?).ok_or(BalanceError::Overflow)
@@ -1177,21 +1146,13 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
 
     /// Computes the total value of spendable inputs
     pub fn total_value(&self) -> Result<Zatoshis, BalanceError> {
-        #[cfg(not(feature = "orchard"))]
-        return self.sapling_value();
-
-        #[cfg(feature = "orchard")]
-        return (self.sapling_value()? + self.orchard_value()? + self.ironwood_value()?)
-            .ok_or(BalanceError::Overflow);
+        (self.sapling_value()? + self.orchard_value()? + self.ironwood_value()?)
+            .ok_or(BalanceError::Overflow)
     }
 
     /// Returns whether the collection contains no notes in any pool.
     pub fn is_empty(&self) -> bool {
-        #[cfg(not(feature = "orchard"))]
-        return self.sapling.is_empty();
-
-        #[cfg(feature = "orchard")]
-        return self.sapling.is_empty() && self.orchard.is_empty() && self.ironwood.is_empty();
+        self.sapling.is_empty() && self.orchard.is_empty() && self.ironwood.is_empty()
     }
 
     /// Consumes this collection, returning one holding only the OLDEST single note whose value
@@ -1222,16 +1183,9 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
                     if let Some(note) = take_oldest_covering(&mut self.sapling, |n| {
                         n.note_value().is_ok_and(|v| v >= value)
                     }) {
-                        return Self::new(
-                            vec![note],
-                            #[cfg(feature = "orchard")]
-                            vec![],
-                            #[cfg(feature = "orchard")]
-                            vec![],
-                        );
+                        return Self::new(vec![note], vec![], vec![]);
                     }
                 }
-                #[cfg(feature = "orchard")]
                 ShieldedPool::Orchard => {
                     if let Some(note) = take_oldest_covering(&mut self.orchard, |n| {
                         n.note_value().is_ok_and(|v| v >= value)
@@ -1239,7 +1193,6 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
                         return Self::new(vec![], vec![note], vec![]);
                     }
                 }
-                #[cfg(feature = "orchard")]
                 ShieldedPool::Ironwood => {
                     if let Some(note) = take_oldest_covering(&mut self.ironwood, |n| {
                         n.note_value().is_ok_and(|v| v >= value)
@@ -1247,8 +1200,6 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
                         return Self::new(vec![], vec![], vec![note]);
                     }
                 }
-                #[cfg(not(feature = "orchard"))]
-                ShieldedPool::Orchard | ShieldedPool::Ironwood => {}
             }
         }
         Self::empty()
@@ -1266,7 +1217,6 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
                 .then(|| n.map_note(Note::Sapling))
         });
 
-        #[cfg(feature = "orchard")]
         let iter = iter.chain(self.orchard.into_iter().filter_map(|n| {
             retention.should_retain_orchard(&n).then(|| {
                 n.map_note(|note| Note::Orchard {
@@ -1278,7 +1228,6 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
 
         // Ironwood notes are `orchard::note::Note` values, so they are emitted as `Note::Orchard`;
         // the transaction builder routes them to the Ironwood bundle by their version 3 plaintext.
-        #[cfg(feature = "orchard")]
         let iter = iter.chain(self.ironwood.into_iter().filter_map(|n| {
             retention.should_retain_ironwood(&n).then(|| {
                 n.map_note(|note| Note::Orchard {
@@ -2576,13 +2525,12 @@ pub trait WalletRead {
     /// Returns the nullifiers for Orchard notes that the wallet is tracking, along with their
     /// associated account IDs, that are either unspent or have not yet been confirmed as spent (in
     /// that a spending transaction known to the wallet has not yet been included in a block).
-    #[cfg(feature = "orchard")]
     fn get_orchard_nullifiers(
         &self,
         _query: NullifierQuery,
     ) -> Result<Vec<(Self::AccountId, orchard::note::Nullifier)>, Self::Error> {
         unimplemented!(
-            "WalletRead::get_orchard_nullifiers must be overridden for wallets to use the `orchard` feature"
+            "WalletRead::get_orchard_nullifiers must be overridden for wallets to track Orchard notes"
         )
     }
 
@@ -2594,7 +2542,6 @@ pub trait WalletRead {
     /// defaulting to a panic: it is called on the scan path, so a backend that does not override it
     /// would abort the process on the first scan. Requiring it surfaces the omission at compile
     /// time instead.
-    #[cfg(feature = "orchard")]
     fn get_ironwood_nullifiers(
         &self,
         query: NullifierQuery,
@@ -3054,9 +3001,7 @@ pub struct BlockMetadata {
     block_height: BlockHeight,
     block_hash: BlockHash,
     sapling_tree_size: Option<u32>,
-    #[cfg(feature = "orchard")]
     orchard_tree_size: Option<u32>,
-    #[cfg(feature = "orchard")]
     ironwood_tree_size: Option<u32>,
 }
 
@@ -3066,16 +3011,14 @@ impl BlockMetadata {
         block_height: BlockHeight,
         block_hash: BlockHash,
         sapling_tree_size: Option<u32>,
-        #[cfg(feature = "orchard")] orchard_tree_size: Option<u32>,
-        #[cfg(feature = "orchard")] ironwood_tree_size: Option<u32>,
+        orchard_tree_size: Option<u32>,
+        ironwood_tree_size: Option<u32>,
     ) -> Self {
         Self {
             block_height,
             block_hash,
             sapling_tree_size,
-            #[cfg(feature = "orchard")]
             orchard_tree_size,
-            #[cfg(feature = "orchard")]
             ironwood_tree_size,
         }
     }
@@ -3098,14 +3041,12 @@ impl BlockMetadata {
 
     /// Returns the size of the Orchard note commitment tree for the final treestate of the block
     /// that this [`BlockMetadata`] describes, if available.
-    #[cfg(feature = "orchard")]
     pub fn orchard_tree_size(&self) -> Option<u32> {
         self.orchard_tree_size
     }
 
     /// Returns the size of the Ironwood note commitment tree for the final treestate of the block
     /// that this [`BlockMetadata`] describes, if available.
-    #[cfg(feature = "orchard")]
     pub fn ironwood_tree_size(&self) -> Option<u32> {
         self.ironwood_tree_size
     }
@@ -3163,12 +3104,8 @@ pub struct ScannedBlockCommitments {
     /// The ordered vector of note commitments for Sapling outputs of the block.
     pub sapling: Vec<(sapling::Node, Retention<BlockHeight>)>,
     /// The ordered vector of note commitments for Orchard outputs of the block.
-    /// Present only when the `orchard` feature is enabled.
-    #[cfg(feature = "orchard")]
     pub orchard: Vec<(orchard::tree::MerkleHashOrchard, Retention<BlockHeight>)>,
     /// The ordered vector of note commitments for Ironwood outputs of the block.
-    /// Present only when the `orchard` feature is enabled.
-    #[cfg(feature = "orchard")]
     pub ironwood: Vec<(orchard::tree::MerkleHashOrchard, Retention<BlockHeight>)>,
 }
 
@@ -3182,9 +3119,7 @@ pub struct ScannedBlock<AccountId> {
     block_time: u32,
     transactions: Vec<WalletTx<AccountId>>,
     sapling: ScannedBundles<sapling::Node, sapling::Nullifier>,
-    #[cfg(feature = "orchard")]
     orchard: ScannedBundles<orchard::tree::MerkleHashOrchard, orchard::note::Nullifier>,
-    #[cfg(feature = "orchard")]
     ironwood: ScannedBundles<orchard::tree::MerkleHashOrchard, orchard::note::Nullifier>,
     #[cfg(feature = "transparent-inputs")]
     transparent_spend_map: Vec<(TxIndex, TxId, Vec<OutPoint>)>,
@@ -3199,14 +3134,8 @@ impl<AccountId> ScannedBlock<AccountId> {
         block_time: u32,
         transactions: Vec<WalletTx<AccountId>>,
         sapling: ScannedBundles<sapling::Node, sapling::Nullifier>,
-        #[cfg(feature = "orchard")] orchard: ScannedBundles<
-            orchard::tree::MerkleHashOrchard,
-            orchard::note::Nullifier,
-        >,
-        #[cfg(feature = "orchard")] ironwood: ScannedBundles<
-            orchard::tree::MerkleHashOrchard,
-            orchard::note::Nullifier,
-        >,
+        orchard: ScannedBundles<orchard::tree::MerkleHashOrchard, orchard::note::Nullifier>,
+        ironwood: ScannedBundles<orchard::tree::MerkleHashOrchard, orchard::note::Nullifier>,
         #[cfg(feature = "transparent-inputs")] transparent_spend_map: Vec<(
             TxIndex,
             TxId,
@@ -3219,9 +3148,7 @@ impl<AccountId> ScannedBlock<AccountId> {
             block_time,
             transactions,
             sapling,
-            #[cfg(feature = "orchard")]
             orchard,
-            #[cfg(feature = "orchard")]
             ironwood,
             #[cfg(feature = "transparent-inputs")]
             transparent_spend_map,
@@ -3254,7 +3181,6 @@ impl<AccountId> ScannedBlock<AccountId> {
     }
 
     /// Returns the Orchard note commitment tree and nullifier data for the block.
-    #[cfg(feature = "orchard")]
     pub fn orchard(
         &self,
     ) -> &ScannedBundles<orchard::tree::MerkleHashOrchard, orchard::note::Nullifier> {
@@ -3262,7 +3188,6 @@ impl<AccountId> ScannedBlock<AccountId> {
     }
 
     /// Returns the Ironwood note commitment tree and nullifier data for the block.
-    #[cfg(feature = "orchard")]
     pub fn ironwood(
         &self,
     ) -> &ScannedBundles<orchard::tree::MerkleHashOrchard, orchard::note::Nullifier> {
@@ -3290,9 +3215,7 @@ impl<AccountId> ScannedBlock<AccountId> {
     pub fn into_commitments(self) -> ScannedBlockCommitments {
         ScannedBlockCommitments {
             sapling: self.sapling.commitments,
-            #[cfg(feature = "orchard")]
             orchard: self.orchard.commitments,
-            #[cfg(feature = "orchard")]
             ironwood: self.ironwood.commitments,
         }
     }
@@ -3303,9 +3226,7 @@ impl<AccountId> ScannedBlock<AccountId> {
             block_height: self.block_height,
             block_hash: self.block_hash,
             sapling_tree_size: Some(self.sapling.final_tree_size),
-            #[cfg(feature = "orchard")]
             orchard_tree_size: Some(self.orchard.final_tree_size),
-            #[cfg(feature = "orchard")]
             ironwood_tree_size: Some(self.ironwood.final_tree_size),
         }
     }
@@ -3314,13 +3235,11 @@ impl<AccountId> ScannedBlock<AccountId> {
 /// A trait representing a decryptable transaction.
 pub trait DecryptableTransaction<AccountId> {
     type DecryptedSaplingOutput;
-    #[cfg(feature = "orchard")]
     type DecryptedOrchardOutput;
 }
 
 impl<AccountId> DecryptableTransaction<AccountId> for Transaction {
     type DecryptedSaplingOutput = DecryptedOutput<sapling::Note, AccountId>;
-    #[cfg(feature = "orchard")]
     type DecryptedOrchardOutput = DecryptedOutput<(orchard::Note, orchard::ValuePool), AccountId>;
 }
 
@@ -3333,9 +3252,7 @@ pub struct DecryptedTransaction<'a, Tx: DecryptableTransaction<AccountId>, Accou
     mined_height: Option<BlockHeight>,
     tx: &'a Tx,
     sapling_outputs: Vec<Tx::DecryptedSaplingOutput>,
-    #[cfg(feature = "orchard")]
     orchard_outputs: Vec<Tx::DecryptedOrchardOutput>,
-    #[cfg(feature = "orchard")]
     ironwood_outputs: Vec<Tx::DecryptedOrchardOutput>,
 }
 
@@ -3348,16 +3265,14 @@ impl<'a, Tx: DecryptableTransaction<AccountId>, AccountId> DecryptedTransaction<
         mined_height: Option<BlockHeight>,
         tx: &'a Tx,
         sapling_outputs: Vec<Tx::DecryptedSaplingOutput>,
-        #[cfg(feature = "orchard")] orchard_outputs: Vec<Tx::DecryptedOrchardOutput>,
-        #[cfg(feature = "orchard")] ironwood_outputs: Vec<Tx::DecryptedOrchardOutput>,
+        orchard_outputs: Vec<Tx::DecryptedOrchardOutput>,
+        ironwood_outputs: Vec<Tx::DecryptedOrchardOutput>,
     ) -> Self {
         Self {
             mined_height,
             tx,
             sapling_outputs,
-            #[cfg(feature = "orchard")]
             orchard_outputs,
-            #[cfg(feature = "orchard")]
             ironwood_outputs,
         }
     }
@@ -3375,7 +3290,6 @@ impl<'a, Tx: DecryptableTransaction<AccountId>, AccountId> DecryptedTransaction<
         &self.sapling_outputs
     }
     /// Returns the Orchard outputs that were decrypted from the transaction.
-    #[cfg(feature = "orchard")]
     pub fn orchard_outputs(&self) -> &[Tx::DecryptedOrchardOutput] {
         &self.orchard_outputs
     }
@@ -3383,7 +3297,6 @@ impl<'a, Tx: DecryptableTransaction<AccountId>, AccountId> DecryptedTransaction<
     /// Returns the Ironwood outputs that were decrypted from the transaction.
     ///
     /// Ironwood outputs are Orchard-shaped but belong to a pool distinct from Orchard.
-    #[cfg(feature = "orchard")]
     pub fn ironwood_outputs(&self) -> &[Tx::DecryptedOrchardOutput] {
         &self.ironwood_outputs
     }
@@ -3391,10 +3304,7 @@ impl<'a, Tx: DecryptableTransaction<AccountId>, AccountId> DecryptedTransaction<
     /// Returns whether the transaction has decrypted outputs
     pub fn has_decrypted_outputs(&self) -> bool {
         let has_sapling = !self.sapling_outputs.is_empty();
-        #[cfg(feature = "orchard")]
         let has_orchard = !self.orchard_outputs.is_empty() || !self.ironwood_outputs.is_empty();
-        #[cfg(not(feature = "orchard"))]
-        let has_orchard = false;
 
         has_sapling || has_orchard
     }
@@ -3538,10 +3448,8 @@ pub enum NoteCommitmentTree {
     /// The Sapling note commitment tree.
     Sapling,
     /// The Orchard note commitment tree.
-    #[cfg(feature = "orchard")]
     Orchard,
     /// The Ironwood note commitment tree.
-    #[cfg(feature = "orchard")]
     Ironwood,
 }
 
@@ -3732,7 +3640,6 @@ impl AccountBirthday {
 
     /// Returns the Orchard note commitment tree frontier as of the end of the block at
     /// [`Self::height`].
-    #[cfg(feature = "orchard")]
     pub fn orchard_frontier(
         &self,
     ) -> &Frontier<orchard::tree::MerkleHashOrchard, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>
@@ -4849,7 +4756,6 @@ pub trait WalletCommitmentTrees {
     ) -> Result<Option<sapling::Node>, ShardTreeError<Self::Error>>;
 
     /// The type of the backing [`ShardStore`] for the Orchard note commitment tree.
-    #[cfg(feature = "orchard")]
     type OrchardShardStore<'a>: ShardStore<
             H = orchard::tree::MerkleHashOrchard,
             CheckpointId = BlockHeight,
@@ -4858,7 +4764,6 @@ pub trait WalletCommitmentTrees {
 
     /// Evaluates the given callback function with a reference to the Orchard
     /// note commitment tree maintained by the wallet.
-    #[cfg(feature = "orchard")]
     fn with_orchard_tree_mut<F, A, E>(&mut self, callback: F) -> Result<A, E>
     where
         for<'a> F: FnMut(
@@ -4874,7 +4779,6 @@ pub trait WalletCommitmentTrees {
     ///
     /// Each such value should be the Merkle root of a subtree of the Orchard note commitment tree
     /// containing 2^[`ORCHARD_SHARD_HEIGHT`] note commitments.
-    #[cfg(feature = "orchard")]
     fn put_orchard_subtree_roots(
         &mut self,
         start_index: u64,
@@ -4888,7 +4792,6 @@ pub trait WalletCommitmentTrees {
     /// [`WalletCommitmentTrees::put_orchard_subtree_roots`] (i.e. the chain-authoritative
     /// root obtained from a chain data provider), or as recorded when a locally-completed
     /// subtree was persisted.
-    #[cfg(feature = "orchard")]
     fn get_orchard_subtree_root(
         &mut self,
         index: u64,
@@ -4900,7 +4803,6 @@ pub trait WalletCommitmentTrees {
     /// The default implementation reports that no Ironwood tree is available.
     /// Backends that track Ironwood note commitments should override this and
     /// provide their separate Ironwood tree.
-    #[cfg(feature = "orchard")]
     fn with_ironwood_tree_mut<F, A, E>(&mut self, _callback: F) -> Result<Option<A>, E>
     where
         for<'a> F: FnMut(
@@ -4925,7 +4827,6 @@ pub trait WalletCommitmentTrees {
     /// The default implementation is a no-op, for backends that do not track an Ironwood tree
     /// (mirroring [`WalletCommitmentTrees::with_ironwood_tree_mut`]). Backends that track Ironwood
     /// note commitments should override this.
-    #[cfg(feature = "orchard")]
     fn put_ironwood_subtree_roots(
         &mut self,
         _start_index: u64,
@@ -4937,7 +4838,6 @@ pub trait WalletCommitmentTrees {
     /// Returns the stored root hash of the completed Ironwood subtree with the given
     /// index, or `Ok(None)` if no root is recorded for that subtree (in particular, if
     /// this backend does not track an Ironwood tree — the default implementation).
-    #[cfg(feature = "orchard")]
     fn get_ironwood_subtree_root(
         &mut self,
         _index: u64,
@@ -4979,7 +4879,6 @@ pub trait WalletCommitmentTrees {
     /// outside the backing store (for example, in an in-memory tree) and flush them in
     /// batches. The default implementation applies the changes through
     /// [`WalletCommitmentTrees::with_orchard_tree_mut`].
-    #[cfg(feature = "orchard")]
     fn put_orchard_shards(
         &mut self,
         shards: &[shardtree::LocatedPrunableTree<orchard::tree::MerkleHashOrchard>],
@@ -5003,7 +4902,6 @@ pub trait WalletCommitmentTrees {
     /// The default implementation applies the changes through
     /// [`WalletCommitmentTrees::with_ironwood_tree_mut`]; for backends that do not track an
     /// Ironwood tree (see that method's documentation), the changes are ignored.
-    #[cfg(feature = "orchard")]
     fn put_ironwood_shards(
         &mut self,
         shards: &[shardtree::LocatedPrunableTree<orchard::tree::MerkleHashOrchard>],
@@ -5023,7 +4921,7 @@ pub trait WalletCommitmentTrees {
     /// Anchor checkpoints are established during scanning (and may be created directly via
     /// [`ShardTree::ensure_retained`]); they are otherwise exempt from automatic pruning of excess
     /// checkpoints. This releases the retention of those that have aged below `max_height` in the
-    /// Sapling and (when the `orchard` feature is enabled) the Orchard and Ironwood trees.
+    /// Sapling, Orchard, and Ironwood trees.
     fn remove_retained_checkpoints_below(
         &mut self,
         max_height: BlockHeight,
@@ -5041,7 +4939,6 @@ pub trait WalletCommitmentTrees {
             Ok::<_, ShardTreeError<Self::Error>>(())
         })?;
 
-        #[cfg(feature = "orchard")]
         self.with_orchard_tree_mut(|tree| {
             for height in tree
                 .store()
@@ -5056,7 +4953,6 @@ pub trait WalletCommitmentTrees {
         })?;
 
         // A backend that does not track an Ironwood tree returns `None` here and is left unchanged.
-        #[cfg(feature = "orchard")]
         self.with_ironwood_tree_mut(|tree| {
             for height in tree
                 .store()
@@ -5296,10 +5192,11 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "orchard")]
-    use crate::data_api::error::FindAccountForAddressError;
     use crate::{
-        data_api::testing::{MockWalletDb, pool::ShieldedPoolTester, sapling::SaplingPoolTester},
+        data_api::{
+            error::FindAccountForAddressError,
+            testing::{MockWalletDb, pool::ShieldedPoolTester, sapling::SaplingPoolTester},
+        },
         fees::tests::all_change_receivers,
     };
 
@@ -5484,11 +5381,9 @@ mod tests {
     fn apply_tree_changes_supports_every_pool_node_type() {
         check_apply_tree_changes::<sapling::Node>();
         // Orchard and Ironwood both use `MerkleHashOrchard` trees of the same shape.
-        #[cfg(feature = "orchard")]
         check_apply_tree_changes::<orchard::tree::MerkleHashOrchard>();
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn put_ironwood_shards_is_ignored_without_an_ironwood_tree() {
         // `MockWalletDb` does not track an Ironwood tree, so the default
@@ -5558,10 +5453,9 @@ mod tests {
     fn unified_account_with(
         transparent: Option<TransparentAddress>,
         sapling: Option<sapling::PaymentAddress>,
-        #[cfg(feature = "orchard")] orchard: Option<orchard::Address>,
+        orchard: Option<orchard::Address>,
     ) -> Address {
         UnifiedAddress::from_receivers(
-            #[cfg(feature = "orchard")]
             Some(orchard).flatten(),
             Some(sapling).flatten(),
             transparent,
@@ -5626,7 +5520,6 @@ mod tests {
         let transparent = transparent_address_for_tag(1);
         let sapling_address = sapling_address_for_tag(11);
 
-        #[cfg(feature = "orchard")]
         {
             let wallet = MockWalletDb::from_account_addresses(
                 zcash_protocol::consensus::Network::MainNetwork,
@@ -5636,24 +5529,6 @@ mod tests {
                         Some(transparent),
                         Some(sapling_address),
                         None,
-                    ))],
-                )],
-            );
-            let result = wallet.find_account_for_address(
-                &zcash_protocol::consensus::Network::MainNetwork,
-                &Address::Transparent(transparent),
-            );
-            assert_eq!(result.unwrap(), Some(1));
-        }
-        #[cfg(not(feature = "orchard"))]
-        {
-            let wallet = MockWalletDb::from_account_addresses(
-                zcash_protocol::consensus::Network::MainNetwork,
-                [(
-                    1,
-                    vec![address_info_of(unified_account_with(
-                        Some(transparent),
-                        Some(sapling_address),
                     ))],
                 )],
             );
@@ -5779,7 +5654,6 @@ mod tests {
         assert_eq!(result.unwrap(), None);
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn find_account_for_unified_address_errors_when_receivers_map_to_different_accounts() {
         let ufvk1 = test_ufvk(1);

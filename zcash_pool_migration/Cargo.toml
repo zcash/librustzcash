@@ -46,7 +46,7 @@ pczt = { workspace = true, optional = true, features = [
 zcash_keys = { workspace = true, optional = true, features = ["orchard"] }
 # Enabled by the `wallet` feature: the wallet-backed adapter, sourcing the migration's cryptographic
 # ingredients from a `zcash_client_backend` wallet instead of a hand-written `MigrationCrypto`.
-zcash_client_backend = { workspace = true, optional = true, features = ["orchard"] }
+zcash_client_backend = { workspace = true, optional = true }
 shardtree = { workspace = true, optional = true }
 incrementalmerkletree = { workspace = true, optional = true }
 blake2b_simd = { workspace = true, optional = true }
@@ -64,10 +64,8 @@ rand_chacha.workspace = true
 shardtree.workspace = true
 # For `test-dependencies`, which exposes the `AnchorRetentionInterval::custom` constructor that the
 # `wallet`-gated conversion test uses; the crate itself reaches this dependency through the `wallet`
-# feature. It asks for `orchard` because the test mocks enable this crate's `orchard` feature, and so
-# `zcash_keys/orchard`: `zcash_client_backend` passes Orchard arguments to `zcash_keys` under its own
-# `orchard` feature, so it does not build with that feature off while `zcash_keys`'s is on.
-zcash_client_backend = { workspace = true, features = ["test-dependencies", "orchard"] }
+# feature.
+zcash_client_backend = { workspace = true, features = ["test-dependencies"] }
 
 # The `local-consensus` feature exposes `LocalNetwork`, used to build the migration transactions
 # against regtest params with the relevant network upgrades (including NU6.3) active.

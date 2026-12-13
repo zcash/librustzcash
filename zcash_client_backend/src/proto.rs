@@ -16,6 +16,7 @@ use self::proposal::proposed_input;
 use self::proposal::proposed_input::Value::*;
 use self::proposal::{PriorStepChange, PriorStepOutput, ReceivedOutput};
 
+use orchard::tree::MerkleHashOrchard;
 use sapling::{self, Node, note::ExtractedNoteCommitment};
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_primitives::{
@@ -47,8 +48,6 @@ use crate::{
 #[cfg(feature = "transparent-inputs")]
 use transparent::bundle::OutPoint;
 
-#[cfg(feature = "orchard")]
-use orchard::tree::MerkleHashOrchard;
 
 #[rustfmt::skip]
 #[allow(unknown_lints)]
@@ -254,7 +253,6 @@ impl compact_formats::TxOut {
     }
 }
 
-#[cfg(feature = "orchard")]
 impl TryFrom<&compact_formats::CompactOrchardAction> for orchard::note_encryption::CompactAction {
     type Error = CompactFormatError;
 
@@ -270,7 +268,6 @@ impl TryFrom<&compact_formats::CompactOrchardAction> for orchard::note_encryptio
     }
 }
 
-#[cfg(feature = "orchard")]
 impl compact_formats::CompactOrchardAction {
     /// Returns the note commitment for the output of this action.
     ///
@@ -316,7 +313,6 @@ impl<A: sapling::bundle::Authorization> From<&sapling::bundle::SpendDescription<
     }
 }
 
-#[cfg(feature = "orchard")]
 impl<SpendAuth> From<&orchard::Action<SpendAuth>> for compact_formats::CompactOrchardAction {
     fn from(action: &orchard::Action<SpendAuth>) -> compact_formats::CompactOrchardAction {
         compact_formats::CompactOrchardAction {
@@ -431,7 +427,6 @@ impl service::TreeState {
     }
 
     /// Deserializes and returns the Sapling note commitment tree field of the tree state.
-    #[cfg(feature = "orchard")]
     pub fn orchard_tree(
         &self,
     ) -> io::Result<CommitmentTree<MerkleHashOrchard, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>>
@@ -458,7 +453,6 @@ impl service::TreeState {
     /// The Ironwood tree is Orchard-shaped, but Ironwood is a distinct pool tracked separately
     /// from Orchard. An empty field yields an empty tree, which is the correct treestate at the
     /// Ironwood pool's activation.
-    #[cfg(feature = "orchard")]
     pub fn ironwood_tree(
         &self,
     ) -> io::Result<CommitmentTree<MerkleHashOrchard, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>>
@@ -497,9 +491,7 @@ impl service::TreeState {
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid block height"))?,
             hash,
             self.sapling_tree()?.to_frontier(),
-            #[cfg(feature = "orchard")]
             self.orchard_tree()?.to_frontier(),
-            #[cfg(feature = "orchard")]
             self.ironwood_tree()?.to_frontier(),
         ))
     }
@@ -793,20 +785,14 @@ impl proposal::Proposal {
                                 .sapling()
                                 .try_into()
                                 .expect("Sapling dummy-output count fits into u32"),
-                            #[cfg(feature = "orchard")]
                             orchard: counts
                                 .orchard()
                                 .try_into()
                                 .expect("Orchard dummy-output count fits into u32"),
-                            #[cfg(not(feature = "orchard"))]
-                            orchard: 0,
-                            #[cfg(feature = "orchard")]
                             ironwood: counts
                                 .ironwood()
                                 .try_into()
                                 .expect("Ironwood dummy-output count fits into u32"),
-                            #[cfg(not(feature = "orchard"))]
-                            ironwood: 0,
                         }
                     }),
                 });
@@ -874,13 +860,10 @@ impl proposal::Proposal {
 
                 // Steps are checked against the Orchard turnstile when Ironwood is
                 // active at the height for which the proposal was constructed.
-                #[cfg(feature = "orchard")]
                 let ironwood_active = params.is_nu_active(
                     consensus::NetworkUpgrade::Nu6_3,
                     BlockHeight::from(target_height),
                 );
-                #[cfg(not(feature = "orchard"))]
-                let _ = params;
 
                 let mut steps = Vec::with_capacity(self.steps.len());
                 for step in &self.steps {
@@ -903,7 +886,6 @@ impl proposal::Proposal {
                     // Orchard-receiver payment targets the Ironwood pool, and only change may
                     // return to Orchard. Reject such a payment from untrusted or legacy input here,
                     // rather than letting it reach the `debug_assert!` in `Step::from_parts`.
-                    #[cfg(feature = "orchard")]
                     if ironwood_active
                         && payment_pools
                             .values()
@@ -1034,11 +1016,9 @@ impl proposal::Proposal {
                                     (PoolType::Shielded(ShieldedPool::Sapling), false) => {
                                         Ok(ChangeValue::sapling(value, memo))
                                     }
-                                    #[cfg(feature = "orchard")]
                                     (PoolType::Shielded(ShieldedPool::Orchard), false) => {
                                         Ok(ChangeValue::orchard(value, memo))
                                     }
-                                    #[cfg(feature = "orchard")]
                                     (PoolType::Shielded(ShieldedPool::Ironwood), false) => Ok(
                                         ChangeValue::shielded(ShieldedPool::Ironwood, value, memo),
                                     ),
@@ -1072,14 +1052,11 @@ impl proposal::Proposal {
                     .map_err(|_| ProposalDecodingError::BalanceInvalid)?;
                     let balance = match proto_balance.dummy_outputs.as_ref() {
                         Some(counts) => {
-                            #[cfg(feature = "orchard")]
                             let dummy_outputs = DummyOutputCounts::new(
                                 counts.sapling as usize,
                                 counts.orchard as usize,
                                 counts.ironwood as usize,
                             );
-                            #[cfg(not(feature = "orchard"))]
-                            let dummy_outputs = DummyOutputCounts::new(counts.sapling as usize);
                             balance.with_dummy_outputs(dummy_outputs)
                         }
                         // Older proposals did not explicitly model their dummy outputs.
@@ -1115,7 +1092,6 @@ impl proposal::Proposal {
                         prior_step_inputs,
                         balance,
                         step.is_shielding,
-                        #[cfg(feature = "orchard")]
                         ironwood_active,
                     )
                     .map_err(ProposalDecodingError::ProposalInvalid)?;

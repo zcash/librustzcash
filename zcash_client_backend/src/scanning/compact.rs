@@ -4,6 +4,10 @@ use incrementalmerkletree::Retention;
 use sapling::note_encryption::{CompactOutputDescription, SaplingDomain};
 use subtle::ConditionallySelectable;
 
+use orchard::{
+    note_encryption::{CompactAction, OrchardDomain},
+    tree::MerkleHashOrchard,
+};
 use tracing::{debug, trace, warn};
 use zcash_note_encryption::batch;
 use zcash_primitives::transaction::components::sapling::zip212_enforcement;
@@ -13,8 +17,8 @@ use zcash_protocol::{
 };
 
 use super::{
-    PositionTracker, ScanBlockError, ScanError, ScanningKeys, SpendIdentifiers, find_received,
-    find_spent,
+    IronwoodDomain, PositionTracker, ScanBlockError, ScanError, ScanningKeys, SpendIdentifiers,
+    find_received, find_spent,
 };
 use crate::{
     data_api::{BlockMetadata, ScannedBlock, ScannedBundles},
@@ -31,18 +35,6 @@ use {
     zcash_keys::keys::transparent::TransparentKeyScope,
 };
 
-#[cfg(feature = "orchard")]
-use {
-    super::IronwoodDomain,
-    orchard::{
-        note_encryption::{CompactAction, OrchardDomain},
-        tree::MerkleHashOrchard,
-    },
-};
-
-#[cfg(not(feature = "orchard"))]
-use std::marker::PhantomData;
-
 type TaggedSaplingBatch<IvkTag> = Batch<
     IvkTag,
     SaplingDomain,
@@ -57,10 +49,8 @@ type TaggedSaplingBatchRunner<IvkTag, Tasks> = BatchRunner<
     Tasks,
 >;
 
-#[cfg(feature = "orchard")]
 type TaggedOrchardBatch<IvkTag> =
     Batch<IvkTag, OrchardDomain, orchard::note_encryption::CompactAction, CompactDecryptor>;
-#[cfg(feature = "orchard")]
 type TaggedOrchardBatchRunner<IvkTag, Tasks> = BatchRunner<
     IvkTag,
     OrchardDomain,
@@ -72,10 +62,8 @@ type TaggedOrchardBatchRunner<IvkTag, Tasks> = BatchRunner<
 // Ironwood outputs are decrypted under the Ironwood note-encryption domain, which is distinct from
 // the Orchard domain (it accepts version 3 note plaintexts), so an Ironwood batch is a distinct
 // type from an Orchard batch and requires its own task type.
-#[cfg(feature = "orchard")]
 type TaggedIronwoodBatch<IvkTag> =
     Batch<IvkTag, IronwoodDomain, orchard::note_encryption::CompactAction, CompactDecryptor>;
-#[cfg(feature = "orchard")]
 type TaggedIronwoodBatchRunner<IvkTag, Tasks> = BatchRunner<
     IvkTag,
     IronwoodDomain,
@@ -87,24 +75,10 @@ type TaggedIronwoodBatchRunner<IvkTag, Tasks> = BatchRunner<
 pub(crate) trait SaplingTasks<IvkTag>: Tasks<TaggedSaplingBatch<IvkTag>> {}
 impl<IvkTag, T: Tasks<TaggedSaplingBatch<IvkTag>>> SaplingTasks<IvkTag> for T {}
 
-#[cfg(not(feature = "orchard"))]
-pub(crate) trait OrchardTasks<IvkTag> {}
-#[cfg(not(feature = "orchard"))]
-impl<IvkTag, T> OrchardTasks<IvkTag> for T {}
-
-#[cfg(feature = "orchard")]
 pub(crate) trait OrchardTasks<IvkTag>: Tasks<TaggedOrchardBatch<IvkTag>> {}
-#[cfg(feature = "orchard")]
 impl<IvkTag, T: Tasks<TaggedOrchardBatch<IvkTag>>> OrchardTasks<IvkTag> for T {}
 
-#[cfg(not(feature = "orchard"))]
-pub(crate) trait IronwoodTasks<IvkTag> {}
-#[cfg(not(feature = "orchard"))]
-impl<IvkTag, T> IronwoodTasks<IvkTag> for T {}
-
-#[cfg(feature = "orchard")]
 pub(crate) trait IronwoodTasks<IvkTag>: Tasks<TaggedIronwoodBatch<IvkTag>> {}
-#[cfg(feature = "orchard")]
 impl<IvkTag, T: Tasks<TaggedIronwoodBatch<IvkTag>>> IronwoodTasks<IvkTag> for T {}
 
 pub(crate) struct BatchRunners<
@@ -114,12 +88,8 @@ pub(crate) struct BatchRunners<
     TI: IronwoodTasks<IvkTag>,
 > {
     sapling: TaggedSaplingBatchRunner<IvkTag, TS>,
-    #[cfg(feature = "orchard")]
     orchard: TaggedOrchardBatchRunner<IvkTag, TO>,
-    #[cfg(feature = "orchard")]
     ironwood: TaggedIronwoodBatchRunner<IvkTag, TI>,
-    #[cfg(not(feature = "orchard"))]
-    orchard: PhantomData<(TO, TI)>,
 }
 
 impl<IvkTag, TS, TO, TI> BatchRunners<IvkTag, TS, TO, TI>
@@ -141,7 +111,6 @@ where
                     .iter()
                     .map(|(id, key)| (id.clone(), key.prepare())),
             ),
-            #[cfg(feature = "orchard")]
             orchard: BatchRunner::new(
                 batch_size_threshold,
                 scanning_keys
@@ -149,7 +118,6 @@ where
                     .iter()
                     .map(|(id, key)| (id.clone(), key.prepare())),
             ),
-            #[cfg(feature = "orchard")]
             ironwood: BatchRunner::new(
                 batch_size_threshold,
                 scanning_keys
@@ -157,16 +125,12 @@ where
                     .iter()
                     .map(|(id, key)| (id.clone(), key.prepare())),
             ),
-            #[cfg(not(feature = "orchard"))]
-            orchard: PhantomData,
         }
     }
 
     pub(crate) fn flush(&mut self) {
         self.sapling.flush();
-        #[cfg(feature = "orchard")]
         self.orchard.flush();
-        #[cfg(feature = "orchard")]
         self.ironwood.flush();
     }
 
@@ -203,7 +167,6 @@ where
                     .collect::<Result<Vec<_>, ScanError>>()?,
             );
 
-            #[cfg(feature = "orchard")]
             self.orchard.add_outputs(
                 block_hash,
                 txid,
@@ -222,7 +185,6 @@ where
                     .collect::<Result<Vec<_>, ScanError>>()?,
             );
 
-            #[cfg(feature = "orchard")]
             self.ironwood.add_outputs(
                 block_hash,
                 txid,
@@ -314,14 +276,10 @@ where
     let mut sapling_nullifier_map = Vec::with_capacity(block.vtx.len());
     let mut sapling_note_commitments: Vec<(sapling::Node, Retention<BlockHeight>)> = vec![];
 
-    #[cfg(feature = "orchard")]
     let mut orchard_nullifier_map = Vec::with_capacity(block.vtx.len());
-    #[cfg(feature = "orchard")]
     let mut orchard_note_commitments: Vec<(MerkleHashOrchard, Retention<BlockHeight>)> = vec![];
 
-    #[cfg(feature = "orchard")]
     let mut ironwood_nullifier_map = Vec::with_capacity(block.vtx.len());
-    #[cfg(feature = "orchard")]
     let mut ironwood_note_commitments: Vec<(MerkleHashOrchard, Retention<BlockHeight>)> = vec![];
 
     #[cfg(feature = "transparent-inputs")]
@@ -357,7 +315,6 @@ where
 
         sapling_nullifier_map.push((tx_index, txid, sapling_unlinked_nullifiers));
 
-        #[cfg(feature = "orchard")]
         let orchard_spends = {
             let orchard_spend_nfs = tx
                 .actions
@@ -382,7 +339,6 @@ where
             orchard_spends
         };
 
-        #[cfg(feature = "orchard")]
         let ironwood_spends = {
             let ironwood_spend_nfs = tx
                 .ironwood_actions
@@ -437,10 +393,8 @@ where
         #[cfg(feature = "transparent-inputs")]
         let spent_from_accounts =
             spent_from_accounts.chain(transparent_spends.iter().map(|spend| spend.account_id()));
-        #[cfg(feature = "orchard")]
         let spent_from_accounts =
             spent_from_accounts.chain(orchard_spends.iter().map(|spend| spend.account_id()));
-        #[cfg(feature = "orchard")]
         let spent_from_accounts =
             spent_from_accounts.chain(ironwood_spends.iter().map(|spend| spend.account_id()));
         let spent_from_accounts = spent_from_accounts.copied().collect::<HashSet<_>>();
@@ -484,7 +438,6 @@ where
         sapling_note_commitments.append(&mut sapling_nc);
         let has_sapling = !(sapling_spends.is_empty() && sapling_outputs.is_empty());
 
-        #[cfg(feature = "orchard")]
         let (orchard_outputs, mut orchard_nc) = find_received(
             cur_height,
             pos_tracker.compact_tx_contains_last_orchard_actions_in_block(&tx),
@@ -519,10 +472,8 @@ where
             |output| MerkleHashOrchard::from_cmx(&output.cmx()),
             |note| (note, orchard::ValuePool::Orchard),
         );
-        #[cfg(feature = "orchard")]
         orchard_note_commitments.append(&mut orchard_nc);
 
-        #[cfg(feature = "orchard")]
         let (ironwood_outputs, mut ironwood_nc) = find_received(
             cur_height,
             pos_tracker.compact_tx_contains_last_ironwood_actions_in_block(&tx),
@@ -557,7 +508,6 @@ where
             |output| MerkleHashOrchard::from_cmx(&output.cmx()),
             |note| (note, orchard::ValuePool::Ironwood),
         );
-        #[cfg(feature = "orchard")]
         ironwood_note_commitments.append(&mut ironwood_nc);
 
         // Detect transparent outputs of this transaction that pay a wallet account. An output
@@ -624,15 +574,9 @@ where
         #[cfg(not(feature = "transparent-inputs"))]
         let has_transparent = false;
 
-        #[cfg(feature = "orchard")]
         let has_orchard = !(orchard_spends.is_empty() && orchard_outputs.is_empty());
-        #[cfg(not(feature = "orchard"))]
-        let has_orchard = false;
 
-        #[cfg(feature = "orchard")]
         let has_ironwood = !(ironwood_spends.is_empty() && ironwood_outputs.is_empty());
-        #[cfg(not(feature = "orchard"))]
-        let has_ironwood = false;
 
         if has_transparent || has_sapling || has_orchard || has_ironwood {
             wtxs.push(WalletTx::new(
@@ -650,13 +594,9 @@ where
                 transparent_address_observations,
                 sapling_spends,
                 sapling_outputs,
-                #[cfg(feature = "orchard")]
                 orchard_spends,
-                #[cfg(feature = "orchard")]
                 orchard_outputs,
-                #[cfg(feature = "orchard")]
                 ironwood_spends,
-                #[cfg(feature = "orchard")]
                 ironwood_outputs,
             ));
         }
@@ -676,13 +616,11 @@ where
             sapling_note_commitments,
             sapling_nullifier_map,
         ),
-        #[cfg(feature = "orchard")]
         ScannedBundles::new(
             pos_tracker.orchard_final_tree_size,
             orchard_note_commitments,
             orchard_nullifier_map,
         ),
-        #[cfg(feature = "orchard")]
         ScannedBundles::new(
             pos_tracker.ironwood_final_tree_size,
             ironwood_note_commitments,
@@ -790,7 +728,6 @@ impl PositionTracker {
             |m| m.sapling_commitment_tree_size,
         )?;
 
-        #[cfg(feature = "orchard")]
         let (orchard_prior_tree_size, orchard_final_tree_size) = tree_sizes_around(
             params,
             block,
@@ -802,7 +739,6 @@ impl PositionTracker {
             |m| m.orchard_commitment_tree_size,
         )?;
 
-        #[cfg(feature = "orchard")]
         let (ironwood_prior_tree_size, ironwood_final_tree_size) = tree_sizes_around(
             params,
             block,
@@ -817,13 +753,9 @@ impl PositionTracker {
         Ok(Self {
             sapling_tree_position: sapling_prior_tree_size,
             sapling_final_tree_size,
-            #[cfg(feature = "orchard")]
             orchard_tree_position: orchard_prior_tree_size,
-            #[cfg(feature = "orchard")]
             orchard_final_tree_size,
-            #[cfg(feature = "orchard")]
             ironwood_tree_position: ironwood_prior_tree_size,
-            #[cfg(feature = "orchard")]
             ironwood_final_tree_size,
         })
     }
@@ -834,14 +766,12 @@ impl PositionTracker {
             == self.sapling_final_tree_size
     }
 
-    #[cfg(feature = "orchard")]
     fn compact_tx_contains_last_orchard_actions_in_block(&self, tx: &CompactTx) -> bool {
         self.orchard_tree_position
             + u32::try_from(tx.actions.len()).expect("Orchard action count cannot exceed a u32")
             == self.orchard_final_tree_size
     }
 
-    #[cfg(feature = "orchard")]
     fn compact_tx_contains_last_ironwood_actions_in_block(&self, tx: &CompactTx) -> bool {
         self.ironwood_tree_position
             + u32::try_from(tx.ironwood_actions.len())
@@ -852,7 +782,6 @@ impl PositionTracker {
     fn increment_over_compact_tx(&mut self, tx: &CompactTx) {
         self.sapling_tree_position +=
             u32::try_from(tx.outputs.len()).expect("Sapling output count cannot exceed a u32");
-        #[cfg(feature = "orchard")]
         {
             self.orchard_tree_position +=
                 u32::try_from(tx.actions.len()).expect("Orchard action count cannot exceed a u32");
@@ -870,9 +799,7 @@ impl PositionTracker {
         // and then not call `PositionTracker::increment_over_tx` on every transaction
         // within the block.
         assert_eq!(self.sapling_tree_position, self.sapling_final_tree_size);
-        #[cfg(feature = "orchard")]
         assert_eq!(self.orchard_tree_position, self.orchard_final_tree_size);
-        #[cfg(feature = "orchard")]
         assert_eq!(self.ironwood_tree_position, self.ironwood_final_tree_size);
 
         let Some(chain_meta) = chain_metadata else {
@@ -888,7 +815,6 @@ impl PositionTracker {
             });
         }
 
-        #[cfg(feature = "orchard")]
         if chain_meta.orchard_commitment_tree_size != self.orchard_tree_position {
             return Err(ScanError::TreeSizeMismatch {
                 protocol: ShieldedPool::Orchard,
@@ -898,7 +824,6 @@ impl PositionTracker {
             });
         }
 
-        #[cfg(feature = "orchard")]
         if chain_meta.ironwood_commitment_tree_size != self.ironwood_tree_position {
             return Err(ScanError::TreeSizeMismatch {
                 protocol: ShieldedPool::Ironwood,
@@ -920,42 +845,35 @@ mod tests {
     #[cfg(feature = "transparent-inputs")]
     use std::collections::HashMap;
 
-    #[cfg(feature = "orchard")]
-    use {
-        super::{ScanBlockError, ScanError},
-        crate::proto::compact_formats::{
-            ChainMetadata, CompactBlock, CompactOrchardAction, CompactTx,
-        },
-        orchard::{
-            keys::Scope,
-            note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho},
-            note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
-            value::NoteValue,
-        },
-        pasta_curves::{
-            group::ff::{Field, PrimeField},
-            pallas,
-        },
-        proptest::prelude::*,
-        rand::rngs::SysRng,
-        rand_core::{Rng, UnwrapErr},
-        zcash_note_encryption::Domain,
-        zcash_protocol::ShieldedPool,
-    };
-
     use incrementalmerkletree::{Marking, Position, Retention};
+    use orchard::{
+        keys::Scope,
+        note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho},
+        note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
+        value::NoteValue,
+    };
+    use pasta_curves::{
+        group::ff::{Field, PrimeField},
+        pallas,
+    };
+    use proptest::prelude::*;
+    use rand::rngs::SysRng;
+    use rand_core::{Rng, UnwrapErr};
     use sapling::Nullifier;
     use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_note_encryption::Domain;
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::{
+        ShieldedPool,
         consensus::{BlockHeight, Network},
         value::Zatoshis,
     };
     use zip32::AccountId;
 
-    use super::{BatchRunners, scan_block_with_runners};
+    use super::{BatchRunners, ScanBlockError, ScanError, scan_block_with_runners};
     use crate::{
         data_api::BlockMetadata,
+        proto::compact_formats::{ChainMetadata, CompactBlock, CompactOrchardAction, CompactTx},
         scanning::{
             Nullifiers, ScanningKeys, SpendIdentifiers, scan_block, testing::fake_compact_block,
         },
@@ -1004,9 +922,7 @@ mod tests {
                     BlockHeight::from(0),
                     BlockHash([0u8; 32]),
                     Some(0),
-                    #[cfg(feature = "orchard")]
                     Some(0),
-                    #[cfg(feature = "orchard")]
                     Some(0),
                 )),
                 batch_runners.as_mut(),
@@ -1051,7 +967,6 @@ mod tests {
         go(true);
     }
 
-    #[cfg(feature = "orchard")]
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(24))]
 
@@ -1185,7 +1100,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "orchard")]
     #[test]
     fn malformed_compact_ironwood_spend_nullifier_is_a_scan_error() {
         let network = Network::TestNetwork;
@@ -1339,13 +1253,7 @@ mod tests {
 
         let nf = Nullifier([7; 32]);
         let spend_ids = SpendIdentifiers::new(
-            Nullifiers::new(
-                vec![(account, nf)],
-                #[cfg(feature = "orchard")]
-                vec![],
-                #[cfg(feature = "orchard")]
-                vec![],
-            ),
+            Nullifiers::new(vec![(account, nf)], vec![], vec![]),
             #[cfg(feature = "transparent-inputs")]
             HashMap::new(),
         );

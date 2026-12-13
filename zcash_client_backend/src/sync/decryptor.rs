@@ -31,7 +31,6 @@ pub fn new() -> Builder {
     Builder {
         queue_size: DEFAULT_QUEUE_SIZE,
         sapling_batch_size_threshold: DEFAULT_BATCH_SIZE_THRESHOLD,
-        #[cfg(feature = "orchard")]
         orchard_batch_size_threshold: DEFAULT_BATCH_SIZE_THRESHOLD,
         batch_start_delay: DEFAULT_BATCH_START_DELAY,
     }
@@ -41,7 +40,6 @@ pub fn new() -> Builder {
 pub struct Builder {
     queue_size: usize,
     sapling_batch_size_threshold: usize,
-    #[cfg(feature = "orchard")]
     orchard_batch_size_threshold: usize,
     batch_start_delay: Duration,
 }
@@ -68,9 +66,7 @@ impl Builder {
     /// Default is 200.
     pub fn batch_size_threshold(self, batch_size_threshold: usize) -> Self {
         let this = self.sapling_batch_size_threshold(batch_size_threshold);
-        #[cfg(feature = "orchard")]
-        let this = this.orchard_batch_size_threshold(batch_size_threshold);
-        this
+        this.orchard_batch_size_threshold(batch_size_threshold)
     }
 
     /// Sets the number of outputs at which the Sapling batch runner will immediately
@@ -86,7 +82,6 @@ impl Builder {
     /// flush a batch.
     ///
     /// Default is 200.
-    #[cfg(feature = "orchard")]
     pub fn orchard_batch_size_threshold(mut self, batch_size_threshold: usize) -> Self {
         self.orchard_batch_size_threshold = batch_size_threshold;
         self
@@ -112,7 +107,6 @@ impl Builder {
             Engine {
                 queue,
                 sapling_batch_size_threshold: self.sapling_batch_size_threshold,
-                #[cfg(feature = "orchard")]
                 orchard_batch_size_threshold: self.orchard_batch_size_threshold,
                 batch_start_delay: self.batch_start_delay,
             },
@@ -327,7 +321,6 @@ type BlockDecryptResult<AccountId, IvkTag> = (
 pub struct Engine<AccountId, IvkTag> {
     queue: mpsc::Receiver<DecryptRequest<AccountId, IvkTag>>,
     sapling_batch_size_threshold: usize,
-    #[cfg(feature = "orchard")]
     orchard_batch_size_threshold: usize,
     batch_start_delay: Duration,
 }
@@ -362,10 +355,8 @@ where
         let mut scanning_keys = Arc::new(reload_keys()?);
         let mut runners = BatchRunners::<_, (), (), ()>::for_keys(
             self.sapling_batch_size_threshold,
-            #[cfg(feature = "orchard")]
             self.orchard_batch_size_threshold,
             // Ironwood outputs are Orchard-shaped, so they use the same batching threshold.
-            #[cfg(feature = "orchard")]
             self.orchard_batch_size_threshold,
             &scanning_keys,
         );
@@ -448,11 +439,9 @@ where
                         scanning_keys = Arc::new(reload_keys()?);
                         runners = BatchRunners::for_keys(
                             self.sapling_batch_size_threshold,
-                            #[cfg(feature = "orchard")]
                             self.orchard_batch_size_threshold,
                             // Ironwood outputs are Orchard-shaped, so they use the same batching
                             // threshold.
-                            #[cfg(feature = "orchard")]
                             self.orchard_batch_size_threshold,
                             &scanning_keys,
                         );

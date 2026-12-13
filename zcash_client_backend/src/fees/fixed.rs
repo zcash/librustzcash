@@ -2,7 +2,10 @@
 
 use core::marker::PhantomData;
 
-use zcash_primitives::transaction::fees::{fixed::FeeRule as FixedFeeRule, transparent};
+use zcash_primitives::transaction::{
+    builder::BundlePadding,
+    fees::{fixed::FeeRule as FixedFeeRule, transparent},
+};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
@@ -17,15 +20,11 @@ use super::{
     ChangeError, ChangeStrategy, DustOutputPolicy, EphemeralBalance, SplitPolicy,
     TransactionBalance,
     common::{SinglePoolBalanceConfig, single_pool_output_balance},
-    sapling as sapling_fees,
+    orchard as orchard_fees, sapling as sapling_fees,
 };
 
 #[cfg(feature = "transparent-inputs")]
 use super::TransparentChangePolicy;
-#[cfg(feature = "orchard")]
-use super::orchard as orchard_fees;
-#[cfg(feature = "orchard")]
-use zcash_primitives::transaction::builder::BundlePadding;
 
 /// A change strategy that proposes change as a single output. The output pool is chosen
 /// as the most current pool that avoids unnecessary pool-crossing (with a specified
@@ -113,8 +112,8 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
         transparent_inputs: &[impl transparent::InputView],
         transparent_outputs: &[impl transparent::OutputView],
         sapling: &impl sapling_fees::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+        orchard: &impl orchard_fees::BundleView<NoteRefT>,
+        ironwood: &impl orchard_fees::BundleView<NoteRefT>,
         ephemeral_balance: Option<EphemeralBalance>,
         wallet_meta: &Self::AccountMetaT,
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
@@ -140,12 +139,9 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
             transparent_inputs,
             transparent_outputs,
             sapling,
-            #[cfg(feature = "orchard")]
             orchard,
-            #[cfg(feature = "orchard")]
             ironwood,
             // The fixed-fee strategy has no unpadded opt-in; keep the padded default.
-            #[cfg(feature = "orchard")]
             BundlePadding::DEFAULT,
             anchor_height,
             zip318,
@@ -161,7 +157,7 @@ mod tests {
     #![allow(deprecated)]
 
     use crate::data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationParams};
-    use crate::fees::tests::all_change_receivers;
+    use crate::fees::{orchard as orchard_fees, tests::all_change_receivers};
     use ::transparent::bundle::TxOut;
     use zcash_primitives::transaction::fees::{
         fixed::FeeRule as FixedFeeRule, zip317::MINIMUM_FEE,
@@ -181,9 +177,6 @@ mod tests {
             tests::{TestSaplingInput, TestTransparentInput},
         },
     };
-
-    #[cfg(feature = "orchard")]
-    use crate::fees::orchard as orchard_fees;
 
     #[test]
     fn change_without_dust() {
@@ -217,9 +210,7 @@ mod tests {
                 }][..],
                 &[SaplingPayment::new(Zatoshis::const_from_u64(40000))][..],
             ),
-            #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
-            #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
             None,
             &all_change_receivers(),
@@ -272,9 +263,7 @@ mod tests {
                 ][..],
                 &[SaplingPayment::new(Zatoshis::const_from_u64(40000))][..],
             ),
-            #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
-            #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
             None,
             &all_change_receivers(),
