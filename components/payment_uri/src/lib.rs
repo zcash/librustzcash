@@ -3,6 +3,32 @@
 //! The parser validates protocol syntax and address encodings. Applications
 //! remain responsible for deciding which chains and token contracts they
 //! support and for requiring user confirmation before payment.
+//!
+//! ## Scope
+//!
+//! This crate provides a parser for the payment request URIs that chains other than Zcash
+//! use. The parser returns a [`PaymentRequest`]. The parser accepts:
+//!
+//! - Bitcoin requests, for the on-chain payment fields of BIP 321;
+//! - Litecoin requests, in the BIP 21 format of Litecoin Core;
+//! - requests for Ethereum-compatible chains, as EIP-681 specifies them. The `eip681`
+//!   crate parses these requests;
+//! - Solana Pay transfer requests and transaction requests.
+//!
+//! With the `json` feature flag, this crate also provides a versioned JSON form of a
+//! parsed request.
+//!
+//! The following do not belong in this crate:
+//!
+//! - Zcash payment request URIs. The `zip321` crate provides them;
+//! - the choice of supported chains and token contracts. The application makes this
+//!   choice;
+//! - user confirmation for a payment;
+//! - network requests. For example, this crate does not follow the link in a Solana Pay
+//!   transaction request.
+//!
+//! Among the crates of this workspace, this crate depends on `eip681` only. This crate
+//! uses no Zcash type.
 
 mod bitcoin;
 mod solana;

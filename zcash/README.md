@@ -5,6 +5,11 @@ This library exposes APIs for working with the Zcash ecosystem.
 It currently just re-exports the APIs of other crates. Expect that the API
 surface of this crate will change significantly in future releases.
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

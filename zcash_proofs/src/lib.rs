@@ -3,6 +3,28 @@
 //! `zcash_proofs` contains the zk-SNARK circuits used by Zcash, and the APIs for creating
 //! and verifying proofs.
 //!
+//! ## Scope
+//!
+//! This crate provides:
+//!
+//! - the Sprout circuit ([`circuit::sprout`]);
+//! - the creation and the verification of Sprout proofs ([`sprout`]);
+//! - loaders for the Sapling parameters and the Sprout parameters ([`load_parameters`],
+//!   [`parse_parameters`]);
+//! - a Sapling prover that holds loaded Sapling parameters (`prover::LocalTxProver`);
+//! - the default folder for the parameter files, with functions to download the files
+//!   into this folder.
+//!
+//! The following belong in other crates:
+//!
+//! - the Sapling circuits, with the creation and the verification of Sapling proofs:
+//!   `sapling-crypto`;
+//! - the Orchard circuit, with the creation and the verification of Orchard proofs:
+//!   `orchard`.
+//!
+//! This crate depends on no other crate in this workspace. This crate depends on the
+//! external crate `sapling-crypto`.
+//!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 //!

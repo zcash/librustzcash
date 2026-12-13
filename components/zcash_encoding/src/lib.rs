@@ -2,6 +2,23 @@
 //!
 //! `zcash_encoding` is a library that provides common encoding and decoding operations
 //! for stable binary encodings used throughout the Zcash ecosystem.
+//!
+//! ## Scope
+//!
+//! This crate provides functions that read and write encodings common to several Zcash
+//! formats:
+//!
+//! - [`CompactSize`] integers;
+//! - sequences with a [`CompactSize`] length prefix ([`Vector`]);
+//! - sequences without a length prefix ([`Array`]);
+//! - optional values ([`Optional`]);
+//! - 32-byte values as byte-reversed hex ([`ReverseHex`]).
+//!
+//! This crate does not provide the encoding of any Zcash type, such as a transaction or a
+//! note commitment tree. Other crates build those encodings from the functions in this
+//! crate.
+//!
+//! This crate depends on no other crate in this workspace, and is `no_std`.
 
 #![no_std]
 // Catch documentation errors caused by code changes.

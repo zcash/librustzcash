@@ -186,6 +186,9 @@ graph TB
 
 ### Crates
 
+The API documentation of each crate has a "Scope" section. The section lists what the
+crate provides, and what belongs in other crates. The list below is a summary.
+
 [librustzcash: a Rust Crates Walkthrough w/ nuttycom](https://free2z.cash/uploadz/public/ZcashTutorial/librustzcash-a-rust-crates.mp4)
 
 #### Zcash Protocol
@@ -235,12 +238,14 @@ graph TB
 #### Utilities & Common Dependencies
 
 * `payment_uri`: Parsing and validation for cross-chain payment request URIs
+* `eip681`: Parsing for Ethereum EIP 681 transaction request URIs
 * `f4jumble`: Encoding for Unified addresses
 * `zcash_encoding`: Bitcoin-derived transaction encoding utilities for Zcash
 * `equihash`: Proof-of-work protocol implementation
 * `zcash_history`: Zcash blockchain history tree
   - the ZIP 221 Merkle Mountain Range over per-block metadata
   - consumed by node implementations (Zebra, zcashd) for FlyClient proofs
+* `zcash`: Re-export of `zcash_primitives` under the `zcash` crate name
 
 
 ## Security Warnings

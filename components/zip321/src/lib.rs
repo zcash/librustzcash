@@ -4,6 +4,26 @@
 //! for interpreting and producing valid ZIP 321 URIs.
 //!
 //! The specification for ZIP 321 URIs may be found at <https://zips.z.cash/zip-0321>
+//!
+//! ## Scope
+//!
+//! This crate provides the payment request that [ZIP 321] specifies:
+//!
+//! - the types [`TransactionRequest`] and [`Payment`];
+//! - the parsing of a request from a URI;
+//! - the rendering of a request to a URI.
+//!
+//! The following belong in other crates:
+//!
+//! - the creation of transactions from a request: `zcash_client_backend`;
+//! - payment request URIs for other chains: `payment_uri` and `eip681`.
+//!
+//! Among the crates of this workspace, this crate depends on `zcash_address` and
+//! `zcash_protocol`. This crate depends on no payment protocol crate
+//! (`zcash_transparent`, `sapling-crypto`, or `orchard`). A request holds each recipient
+//! as a `zcash_address::ZcashAddress`.
+//!
+//! [ZIP 321]: https://zips.z.cash/zip-0321
 use core::fmt::Debug;
 use std::{
     collections::BTreeMap,

@@ -5,6 +5,11 @@ verifying Sprout proofs. The Sapling circuits have moved to the `sapling-crypto`
 crate; this crate retains helpers for loading the Sapling proving parameters
 from disk but no longer defines those circuits itself.
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

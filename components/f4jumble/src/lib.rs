@@ -25,6 +25,18 @@
 //!
 //! ![Diagram of 4-round unkeyed Feistel construction](https://zips.z.cash/zip-0316-f4.png)
 //!
+//! ## Scope
+//!
+//! This crate provides the F4Jumble function and its inverse over byte slices, as [ZIP
+//! 316] specifies them.
+//!
+//! This crate does not provide the encodings that use F4Jumble. The `zcash_address` crate
+//! provides the encodings of Unified Addresses and Unified Viewing Keys.
+//!
+//! This crate depends on no other crate in this workspace.
+//!
+//! [ZIP 316]: https://zips.z.cash/zip-0316
+//!
 //! ## Efficiency
 //!
 //! The cost is dominated by 4 BLAKE2b compressions for message lengths up to 128 bytes.

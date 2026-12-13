@@ -1,5 +1,14 @@
 //! *Zcash Rust APIs.*
 //!
+//! ## Scope
+//!
+//! This crate re-exports the `zcash_primitives` crate as `zcash::primitives`. This crate
+//! defines no type and no function of its own.
+//!
+//! New functionality does not belong in this crate. New functionality belongs in the
+//! crate whose "Scope" section covers the functionality. This crate can then re-export
+//! that crate.
+//!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 //!

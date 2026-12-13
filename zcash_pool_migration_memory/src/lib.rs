@@ -16,6 +16,15 @@
 //! It mirrors how [`zcash_client_memory`] relates to `zcash_client_backend`: a shared, test-support
 //! crate so several test suites can reuse the same mock implementations.
 //!
+//! ## Scope
+//!
+//! This crate provides implementations of the [`zcash_pool_migration`] engine traits for
+//! use in tests. This crate is not published.
+//!
+//! A type or a function that an application can use does not belong in this crate. The
+//! `zcash_pool_migration` crate provides the engine. A storage crate such as
+//! `zcash_client_sqlite` provides storage for migration state.
+//!
 //! [`MigrationBackend`]: zcash_pool_migration::engine::MigrationBackend
 //! [`PoolMigrationRead`]: zcash_pool_migration::engine::PoolMigrationRead
 //! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
