@@ -1281,6 +1281,35 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
         }
     };
 
+    // The post-quantum receivers of an account are the rows that the wallet stores, which a
+    // signer may have provisioned after the wallet imported the account's UIVK, so the wallet
+    // does not check a post-quantum request against the UIVK.
+    #[cfg(feature = "transparent-inputs")]
+    let pq_requirements = match request {
+        UnifiedAddressRequest::Custom(req) => Some(req),
+        UnifiedAddressRequest::AllAvailableKeys => {
+            account.uivk().receiver_requirements(request).ok()
+        }
+    };
+    #[cfg(feature = "transparent-inputs")]
+    if let Some(req) = pq_requirements
+        && req.pq_p2sh() == Require
+    {
+        // `ReceiverRequirements::with_pq_p2sh` admits only an Orchard receiver beside a
+        // post-quantum receiver. The wallet issues post-quantum-only addresses, so it rejects a
+        // request that requires an Orchard receiver and satisfies one that allows it.
+        if req.orchard() == Require {
+            return Err(SqliteClientError::AddressGeneration(
+                AddressGenerationError::ReceiverTypeNotSupported(
+                    zcash_address::unified::Typecode::ORCHARD,
+                ),
+            ));
+        }
+        let (ua, key_index) =
+            transparent::pq::issue_address(conn, gap_limits, account.internal_id())?;
+        return Ok(Some((ua, DiversifierIndex::from(key_index.to_u32()))));
+    }
+
     // This will also ensure that the provided request can be satisfied by the account's UIVK
     let requirements = account.uivk().receiver_requirements(request)?;
 
@@ -1388,6 +1417,21 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
     Ok(Some((addr, diversifier_index)))
 }
 
+/// Returns the exposed addresses of an account, in order of exposure height and then of
+/// diversifier index.
+///
+/// Preconditions: None.
+///
+/// Inputs: `account_uuid`: the account.
+///
+/// Outputs: the exposed addresses, including post-quantum-only addresses, and, with the
+/// `transparent-inputs` feature, the transparent receiver that the wallet tracks at the index
+/// of an exposed Unified Address that omits it. The wallet lists once an address that both an
+/// exposed external row and an exposed post-quantum row hold. Returns
+/// [`SqliteClientError::CorruptedData`] if a row holds invalid data, and
+/// [`SqliteClientError::DbError`] if the query fails.
+///
+/// Side effects: None.
 pub(crate) fn list_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -1395,17 +1439,34 @@ pub(crate) fn list_addresses<P: consensus::Parameters>(
 ) -> Result<Vec<AddressInfo>, SqliteClientError> {
     let mut addrs = vec![];
 
+    // A post-quantum row and the external row at the same index hold the same address when the
+    // account's UIVK carries only a post-quantum list. The wallet exposes both rows when it
+    // issues the address from the post-quantum row and also shows the address at that
+    // diversifier index. Such an address is listed once, from the external row.
     let mut stmt_addrs = conn.prepare(
         "SELECT address, diversifier_index_be, key_scope, cached_transparent_receiver_address
          FROM addresses
          JOIN accounts ON accounts.id = addresses.account_id
          WHERE accounts.uuid = :account_uuid
          AND exposed_at_height IS NOT NULL
+         AND NOT (
+             addresses.key_scope = :pq_key_scope
+             AND EXISTS (
+                 SELECT 1
+                 FROM addresses ext
+                 WHERE ext.account_id = addresses.account_id
+                 AND ext.key_scope = :external_key_scope
+                 AND ext.address = addresses.address
+                 AND ext.exposed_at_height IS NOT NULL
+             )
+         )
          ORDER BY exposed_at_height ASC, diversifier_index_be ASC",
     )?;
 
     let mut rows = stmt_addrs.query(named_params![
         ":account_uuid": account_uuid.0,
+        ":pq_key_scope": KeyScope::PqExternal.encode(),
+        ":external_key_scope": KeyScope::EXTERNAL.encode(),
     ])?;
 
     while let Some(row) = rows.next()? {
@@ -1601,6 +1662,27 @@ fn find_account_by_viewing_key<P: consensus::Parameters>(
     Ok(found_acc_id)
 }
 
+/// Returns the most recently exposed Unified Address of an account that conforms to a request.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `account_uuid`: the account.
+/// - `address_filter`: the request that the address conforms to.
+///
+/// Outputs: `Some((address, diversifier_index))`, or `None` if no exposed address of the
+/// account conforms to the request. The wallet selects among the exposed addresses of the
+/// external key scope and the post-quantum-only addresses that it issued. The selected address
+/// is the one exposed at the greatest height, with the greatest diversifier index among those
+/// exposed at that height. The diversifier index of a post-quantum-only address is its key
+/// index. Returns [`SqliteClientError::AccountUnknown`] if the account is unknown,
+/// [`SqliteClientError::BadAccountData`] if the account's UIVK cannot satisfy the request,
+/// [`SqliteClientError::CorruptedData`] if the selected row holds invalid data, and
+/// [`SqliteClientError::DbError`] if a query fails. With the `transparent-inputs` feature, the
+/// wallet does not check a request that requires a post-quantum P2SH receiver against the
+/// UIVK.
+///
+/// Side effects: None.
 pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -1610,25 +1692,34 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
     let account: Account =
         get_account(conn, params, account_uuid)?.ok_or(SqliteClientError::AccountUnknown)?;
 
-    let requirements = account
-        .uivk()
-        .receiver_requirements(address_filter)
-        .map_err(|_| {
-            SqliteClientError::BadAccountData(
-                "Could not generate UnifiedAddressRequest for UIVK".to_string(),
-            )
-        })?;
+    // The wallet issues post-quantum P2SH addresses from its stored receivers, which a signer
+    // may have provisioned after the wallet imported the account's UIVK, so the wallet does not
+    // check a post-quantum request against the UIVK.
+    let requirements = match address_filter {
+        #[cfg(feature = "transparent-inputs")]
+        UnifiedAddressRequest::Custom(req) if req.pq_p2sh() == Require => req,
+        _ => account
+            .uivk()
+            .receiver_requirements(address_filter)
+            .map_err(|_| {
+                SqliteClientError::BadAccountData(
+                    "Could not generate UnifiedAddressRequest for UIVK".to_string(),
+                )
+            })?,
+    };
     let (require_flags, require_any_flags) = ReceiverFlags::required(requirements);
     let omit_flags = ReceiverFlags::omitted(requirements);
-    // This returns the most recently exposed external-scope address (the address that was exposed
-    // at the greatest block height, using the largest diversifier index to break ties)
-    // that conforms to the specified requirements.
+    // This returns the most recently exposed address (the address that was exposed at the
+    // greatest block height, using the largest diversifier index to break ties) that conforms
+    // to the specified requirements. A row of the post-quantum key scope holds a
+    // post-quantum-only address, so the conditions on the receiver flags hold for such a row
+    // only if a post-quantum-only address satisfies the request.
     let addr: Option<(String, Option<Vec<u8>>)> = conn
         .query_row(
             "SELECT address, diversifier_index_be
              FROM addresses
              WHERE account_id = :account_id
-             AND key_scope = :key_scope
+             AND key_scope IN (:external_key_scope, :pq_key_scope)
              AND (receiver_flags & :require_flags) = :require_flags
              AND (:require_any_flags = 0 OR (receiver_flags & :require_any_flags) != 0)
              AND (receiver_flags & :omit_flags) = 0
@@ -1637,7 +1728,8 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
              LIMIT 1",
             named_params![
                 ":account_id": account.internal_id().0,
-                ":key_scope": KeyScope::EXTERNAL.encode(),
+                ":external_key_scope": KeyScope::EXTERNAL.encode(),
+                ":pq_key_scope": KeyScope::PqExternal.encode(),
                 ":require_flags": require_flags.bits(),
                 ":require_any_flags": require_any_flags.bits(),
                 ":omit_flags": omit_flags.bits(),
@@ -1649,7 +1741,7 @@ pub(crate) fn get_last_generated_address_matching<P: consensus::Parameters>(
     addr.map(|(addr_str, di_vec)| {
         let diversifier_index = decode_diversifier_index_be(di_vec)?.ok_or_else(|| {
             SqliteClientError::CorruptedData(
-                "Addresses in EXTERNAL scope must be HD-derived".to_owned(),
+                "Addresses in an external key scope must have a diversifier index".to_owned(),
             )
         })?;
         Address::decode(params, &addr_str)
