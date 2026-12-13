@@ -35,14 +35,10 @@
 //!
 //! ## I want to parse Zcash addresses in a Rust wallet app that uses the `zcash_primitives` transaction builder
 //!
-//! Use `zcash_client_backend::address::RecipientAddress`, which implements the traits in
-//! this crate to parse address strings into protocol types that work with the transaction
-//! builder in the `zcash_primitives` crate (as well as the wallet functionality in the
-//! `zcash_client_backend` crate itself).
-//!
-//! > We intend to refactor the key and address types from the `zcash_client_backend` and
-//! > `zcash_primitives` crates into a separate crate focused on dealing with Zcash key
-//! > material. That crate will then be what you should use.
+//! Use `zcash_keys::address::Address`, which implements the traits in this crate to parse
+//! address strings into protocol types that work with the transaction builder in the
+//! `zcash_primitives` crate (as well as the wallet functionality in the
+//! `zcash_client_backend` crate).
 //!
 //! ## I want to parse Unified Addresses
 //!
