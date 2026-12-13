@@ -326,6 +326,8 @@ cargo clippy --all-features --all-targets -- -D warnings
 
 # Doc link validation (CI uses nightly)
 cargo doc --no-deps --workspace --all-features --document-private-items
+# ...and with default features, where a link to a feature-gated item fails
+cargo doc --no-deps --workspace --document-private-items
 ```
 
 ## Feature Flags
@@ -472,6 +474,25 @@ Type safety is paramount. This is a security-critical codebase.
 - Crate-level docs use `//!` at the top of `lib.rs`.
 - Reference ZIP/BIP specs with markdown links: `/// [ZIP 316]: https://zips.z.cash/zip-0316`
 - Use backtick links for cross-references to other items.
+- `cargo doc` fails on a link to a feature-gated item, in the documentation of an item
+  without that gate, when the feature is off. Keep the link, and give it a second target
+  for builds without the feature. After the doc comment, add a `cfg_attr` doc attribute
+  that defines the link as the nearest item that exists in every build:
+
+  ```rust
+  /// Returns [`Error::Transparent`] if the transparent part is invalid.
+  #[cfg_attr(
+      not(feature = "transparent-inputs"),
+      doc = "",
+      doc = "[`Error::Transparent`]: Error"
+  )]
+  pub fn from_parts(/* ... */) {}
+  ```
+
+  The empty `doc` attribute ends the paragraph before the definition. If the link takes
+  its target from a link reference definition, move that definition into a second
+  `cfg_attr` doc attribute, for builds with the feature. For module documentation
+  (`//!`), write `#![cfg_attr(...)]`.
 - All crates must have `#![deny(rustdoc::broken_intra_doc_links)]`.
 
 ### Serialization
@@ -691,7 +712,7 @@ either path can read a skill's `SKILL.md` directly.
   `zcash` facade's default API, independently of workspace feature unification
   (`feature-boundaries` job)
 - `cargo fmt --all -- --check`
-- Intra-doc link validation (nightly)
+- Intra-doc link validation (nightly), with the CI feature list and with default features
 - Protobuf generated code consistency
 - UUID validity for SQLite migrations
 - `cargo-deny` license checking, `cargo-vet` supply chain audits — adding or

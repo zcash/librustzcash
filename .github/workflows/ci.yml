@@ -987,6 +987,12 @@ jobs:
             feature_flags+=(--features "$FEATURES")
           fi
           cargo doc --no-deps --workspace "${feature_flags[@]}" --document-private-items
+      # A link from ungated documentation to a feature-gated item resolves with the
+      # features above, and fails without them. This step catches such a link.
+      - name: Check intra-doc links with default features
+        env:
+          RUSTDOCFLAGS: -Z unstable-options --enable-index-page --cfg docsrs
+        run: cargo doc --no-deps --workspace --document-private-items
 
   fmt:
     name: Rustfmt
