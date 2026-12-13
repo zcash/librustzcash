@@ -162,7 +162,7 @@ fn check_balance<DSF>(
         st.wallet()
             .get_transparent_balances(account.id(), target_height, confirmations_policy)
             .unwrap()
-            .get(taddr)
+            .get(&(*taddr).into())
             .cloned()
             .map_or(Zatoshis::ZERO, |(_, b)| b.spendable_value()),
         expected.total(),
@@ -170,7 +170,7 @@ fn check_balance<DSF>(
     assert_eq!(
         st.wallet()
             .get_spendable_transparent_outputs(
-                taddr,
+                &(*taddr).into(),
                 target_height,
                 confirmations_policy,
                 CoinbaseFilter::AllTransparentOutputs,
@@ -241,7 +241,7 @@ where
     // Confirm that we see the output unspent as of `height_1`.
     assert_matches!(
         st.wallet().get_spendable_transparent_outputs(
-            taddr,
+            &(*taddr).into(),
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -277,7 +277,7 @@ where
     assert_matches!(
         st.wallet()
             .get_spendable_transparent_outputs(
-                taddr,
+                &(*taddr).into(),
                 target_height,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
@@ -298,7 +298,7 @@ where
     // If we include `height_2` then the output is returned.
     assert_matches!(
         st.wallet()
-            .get_spendable_transparent_outputs(taddr, TargetHeight::from(height_2 + 1), ConfirmationsPolicy::MIN, CoinbaseFilter::AllTransparentOutputs, LockFilter::Policy(&LockedInputPolicy::Exclude))
+            .get_spendable_transparent_outputs(&(*taddr).into(), TargetHeight::from(height_2 + 1), ConfirmationsPolicy::MIN, CoinbaseFilter::AllTransparentOutputs, LockFilter::Policy(&LockedInputPolicy::Exclude))
             .as_deref(),
         Ok([ret]) if (ret.outpoint(), ret.txout(), ret.mined_height()) == (utxo.outpoint(), utxo.txout(), Some(height_2))
     );
@@ -309,7 +309,7 @@ where
             TargetHeight::from(height_2 + 1),
             ConfirmationsPolicy::MIN
         ),
-        Ok(h) if h.get(taddr).map(|(_, b)| b.spendable_value()) == Some(value)
+        Ok(h) if h.get(&(*taddr).into()).map(|(_, b)| b.spendable_value()) == Some(value)
     );
 }
 
@@ -690,7 +690,7 @@ where
     let all = st
         .wallet()
         .get_spendable_transparent_outputs_for_addresses(
-            &taddrs,
+            &taddrs.iter().copied().map(Into::into).collect::<Vec<_>>(),
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -709,7 +709,7 @@ where
         per_address.extend(
             st.wallet()
                 .get_spendable_transparent_outputs(
-                    taddr,
+                    &(*taddr).into(),
                     target_height,
                     ConfirmationsPolicy::MIN,
                     CoinbaseFilter::AllTransparentOutputs,
@@ -727,7 +727,11 @@ where
     let subset = st
         .wallet()
         .get_spendable_transparent_outputs_for_addresses(
-            &taddrs[..1],
+            &taddrs[..1]
+                .iter()
+                .copied()
+                .map(Into::into)
+                .collect::<Vec<_>>(),
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -1316,7 +1320,7 @@ pub fn transparent_dust_threshold_follows_marginal_fee_at_target_height<DSF>(
                 .wallet()
                 .get_transparent_balances(account.id(), target_height, policy)
                 .unwrap()
-                .get(taddr)
+                .get(&(*taddr).into())
                 .cloned()
                 .map(|(_, balance)| balance);
             assert_eq!(
@@ -1330,7 +1334,7 @@ pub fn transparent_dust_threshold_follows_marginal_fee_at_target_height<DSF>(
             assert_eq!(
                 st.wallet()
                     .get_spendable_transparent_outputs(
-                        taddr,
+                        &(*taddr).into(),
                         target_height,
                         policy,
                         CoinbaseFilter::AllTransparentOutputs,
@@ -1699,7 +1703,9 @@ where
         .get_transparent_receivers(account_id, false, true)
         .unwrap();
     for addr in [p2pkh_addr, p2sh_addr] {
-        let metadata = receivers.get(&addr).expect("address should be present");
+        let metadata = receivers
+            .get(&addr.into())
+            .expect("address should be present");
         assert!(matches!(
             metadata.source(),
             TransparentAddressSource::StandaloneAddress
@@ -1845,14 +1851,17 @@ where
         .wallet()
         .get_transparent_balances(account_id, target_height, ConfirmationsPolicy::MIN)
         .unwrap();
-    assert_eq!(balances.get(&taddr).map(|(_, b)| b.total()), Some(value),);
+    assert_eq!(
+        balances.get(&taddr.into()).map(|(_, b)| b.total()),
+        Some(value),
+    );
 
     // The output must not be offered for spending: the wallet holds no key material with
     // which a spend could be constructed.
     let utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &taddr,
+            &taddr.into(),
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -1917,7 +1926,7 @@ where
     assert_eq!(receivers_before.len(), receivers_after.len());
 
     let p2pkh_metadata = receivers_after
-        .get(&p2pkh_addr)
+        .get(&p2pkh_addr.into())
         .expect("address should be present");
     assert!(matches!(
         p2pkh_metadata.source(),
@@ -1925,7 +1934,7 @@ where
     ));
 
     let p2sh_metadata = receivers_after
-        .get(&p2sh_addr)
+        .get(&p2sh_addr.into())
         .expect("address should be present");
     assert!(matches!(
         p2sh_metadata.source(),
@@ -2001,7 +2010,7 @@ where
 
     let taddr = TransparentAddress::from_pubkey(&pubkey);
     let metadata = receivers_after
-        .get(&taddr)
+        .get(&taddr.into())
         .expect("address should be present");
     assert!(matches!(
         metadata.source(),
@@ -2110,7 +2119,9 @@ where
         .get_transparent_balances(account_id, target_height, ConfirmationsPolicy::MIN)
         .unwrap();
     assert_eq!(
-        balances.get(&taddr).map(|(_, b)| b.spendable_value()),
+        balances
+            .get(&taddr.into())
+            .map(|(_, b)| b.spendable_value()),
         Some(value),
     );
 
@@ -2118,7 +2129,7 @@ where
     let utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &taddr,
+            &taddr.into(),
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -2285,7 +2296,7 @@ where
         TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
 
     let metadata = receivers
-        .get(&expected_addr)
+        .get(&expected_addr.into())
         .expect("address should be present");
     assert!(matches!(
         metadata.source(),
@@ -2339,7 +2350,7 @@ where
     let expected_addr =
         TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid P2SH address");
     let metadata = receivers_after
-        .get(&expected_addr)
+        .get(&expected_addr.into())
         .expect("address should be present");
     assert!(matches!(
         metadata.source(),
@@ -2446,7 +2457,9 @@ where
         .get_transparent_balances(account_id, target_height, ConfirmationsPolicy::MIN)
         .unwrap();
     assert_eq!(
-        balances.get(&taddr).map(|(_, b)| b.spendable_value()),
+        balances
+            .get(&taddr.into())
+            .map(|(_, b)| b.spendable_value()),
         Some(value),
     );
 
@@ -2454,7 +2467,7 @@ where
     let utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &taddr,
+            &taddr.into(),
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -2637,7 +2650,7 @@ where
                        addr: &TransparentAddress|
      -> Exposure {
         st.wallet()
-            .get_transparent_address_metadata(account_id, addr)
+            .get_transparent_address_metadata(account_id, &(*addr).into())
             .unwrap()
             .unwrap()
             .exposure()
@@ -2648,7 +2661,7 @@ where
     let initial = exposure_of(&st, &taddr);
     let very_high = BlockHeight::from(u32::MAX);
     st.wallet_mut()
-        .mark_transparent_addresses_exposed(&[(taddr, very_high)])
+        .mark_transparent_addresses_exposed(&[(taddr.into(), very_high)])
         .unwrap();
     match initial {
         Exposure::Exposed { at_height, .. } => assert_matches!(
@@ -2663,7 +2676,7 @@ where
 
     // Calling with a lower height lowers the recorded exposure.
     st.wallet_mut()
-        .mark_transparent_addresses_exposed(&[(taddr, BlockHeight::from(0))])
+        .mark_transparent_addresses_exposed(&[(taddr.into(), BlockHeight::from(0))])
         .unwrap();
     assert_matches!(
         exposure_of(&st, &taddr),
@@ -2672,7 +2685,7 @@ where
 
     // Calling with a higher height does not raise the recorded exposure.
     st.wallet_mut()
-        .mark_transparent_addresses_exposed(&[(taddr, BlockHeight::from(100))])
+        .mark_transparent_addresses_exposed(&[(taddr.into(), BlockHeight::from(100))])
         .unwrap();
     assert_matches!(
         exposure_of(&st, &taddr),
@@ -2683,7 +2696,7 @@ where
     let unknown = TransparentAddress::PublicKeyHash([0u8; 20]);
     assert!(
         st.wallet_mut()
-            .mark_transparent_addresses_exposed(&[(unknown, BlockHeight::from(1))])
+            .mark_transparent_addresses_exposed(&[(unknown.into(), BlockHeight::from(1))])
             .is_err()
     );
 
@@ -2714,7 +2727,11 @@ where
         .into_iter()
         .filter_map(|(addr, meta)| {
             let exposure = meta.exposure();
-            meta.address_index().map(|i| (i.index(), addr, exposure))
+            meta.address_index().and_then(|i| {
+                addr.legacy()
+                    .copied()
+                    .map(|addr| (i.index(), addr, exposure))
+            })
         })
         .collect::<Vec<_>>();
     receivers.sort_by_key(|(i, _, _)| *i);
@@ -2738,14 +2755,14 @@ where
     let height_a = BlockHeight::from(10);
     let height_b = BlockHeight::from(20);
     st.wallet_mut()
-        .mark_transparent_addresses_exposed(&[(addr_a, height_a), (addr_b, height_b)])
+        .mark_transparent_addresses_exposed(&[(addr_a.into(), height_a), (addr_b.into(), height_b)])
         .unwrap();
 
     let exposure_of = |st: &TestState<_, <DSF as DataStoreFactory>::DataStore, LocalNetwork>,
                        addr: &TransparentAddress|
      -> Exposure {
         st.wallet()
-            .get_transparent_address_metadata(account_id, addr)
+            .get_transparent_address_metadata(account_id, &(*addr).into())
             .unwrap()
             .unwrap()
             .exposure()
@@ -2772,8 +2789,8 @@ where
     assert!(
         st.wallet_mut()
             .mark_transparent_addresses_exposed(&[
-                (addr_c, BlockHeight::from(5)),
-                (unknown, BlockHeight::from(5)),
+                (addr_c.into(), BlockHeight::from(5)),
+                (unknown.into(), BlockHeight::from(5)),
             ])
             .is_err()
     );
@@ -2798,7 +2815,7 @@ where
     let unknown = TransparentAddress::PublicKeyHash([0u8; 20]);
     assert!(
         st.wallet_mut()
-            .mark_transparent_addresses_exposed(&[(unknown, BlockHeight::from(1))])
+            .mark_transparent_addresses_exposed(&[(unknown.into(), BlockHeight::from(1))])
             .is_err()
     );
 }
@@ -2906,7 +2923,7 @@ where
     assert_matches!(
         st.wallet()
             .get_spendable_transparent_outputs(
-                &taddr,
+                &taddr.into(),
                 target_height,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
@@ -2918,7 +2935,7 @@ where
     assert_matches!(
         st.wallet()
             .get_transparent_balances(account_id, target_height, ConfirmationsPolicy::MIN),
-        Ok(balances) if balances.get(&taddr).map(|(_, b)| b.total()) == Some(Zatoshis::ZERO)
+        Ok(balances) if balances.get(&taddr.into()).map(|(_, b)| b.total()) == Some(Zatoshis::ZERO)
             || balances.is_empty()
     );
 
@@ -3086,7 +3103,7 @@ where
         Some(&prior_block_metadata),
         |addr| {
             wallet
-                .get_transparent_address_metadata(account_id, addr)
+                .get_transparent_address_metadata(account_id, &(*addr).into())
                 .map(|meta| meta.map(|m| (account_id, m.source().scope())))
         },
     )
@@ -3156,7 +3173,7 @@ where
     );
     assert_matches!(
         st.wallet().get_spendable_transparent_outputs(
-            &taddr,
+            &taddr.into(),
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -3170,7 +3187,7 @@ where
             target_height,
             ConfirmationsPolicy::MIN,
         ),
-        Ok(balances) if balances.get(&taddr).map(|(_, b)| b.spendable_value()) == Some(value)
+        Ok(balances) if balances.get(&taddr.into()).map(|(_, b)| b.spendable_value()) == Some(value)
     );
 }
 
@@ -3861,7 +3878,10 @@ where
         .unwrap();
     let mut taddrs_by_index = external_taddrs
         .into_iter()
-        .filter_map(|(addr, meta)| meta.address_index().map(|i| (i, addr)))
+        .filter_map(|(addr, meta)| {
+            meta.address_index()
+                .and_then(|i| addr.legacy().copied().map(|addr| (i, addr)))
+        })
         .collect::<BTreeMap<_, _>>()
         .into_values();
     let addr_named = taddrs_by_index.next().expect("at least one external taddr");
@@ -4415,7 +4435,7 @@ where
         .get_transparent_receivers(account.id(), true, false)
         .unwrap();
     let change_meta = receivers
-        .get(&change_address)
+        .get(&change_address.into())
         .expect("the change address belongs to the spending account");
     assert_eq!(change_meta.scope(), Some(TransparentKeyScope::INTERNAL));
     let cur_height = st.wallet().chain_height().unwrap().unwrap();

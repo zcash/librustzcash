@@ -683,7 +683,9 @@ where
                 Some(&mut runners),
                 #[cfg(feature = "transparent-inputs")]
                 |address| {
-                    Ok::<_, <DbT as WalletRead>::Error>(transparent_receivers.get(address).copied())
+                    Ok::<_, <DbT as WalletRead>::Error>(
+                        transparent_receivers.get(&(*address).into()).copied(),
+                    )
                 },
             )
             .map_err(|e| match e {

@@ -1876,7 +1876,7 @@ pub(crate) fn upsert_address<P: consensus::Parameters>(
         ) {
             (Some(idx), Some(r)) => Ok((Some(idx), Some(r.encode(params)))),
             (_, None) => Ok((None, None)),
-            (None, Some(addr)) => Err(SqliteClientError::AddressNotRecognized(*addr)),
+            (None, Some(addr)) => Err(SqliteClientError::AddressNotRecognized((*addr).into())),
         }
     }?;
 

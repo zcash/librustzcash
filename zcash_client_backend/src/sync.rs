@@ -513,7 +513,7 @@ where
             .get_transparent_receivers(account_id, true, true)
             .map_err(Error::Wallet)?
             .into_keys()
-            .map(|addr| addr.encode(params))
+            .filter_map(|receiver| receiver.legacy().map(|addr| addr.encode(params)))
             .collect(),
         start_height: start_height.into(),
         max_entries: 0,

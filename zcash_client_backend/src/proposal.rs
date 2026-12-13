@@ -6,9 +6,9 @@ use std::{
 };
 
 use nonempty::NonEmpty;
-#[cfg(feature = "transparent-inputs")]
-use transparent::address::TransparentAddress;
 use transparent::bundle::pq;
+#[cfg(feature = "transparent-inputs")]
+use zcash_keys::address::TransparentReceiver;
 #[cfg(feature = "orchard")]
 use zcash_primitives::transaction::components::orchard::{
     ACTION_SIZE as ORCHARD_ACTION_SIZE, BUNDLE_OVERHEAD as ORCHARD_BUNDLE_OVERHEAD,
@@ -120,7 +120,7 @@ pub enum ProposalError {
     /// A shielding proposal was asked to shield the funds of an account, but the wrapped
     /// source address received funds on behalf of another account.
     #[cfg(feature = "transparent-inputs")]
-    ShieldingSourceNotOwned(TransparentAddress),
+    ShieldingSourceNotOwned(TransparentReceiver),
     /// A shielding proposal was required to spend every transparent output at its source
     /// addresses, but would leave outputs of the wrapped total value unspent.
     #[cfg(feature = "transparent-inputs")]
@@ -876,7 +876,7 @@ impl<NoteRef> Step<NoteRef> {
 
         let transparent_input_total = transparent_inputs
             .iter()
-            .map(|out| out.txout().value())
+            .map(|out| out.value())
             .try_fold(Zatoshis::ZERO, |acc, a| {
                 (acc + a).ok_or(ProposalError::Overflow)
             })?;

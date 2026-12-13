@@ -116,7 +116,10 @@ use {
         bundle::{OutPoint, TxOut},
     },
     zcash_address::unified::PqP2shReceiver,
-    zcash_keys::keys::transparent::{TransparentKeyScope, pq::PqKeyIndex},
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::transparent::{TransparentKeyScope, pq::PqKeyIndex},
+    },
     zcash_primitives::transaction::fees::transparent::OutputView as _,
 };
 
@@ -170,7 +173,7 @@ pub enum TransparentKeyOrigin {
 
 /// A mapping from transparent addresses to their key origin and balance.
 #[cfg(feature = "transparent-inputs")]
-pub type TransparentBalances = HashMap<TransparentAddress, (TransparentKeyOrigin, Balance)>;
+pub type TransparentBalances = HashMap<TransparentReceiver, (TransparentKeyOrigin, Balance)>;
 
 /// The height of subtree roots in the Sapling note commitment tree.
 ///
@@ -1327,7 +1330,7 @@ pub enum OutputStatusFilter {
 pub struct TransactionsInvolvingAddress {
     /// The address to request transactions and/or UTXOs for.
     #[getset(get_copy = "pub")]
-    address: TransparentAddress,
+    address: TransparentReceiver,
     /// Only transactions mined at heights greater than or equal to this height should be
     /// returned.
     #[getset(get_copy = "pub")]
@@ -1451,7 +1454,7 @@ impl TransactionDataRequest {
     /// See [`TransactionDataRequest::TransactionsInvolvingAddress`] for more information.
     #[cfg(feature = "transparent-inputs")]
     pub fn transactions_involving_address(
-        address: TransparentAddress,
+        address: impl Into<TransparentReceiver>,
         block_range_start: BlockHeight,
         block_range_end: Option<BlockHeight>,
         request_at: Option<SystemTime>,
@@ -1459,7 +1462,7 @@ impl TransactionDataRequest {
         output_status_filter: OutputStatusFilter,
     ) -> Self {
         TransactionDataRequest::TransactionsInvolvingAddress(TransactionsInvolvingAddress {
-            address,
+            address: address.into(),
             block_range_start,
             block_range_end,
             request_at,
@@ -2164,7 +2167,7 @@ pub trait InputSource {
     #[cfg(feature = "transparent-inputs")]
     fn get_spendable_transparent_outputs(
         &self,
-        _address: &TransparentAddress,
+        _address: &TransparentReceiver,
         _target_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
         _output_filter: CoinbaseFilter,
@@ -2191,7 +2194,7 @@ pub trait InputSource {
     #[cfg(feature = "transparent-inputs")]
     fn get_spendable_transparent_outputs_for_addresses(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[TransparentReceiver],
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
@@ -2221,7 +2224,7 @@ pub trait InputSource {
     #[cfg(feature = "transparent-inputs")]
     fn get_immature_coinbase_outputs_for_addresses(
         &self,
-        _addresses: &[TransparentAddress],
+        _addresses: &[TransparentReceiver],
         _target_height: TargetHeight,
         _output_filter: CoinbaseFilter,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
@@ -2284,7 +2287,7 @@ pub trait InputSource {
         tx_version: zcash_primitives::transaction::TxVersion,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
-        address_allow_list: Option<&[TransparentAddress]>,
+        address_allow_list: Option<&[TransparentReceiver]>,
         target_value: TargetValue,
         max_inputs: usize,
         fee_rule: &StandardFeeRule,
@@ -2695,7 +2698,7 @@ pub trait WalletRead {
     fn get_transparent_receiver_accounts(
         &self,
     ) -> Result<
-        HashMap<TransparentAddress, (Self::AccountId, Option<TransparentKeyScope>)>,
+        HashMap<TransparentReceiver, (Self::AccountId, Option<TransparentKeyScope>)>,
         Self::Error,
     >;
 
@@ -2723,7 +2726,7 @@ pub trait WalletRead {
         _account: Self::AccountId,
         _include_change: bool,
         _include_standalone: bool,
-    ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
+    ) -> Result<HashMap<TransparentReceiver, TransparentAddressMetadata>, Self::Error> {
         unimplemented!(
             "WalletRead::get_transparent_receivers must be overridden for wallets to use the `transparent-inputs` feature"
         )
@@ -2798,7 +2801,7 @@ pub trait WalletRead {
     fn get_transparent_address_metadata(
         &self,
         _account: Self::AccountId,
-        _address: &TransparentAddress,
+        _address: &TransparentReceiver,
     ) -> Result<Option<TransparentAddressMetadata>, Self::Error> {
         unimplemented!(
             "WalletRead::get_transparent_address_metadata must be overridden for wallets to use the `transparent-inputs` feature"
@@ -2814,7 +2817,7 @@ pub trait WalletRead {
     fn get_transparent_addresses_metadata(
         &self,
         account: Self::AccountId,
-        addresses: &[TransparentAddress],
+        addresses: &[TransparentReceiver],
     ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error> {
         addresses
             .iter()
@@ -4819,7 +4822,7 @@ pub trait WalletWrite:
     #[cfg(feature = "transparent-inputs")]
     fn schedule_next_check(
         &mut self,
-        _address: &TransparentAddress,
+        _address: &TransparentReceiver,
         _offset_seconds: u32,
     ) -> Result<Option<SystemTime>, <Self as WalletRead>::Error> {
         unimplemented!(
@@ -4846,7 +4849,7 @@ pub trait WalletWrite:
     #[cfg(feature = "transparent-inputs")]
     fn mark_transparent_addresses_exposed(
         &mut self,
-        _exposures: &[(TransparentAddress, BlockHeight)],
+        _exposures: &[(TransparentReceiver, BlockHeight)],
     ) -> Result<(), <Self as WalletRead>::Error> {
         unimplemented!(
             "WalletWrite::mark_transparent_addresses_exposed must be overridden for wallets to use the `transparent-inputs` feature"

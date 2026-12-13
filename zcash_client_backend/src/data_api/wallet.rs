@@ -1416,7 +1416,11 @@ where
     // `MaxSpendMode::Everything` are judged against.
     let mut candidate_utxos = wallet_db
         .get_spendable_transparent_outputs_for_addresses(
-            from_addrs,
+            &from_addrs
+                .iter()
+                .copied()
+                .map(Into::into)
+                .collect::<Vec<_>>(),
             target_height,
             ConfirmationsPolicy::MIN,
             output_filter,
@@ -1425,7 +1429,15 @@ where
         .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?;
     candidate_utxos.extend(
         wallet_db
-            .get_immature_coinbase_outputs_for_addresses(from_addrs, target_height, output_filter)
+            .get_immature_coinbase_outputs_for_addresses(
+                &from_addrs
+                    .iter()
+                    .copied()
+                    .map(Into::into)
+                    .collect::<Vec<_>>(),
+                target_height,
+                output_filter,
+            )
             .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?,
     );
     if let Some(foreign) = candidate_utxos.iter().find(|utxo| {
@@ -1433,7 +1445,7 @@ where
             .is_some_and(|recipient| *recipient != account)
     }) {
         return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
-            *foreign.recipient_address(),
+            foreign.recipient(),
         )));
     }
 
@@ -1624,7 +1636,7 @@ where
             .is_some_and(|output| output.recipient_account() == Some(account));
         if !owned {
             return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
-                *input.recipient_address(),
+                input.recipient(),
             )));
         }
     }
@@ -2504,7 +2516,7 @@ where
                 // already detected by this wallet instance).
 
                 let result = wallet_db
-                    .get_transparent_address_metadata(account_id, addr)
+                    .get_transparent_address_metadata(account_id, &(*addr).into())
                     .map_err(InputSelectorError::DataSource)?
                     .ok_or(Error::AddressNotRecognized(*addr))?;
 
@@ -2526,6 +2538,9 @@ where
              -> Result<(), CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>> {
                 let metadata = metadata_from_address(recipient_address)?;
                 match metadata.source() {
+                    TransparentAddressSource::PqP2sh { .. } => {
+                        return Err(Error::KeyNotAvailable(PoolType::Transparent));
+                    }
                     TransparentAddressSource::Derived {
                         scope,
                         address_index,
@@ -2576,6 +2591,9 @@ where
             };
 
         for utxo in proposal_step.transparent_inputs() {
+            if utxo.recipient().legacy().is_none() {
+                return Err(Error::KeyNotAvailable(PoolType::Transparent));
+            }
             add_transparent_input(
                 &mut builder,
                 &mut utxos_spent,
@@ -3158,6 +3176,9 @@ where
     #[cfg(feature = "transparent-inputs")]
     for (_address, address_metadata) in build_state.transparent_input_addresses {
         match address_metadata.source() {
+            TransparentAddressSource::PqP2sh { .. } => {
+                return Err(Error::KeyNotAvailable(PoolType::Transparent));
+            }
             TransparentAddressSource::Derived {
                 scope,
                 address_index,
@@ -3829,6 +3850,7 @@ where
                                 .expect("we created this with a supported transparent address"),
                         )?;
                         match address_metadata.source() {
+                            TransparentAddressSource::PqP2sh { .. } => None,
                             TransparentAddressSource::Derived {
                                 scope,
                                 address_index,
@@ -4101,7 +4123,11 @@ where
     let paths = wallet_db
         .get_transparent_addresses_metadata(
             account_id,
-            &[inputs.clone(), output_candidates].concat(),
+            &[inputs.clone(), output_candidates]
+                .concat()
+                .into_iter()
+                .map(Into::into)
+                .collect::<Vec<_>>(),
         )
         .map_err(Error::DataSource)?
         .into_iter()

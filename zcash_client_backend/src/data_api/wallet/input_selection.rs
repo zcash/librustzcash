@@ -939,7 +939,13 @@ impl<DbT> GreedyInputSelector<DbT> {
                 tx_version,
                 confirmations_policy,
                 coinbase,
-                address_allow_list,
+                address_allow_list
+                    .map(|addrs| {
+                        // The spend policy's explicit address list contains only legacy addresses.
+                        // PQ receivers can still be selected by `AnyAccountAddr`.
+                        addrs.iter().copied().map(Into::into).collect::<Vec<_>>()
+                    })
+                    .as_deref(),
                 target_value,
                 shielding_max_inputs(self.shielding_block_space_percent, tx_version),
                 &StandardFeeRule::Zip317,
@@ -1650,7 +1656,12 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 tx_version,
                                 confirmations_policy,
                                 transparent.coinbase().into(),
-                                address_allow_list.as_deref(),
+                                address_allow_list
+                                    .as_deref()
+                                    .map(|addrs| {
+                                        addrs.iter().copied().map(Into::into).collect::<Vec<_>>()
+                                    })
+                                    .as_deref(),
                                 TargetValue::AtLeast(required),
                                 shielding_max_inputs(
                                     self.shielding_block_space_percent,
@@ -2658,7 +2669,11 @@ where
     // recreate the conflict that locking exists to prevent.
     let mut utxos = wallet_db
         .get_spendable_transparent_outputs_for_addresses(
-            source_addrs,
+            &source_addrs
+                .iter()
+                .copied()
+                .map(Into::into)
+                .collect::<Vec<_>>(),
             target_height,
             confirmations_policy,
             output_filter,
@@ -2679,19 +2694,17 @@ where
     });
     utxos.truncate(max_inputs);
 
-    // We use `recipient_key_scope()` and `recipient_address()` from the returned outputs to
-    // determine the set of input addresses and which of them are ephemeral, rather than querying
-    // the wallet again per address.
+    // Use each output's receiver and key scope to recognize ephemeral inputs.
     let ephemeral_addrs = utxos
         .iter()
         .filter_map(|utxo| {
             (utxo.recipient_key_scope() == Some(TransparentKeyScope::EPHEMERAL))
-                .then_some(utxo.recipient_address())
+                .then_some(utxo.recipient())
         })
         .collect::<BTreeSet<_>>();
     let input_addrs = utxos
         .iter()
-        .map(|utxo| utxo.recipient_address())
+        .map(|utxo| utxo.recipient())
         .collect::<BTreeSet<_>>();
 
     // Funds may be spent from at most one ephemeral address at a time. If there are no

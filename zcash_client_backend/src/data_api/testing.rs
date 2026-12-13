@@ -43,7 +43,10 @@ use {
         bundle::OutPoint,
     },
     zcash_address::unified::PqP2shReceiver,
-    zcash_keys::keys::transparent::{TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex},
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::transparent::{TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex},
+    },
     zcash_protocol::value::BalanceError,
 };
 
@@ -3586,7 +3589,7 @@ impl WalletRead for MockWalletDb {
     fn get_transparent_receiver_accounts(
         &self,
     ) -> Result<
-        HashMap<TransparentAddress, (Self::AccountId, Option<TransparentKeyScope>)>,
+        HashMap<TransparentReceiver, (Self::AccountId, Option<TransparentKeyScope>)>,
         Self::Error,
     > {
         Ok(HashMap::new())
@@ -3598,7 +3601,7 @@ impl WalletRead for MockWalletDb {
         _account: Self::AccountId,
         _include_change: bool,
         _include_standalone: bool,
-    ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
+    ) -> Result<HashMap<TransparentReceiver, TransparentAddressMetadata>, Self::Error> {
         Ok(HashMap::new())
     }
 
@@ -3616,7 +3619,7 @@ impl WalletRead for MockWalletDb {
     fn get_transparent_address_metadata(
         &self,
         _account: Self::AccountId,
-        _address: &TransparentAddress,
+        _address: &TransparentReceiver,
     ) -> Result<Option<TransparentAddressMetadata>, Self::Error> {
         Ok(None)
     }
@@ -3625,7 +3628,7 @@ impl WalletRead for MockWalletDb {
     fn get_transparent_addresses_metadata(
         &self,
         _account: Self::AccountId,
-        addresses: &[TransparentAddress],
+        addresses: &[TransparentReceiver],
     ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error> {
         Ok(vec![None; addresses.len()])
     }

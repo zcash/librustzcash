@@ -149,7 +149,7 @@ pub enum SqliteClientError {
     /// The address associated with a record being inserted was not recognized as
     /// belonging to the wallet.
     #[cfg(feature = "transparent-inputs")]
-    AddressNotRecognized(TransparentAddress),
+    AddressNotRecognized(zcash_keys::address::TransparentReceiver),
 
     /// An error occurred in inserting data into or accessing data from one of the wallet's note
     /// commitment trees.
