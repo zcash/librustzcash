@@ -326,8 +326,9 @@ cargo clippy --all-features --all-targets -- -D warnings
 
 # Doc link validation (CI uses nightly)
 cargo doc --no-deps --workspace --all-features --document-private-items
-# ...and with default features, where a link to a feature-gated item fails
+# ...and with default features and without them, where a link to a feature-gated item fails
 cargo doc --no-deps --workspace --document-private-items
+cargo doc --no-deps --workspace --no-default-features --document-private-items
 ```
 
 ## Feature Flags
@@ -712,7 +713,8 @@ either path can read a skill's `SKILL.md` directly.
   `zcash` facade's default API, independently of workspace feature unification
   (`feature-boundaries` job)
 - `cargo fmt --all -- --check`
-- Intra-doc link validation (nightly), with the CI feature list and with default features
+- Intra-doc link validation (nightly), with the CI feature list, with default features,
+  and without default features
 - Protobuf generated code consistency
 - UUID validity for SQLite migrations
 - `cargo-deny` license checking, `cargo-vet` supply chain audits — adding or
