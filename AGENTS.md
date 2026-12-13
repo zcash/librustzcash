@@ -132,6 +132,12 @@ a dependency already mitigates, has no severity to assign and must not be submit
 
 ## Crate Architecture
 
+The crate documentation of each crate (`<crate>/src/lib.rs`) has a "Scope" section. The
+section lists what the crate provides, what belongs in other crates, and the workspace
+crates that the crate depends on. The crate's `README.md` points to the section, and
+does not repeat it. The tables below summarize those sections. Where a table and a
+"Scope" section differ, follow the "Scope" section.
+
 See `README.md` for the full dependency graph (Mermaid diagram). Below is a text summary,
 since Mermaid layout is hard to reason about in plain text.
 
@@ -139,10 +145,10 @@ since Mermaid layout is hard to reason about in plain text.
 
 | Crate | Role |
 | --- | --- |
-| `zcash_protocol` | Constants, consensus parameters, bounded value types (`Zatoshis`, `ZatBalance`), memo types |
-| `zcash_transparent` | Bitcoin-derived transparent addresses, inputs, outputs, bundles; transparent PCZT support |
-| `zcash_primitives` | Primary transaction data type, transaction builder(s), proving/signing/serialization, low-level fee types |
-| `zcash_proofs` | Sprout circuit and Sapling proving system |
+| `zcash_protocol` | Constants, consensus parameters, bounded value types (`Zatoshis`, `ZatBalance`), memo types, `TxId`, pool identifiers, ZIP 318 parameters |
+| `zcash_transparent` | Transparent value-transfer protocol: addresses, scripts, inputs, outputs, bundles, the bundle builder; transparent PCZT support |
+| `zcash_primitives` | Transaction and block types and their encodings, transaction IDs and signature hashes, the transaction builder, fee rules, coinbase rules |
+| `zcash_proofs` | Sprout circuit and proofs; loading of the Sapling proving parameters |
 
 ### Keys, Addresses & Wallet Support
 
@@ -151,18 +157,23 @@ since Mermaid layout is hard to reason about in plain text.
 | `zcash_address` | Parsing & serialization of Zcash addresses (unified address/fvk/ivk containers); no protocol-specific deps |
 | `zip321` | Parsing & serialization for ZIP 321 payment requests |
 | `eip681` | Parsing & serialization for EIP 681 payment requests |
-| `zcash_keys` | Spending keys, viewing keys, addresses; ZIP 32 key derivation; Unified spending/viewing keys |
-| `pczt` | Partially Constructed Zcash Transaction types and role interfaces |
+| `payment_uri` | Parsing of payment request URIs of other chains (Bitcoin, Litecoin, Ethereum-compatible, Solana) |
+| `zcash_keys` | Spending keys, viewing keys, addresses; ZIP 32 key derivation; Unified spending/viewing keys; transparent key derivation |
+| `pczt` | Partially Created Zcash Transaction (PCZT) format: data model, encodings, and roles |
 | `zcash_client_backend` | Wallet framework: storage APIs, chain scanning, light client protocol, fee calculation, transaction proposals |
 | `zcash_client_sqlite` | SQLite-based implementation of `zcash_client_backend` storage APIs |
+| `zcash_pool_migration` | Planning and execution of ZIP 318 pool migrations, for any wallet backend |
+| `zcash_pool_migration_memory` | In-memory implementations of the `zcash_pool_migration` traits, for tests only; not published |
 
 ### Utilities & Standalone Components
 
 | Crate | Role |
 | --- | --- |
 | `f4jumble` | Encoding for Unified addresses |
-| `zcash_encoding` | Bitcoin-derived transaction encoding utilities |
+| `zcash_encoding` | Readers and writers for the binary encodings that Zcash formats share (`CompactSize`, vectors, optional values) |
 | `equihash` | Proof-of-work protocol implementation |
+| `zcash_history` | ZIP 221 chain history tree (Merkle Mountain Range) |
+| `zcash` | Re-export of `zcash_primitives` as `zcash::primitives`; defines nothing of its own |
 
 ### External Protocol Crates (separate repos, depended upon here)
 
@@ -170,6 +181,7 @@ since Mermaid layout is hard to reason about in plain text.
 | --- | --- |
 | `sapling-crypto` | Sapling shielded protocol |
 | `orchard` | Orchard shielded protocol |
+| `zcash_script` | Transparent script types and script evaluation |
 | `zcash_note_encryption` | Note encryption shared across shielded protocols |
 | `zip32` | HD key derivation (ZIP 32) |
 | `zcash_spec` | Zcash specification utilities |
@@ -182,6 +194,10 @@ since Mermaid layout is hard to reason about in plain text.
   on it. The standalone utility crates (`zcash_encoding`, `equihash`, `f4jumble`) sit
   below it, and `eip681` and `zcash_transparent` each stand alone with no in-repo
   dependencies.
+- `zcash_address` and `zip321` depend on no payment protocol crate (`zcash_transparent`,
+  `sapling-crypto`, `orchard`), so that an application can handle addresses and payment
+  requests without the cryptographic dependencies of those crates.
+- `zcash_keys` and `zcash_primitives` do not depend on each other.
 - `zcash_client_sqlite` sits at the top, depending on `zcash_client_backend`.
 
 ## Code Conventions
