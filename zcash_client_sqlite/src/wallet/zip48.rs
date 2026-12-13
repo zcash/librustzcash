@@ -1322,7 +1322,7 @@ pub(crate) mod tests {
             .take(FUNDING_OUTPOINTS.len())
             .map(|index| {
                 let redeem_script = fvk.derive_address(zip32::Scope::External, index).1;
-                InputSize::Known(p2sh_input_serialized_len(&redeem_script.weaken()).unwrap())
+                InputSize::Legacy(p2sh_input_serialized_len(&redeem_script.weaken()).unwrap())
             });
         let change_address = fvk
             .derive_address(zip32::Scope::Internal, NonHardenedChildIndex::ZERO)
@@ -1347,6 +1347,62 @@ pub(crate) mod tests {
                 ((funded - payment_value).unwrap() - expected_fee).unwrap()
             )]
         );
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-key-import")]
+    fn zip48_gather_preserves_legacy_size_and_applies_v7_overhead() {
+        let fvk = testnet_2_of_3_fvk();
+        let network = LocalNetwork {
+            nu6: Some(BlockHeight::from_u32(100_000)),
+            nu6_1: Some(BlockHeight::from_u32(100_000)),
+            nu6_2: Some(BlockHeight::from_u32(100_000)),
+            nu6_3: Some(BlockHeight::from_u32(100_000)),
+            nu7: Some(BlockHeight::from_u32(100_010)),
+            nu8: Some(BlockHeight::from_u32(100_050)),
+            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+        };
+        let (st, account) = funded_zip48_account_on(&fvk, network);
+        let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
+        let outputs = st
+            .wallet()
+            .select_spendable_transparent_outputs_with_version(
+                account,
+                target_height,
+                TxVersion::V7,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+                TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                usize::MAX,
+                &StandardFeeRule::Zip317,
+                LockFilter::Policy(&LockedInputPolicy::Exclude),
+            )
+            .unwrap();
+        assert_eq!(outputs.len(), FUNDING_OUTPOINTS.len());
+        for (index, output) in outputs.iter().enumerate() {
+            let legacy_size = p2sh_input_serialized_len(
+                &fvk.derive_address(
+                    zip32::Scope::External,
+                    child_index(u32::try_from(index).unwrap()),
+                )
+                .1
+                .weaken(),
+            )
+            .unwrap();
+            assert_eq!(
+                zcash_primitives::transaction::fees::transparent::InputView::serialized_size(
+                    output
+                ),
+                InputSize::Legacy(legacy_size)
+            );
+            assert_eq!(
+                zcash_primitives::transaction::fees::transparent::InputView::serialized_size_for_version(
+                    output, TxVersion::V7
+                ),
+                InputSize::Legacy(legacy_size + 2)
+            );
+        }
     }
 
     /// Returns the full viewing key of a 2-of-3 multisig that the wallets of the tests do not
@@ -1403,7 +1459,7 @@ pub(crate) mod tests {
         .unwrap();
 
         let step = proposal.steps().first();
-        let input_size = InputSize::Known(
+        let input_size = InputSize::Legacy(
             p2sh_input_serialized_len(
                 &fvk.derive_address(zip32::Scope::External, NonHardenedChildIndex::ZERO)
                     .1

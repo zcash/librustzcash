@@ -1,6 +1,7 @@
 use core::cmp::{Ordering, max, min};
 use std::num::{NonZeroU64, NonZeroUsize};
 
+use zcash_primitives::transaction::TxVersion;
 #[cfg(feature = "orchard")]
 use zcash_primitives::transaction::builder::BundlePadding;
 use zcash_primitives::transaction::fees::{
@@ -349,6 +350,7 @@ pub(crate) fn single_pool_output_balance<P: consensus::Parameters, NoteRefT: Clo
     wallet_meta: Option<&AccountMeta>,
     change_receivers: &ChangeReceivers,
     target_height: TargetHeight,
+    tx_version: TxVersion,
     transparent_inputs: &[impl transparent::InputView],
     transparent_outputs: &[impl transparent::OutputView],
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
@@ -543,11 +545,11 @@ where
 
     let transparent_input_sizes = transparent_inputs
         .iter()
-        .map(|i| i.serialized_size())
+        .map(|i| i.serialized_size_for_version(tx_version))
         .chain(
             ephemeral_balance
                 .and_then(|b| b.ephemeral_input_amount())
-                .map(|_| transparent::InputSize::STANDARD_P2PKH),
+                .map(|_| transparent::InputSize::standard_p2pkh(tx_version)),
         );
     let transparent_output_sizes = transparent_outputs
         .iter()

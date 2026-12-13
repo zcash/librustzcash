@@ -89,6 +89,11 @@ pub const GRACE_ACTIONS: usize = 2;
 /// [ZIP 317]: https://zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_INPUT_SIZE: usize = 150;
 
+/// Legacy transparent bytes per input action from NU8 under [ZIP 317] Revision 3.
+///
+/// [ZIP 317]: https://zips.z.cash/zip-0317
+pub const REVISION_3_INPUT_BYTES_PER_ACTION: usize = 160;
+
 /// The standard size of a P2PKH output, in bytes, according to [ZIP 317].
 ///
 /// [ZIP 317]: https://zips.z.cash/zip-0317
@@ -152,7 +157,8 @@ enum MarginalFee {
 
 impl FeeRule {
     /// The standard [ZIP 317] rule: the marginal fee in effect at the height a transaction is
-    /// expected to be mined ([`marginal_fee`]), with the standard grace actions and P2PKH sizes.
+    /// expected to be mined ([`marginal_fee`]), with the standard grace actions, a
+    /// height-dependent legacy input-byte denominator, and the standard P2PKH output size.
     ///
     /// [ZIP 317]: https://zips.z.cash/zip-0317
     pub fn standard() -> Self {
@@ -166,10 +172,14 @@ impl FeeRule {
 
     /// Construct a new FeeRule instance with the specified parameter values.
     ///
+    /// From NU8, PQ bytes count at one fifth the weight of legacy bytes; the supplied
+    /// input denominator remains fixed at every height instead of switching to 160.
+    ///
     /// Using this fee rule with
     /// ```text
     /// marginal_fee < marginal_fee(params, target_height) || grace_actions < 2
-    ///     || p2pkh_standard_input_size > P2PKH_STANDARD_INPUT_SIZE
+    ///     || p2pkh_standard_input_size > FeeRule::standard()
+    ///         .legacy_input_bytes_per_action(params, target_height)
     ///     || p2pkh_standard_output_size > P2PKH_STANDARD_OUTPUT_SIZE
     /// ```
     /// violates ZIP 317, and might cause transactions built with it to fail.
@@ -212,9 +222,31 @@ impl FeeRule {
     pub fn grace_actions(&self) -> usize {
         self.grace_actions
     }
-    /// Returns the ZIP 317 standard P2PKH input size
+    /// Returns the configured legacy transparent input-byte denominator.
+    ///
+    /// Use [`FeeRule::legacy_input_bytes_per_action`] for the denominator at a target height.
     pub fn p2pkh_standard_input_size(&self) -> usize {
         self.p2pkh_standard_input_size
+    }
+
+    /// Returns the legacy transparent input-byte denominator at `target_height`.
+    ///
+    /// A non-standard rule retains its configured denominator at every height.
+    pub fn legacy_input_bytes_per_action<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        target_height: BlockHeight,
+    ) -> usize {
+        match self.marginal_fee {
+            MarginalFee::Standard
+                if params
+                    .activation_height(NetworkUpgrade::Nu8)
+                    .is_some_and(|h| target_height >= h) =>
+            {
+                REVISION_3_INPUT_BYTES_PER_ACTION
+            }
+            _ => self.p2pkh_standard_input_size,
+        }
     }
     /// Returns the ZIP 317 standard P2PKH output size
     pub fn p2pkh_standard_output_size(&self) -> usize {
@@ -233,6 +265,8 @@ pub enum FeeError {
     ///
     /// The variant holds the outpoint of each such input.
     UnknownInputSizes(Vec<OutPoint>),
+    /// Serialized sizes or logical action counts overflowed the platform's count type.
+    SizeOverflow,
 }
 
 impl From<BalanceError> for FeeError {
@@ -254,6 +288,7 @@ impl core::fmt::Display for FeeError {
                     "Only transparent inputs of known serialized size are supported."
                 )
             }
+            FeeError::SizeOverflow => write!(f, "Transparent size or action count overflowed."),
         }
     }
 }
@@ -272,12 +307,16 @@ impl super::FeeRule for FeeRule {
         orchard_action_count: usize,
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
-        let mut t_in_total_size: usize = 0;
+        let mut legacy_bytes: usize = 0;
+        let mut pq_bytes: usize = 0;
         let mut unknown_size_outpoints = vec![];
         for sz in transparent_input_sizes.into_iter() {
             match sz {
-                transparent::InputSize::Known(s) => {
-                    t_in_total_size += s;
+                transparent::InputSize::Legacy(s) => {
+                    legacy_bytes = legacy_bytes.checked_add(s).ok_or(FeeError::SizeOverflow)?;
+                }
+                transparent::InputSize::Pq(s) => {
+                    pq_bytes = pq_bytes.checked_add(s).ok_or(FeeError::SizeOverflow)?;
                 }
                 transparent::InputSize::Unknown(outpoint) => {
                     unknown_size_outpoints.push(outpoint.clone());
@@ -289,16 +328,44 @@ impl super::FeeRule for FeeRule {
             return Err(FeeError::UnknownInputSizes(unknown_size_outpoints));
         }
 
-        let t_out_total_size = transparent_output_sizes.into_iter().sum();
+        let t_out_total_size = transparent_output_sizes
+            .into_iter()
+            .try_fold(0usize, |sum, size| {
+                sum.checked_add(size).ok_or(FeeError::SizeOverflow)
+            })?;
 
         let ceildiv = |num: usize, den: usize| num.div_ceil(den);
 
+        let revision_3 = params
+            .activation_height(NetworkUpgrade::Nu8)
+            .is_some_and(|h| target_height >= h);
+        let input_actions = if revision_3 {
+            // Multiply before dividing so the legacy and PQ contributions round only once.
+            let numerator = legacy_bytes
+                .checked_mul(5)
+                .and_then(|v| v.checked_add(pq_bytes))
+                .ok_or(FeeError::SizeOverflow)?;
+            let denominator = self
+                .legacy_input_bytes_per_action(params, target_height)
+                .checked_mul(5)
+                .ok_or(FeeError::SizeOverflow)?;
+            ceildiv(numerator, denominator)
+        } else {
+            ceildiv(
+                legacy_bytes
+                    .checked_add(pq_bytes)
+                    .ok_or(FeeError::SizeOverflow)?,
+                self.legacy_input_bytes_per_action(params, target_height),
+            )
+        };
         let logical_actions = max(
-            ceildiv(t_in_total_size, self.p2pkh_standard_input_size),
+            input_actions,
             ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
-        ) + max(sapling_input_count, sapling_output_count)
-            + orchard_action_count
-            + ironwood_action_count;
+        )
+        .checked_add(max(sapling_input_count, sapling_output_count))
+        .and_then(|v| v.checked_add(orchard_action_count))
+        .and_then(|v| v.checked_add(ironwood_action_count))
+        .ok_or(FeeError::SizeOverflow)?;
 
         (self.marginal_fee(params, target_height) * max(self.grace_actions, logical_actions))
             .ok_or_else(|| BalanceError::Overflow.into())
@@ -310,6 +377,7 @@ mod tests {
     // The tests pin the deprecated pre-Revision-2 constants themselves.
     #![allow(deprecated)]
 
+    use alloc::{vec, vec::Vec};
     use core::iter;
 
     use zcash_protocol::{
@@ -348,6 +416,88 @@ mod tests {
             #[cfg(zcash_unstable = "nutachyon")]
             nu_tachyon: None,
         }
+    }
+
+    #[test]
+    fn revision_3_input_weights_and_activation() {
+        let nu8 = BlockHeight::from_u32(20);
+        let params = LocalNetwork {
+            nu8: Some(nu8),
+            ..regtest(Some(REGTEST_NU7_HEIGHT))
+        };
+        let rule = FeeRule::standard();
+        let actions = |height, inputs: Vec<InputSize>| {
+            rule.fee_required(&params, height, inputs, [], 0, 0, 0, 0)
+                .unwrap()
+                .into_u64()
+                / 1_000
+        };
+        assert_eq!(rule.legacy_input_bytes_per_action(&params, nu8 - 1), 150);
+        assert_eq!(rule.legacy_input_bytes_per_action(&params, nu8), 160);
+        assert_eq!(actions(nu8, vec![InputSize::Pq(7_903)]), 10);
+        assert_eq!(actions(nu8, vec![InputSize::Pq(15_806)]), 20);
+        assert_eq!(
+            actions(nu8, vec![InputSize::Legacy(179), InputSize::Pq(1_505)]),
+            3
+        );
+        assert_eq!(
+            actions(nu8, vec![InputSize::Legacy(179), InputSize::Pq(1_506)]),
+            4
+        );
+        assert_eq!(actions(nu8 - 1, vec![InputSize::Legacy(150); 16]), 16);
+        assert_eq!(actions(nu8, vec![InputSize::Legacy(150); 16]), 15);
+        assert_eq!(actions(nu8, vec![InputSize::Legacy(151); 16]), 16);
+        assert_eq!(actions(nu8, vec![InputSize::Legacy(151); 18]), 17);
+        assert_eq!(
+            rule.fee_required(
+                &params,
+                nu8,
+                [InputSize::Legacy(usize::MAX), InputSize::Legacy(1)],
+                [],
+                0,
+                0,
+                0,
+                0,
+            ),
+            Err(super::FeeError::SizeOverflow)
+        );
+        assert_eq!(
+            rule.fee_required(
+                &params,
+                nu8,
+                [InputSize::Legacy(usize::MAX / 5 + 1)],
+                [],
+                0,
+                0,
+                0,
+                0,
+            ),
+            Err(super::FeeError::SizeOverflow)
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "non-standard-fees")]
+    fn non_standard_denominator_stays_fixed_across_nu8() {
+        let nu8 = BlockHeight::from_u32(20);
+        let params = LocalNetwork {
+            nu8: Some(nu8),
+            ..regtest(Some(REGTEST_NU7_HEIGHT))
+        };
+        let rule = FeeRule::non_standard(
+            REVISION_2_MARGINAL_FEE,
+            GRACE_ACTIONS,
+            P2PKH_STANDARD_INPUT_SIZE,
+            P2PKH_STANDARD_OUTPUT_SIZE,
+        )
+        .unwrap();
+        assert_eq!(rule.legacy_input_bytes_per_action(&params, nu8), 150);
+        assert_eq!(
+            rule.fee_required(&params, nu8, [InputSize::Pq(7_903)], [], 0, 0, 0, 0)
+                .unwrap()
+                .into_u64(),
+            11_000
+        );
     }
 
     fn fee_for(orchard_action_count: usize, ironwood_action_count: usize) -> Zatoshis {

@@ -2532,6 +2532,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     params: &P,
     account: AccountUuid,
     target_height: TargetHeight,
+    tx_version: zcash_primitives::transaction::TxVersion,
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
     address_allow_list: Option<&[TransparentAddress]>,
@@ -2641,7 +2642,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
                 .fee_required(
                     params,
                     BlockHeight::from(target_height),
-                    [InputSize::Known(cumulative_input_size)],
+                    [InputSize::Legacy(cumulative_input_size)],
                     std::iter::empty::<usize>(),
                     0,
                     0,
@@ -2654,13 +2655,17 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
             }
         }
 
-        let input_size = match output.serialized_size() {
-            InputSize::Known(size) => size,
+        let input_size = match output.serialized_size_for_version(tx_version) {
+            InputSize::Legacy(size) => size,
+            InputSize::Pq(size) => size,
             // Fall back to the standard P2PKH size for inputs whose exact serialized size is
             // not known (e.g. a P2SH output with an unrecognized redeem script). This is an
             // estimate for the purposes of this gather only; the real fee is computed by the
             // caller's actual change strategy once the transaction is built.
-            InputSize::Unknown(_) => zip317::P2PKH_STANDARD_INPUT_SIZE,
+            InputSize::Unknown(_) => match InputSize::standard_p2pkh(tx_version) {
+                InputSize::Legacy(size) => size,
+                _ => unreachable!("P2PKH size is known"),
+            },
         };
         cumulative_input_size += input_size;
         accumulated_value = accumulated_value.saturating_add(u64::from(output.value()));

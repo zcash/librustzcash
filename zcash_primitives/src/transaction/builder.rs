@@ -1903,7 +1903,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent_inputs: &[Infallible] = &[];
 
-        let transparent_input_sizes = transparent_inputs.iter().map(InputView::serialized_size);
+        let transparent_input_sizes = transparent_inputs
+            .iter()
+            .map(|i| i.serialized_size_for_version(self.tx_version));
         #[cfg(feature = "transparent-inputs")]
         let transparent_input_sizes = transparent_input_sizes.chain(
             self.transparent_builder
@@ -1937,7 +1939,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 self.transparent_builder
                     .outputs()
                     .iter()
-                    .map(|i| i.serialized_size())
+                    .map(OutputView::serialized_size)
                     .chain(
                         self.transparent_builder
                             .pq_outputs()
@@ -3208,6 +3210,38 @@ mod tests {
     /// A fixed secp256k1 secret key for tests that need a spendable transparent coin.
     #[cfg(all(feature = "transparent-inputs", feature = "circuits"))]
     const TEST_TRANSPARENT_SECRET_KEY: [u8; 32] = [1; 32];
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "circuits"))]
+    fn builder_fees_account_for_v7_legacy_authorizations_at_nu8() {
+        let params = zcash_protocol::local_consensus::LocalNetwork {
+            nu7: Some(BlockHeight::from_u32(10)),
+            ..nu8_test_network()
+        };
+        let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let mut builder = Builder::new(params, height, standard_build_config());
+        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let pubkey = secp256k1::PublicKey::from_secret_key(&sk);
+        let prev_coin = TxOut::new(
+            Zatoshis::const_from_u64(100_000),
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        for index in 0..16 {
+            builder
+                .add_transparent_p2pkh_input(
+                    pubkey,
+                    OutPoint::new([0; 32], index),
+                    prev_coin.clone(),
+                )
+                .unwrap();
+        }
+        let rule = crate::transaction::fees::zip317::FeeRule::standard();
+        assert_eq!(builder.get_fee(&rule).unwrap().into_u64(), 15_000);
+        builder
+            .propose_version::<Infallible>(TxVersion::V7)
+            .unwrap();
+        assert_eq!(builder.get_fee(&rule).unwrap().into_u64(), 16_000);
+    }
 
     // The Ironwood tests below reference `TxVersion`/`BranchId` directly; without the
     // `transparent-inputs` feature these are not otherwise in scope.

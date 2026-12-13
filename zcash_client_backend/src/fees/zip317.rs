@@ -177,6 +177,39 @@ where
         ephemeral_balance: Option<EphemeralBalance>,
         wallet_meta: &Self::AccountMetaT,
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
+        self.compute_balance_with_version(
+            params,
+            target_height,
+            super::default_tx_version(params, target_height),
+            anchor_height,
+            zip318,
+            transparent_inputs,
+            transparent_outputs,
+            sapling,
+            #[cfg(feature = "orchard")]
+            orchard,
+            #[cfg(feature = "orchard")]
+            ironwood,
+            ephemeral_balance,
+            wallet_meta,
+        )
+    }
+
+    fn compute_balance_with_version<P: consensus::Parameters, NoteRefT: Clone>(
+        &self,
+        params: &P,
+        target_height: TargetHeight,
+        tx_version: zcash_primitives::transaction::TxVersion,
+        anchor_height: BlockHeight,
+        zip318: &PoolMigrationParams,
+        transparent_inputs: &[impl transparent::InputView],
+        transparent_outputs: &[impl transparent::OutputView],
+        sapling: &impl sapling_fees::BundleView<NoteRefT>,
+        #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
+        #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+        ephemeral_balance: Option<EphemeralBalance>,
+        wallet_meta: &Self::AccountMetaT,
+    ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
         let split_policy = SplitPolicy::single_output();
         let marginal_fee = self.fee_rule.marginal_fee(params, target_height);
         let cfg = SinglePoolBalanceConfig::new(
@@ -197,6 +230,7 @@ where
             None,
             wallet_meta,
             target_height,
+            tx_version,
             transparent_inputs,
             transparent_outputs,
             sapling,
@@ -337,6 +371,39 @@ where
         ephemeral_balance: Option<EphemeralBalance>,
         wallet_meta: &Self::AccountMetaT,
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
+        self.compute_balance_with_version(
+            params,
+            target_height,
+            super::default_tx_version(params, target_height),
+            anchor_height,
+            zip318,
+            transparent_inputs,
+            transparent_outputs,
+            sapling,
+            #[cfg(feature = "orchard")]
+            orchard,
+            #[cfg(feature = "orchard")]
+            ironwood,
+            ephemeral_balance,
+            wallet_meta,
+        )
+    }
+
+    fn compute_balance_with_version<P: consensus::Parameters, NoteRefT: Clone>(
+        &self,
+        params: &P,
+        target_height: TargetHeight,
+        tx_version: zcash_primitives::transaction::TxVersion,
+        anchor_height: BlockHeight,
+        zip318: &PoolMigrationParams,
+        transparent_inputs: &[impl transparent::InputView],
+        transparent_outputs: &[impl transparent::OutputView],
+        sapling: &impl sapling_fees::BundleView<NoteRefT>,
+        #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
+        #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+        ephemeral_balance: Option<EphemeralBalance>,
+        wallet_meta: &Self::AccountMetaT,
+    ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
         let marginal_fee = self.fee_rule.marginal_fee(params, target_height);
         let cfg = SinglePoolBalanceConfig::new(
             params,
@@ -356,6 +423,7 @@ where
             Some(wallet_meta),
             wallet_meta.change_receivers(),
             target_height,
+            tx_version,
             transparent_inputs,
             transparent_outputs,
             sapling,
@@ -410,6 +478,8 @@ mod tests {
         zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
     };
 
+    #[cfg(feature = "transparent-inputs")]
+    use crate::wallet::WalletTransparentOutput;
     use crate::{
         data_api::{
             AccountMeta, ChangeReceivers, PoolMeta,
@@ -434,11 +504,75 @@ mod tests {
     };
 
     use ::transparent::{address::Script, bundle::TxOut};
+    #[cfg(feature = "transparent-inputs")]
+    use zcash_primitives::transaction::TxVersion;
     use zcash_primitives::transaction::fees::zip317::{
         FeeError as Zip317FeeError, FeeRule as Zip317FeeRule, marginal_fee, minimum_fee,
     };
 
     use super::SingleOutputChangeStrategy;
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn change_uses_transaction_version_at_nu8() {
+        let nu8 = nu7_activating_network()
+            .activation_height(NetworkUpgrade::Nu7)
+            .unwrap()
+            + 10;
+        let params = LocalNetwork {
+            nu8: Some(nu8),
+            ..nu7_activating_network()
+        };
+        let address = TransparentAddress::PublicKeyHash([1; 20]);
+        let input = WalletTransparentOutput::<()>::from_parts(
+            OutPoint::fake(),
+            TxOut::new(Zatoshis::const_from_u64(100_000), address.script().into()),
+            None,
+            Some(()),
+            None,
+            None,
+        )
+        .unwrap();
+        let inputs = vec![input; 16];
+        let outputs = [TxOut::new(
+            Zatoshis::const_from_u64(100_000),
+            address.script().into(),
+        )];
+        let strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+            Zip317FeeRule::standard(),
+            None,
+            ShieldedPool::Sapling,
+            DustOutputPolicy::default(),
+        )
+        .with_transparent_change_policy(TransparentChangePolicy::TransparentChangeAllowed);
+        let fee = |height: BlockHeight, version| {
+            strategy
+                .compute_balance_with_version::<_, Infallible>(
+                    &params,
+                    height.into(),
+                    version,
+                    height - 1,
+                    &PoolMigrationParams::new(
+                        zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                        AnchorRetentionInterval::ZIP_318,
+                    ),
+                    &inputs,
+                    &outputs,
+                    &sapling_fees::EmptyBundleView,
+                    #[cfg(feature = "orchard")]
+                    &orchard_fees::EmptyBundleView,
+                    #[cfg(feature = "orchard")]
+                    &orchard_fees::EmptyBundleView,
+                    None,
+                    &all_change_receivers(),
+                )
+                .unwrap()
+                .fee_required()
+        };
+        assert_eq!(fee(nu8 - 1, TxVersion::V6).into_u64(), 16_000);
+        assert_eq!(fee(nu8, TxVersion::V6).into_u64(), 15_000);
+        assert_eq!(fee(nu8, TxVersion::V7).into_u64(), 16_000);
+    }
 
     #[test]
     #[cfg(feature = "transparent-inputs")]

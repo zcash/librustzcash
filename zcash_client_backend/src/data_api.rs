@@ -2245,6 +2245,39 @@ pub trait InputSource {
              wallets to use the value-bounded transparent input gather in propose_transaction"
         )
     }
+
+    /// Selects outputs with a fee estimate for `tx_version`.
+    ///
+    /// The default delegates to [`InputSource::select_spendable_transparent_outputs`];
+    /// implementations with version-aware input sizes should override this method.
+    #[cfg(feature = "transparent-inputs")]
+    #[allow(clippy::too_many_arguments)]
+    fn select_spendable_transparent_outputs_with_version(
+        &self,
+        account: Self::AccountId,
+        target_height: TargetHeight,
+        tx_version: zcash_primitives::transaction::TxVersion,
+        confirmations_policy: ConfirmationsPolicy,
+        output_filter: CoinbaseFilter,
+        address_allow_list: Option<&[TransparentAddress]>,
+        target_value: TargetValue,
+        max_inputs: usize,
+        fee_rule: &StandardFeeRule,
+        lock_filter: LockFilter<'_>,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        let _ = tx_version;
+        self.select_spendable_transparent_outputs(
+            account,
+            target_height,
+            confirmations_policy,
+            output_filter,
+            address_allow_list,
+            target_value,
+            max_inputs,
+            fee_rule,
+            lock_filter,
+        )
+    }
 }
 
 /// Read-only operations required for light wallet functions.

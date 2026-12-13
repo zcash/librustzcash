@@ -662,7 +662,7 @@ impl<AccountId: Debug> transparent_fees::InputView for WalletTransparentOutput<A
     }
     fn serialized_size(&self) -> transparent_fees::InputSize {
         match self.known_input_size {
-            Some(size) => transparent_fees::InputSize::Known(size),
+            Some(size) => transparent_fees::InputSize::Legacy(size),
             None => {
                 match zcash_script::script::PubKey::parse(&self.txout.script_pubkey().0)
                     .ok()
@@ -686,6 +686,51 @@ impl<AccountId: Debug> transparent_fees::InputView for WalletTransparentOutput<A
                     _ => transparent_fees::InputSize::Unknown(self.outpoint.clone()),
                 }
             }
+        }
+    }
+
+    fn serialized_size_for_version(
+        &self,
+        version: zcash_primitives::transaction::TxVersion,
+    ) -> transparent_fees::InputSize {
+        let size = self.serialized_size();
+        if version == zcash_primitives::transaction::TxVersion::V7 {
+            match size {
+                transparent_fees::InputSize::Legacy(bytes) => {
+                    // Cached P2SH sizes exclude the v7 sighash information. The
+                    // pre-v7 P2PKH bound includes a one-byte margin over the
+                    // encoded input, so its v7 bound grows by one byte less.
+                    let is_p2pkh = self.known_input_size.is_none()
+                        && matches!(
+                            zcash_script::script::PubKey::parse(&self.txout.script_pubkey().0)
+                                .ok()
+                                .as_ref()
+                                .and_then(zcash_script::solver::standard),
+                            Some(zcash_script::solver::ScriptKind::PubKeyHash { .. })
+                        );
+                    let v7_overhead = transparent_fees::V7_LEGACY_SIGHASH_INFO_SIZE;
+                    let v7_p2pkh = transparent_fees::InputSize::standard_p2pkh(version);
+                    let pre_v7_p2pkh = transparent_fees::InputSize::STANDARD_P2PKH;
+                    let p2pkh_overhead = match (v7_p2pkh, pre_v7_p2pkh) {
+                        (
+                            transparent_fees::InputSize::Legacy(v7),
+                            transparent_fees::InputSize::Legacy(legacy),
+                        ) => v7 - legacy,
+                        _ => unreachable!("P2PKH sizes are legacy"),
+                    };
+                    transparent_fees::InputSize::Legacy(
+                        bytes
+                            + if is_p2pkh {
+                                p2pkh_overhead
+                            } else {
+                                v7_overhead
+                            },
+                    )
+                }
+                other => other,
+            }
+        } else {
+            size
         }
     }
 }

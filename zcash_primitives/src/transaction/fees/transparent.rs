@@ -7,7 +7,9 @@ use transparent::bundle::{Authorized, OutPoint, TxOut, pq};
 use zcash_protocol::value::Zatoshis;
 
 use crate::transaction::{
-    components::transparent::script_serialized_size, fees::zip317::P2PKH_STANDARD_INPUT_SIZE,
+    TxVersion,
+    components::transparent::script_serialized_size,
+    fees::zip317::{MAX_TRANSPARENT_INPUT_SIZE, P2PKH_STANDARD_INPUT_SIZE},
     zip248::V7_SIGHASH_V0_INFO_WIRE,
 };
 
@@ -30,8 +32,10 @@ pub const PQ_OUTPUT_DUST_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(57);
 /// if the size of the script required to spend that input is unknown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputSize {
-    /// The txin size is known.
-    Known(usize),
+    /// The serialized size of a legacy transparent input, in bytes.
+    Legacy(usize),
+    /// The serialized size of a post-quantum transparent input, in bytes.
+    Pq(usize),
     /// The size of the script required to spend this input (and therefore the txin size)
     /// is unknown.
     Unknown(OutPoint),
@@ -39,13 +43,37 @@ pub enum InputSize {
 
 impl InputSize {
     /// An `InputSize` corresponding to the upper bound on the size of a P2PKH input used by ZIP 317.
-    pub const STANDARD_P2PKH: InputSize = InputSize::Known(P2PKH_STANDARD_INPUT_SIZE);
+    pub const STANDARD_P2PKH: InputSize = InputSize::Legacy(P2PKH_STANDARD_INPUT_SIZE);
+
+    /// The P2PKH upper bound for the specified transaction version.
+    pub fn standard_p2pkh(version: TxVersion) -> Self {
+        // The v7 authorization encoding saves one byte relative to the legacy
+        // scriptSig bound while adding the two-byte sighash information.
+        Self::Legacy(
+            P2PKH_STANDARD_INPUT_SIZE
+                + if version == TxVersion::V7 {
+                    V7_LEGACY_SIGHASH_INFO_SIZE - P2PKH_LEGACY_BOUND_MARGIN
+                } else {
+                    0
+                },
+        )
+    }
+
+    /// The consensus upper bound on a legacy transparent input for this version.
+    pub fn maximum_legacy(version: TxVersion) -> usize {
+        MAX_TRANSPARENT_INPUT_SIZE
+            + if version == TxVersion::V7 {
+                V7_LEGACY_SIGHASH_INFO_SIZE
+            } else {
+                0
+            }
+    }
 }
 
 impl From<&pq::Input<Authorized>> for InputSize {
     /// Counts the outpoint, sequence, variant-0 sighash info, and length-prefixed script.
     fn from(input: &pq::Input<Authorized>) -> Self {
-        Self::Known(FIXED_PQ_INPUT_BYTES + script_serialized_size(input.script_sig()))
+        Self::Pq(FIXED_PQ_INPUT_BYTES + script_serialized_size(input.script_sig()))
     }
 }
 
@@ -59,8 +87,13 @@ const PREVOUT_SIZE: usize = 32 + 4;
 /// Size of a serialized sequence number (u32).
 const SEQUENCE_SIZE: usize = 4;
 
-/// Size of the serialized V7 variant-0 sighash information.
-const SIGHASH_INFO_SIZE: usize = V7_SIGHASH_V0_INFO_WIRE.len();
+/// The wire size of the variant-0 sighash information added to v7 legacy inputs.
+pub const V7_LEGACY_SIGHASH_INFO_SIZE: usize = V7_SIGHASH_V0_INFO_WIRE.len();
+
+const SIGHASH_INFO_SIZE: usize = V7_LEGACY_SIGHASH_INFO_SIZE;
+
+/// The pre-v7 ZIP 317 P2PKH bound (150 bytes) exceeds the largest encoded scriptSig by one byte.
+const P2PKH_LEGACY_BOUND_MARGIN: usize = 1;
 
 /// The outpoint, sequence, and variant-0 sighash info of a PQ input.
 const FIXED_PQ_INPUT_BYTES: usize = PREVOUT_SIZE + SEQUENCE_SIZE + SIGHASH_INFO_SIZE;
@@ -117,10 +150,18 @@ pub trait InputView: core::fmt::Debug {
     /// The value of the previous output being spent.
     fn value(&self) -> Zatoshis;
 
-    /// The size of this transparent input in a transaction, as used in [ZIP 317].
+    /// The serialized size of this input in a pre-v7 transaction.
+    ///
+    /// PQ input sizes include their v7 sighash information. For legacy inputs
+    /// in v7, use [`InputView::serialized_size_for_version`].
     ///
     /// [ZIP 317]: https://zips.z.cash/zip-0317#rationale-for-the-chosen-parameters
     fn serialized_size(&self) -> InputSize;
+
+    /// Returns the serialized input size in the specified transaction version.
+    fn serialized_size_for_version(&self, _version: TxVersion) -> InputSize {
+        self.serialized_size()
+    }
 }
 
 #[cfg(feature = "transparent-inputs")]
@@ -143,7 +184,25 @@ impl InputView for TransparentInputInfo<Zatoshis> {
             SpendInfo::P2pkh { .. } => InputSize::STANDARD_P2PKH,
             SpendInfo::P2sh { redeem_script } => p2sh_input_serialized_len(redeem_script).map_or(
                 InputSize::Unknown(self.outpoint().clone()),
-                InputSize::Known,
+                InputSize::Legacy,
+            ),
+        }
+    }
+
+    fn serialized_size_for_version(&self, version: TxVersion) -> InputSize {
+        match self.spend_info() {
+            SpendInfo::P2pkh { .. } => InputSize::standard_p2pkh(version),
+            SpendInfo::P2sh { redeem_script } => p2sh_input_serialized_len(redeem_script).map_or(
+                InputSize::Unknown(self.outpoint().clone()),
+                |size| {
+                    InputSize::Legacy(
+                        size + if version == TxVersion::V7 {
+                            SIGHASH_INFO_SIZE
+                        } else {
+                            0
+                        },
+                    )
+                },
             ),
         }
     }
@@ -165,7 +224,7 @@ impl InputView for PqInputInfo<Zatoshis> {
                 let script_len = BONSAI_SIGNATURE_PUSH_BYTES
                     + SINGLE_KEY_BODY_PUSH_OVERHEAD
                     + self.body().0.len();
-                InputSize::Known(
+                InputSize::Pq(
                     FIXED_PQ_INPUT_BYTES + CompactSize::serialized_size(script_len) + script_len,
                 )
             }
@@ -292,7 +351,7 @@ pub(crate) mod pq_tests {
         assert_eq!(InputView::outpoint(&input), input.outpoint());
         assert_eq!(
             input.serialized_size(),
-            InputSize::Known(SINGLE_KEY_INPUT_BYTES)
+            InputSize::Pq(SINGLE_KEY_INPUT_BYTES)
         );
         assert_eq!(
             fee([input.serialized_size()], []),
@@ -428,12 +487,20 @@ mod tests {
         constants::{PUBLIC_KEY_SIZE, SECRET_KEY_SIZE},
     };
     use transparent::address::TransparentAddress;
+    use transparent::{
+        builder::{SpendInfo, TransparentInputInfo},
+        bundle::{OutPoint, TxOut},
+    };
+    use zcash_protocol::value::Zatoshis;
     use zcash_script::{
         pattern::check_multisig,
-        script::{Component, FromChain},
+        script::{Component, Evaluable as _, FromChain},
     };
 
-    use super::{MAX_SIG_SIZE, PREVOUT_SIZE, SEQUENCE_SIZE, p2sh_input_serialized_len};
+    use super::{
+        InputView as _, MAX_SIG_SIZE, PREVOUT_SIZE, SEQUENCE_SIZE, p2sh_input_serialized_len,
+    };
+    use crate::transaction::TxVersion;
 
     /// The parts of a serialized input whose size does not depend on the script: the
     /// outpoint and the sequence number.
@@ -480,6 +547,32 @@ mod tests {
         assert_eq!(
             p2sh_input_serialized_len(&redeem_script),
             Some(FIXED_INPUT_LEN + COMPACT_SIZE_ONE_BYTE_LEN + script_sig_len)
+        );
+        let legacy_size = p2sh_input_serialized_len(&redeem_script).unwrap();
+        assert_eq!(
+            super::InputSize::standard_p2pkh(TxVersion::V7),
+            super::InputSize::Legacy(151)
+        );
+        let p2sh = TransparentInputInfo::from_parts(
+            OutPoint::fake(),
+            TxOut::new(
+                Zatoshis::const_from_u64(100_000),
+                TransparentAddress::ScriptHash(transparent::util::hash160::hash(
+                    &redeem_script.to_bytes(),
+                ))
+                .script()
+                .into(),
+            ),
+            SpendInfo::P2sh { redeem_script },
+        )
+        .unwrap();
+        assert_eq!(
+            p2sh.serialized_size(),
+            super::InputSize::Legacy(legacy_size)
+        );
+        assert_eq!(
+            p2sh.serialized_size_for_version(TxVersion::V7),
+            super::InputSize::Legacy(legacy_size + super::V7_LEGACY_SIGHASH_INFO_SIZE)
         );
     }
 

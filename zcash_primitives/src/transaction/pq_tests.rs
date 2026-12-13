@@ -987,7 +987,7 @@ fn pq_value_balance_and_fees_count_both_kinds() {
         u32::MAX,
     )
     .unwrap();
-    assert_eq!(InputSize::from(&input), InputSize::Known(7904));
+    assert_eq!(InputSize::from(&input), InputSize::Pq(7904));
     assert_eq!(pq::OUTPUT_BYTES, 42);
     let params = zcash_protocol::consensus::MAIN_NETWORK;
     let height = BlockHeight::from_u32(100);

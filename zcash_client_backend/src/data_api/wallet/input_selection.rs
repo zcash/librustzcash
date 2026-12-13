@@ -876,6 +876,7 @@ impl<DbT> GreedyInputSelector<DbT> {
         &self,
         wallet_db: &DbT,
         target_height: TargetHeight,
+        tx_version: TxVersion,
         confirmations_policy: ConfirmationsPolicy,
         account: <DbT as InputSource>::AccountId,
         // The list used to filter addresses.
@@ -932,9 +933,10 @@ impl<DbT> GreedyInputSelector<DbT> {
         // `PreferUnlocked`/`PreferLocked` overrides let a caller draw through a lock it recognizes
         // (e.g. its own pool-migration PCZTs).
         Ok(wallet_db
-            .select_spendable_transparent_outputs(
+            .select_spendable_transparent_outputs_with_version(
                 account,
                 target_height,
+                tx_version,
                 confirmations_policy,
                 coinbase,
                 address_allow_list,
@@ -956,7 +958,8 @@ impl<DbT> GreedyInputSelector<DbT> {
 /// for general (non-shielding) transfers.
 #[cfg(feature = "transparent-inputs")]
 pub(crate) fn shielding_max_inputs(block_space_percent: u32) -> usize {
-    (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100) / P2PKH_STANDARD_INPUT_SIZE
+    (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100)
+        / (P2PKH_STANDARD_INPUT_SIZE + 1)
 }
 
 impl<DbT> Default for GreedyInputSelector<DbT> {
@@ -1153,6 +1156,15 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             }
         }
 
+        let tx_version = proposed_version
+            .or(pays_pq_receiver.then_some(TxVersion::V7))
+            .unwrap_or_else(|| {
+                TxVersion::suggested_for_branch(consensus::BranchId::for_height(
+                    params,
+                    BlockHeight::from(target_height),
+                ))
+            });
+
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent_inputs = vec![];
         #[cfg(feature = "transparent-inputs")]
@@ -1168,6 +1180,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 self.gather_transparent::<ChangeT>(
                     wallet_db,
                     target_height,
+                    tx_version,
                     confirmations_policy,
                     account,
                     address_allow_list.as_deref(),
@@ -1375,9 +1388,10 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     // given the provided change strategy. Ignore the change memo in order
                     // to avoid adding a change output.
                     let tr1_required_input_value = match change_strategy
-                        .compute_balance::<_, DbT::NoteRef>(
+                        .compute_balance_with_version::<_, DbT::NoteRef>(
                             params,
                             target_height,
+                            tx_version,
                             anchor_height,
                             zip318,
                             &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
@@ -1416,21 +1430,23 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
 
                     // Now recompute to obtain the `TransactionBalance` and verify that it
                     // fully accounts for the required fees.
-                    let tr1_balance = change_strategy.compute_balance::<_, DbT::NoteRef>(
-                        params,
-                        target_height,
-                        anchor_height,
-                        zip318,
-                        &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
-                        &tr1_transparent_outputs,
-                        &sapling::EmptyBundleView,
-                        #[cfg(feature = "orchard")]
-                        &empty_orchard_view,
-                        #[cfg(feature = "orchard")]
-                        &empty_ironwood_view,
-                        Some(EphemeralBalance::Input(tr1_required_input_value)),
-                        &wallet_meta,
-                    )?;
+                    let tr1_balance = change_strategy
+                        .compute_balance_with_version::<_, DbT::NoteRef>(
+                            params,
+                            target_height,
+                            tx_version,
+                            anchor_height,
+                            zip318,
+                            &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
+                            &tr1_transparent_outputs,
+                            &sapling::EmptyBundleView,
+                            #[cfg(feature = "orchard")]
+                            &empty_orchard_view,
+                            #[cfg(feature = "orchard")]
+                            &empty_ironwood_view,
+                            Some(EphemeralBalance::Input(tr1_required_input_value)),
+                            &wallet_meta,
+                        )?;
                     assert_eq!(tr1_balance.total(), tr1_balance.fee_required());
 
                     (Some(tr1_required_input_value), Some(tr1_balance))
@@ -1486,9 +1502,10 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
 
             // In the ZIP 320 case, this is the balance for transaction 0, taking into account
             // the ephemeral output.
-            let tr0_balance = change_strategy.compute_balance(
+            let tr0_balance = change_strategy.compute_balance_with_version(
                 params,
                 target_height,
+                tx_version,
                 anchor_height,
                 zip318,
                 &transparent_inputs,
@@ -1629,9 +1646,10 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         // Honor the caller's `SpendPolicy::locked_input_policy`, as at the
                         // initial gather above.
                         transparent_inputs = wallet_db
-                            .select_spendable_transparent_outputs(
+                            .select_spendable_transparent_outputs_with_version(
                                 account,
                                 target_height,
+                                tx_version,
                                 confirmations_policy,
                                 transparent.coinbase().into(),
                                 address_allow_list.as_deref(),
@@ -2078,7 +2096,7 @@ where
                 let tr1_fee = fee_rule.fee_required(
                     params,
                     BlockHeight::from(target_height),
-                    [InputSize::Known(P2PKH_STANDARD_INPUT_SIZE)],
+                    [InputSize::Legacy(P2PKH_STANDARD_INPUT_SIZE)],
                     [P2PKH_STANDARD_OUTPUT_SIZE],
                     0,
                     0,
@@ -2855,12 +2873,11 @@ mod tests {
 
     #[test]
     fn shielding_max_inputs_from_block_space_percent() {
-        // max_inputs = (MAX_BLOCK_BYTES * percent / 100) / P2PKH_STANDARD_INPUT_SIZE
-        //            = (2_000_000 * percent / 100) / 150
+        // The bound uses the v7 encoded size, not the fee-action denominator.
         assert_eq!(shielding_max_inputs(0), 0);
-        assert_eq!(shielding_max_inputs(1), 133); // 20_000 / 150
-        assert_eq!(shielding_max_inputs(10), 1333); // 200_000 / 150
-        assert_eq!(shielding_max_inputs(100), 13333); // 2_000_000 / 150
+        assert_eq!(shielding_max_inputs(1), 132);
+        assert_eq!(shielding_max_inputs(10), 1324);
+        assert_eq!(shielding_max_inputs(100), 13245);
     }
 }
 

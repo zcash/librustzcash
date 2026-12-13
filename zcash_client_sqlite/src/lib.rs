@@ -1231,6 +1231,42 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             &self.params,
             account,
             target_height,
+            zcash_primitives::transaction::TxVersion::suggested_for_branch(
+                zcash_protocol::consensus::BranchId::for_height(
+                    &self.params,
+                    BlockHeight::from(target_height),
+                ),
+            ),
+            confirmations_policy,
+            output_filter,
+            address_allow_list,
+            target_value,
+            max_inputs,
+            fee_rule,
+            lock_filter,
+        )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn select_spendable_transparent_outputs_with_version(
+        &self,
+        account: Self::AccountId,
+        target_height: TargetHeight,
+        tx_version: zcash_primitives::transaction::TxVersion,
+        confirmations_policy: ConfirmationsPolicy,
+        output_filter: CoinbaseFilter,
+        address_allow_list: Option<&[TransparentAddress]>,
+        target_value: TargetValue,
+        max_inputs: usize,
+        fee_rule: &StandardFeeRule,
+        lock_filter: LockFilter<'_>,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        wallet::transparent::select_spendable_transparent_outputs(
+            self.conn.borrow(),
+            &self.params,
+            account,
+            target_height,
+            tx_version,
             confirmations_policy,
             output_filter,
             address_allow_list,

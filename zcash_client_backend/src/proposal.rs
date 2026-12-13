@@ -20,14 +20,11 @@ use zcash_primitives::transaction::{
         BUNDLE_OVERHEAD as SAPLING_BUNDLE_OVERHEAD, OUTPUT_DESCRIPTION_SIZE, SPEND_DESCRIPTION_SIZE,
     },
     fees::transparent as transparent_fees,
-    fees::zip317::{
-        MAX_TRANSPARENT_INPUT_SIZE, P2PKH_STANDARD_INPUT_SIZE, P2PKH_STANDARD_OUTPUT_SIZE,
-        TRANSPARENT_BUNDLE_OVERHEAD, TX_HEADER_SIZE,
-    },
+    fees::zip317::{P2PKH_STANDARD_OUTPUT_SIZE, TRANSPARENT_BUNDLE_OVERHEAD, TX_HEADER_SIZE},
 };
 use zcash_protocol::{
     PoolType, ShieldedPool,
-    consensus::{BlockHeight, BranchId},
+    consensus::{self, BlockHeight, BranchId},
     constants::MAX_BLOCK_BYTES,
     value::Zatoshis,
 };
@@ -617,35 +614,52 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
     /// so the total is the sum of the per-step serialized sizes, not the size of a
     /// single transaction.
     ///
-    /// The estimate is conservative (it never under-counts). See
+    /// `params` selects the version implied by the target height when no version is
+    /// explicitly proposed. The estimate is conservative (it never under-counts). See
     /// [`Step::estimated_serialized_size`] for the per-element costs and the
     /// mineability caveat.
-    pub fn estimated_serialized_size(&self) -> usize {
+    pub fn estimated_serialized_size<P: consensus::Parameters>(&self, params: &P) -> usize {
         let steps = self.steps();
+        let version = self.effective_version(params);
         steps
             .iter()
             .map(|step| {
-                step.estimated_serialized_size(&|s_ref| {
+                step.estimated_serialized_size(version, &|s_ref| {
                     Self::resolve_prior_output_pool(steps, s_ref)
                 })
             })
             .sum()
     }
 
+    fn effective_version<P: consensus::Parameters>(&self, params: &P) -> TxVersion {
+        self.proposed_version.unwrap_or_else(|| {
+            TxVersion::suggested_for_branch(BranchId::for_height(
+                params,
+                self.min_target_height.into(),
+            ))
+        })
+    }
+
     /// Checks whether every step's estimated serialized size fits within the maximum
     /// a Zcash block may carry, returning [`ProposalError::TransactionTooLarge`] for
     /// the first step that does not.
     ///
-    /// This is called by the public `propose_transfer` / `propose_shielding` wrappers
-    /// and the `create_proposed_transactions` / `create_pczt_from_proposal` build
+    /// `params` selects the version implied by the target height when no version is
+    /// explicitly proposed. This is called by the public `propose_transfer` / `propose_shielding`
+    /// wrappers and the `create_proposed_transactions` / `create_pczt_from_proposal` build
     /// entry points, so it protects all input selectors (including third-party ones)
     /// and all build paths. It is not called during proposal deserialization, so
     /// previously-persisted proposals remain recoverable.
-    pub fn check_transaction_size(&self) -> Result<(), ProposalError> {
+    pub fn check_transaction_size<P: consensus::Parameters>(
+        &self,
+        params: &P,
+    ) -> Result<(), ProposalError> {
         let steps = self.steps();
+        let version = self.effective_version(params);
         for step in steps.iter() {
-            let estimated_size = step
-                .estimated_serialized_size(&|s_ref| Self::resolve_prior_output_pool(steps, s_ref));
+            let estimated_size = step.estimated_serialized_size(version, &|s_ref| {
+                Self::resolve_prior_output_pool(steps, s_ref)
+            });
             if estimated_size > MAX_BLOCK_BYTES {
                 // Count per-pool shielded inputs (both the step's own and prior-step)
                 // so the counts match what the estimate charged.
@@ -1325,10 +1339,8 @@ impl<NoteRef> Step<NoteRef> {
     /// Returns a conservative upper-bound estimate of the serialized byte size of the
     /// transaction this step describes.
     ///
-    /// `prior_steps` is the slice of all steps in the proposal (the same slice
-    /// [`Step::from_parts`] receives), used to resolve the pool of each prior-step
-    /// output this step spends. The caller — typically [`Proposal::check_transaction_size`]
-    /// — passes the full proposal's step list so `step_index()` always resolves.
+    /// `resolve_prior_pool` resolves the pool of each prior-step output this step spends.
+    /// The caller passes the proposal's full step list so `step_index()` always resolves.
     ///
     /// The estimate sums the per-element byte costs of every input, output, and change
     /// output the step carries — including prior-step inputs and dummy outputs — plus
@@ -1366,6 +1378,7 @@ impl<NoteRef> Step<NoteRef> {
     /// [`MAX_BLOCK_BYTES`]: zcash_protocol::constants::MAX_BLOCK_BYTES
     pub(crate) fn estimated_serialized_size(
         &self,
+        version: TxVersion,
         resolve_prior_pool: &impl Fn(&StepOutput) -> PoolType,
     ) -> usize {
         // The maximum padding the default Orchard/Ironwood bundle type applies.
@@ -1399,8 +1412,15 @@ impl<NoteRef> Step<NoteRef> {
             match pool {
                 PoolType::Transparent => {
                     let size = match s_ref.output_index() {
-                        StepOutputIndex::Payment(_) => MAX_TRANSPARENT_INPUT_SIZE,
-                        StepOutputIndex::Change(_) => P2PKH_STANDARD_INPUT_SIZE,
+                        StepOutputIndex::Payment(_) => {
+                            transparent_fees::InputSize::maximum_legacy(version)
+                        }
+                        StepOutputIndex::Change(_) => {
+                            match transparent_fees::InputSize::standard_p2pkh(version) {
+                                transparent_fees::InputSize::Legacy(size) => size,
+                                _ => unreachable!("P2PKH input size is known"),
+                            }
+                        }
                     };
                     prior_transparent_input_bytes += size;
                 }
@@ -1416,12 +1436,15 @@ impl<NoteRef> Step<NoteRef> {
         let transparent_input_bytes = self
             .transparent_inputs()
             .iter()
-            .map(
-                |input| match transparent_fees::InputView::serialized_size(input) {
-                    transparent_fees::InputSize::Known(size) => size,
-                    transparent_fees::InputSize::Unknown(_) => MAX_TRANSPARENT_INPUT_SIZE,
-                },
-            )
+            .map(|input| {
+                match transparent_fees::InputView::serialized_size_for_version(input, version) {
+                    transparent_fees::InputSize::Legacy(size) => size,
+                    transparent_fees::InputSize::Pq(size) => size,
+                    transparent_fees::InputSize::Unknown(_) => {
+                        transparent_fees::InputSize::maximum_legacy(version)
+                    }
+                }
+            })
             .sum::<usize>();
 
         // Transparent outputs. A transparent payment may be to a legacy address or to a
@@ -1519,6 +1542,9 @@ fn orchard_style_bundle_bytes(
     dummy_outputs: usize,
     padding_actions: usize,
 ) -> usize {
+    if spends == 0 && outputs == 0 && dummy_outputs == 0 {
+        return 0;
+    }
     let default_count = spends + outputs + padding_actions;
     let dummy_count = outputs + dummy_outputs;
     let num_actions = default_count.max(dummy_count);
@@ -1556,13 +1582,22 @@ mod tests {
 
     use incrementalmerkletree::Position;
     use nonempty::NonEmpty;
+    #[cfg(feature = "transparent-inputs")]
+    use transparent::{
+        address::TransparentAddress,
+        bundle::{OutPoint, TxOut},
+    };
     use zcash_address::ZcashAddress;
+    #[cfg(feature = "transparent-inputs")]
+    use zcash_primitives::transaction::fees::transparent::InputSize;
     use zcash_primitives::transaction::{
-        TxId,
+        TxId, TxVersion,
         builder::BundlePadding,
         components::orchard::{ACTION_SIZE, bundle_version_for_branch},
     };
 
+    #[cfg(feature = "transparent-inputs")]
+    use crate::wallet::WalletTransparentOutput;
     use crate::{
         data_api::{
             anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
@@ -1589,7 +1624,7 @@ mod tests {
     };
     use proptest::prelude::*;
 
-    use super::{Proposal, ProposalError, ShieldedInputs, Step};
+    use super::{Proposal, ProposalError, ShieldedInputs, Step, StepOutput, StepOutputIndex};
 
     // Builds an Orchard note of the given version and value. The recipient, rho, and rseed are
     // fixed; only the version and value vary, which is all `Note::pool`/`Note::protocol` depend on.
@@ -1980,7 +2015,7 @@ mod tests {
 
         // `check_transaction_size` rejects it.
         assert_matches!(
-            proposal.check_transaction_size(),
+            proposal.check_transaction_size(&Network::TestNetwork),
             Err(ProposalError::TransactionTooLarge {
                 estimated_size,
                 limit,
@@ -2026,7 +2061,93 @@ mod tests {
         )
         .expect("multi_step accepts a valid step");
 
-        assert_matches!(proposal.check_transaction_size(), Ok(()));
+        assert_matches!(
+            proposal.check_transaction_size(&Network::TestNetwork),
+            Ok(())
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn transparent_size_gate_uses_effective_version_at_the_block_limit() {
+        use zcash_primitives::transaction::fees::transparent::InputView as _;
+
+        let address = TransparentAddress::PublicKeyHash([0; 20]);
+        let inputs = (0..13_245u32)
+            .map(|i| {
+                WalletTransparentOutput::from_parts(
+                    OutPoint::new([0; 32], i),
+                    TxOut::new(Zatoshis::const_from_u64(1), address.script().into()),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(inputs[0].serialized_size(), InputSize::Legacy(150));
+        assert_eq!(
+            inputs[0].serialized_size_for_version(TxVersion::V7),
+            InputSize::Legacy(151)
+        );
+
+        let target_height = Network::TestNetwork
+            .activation_height(NetworkUpgrade::Nu8)
+            .unwrap();
+        let step: Step<u32> = Step {
+            transaction_request: TransactionRequest::empty(),
+            payment_pools: BTreeMap::new(),
+            transparent_inputs: inputs,
+            shielded_inputs: None,
+            anchor_height: None,
+            prior_step_inputs: vec![],
+            balance: TransactionBalance::new(
+                vec![ChangeValue::transparent(Zatoshis::const_from_u64(13_245))],
+                Zatoshis::ZERO,
+            )
+            .unwrap(),
+            is_shielding: false,
+        };
+        let proposal = Proposal::multi_step(
+            (),
+            TargetHeight::from(u32::from(target_height)),
+            ConfirmationsPolicy::default(),
+            NonEmpty::singleton(step),
+        )
+        .unwrap();
+
+        assert_matches!(
+            proposal.check_transaction_size(&Network::TestNetwork),
+            Ok(())
+        );
+        let explicit_v6 = proposal.clone().with_proposed_version(Some(TxVersion::V6));
+        assert_eq!(
+            proposal.estimated_serialized_size(&Network::TestNetwork),
+            explicit_v6.estimated_serialized_size(&Network::TestNetwork)
+        );
+        let v7 = proposal.with_proposed_version(Some(TxVersion::V7));
+        assert_matches!(
+            v7.check_transaction_size(&Network::TestNetwork),
+            Err(ProposalError::TransactionTooLarge { .. })
+        );
+        assert_eq!(
+            v7.estimated_serialized_size(&Network::TestNetwork)
+                - explicit_v6.estimated_serialized_size(&Network::TestNetwork),
+            13_245
+        );
+    }
+
+    #[test]
+    fn prior_transparent_inputs_use_the_transaction_version() {
+        let mut step = step_with_notes(vec![]);
+        step.prior_step_inputs = vec![
+            StepOutput::new(0, StepOutputIndex::Payment(0)),
+            StepOutput::new(0, StepOutputIndex::Change(0)),
+        ];
+        let estimate =
+            |version| step.estimated_serialized_size(version, &|_| PoolType::Transparent);
+        assert_eq!(estimate(TxVersion::V7) - estimate(TxVersion::V6), 3);
     }
 
     #[test]

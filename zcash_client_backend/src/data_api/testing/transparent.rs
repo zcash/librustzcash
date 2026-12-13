@@ -761,10 +761,10 @@ pub fn shielding_transparent_input_cap<DSF>(dsf: DSF, cache: impl TestCache)
 where
     DSF: DataStoreFactory,
 {
-    // At 1% of block space the cap is (2_000_000 * 1 / 100) / 150 = 133 inputs.
+    // The cap accounts for the v7 P2PKH serialized-size bound.
     const BLOCK_SPACE_PERCENT: u32 = 1;
-    const CAP: usize = 133;
-    const NUM_UTXOS: usize = CAP + 7; // 140; the 7 smallest must be dropped.
+    const CAP: usize = 132;
+    const NUM_UTXOS: usize = CAP + 7;
     const BASE: u64 = 100_000;
     const STEP: u64 = 1_000;
 
@@ -2480,7 +2480,7 @@ where
     let expected_size = p2sh_input_serialized_len(&redeem_script.weaken()).unwrap();
     assert_matches!(
         &selected[..],
-        [utxo] if utxo.serialized_size() == InputSize::Known(expected_size)
+        [utxo] if utxo.serialized_size() == InputSize::Legacy(expected_size)
     );
 }
 
@@ -3725,10 +3725,10 @@ pub fn propose_transfer_transparent_input_cap<DSF>(dsf: DSF, cache: impl TestCac
 where
     DSF: DataStoreFactory,
 {
-    // At 1% of block space the cap is (2_000_000 * 1 / 100) / 150 = 133 inputs.
+    // The cap accounts for the v7 P2PKH serialized-size bound.
     const BLOCK_SPACE_PERCENT: u32 = 1;
-    const CAP: usize = 133;
-    const NUM_UTXOS: usize = CAP + 7; // 140; more than enough to exceed the cap.
+    const CAP: usize = 132;
+    const NUM_UTXOS: usize = CAP + 7;
     const DUST_VALUE: u64 = 10_000;
 
     let mut st = TestBuilder::new()
