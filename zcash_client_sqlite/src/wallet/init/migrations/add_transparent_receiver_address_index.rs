@@ -131,8 +131,8 @@ fn record_derives_receiver<P: consensus::Parameters>(
             .and_then(|apk| apk.derive_ephemeral_ivk().ok())
             .and_then(|ivk| ivk.derive_ephemeral_address(idx).ok()),
         // A `Foreign` record has no derivation relationship to its account, so it cannot be
-        // verified.
-        KeyScope::Foreign => None,
+        // verified. No `PqExternal` record exists when this migration runs.
+        KeyScope::Foreign | KeyScope::PqExternal => None,
     };
 
     derived.is_some_and(|d| d.encode(params) == addr)

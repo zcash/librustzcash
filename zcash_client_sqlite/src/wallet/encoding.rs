@@ -111,7 +111,8 @@ pub(crate) fn decode_epoch_seconds(i: i64) -> Result<SystemTime, SchedulingError
 /// implementation of the `WalletWrite` trait.
 ///
 /// This extends the [`zip32::Scope`] type to include the custom scope used to generate keys for
-/// ephemeral transparent addresses.
+/// ephemeral transparent addresses, the scope of imported standalone transparent addresses, and
+/// the external post-quantum scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum KeyScope {
     /// A key scope corresponding to a [`zip32::Scope`].
@@ -127,18 +128,29 @@ pub(crate) enum KeyScope {
     /// This scope is used to represent the situation where a standalone spending key has been
     /// imported into a wallet and associated with an account for balance purposes.
     Foreign,
+    /// The external scope of post-quantum keys: scope 0 of the key derivation in [ZIP 333].
+    /// Rows in this scope hold one post-quantum P2SH receiver each, at a key index that
+    /// equals their diversifier index.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    PqExternal,
 }
 
 impl KeyScope {
     pub(crate) const EXTERNAL: KeyScope = KeyScope::Zip32(zip32::Scope::External);
     pub(crate) const INTERNAL: KeyScope = KeyScope::Zip32(zip32::Scope::Internal);
 
+    /// Returns the code that the wallet database stores for this key scope.
+    ///
+    /// A non-negative code is the BIP 44 `change`-level index of the transparent keys in the
+    /// scope. A scope that has no BIP 44 `change`-level index has a negative code.
     pub(crate) fn encode(&self) -> i64 {
         match self {
             KeyScope::Zip32(zip32::Scope::External) => 0i64,
             KeyScope::Zip32(zip32::Scope::Internal) => 1i64,
             KeyScope::Ephemeral => 2i64,
             KeyScope::Foreign => -1i64,
+            KeyScope::PqExternal => -2i64,
         }
     }
 
@@ -148,6 +160,7 @@ impl KeyScope {
             1i64 => Ok(KeyScope::INTERNAL),
             2i64 => Ok(KeyScope::Ephemeral),
             -1i64 => Ok(KeyScope::Foreign),
+            -2i64 => Ok(KeyScope::PqExternal),
             other => Err(SqliteClientError::CorruptedData(format!(
                 "Invalid key scope code: {other}"
             ))),
@@ -159,20 +172,23 @@ impl KeyScope {
         match self {
             KeyScope::Zip32(scope) => Some(TransparentKeyScope::from(*scope)),
             KeyScope::Ephemeral => Some(TransparentKeyScope::custom(2).expect("valid scope")),
-            KeyScope::Foreign => None,
+            KeyScope::Foreign | KeyScope::PqExternal => None,
         }
     }
 
+    /// Returns the origin of a transparent key in this scope, or `None` for
+    /// [`KeyScope::PqExternal`], which has no [`TransparentKeyOrigin`].
     #[cfg(feature = "transparent-inputs")]
-    pub(crate) fn as_key_origin(&self) -> TransparentKeyOrigin {
+    pub(crate) fn as_key_origin(&self) -> Option<TransparentKeyOrigin> {
         match self {
-            KeyScope::Zip32(scope) => TransparentKeyOrigin::Derived {
+            KeyScope::Zip32(scope) => Some(TransparentKeyOrigin::Derived {
                 scope: TransparentKeyScope::from(*scope),
-            },
-            KeyScope::Ephemeral => TransparentKeyOrigin::Derived {
+            }),
+            KeyScope::Ephemeral => Some(TransparentKeyOrigin::Derived {
                 scope: TransparentKeyScope::custom(2).expect("valid scope"),
-            },
-            KeyScope::Foreign => TransparentKeyOrigin::Imported,
+            }),
+            KeyScope::Foreign => Some(TransparentKeyOrigin::Imported),
+            KeyScope::PqExternal => None,
         }
     }
 }
@@ -211,7 +227,7 @@ impl TryFrom<KeyScope> for zip32::Scope {
     fn try_from(value: KeyScope) -> Result<Self, Self::Error> {
         match value {
             KeyScope::Zip32(scope) => Ok(scope),
-            KeyScope::Ephemeral | KeyScope::Foreign => Err(()),
+            KeyScope::Ephemeral | KeyScope::Foreign | KeyScope::PqExternal => Err(()),
         }
     }
 }
@@ -413,7 +429,43 @@ mod tests {
     use zcash_keys::{address::UnifiedAddress, keys::ReceiverRequirements};
     use zcash_protocol::{PoolType, ShieldedPool, consensus::NetworkType};
 
-    use super::{ReceiverFlags, parse_pool_code, pool_code};
+    use super::{KeyScope, ReceiverFlags, parse_pool_code, pool_code};
+
+    #[cfg(feature = "transparent-inputs")]
+    use zcash_keys::keys::transparent::TransparentKeyScope;
+
+    const KEY_SCOPES: [KeyScope; 5] = [
+        KeyScope::EXTERNAL,
+        KeyScope::INTERNAL,
+        KeyScope::Ephemeral,
+        KeyScope::Foreign,
+        KeyScope::PqExternal,
+    ];
+
+    #[test]
+    fn key_scope_round_trips() {
+        for key_scope in KEY_SCOPES {
+            assert_eq!(KeyScope::decode(key_scope.encode()).unwrap(), key_scope);
+        }
+        assert_eq!(KeyScope::PqExternal.encode(), -2);
+        assert!(zip32::Scope::try_from(KeyScope::PqExternal).is_err());
+        #[cfg(feature = "transparent-inputs")]
+        {
+            assert_eq!(KeyScope::PqExternal.as_transparent(), None);
+            assert_eq!(KeyScope::PqExternal.as_key_origin(), None);
+        }
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn non_negative_key_scope_code_is_the_bip44_change_level_index() {
+        for key_scope in KEY_SCOPES {
+            let scope_at_code = u32::try_from(key_scope.encode())
+                .ok()
+                .and_then(TransparentKeyScope::custom);
+            assert_eq!(key_scope.as_transparent(), scope_at_code);
+        }
+    }
 
     #[test]
     fn pool_code_round_trips() {
