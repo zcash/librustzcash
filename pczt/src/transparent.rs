@@ -443,29 +443,51 @@ pub struct Output {
 }
 
 impl Bundle {
-    /// The net value the inputs and outputs move through the transparent pool, as a
-    /// ZIP 248 value pool delta. Fails if a coin or a total is outside the valid
-    /// monetary range.
+    /// Returns the net value that the inputs and outputs move through the transparent
+    /// pool, as a ZIP 248 value pool delta.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: none.
+    /// - Outputs: the total of the legacy and PQ input values, minus the total of the
+    ///   legacy and PQ output values. The errors are:
+    ///   - [`ValueBalanceError::Output`] if an output value or the total of the output
+    ///     values is above `MAX_MONEY`;
+    ///   - [`ValueBalanceError::Input`] if the outputs are in range, and an input value
+    ///     or the total of the input values is above `MAX_MONEY`.
+    /// - Side effects: none.
     #[cfg(any(
         feature = "unstable-pczt-v3",
         feature = "io-finalizer",
         feature = "signer",
         feature = "tx-extractor"
     ))]
-    pub(crate) fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
+    pub(crate) fn value_balance(&self) -> Result<ZatBalance, ValueBalanceError> {
         fn total(mut values: impl Iterator<Item = u64>) -> Result<ZatBalance, BalanceError> {
             // `Iterator::try_reduce` is still unstable, so fold explicitly.
             values.try_fold(ZatBalance::zero(), |acc, value| {
                 (acc + ZatBalance::from(Zatoshis::from_u64(value)?)).ok_or(BalanceError::Overflow)
             })
         }
-        let inputs = total(self.inputs.iter().map(|input| input.value))?;
-        let outputs = total(self.outputs.iter().map(|output| output.value))?;
-        let pq_inputs = total(self.pq_inputs.iter().map(|input| input.value))?;
-        let pq_outputs = total(self.pq_outputs.iter().map(|output| output.value))?;
-        ((inputs + pq_inputs).ok_or(BalanceError::Overflow)?
-            - (outputs + pq_outputs).ok_or(BalanceError::Overflow)?)
-        .ok_or(BalanceError::Underflow)
+        // The outputs come first: an out-of-range output total is a fault of the
+        // transaction itself, and it is reported even if the input values are also
+        // out of range.
+        let outputs = total(
+            self.outputs
+                .iter()
+                .map(|output| output.value)
+                .chain(self.pq_outputs.iter().map(|output| output.value)),
+        )
+        .map_err(|_| ValueBalanceError::Output)?;
+        let inputs = total(
+            self.inputs
+                .iter()
+                .map(|input| input.value)
+                .chain(self.pq_inputs.iter().map(|input| input.value)),
+        )
+        .map_err(|_| ValueBalanceError::Input)?;
+        // Each total is from 0 to `MAX_MONEY`, so the difference is a valid balance and
+        // this error cannot occur.
+        (inputs - outputs).ok_or(ValueBalanceError::Input)
     }
 
     /// Merges this bundle with another.
@@ -682,6 +704,21 @@ impl Bundle {
 
         Some(self)
     }
+}
+
+/// The source of an unrepresentable transparent value balance.
+#[cfg(any(
+    feature = "unstable-pczt-v3",
+    feature = "io-finalizer",
+    feature = "signer",
+    feature = "tx-extractor"
+))]
+#[derive(Debug)]
+pub(crate) enum ValueBalanceError {
+    /// The value of a spent coin, or the total of those values, is out of range.
+    Input,
+    /// The value of an output, or the total of the output values, is out of range.
+    Output,
 }
 
 #[cfg(feature = "transparent")]
