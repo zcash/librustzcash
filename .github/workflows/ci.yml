@@ -184,6 +184,16 @@ jobs:
           else
             scripts/check-features-per-crate.sh "$FEATURES"
           fi
+      # Checks the workspace as a whole, which is how the runtime matrix builds it after merge.
+      # A dependency or dev-dependency that enables a feature of another crate enables it for
+      # every crate in the build, and can break one that does not enable its own counterpart.
+      # Checking each crate on its own cannot find this.
+      - name: Check all test targets in a workspace build
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          FEATURES: ${{ steps.prepare.outputs.feature-list }}
+        run: cargo check --workspace --all-targets --features "$FEATURES"
       - name: Feature configuration runtime coverage
         if: ${{ github.event_name != 'pull_request' }}
         run: echo "The full feature matrix runs tests for this event."
