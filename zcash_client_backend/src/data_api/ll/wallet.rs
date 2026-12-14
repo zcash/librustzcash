@@ -1697,6 +1697,11 @@ where
 /// An output to a post-quantum receiver is always reported as a send to an external recipient,
 /// since [`Recipient::InternalTransparent`] holds only a legacy address. The address lookup uses
 /// the receiving account if known, or the funding account otherwise.
+#[cfg_attr(
+    not(feature = "transparent-inputs"),
+    doc = "",
+    doc = "[`Recipient::InternalTransparent`]: Recipient"
+)]
 pub fn transparent_sent_output_recipient<AccountId, P, E>(
     params: &P,
     output: &WalletTransparentOutput<AccountId>,
