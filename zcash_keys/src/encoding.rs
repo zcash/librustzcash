@@ -17,7 +17,7 @@ use {
     alloc::{borrow::ToOwned, vec::Vec},
     bech32::{
         Bech32, Hrp,
-        primitives::decode::{CheckedHrpstring, CheckedHrpstringError},
+        primitives::decode::{CheckedHrpstring, CheckedHrpstringError, PaddingError},
     },
     corez::io::{self, Write},
     sapling::zip32::{ExtendedFullViewingKey, ExtendedSpendingKey},
@@ -39,8 +39,13 @@ where
 pub enum Bech32DecodeError {
     Bech32Error(bech32::DecodeError),
     Hrp(CheckedHrpstringError),
+    /// The data part has more than 4 bits of padding, or nonzero padding bits.
+    Padding(PaddingError),
     ReadError,
-    HrpMismatch { expected: String, actual: String },
+    HrpMismatch {
+        expected: String,
+        actual: String,
+    },
 }
 
 #[cfg(feature = "sapling")]
@@ -58,11 +63,19 @@ impl From<CheckedHrpstringError> for Bech32DecodeError {
 }
 
 #[cfg(feature = "sapling")]
+impl From<PaddingError> for Bech32DecodeError {
+    fn from(err: PaddingError) -> Self {
+        Bech32DecodeError::Padding(err)
+    }
+}
+
+#[cfg(feature = "sapling")]
 impl fmt::Display for Bech32DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match &self {
             Bech32DecodeError::Bech32Error(e) => write!(f, "{e}"),
             Bech32DecodeError::Hrp(e) => write!(f, "Incorrect HRP encoding: {e}"),
+            Bech32DecodeError::Padding(e) => write!(f, "Invalid Bech32 padding: {e}"),
             Bech32DecodeError::ReadError => {
                 write!(f, "Failed to decode key from its binary representation.")
             }
@@ -89,8 +102,30 @@ where
             actual: parsed.hrp().as_str().to_owned(),
         })
     } else {
-        read(parsed.byte_iter().collect::<Vec<_>>()).ok_or(Bech32DecodeError::ReadError)
+        read(data_to_bytes(&parsed)?).ok_or(Bech32DecodeError::ReadError)
     }
+}
+
+/// Converts the data part of a checked Bech32 string to bytes.
+///
+/// Returns an error if the conversion leaves more than 4 bits over, or leaves bits that
+/// are not zero, as [ZIP 173] requires.
+///
+/// [ZIP 173]: https://zips.z.cash/zip-0173#decoding
+#[cfg(feature = "sapling")]
+fn data_to_bytes(parsed: &CheckedHrpstring<'_>) -> Result<Vec<u8>, Bech32DecodeError> {
+    parsed.validate_segwit_padding()?;
+    Ok(parsed.byte_iter().collect())
+}
+
+#[cfg(feature = "sapling")]
+fn read_exact_eof<T, F>(data: &[u8], read: F) -> Option<T>
+where
+    F: FnOnce(&mut &[u8]) -> io::Result<T>,
+{
+    let mut slice = data;
+    let value = read(&mut slice).ok()?;
+    slice.is_empty().then_some(value)
 }
 
 /// A trait for encoding and decoding Zcash addresses.
@@ -282,7 +317,9 @@ pub fn decode_extended_spending_key(
     hrp: &str,
     s: &str,
 ) -> Result<ExtendedSpendingKey, Bech32DecodeError> {
-    bech32_decode(hrp, s, |data| ExtendedSpendingKey::read(&data[..]).ok())
+    bech32_decode(hrp, s, |data| {
+        read_exact_eof(&data, |r| ExtendedSpendingKey::read(r))
+    })
 }
 
 /// Writes an [`ExtendedFullViewingKey`] as a Bech32-encoded string.
@@ -316,7 +353,9 @@ pub fn decode_extended_full_viewing_key(
     hrp: &str,
     s: &str,
 ) -> Result<ExtendedFullViewingKey, Bech32DecodeError> {
-    bech32_decode(hrp, s, |data| ExtendedFullViewingKey::read(&data[..]).ok())
+    bech32_decode(hrp, s, |data| {
+        read_exact_eof(&data, |r| ExtendedFullViewingKey::read(r))
+    })
 }
 
 /// Decodes an [`ExtendedFullViewingKey`] and the [`NetworkType`] that it is intended for use with
@@ -340,8 +379,9 @@ pub fn decode_extfvk_with_network(
             actual: parsed.hrp().as_str().to_owned(),
         }),
     }?;
-    let fvk = ExtendedFullViewingKey::read(&parsed.byte_iter().collect::<Vec<_>>()[..])
-        .map_err(|_| Bech32DecodeError::ReadError)?;
+    let bytes = data_to_bytes(&parsed)?;
+    let fvk = read_exact_eof(&bytes, |r| ExtendedFullViewingKey::read(r))
+        .ok_or(Bech32DecodeError::ReadError)?;
 
     Ok((network, fvk))
 }
@@ -845,5 +885,136 @@ mod tests_sapling {
             Err(Bech32DecodeError::HrpMismatch { actual, .. })
                 if actual == address_constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS.to_ascii_uppercase()
         ));
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "sapling")]
+mod padding_tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use bech32::{
+        Bech32, Fe32, Fe32IterExt, Hrp,
+        primitives::decode::{CheckedHrpstring, PaddingError},
+    };
+    use sapling::zip32::ExtendedSpendingKey;
+    use zcash_address::constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS;
+    use zcash_protocol::consensus::NetworkType;
+
+    use super::{
+        Bech32DecodeError, decode_extended_full_viewing_key, decode_extended_spending_key,
+        decode_extfvk_with_network, decode_payment_address, encode_extended_full_viewing_key,
+        encode_extended_spending_key, encode_payment_address,
+    };
+    use crate::constants::mainnet::{
+        HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, HRP_SAPLING_EXTENDED_SPENDING_KEY,
+    };
+
+    fn with_groups(encoded: &str, change: impl FnOnce(&mut Vec<Fe32>)) -> String {
+        let parsed = CheckedHrpstring::new::<Bech32>(encoded).unwrap();
+        let mut groups = parsed
+            .data_part_ascii_no_checksum()
+            .iter()
+            .map(|&c| Fe32::from_char(c.into()).unwrap())
+            .collect::<Vec<_>>();
+        change(&mut groups);
+        groups
+            .into_iter()
+            .with_checksum::<Bech32>(&parsed.hrp())
+            .chars()
+            .collect()
+    }
+
+    fn nonzero_padding(encoded: &str) -> String {
+        with_groups(encoded, |groups| {
+            assert_ne!(groups.len() * 5 % 8, 0);
+            let last = groups.last_mut().unwrap();
+            *last = Fe32::try_from(last.to_u8() | 1).unwrap();
+        })
+    }
+
+    fn excess_padding(encoded: &str) -> String {
+        with_groups(encoded, |groups| {
+            groups.push(Fe32::Q);
+            assert!(groups.len() * 5 % 8 > 4);
+        })
+    }
+
+    fn with_trailing_byte(hrp: &str, encoded: &str) -> String {
+        let parsed = CheckedHrpstring::new::<Bech32>(encoded).unwrap();
+        let mut bytes: Vec<u8> = parsed.byte_iter().collect();
+        bytes.push(0);
+        bech32::encode::<Bech32>(Hrp::parse_unchecked(hrp), &bytes).unwrap()
+    }
+
+    #[test]
+    fn sapling_padding_and_trailing_bytes() {
+        let extsk = ExtendedSpendingKey::master(&[0; 32][..]).unwrap();
+        #[allow(deprecated)]
+        let extfvk = extsk.to_extended_full_viewing_key();
+        let address = extsk.default_address().1;
+
+        let sk = encode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &extsk);
+        let fvk = encode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &extfvk);
+        let addr = encode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &address);
+
+        assert_eq!(
+            decode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &sk),
+            Ok(extsk)
+        );
+        assert_eq!(
+            decode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &fvk),
+            Ok(extfvk.clone())
+        );
+        assert_eq!(
+            decode_extfvk_with_network(&fvk),
+            Ok((NetworkType::Main, extfvk))
+        );
+        assert_eq!(
+            decode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &addr),
+            Ok(address)
+        );
+
+        // Nonzero padding bits (3 bits on 169-byte keys, 1 bit on 43-byte payment address).
+        assert_eq!(
+            decode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &nonzero_padding(&sk)),
+            Err(Bech32DecodeError::Padding(PaddingError::NonZero))
+        );
+        let bad_fvk = nonzero_padding(&fvk);
+        assert_eq!(
+            decode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &bad_fvk),
+            Err(Bech32DecodeError::Padding(PaddingError::NonZero))
+        );
+        assert_eq!(
+            decode_extfvk_with_network(&bad_fvk),
+            Err(Bech32DecodeError::Padding(PaddingError::NonZero))
+        );
+        assert_eq!(
+            decode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &nonzero_padding(&addr)),
+            Err(Bech32DecodeError::Padding(PaddingError::NonZero))
+        );
+
+        // Excess padding bits (1 + 5 = 6 leftover bits on 43-byte payment address).
+        assert_eq!(
+            decode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &excess_padding(&addr)),
+            Err(Bech32DecodeError::Padding(PaddingError::TooMuch))
+        );
+
+        // Trailing whole byte on 169-byte extended keys (canonically padded 170-byte payload).
+        let sk_trailing = with_trailing_byte(HRP_SAPLING_EXTENDED_SPENDING_KEY, &sk);
+        assert_eq!(
+            decode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &sk_trailing),
+            Err(Bech32DecodeError::ReadError)
+        );
+        let fvk_trailing = with_trailing_byte(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &fvk);
+        assert_eq!(
+            decode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &fvk_trailing),
+            Err(Bech32DecodeError::ReadError)
+        );
+        assert_eq!(
+            decode_extfvk_with_network(&fvk_trailing),
+            Err(Bech32DecodeError::ReadError)
+        );
     }
 }
