@@ -1690,7 +1690,8 @@ where
 /// as a send to an external recipient, still reported at the address containing the receiver.
 ///
 /// An output to a post-quantum receiver is always reported as a send to an external recipient,
-/// since [`Recipient::InternalTransparent`] holds only a legacy address.
+/// since [`Recipient::InternalTransparent`] holds only a legacy address. The address lookup uses
+/// the receiving account if known, or the funding account otherwise.
 pub fn transparent_sent_output_recipient<AccountId, P, E>(
     params: &P,
     output: &WalletTransparentOutput<AccountId>,
@@ -1725,7 +1726,8 @@ where
             output_pool: PoolType::TRANSPARENT,
         },
         (None, _) | (Some(_), TransparentReceiver::PqP2sh(_)) => {
-            let recipient_address = select_receiving_address(from_account, &receiver)?
+            let lookup_account = output.recipient_account().copied().unwrap_or(from_account);
+            let recipient_address = select_receiving_address(lookup_account, &receiver)?
                 .unwrap_or_else(|| receiver.to_zcash_address(params.network_type()));
 
             Recipient::External {
@@ -1743,8 +1745,19 @@ mod sent_output_tests {
     use std::convert::Infallible;
 
     use proptest::prelude::*;
-    use zcash_keys::address::Address;
-    use zcash_protocol::{PoolType, consensus::MAIN_NETWORK, value::testing::arb_zatoshis};
+    use zcash_address::{
+        ToAddress as _, ZcashAddress,
+        unified::{
+            Address as UnifiedAddress, DataTypecode, Encoding as _, Receiver, Revision, Uitem,
+            testing::arb_unified_address_for_typecodes,
+        },
+    };
+    use zcash_keys::address::{Address, TransparentReceiver};
+    use zcash_protocol::{
+        PoolType,
+        consensus::{MAIN_NETWORK, Parameters},
+        value::testing::arb_zatoshis,
+    };
 
     use super::transparent_sent_output_recipient;
     use crate::wallet::{Recipient, testing::arb_pq_wallet_output};
@@ -1771,6 +1784,42 @@ mod sent_output_tests {
                 prop_assert_eq!(recipient_address, exp_address);
                 prop_assert_eq!(output_pool, PoolType::TRANSPARENT);
             }
+        }
+
+        #[test]
+        fn a_sent_pq_output_uses_the_receiving_accounts_full_address(
+            output in arb_pq_wallet_output::<u32>(arb_zatoshis()).prop_filter(
+                "both accounts are known and distinct",
+                |output| matches!(
+                    (output.funding_account(), output.recipient_account()),
+                    (Some(funder), Some(recipient)) if funder != recipient
+                ),
+            ),
+            mut items in arb_unified_address_for_typecodes([DataTypecode::Orchard].into()),
+        ) {
+            let exp_funding_account = *output.funding_account().unwrap();
+            let receiving_account = *output.recipient_account().unwrap();
+            let TransparentReceiver::PqP2sh(receiver) = output.recipient() else {
+                panic!("the output pays a PQ receiver");
+            };
+            items.push(Uitem::Data(Receiver::PqP2sh(receiver)));
+            let address = UnifiedAddress::try_from_items(Revision::R2, items).unwrap();
+            let exp_address = ZcashAddress::from_unified(MAIN_NETWORK.network_type(), address);
+            let exp_output_pool = PoolType::TRANSPARENT;
+
+            let (funding_account, recipient) =
+                transparent_sent_output_recipient(&MAIN_NETWORK, &output, |account, _| {
+                    Ok::<_, Infallible>((account == receiving_account).then(|| exp_address.clone()))
+                })
+                .unwrap()
+                .expect("the output has a funding account");
+
+            let Recipient::External { recipient_address, output_pool } = recipient else {
+                panic!("a PQ output has an external recipient");
+            };
+            prop_assert_eq!(recipient_address, exp_address);
+            prop_assert_eq!(funding_account, exp_funding_account);
+            prop_assert_eq!(output_pool, exp_output_pool);
         }
     }
 }
