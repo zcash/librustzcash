@@ -788,6 +788,53 @@ mod pq_tests {
         }
     }
 
+    /// The largest threshold bodies: 20 keys, with a threshold that needs the one-byte push
+    /// of a number above 16. The input script of each passes the ZIP 273 script check.
+    #[cfg(all(feature = "pq-signing", feature = "transparent-inputs"))]
+    #[test]
+    fn pq_finalizer_spends_the_largest_threshold_bodies() {
+        let keys: Vec<_> = (1..=20)
+            .map(|id| {
+                SigningKey::from_seed(
+                    KeyMode::Regular,
+                    &SigningSecret::from_bytes([id; bonsai::SECRET_BYTES]),
+                    &[id; bonsai::PUBLIC_SEED_BYTES],
+                )
+            })
+            .collect();
+        let digest = [9; 32];
+        for required in [17, 20] {
+            let threshold =
+                ThresholdBody::new(required, keys.iter().map(SigningKey::public_key).collect())
+                    .unwrap();
+            let body = threshold.to_body();
+            let mut input = input();
+            input.commitment = Commitment::from_body(&body);
+            input.body = Some(body);
+            // The last `required` keys of the body sign, so each other key gets an empty
+            // argument.
+            for public_key in threshold.keys().iter().rev().take(usize::from(required)) {
+                let key = keys
+                    .iter()
+                    .find(|key| key.public_key() == *public_key)
+                    .unwrap();
+                input
+                    .append_signature_by(public_key, digest, key.sign(&digest))
+                    .unwrap();
+            }
+            let mut bundle = Bundle::parse_with_pq(vec![], vec![], vec![input], vec![]).unwrap();
+            bundle.finalize_pq_spends(&[digest]).unwrap();
+            let script = bundle.pq_inputs[0].input_script.clone().unwrap();
+            assert_eq!(script.len(), threshold.spend_script_size());
+            Output::new(1_000u64, Scheme::BONSAI, threshold.commitment())
+                .verify_spend(
+                    &Script(Code(script)),
+                    &BonsaiSignatureChecker::new(digest, 0, u32::MAX),
+                )
+                .unwrap();
+        }
+    }
+
     #[test]
     fn a_refused_body_keeps_its_reason() {
         let with_body = |body: Vec<u8>| {

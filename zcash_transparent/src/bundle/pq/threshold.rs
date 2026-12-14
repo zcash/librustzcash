@@ -204,14 +204,18 @@ impl ThresholdBody {
         if *last != OP_NUMEQUAL {
             return Err(not_threshold);
         }
+        // `body` can hold any number of key entries. The function counts them all, but it
+        // keeps at most `MAX_KEYS` keys, so the memory that it uses does not grow with
+        // `body`.
         let mut keys = Vec::new();
+        let mut key_count = 0usize;
         let mut rest = tail;
         while let [PUSH_PUBLIC_KEY, after_push @ ..] = rest {
             let (key, after_key) = after_push
                 .split_at_checked(PUBLIC_KEY_BYTES)
                 .ok_or(not_threshold)?;
             let (opcode, after_opcode) = after_key.split_first().ok_or(not_threshold)?;
-            let expected = if keys.is_empty() {
+            let expected = if key_count == 0 {
                 OP_CHECKPQSIG
             } else {
                 OP_CHECKPQSIGADD
@@ -219,7 +223,10 @@ impl ThresholdBody {
             if *opcode != expected {
                 return Err(not_threshold);
             }
-            keys.push(PublicKey::from_bytes(key).map_err(|_| not_threshold)?);
+            if key_count < MAX_KEYS {
+                keys.push(PublicKey::from_bytes(key).map_err(|_| not_threshold)?);
+            }
+            key_count += 1;
             rest = after_opcode;
         }
         // What remains is the push of the threshold. The threshold is at most `MAX_KEYS`,
@@ -228,6 +235,13 @@ impl ThresholdBody {
             .take(MAX_KEYS)
             .find(|required| push_required(*required) == rest)
             .ok_or(not_threshold)?;
+        // The template begins with a key entry.
+        if key_count == 0 {
+            return Err(not_threshold);
+        }
+        if key_count > MAX_KEYS {
+            return Err(ThresholdBodyError::KeyCount(key_count));
+        }
         Self::checked(required, keys)
     }
 
@@ -390,6 +404,56 @@ mod tests {
         );
     }
 
+    /// A script of the threshold template: an entry for each key, in the given order, then
+    /// `threshold_push` and `OP_NUMEQUAL`. The script need not be a valid threshold body.
+    fn template(keys: &[PublicKey], threshold_push: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (position, key) in keys.iter().enumerate() {
+            bytes.push(0x28);
+            bytes.extend_from_slice(key.as_bytes());
+            // `OP_CHECKPQSIG` for the first key, `OP_CHECKPQSIGADD` for the others.
+            bytes.push(if position == 0 { 0xba } else { 0xbc });
+        }
+        bytes.extend_from_slice(threshold_push);
+        bytes.push(0x9c);
+        bytes
+    }
+
+    #[test]
+    fn parsing_checks_the_keys_and_the_threshold() {
+        // `OP_1`, `OP_2` and `OP_3`.
+        let (one, two, three) = ([0x51], [0x52], [0x53]);
+        let valid = template(&[key(1), key(2)], &two);
+        assert_eq!(
+            ThresholdBody::parse(&valid),
+            ThresholdBody::new(2, vec![key(1), key(2)])
+        );
+        // One key more than `MAX_KEYS`.
+        let too_many: Vec<_> = (0..=20).map(key).collect();
+        assert_eq!(
+            ThresholdBody::parse(&template(&too_many, &one)),
+            Err(ThresholdBodyError::KeyCount(MAX_KEYS + 1))
+        );
+        // A script with thousands of entries gives the count of all its entries.
+        let far_too_many = vec![key(1); 5_000];
+        assert_eq!(
+            ThresholdBody::parse(&template(&far_too_many, &one)),
+            Err(ThresholdBodyError::KeyCount(5_000))
+        );
+        assert_eq!(
+            ThresholdBody::parse(&template(&[key(1), key(1)], &one)),
+            Err(ThresholdBodyError::DuplicateKey)
+        );
+        // A threshold of 3 for 2 keys.
+        assert_eq!(
+            ThresholdBody::parse(&template(&[key(1), key(2)], &three)),
+            Err(ThresholdBodyError::Required {
+                required: 3,
+                keys: 2
+            })
+        );
+    }
+
     #[test]
     fn parsing_refuses_other_scripts() {
         let bytes = ThresholdBody::new(2, vec![key(1), key(2), key(3)])
@@ -411,6 +475,8 @@ mod tests {
         let mut zero = bytes[..bytes.len() - 2].to_vec();
         zero.extend_from_slice(&[0x00, 0x9c]);
         assert_eq!(ThresholdBody::parse(&zero), not);
+        // `OP_1 OP_NUMEQUAL`: a threshold with no key entry.
+        assert_eq!(ThresholdBody::parse(&[0x51, 0x9c]), not);
     }
 
     #[test]
