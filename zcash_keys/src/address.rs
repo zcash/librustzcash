@@ -80,6 +80,14 @@ impl TransparentReceiver {
         }
     }
 
+    /// Returns whether this is a P2PKH or P2SH receiver.
+    pub fn is_legacy(&self) -> bool {
+        match self {
+            TransparentReceiver::Legacy(_) => true,
+            TransparentReceiver::PqP2sh(_) => false,
+        }
+    }
+
     /// Returns the typecode of the Unified Address receiver that holds this receiver.
     pub fn typecode(&self) -> Typecode {
         match self {
@@ -1102,6 +1110,29 @@ pub mod testing {
             arb_unified_addr(Network::TestNetwork, request).prop_map(Address::from),
             proptest::array::uniform20(any::<u8>()).prop_map(Address::Tex),
         ]
+    }
+}
+
+#[cfg(test)]
+mod transparent_receiver_tests {
+    use proptest::prelude::*;
+    use transparent::address::testing::arb_transparent_addr;
+    use zcash_address::unified::testing::arb_pq_p2sh_receiver;
+
+    use super::TransparentReceiver;
+
+    proptest! {
+        #[test]
+        fn only_a_transparent_address_is_a_legacy_receiver(
+            address in arb_transparent_addr(),
+            pq_receiver in arb_pq_p2sh_receiver(),
+        ) {
+            let legacy = TransparentReceiver::from(address);
+            let pq = TransparentReceiver::from(pq_receiver);
+
+            prop_assert!(legacy.is_legacy());
+            prop_assert!(!pq.is_legacy());
+        }
     }
 }
 
