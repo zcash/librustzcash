@@ -1451,6 +1451,7 @@ where
                 wallet_db,
                 from_addrs,
                 target_height,
+                TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
                 confirmations_policy,
                 output_filter,
             )

@@ -53,7 +53,7 @@ use {
     secrecy::Secret,
     std::collections::HashMap,
     zcash_primitives::transaction::fees::transparent::{
-        InputSize, InputView as _, p2sh_input_serialized_len,
+        InputSize, InputView as _, legacy_sighash_info_size, p2sh_input_serialized_len,
     },
     zcash_script::{descriptor::sh, pattern::check_multisig, script},
 };
@@ -761,10 +761,10 @@ pub fn shielding_transparent_input_cap<DSF>(dsf: DSF, cache: impl TestCache)
 where
     DSF: DataStoreFactory,
 {
-    // The cap accounts for the v7 P2PKH serialized-size bound.
+    // At 1% of block space the cap is (2_000_000 * 1 / 100) / 150 = 133 inputs.
     const BLOCK_SPACE_PERCENT: u32 = 1;
-    const CAP: usize = 132;
-    const NUM_UTXOS: usize = CAP + 7;
+    const CAP: usize = 133;
+    const NUM_UTXOS: usize = CAP + 7; // 140; the 7 smallest must be dropped.
     const BASE: u64 = 100_000;
     const STEP: u64 = 1_000;
 
@@ -2477,10 +2477,13 @@ where
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
         .unwrap();
-    let expected_size = p2sh_input_serialized_len(&redeem_script.weaken()).unwrap();
+    let tx_version =
+        TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height));
+    let expected_size = p2sh_input_serialized_len(&redeem_script.weaken()).unwrap()
+        + legacy_sighash_info_size(tx_version);
     assert_matches!(
         &selected[..],
-        [utxo] if utxo.serialized_size() == InputSize::Legacy(expected_size)
+        [utxo] if utxo.serialized_size(tx_version) == InputSize::Legacy(expected_size)
     );
 }
 
@@ -3725,10 +3728,10 @@ pub fn propose_transfer_transparent_input_cap<DSF>(dsf: DSF, cache: impl TestCac
 where
     DSF: DataStoreFactory,
 {
-    // The cap accounts for the v7 P2PKH serialized-size bound.
+    // At 1% of block space the cap is (2_000_000 * 1 / 100) / 150 = 133 inputs.
     const BLOCK_SPACE_PERCENT: u32 = 1;
-    const CAP: usize = 132;
-    const NUM_UTXOS: usize = CAP + 7;
+    const CAP: usize = 133;
+    const NUM_UTXOS: usize = CAP + 7; // 140; more than enough to exceed the cap.
     const DUST_VALUE: u64 = 10_000;
 
     let mut st = TestBuilder::new()

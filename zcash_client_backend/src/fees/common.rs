@@ -545,11 +545,15 @@ where
 
     let transparent_input_sizes = transparent_inputs
         .iter()
-        .map(|i| i.serialized_size_for_version(tx_version))
+        .map(|i| i.serialized_size(tx_version))
         .chain(
             ephemeral_balance
                 .and_then(|b| b.ephemeral_input_amount())
-                .map(|_| transparent::InputSize::standard_p2pkh(tx_version)),
+                .map(|_| {
+                    transparent::InputSize::Legacy(transparent::standard_p2pkh_input_size(
+                        tx_version,
+                    ))
+                }),
         );
     let transparent_output_sizes = transparent_outputs
         .iter()

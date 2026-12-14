@@ -1905,13 +1905,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
         let transparent_input_sizes = transparent_inputs
             .iter()
-            .map(|i| i.serialized_size_for_version(self.tx_version));
+            .map(|i| i.serialized_size(self.tx_version));
         #[cfg(feature = "transparent-inputs")]
         let transparent_input_sizes = transparent_input_sizes.chain(
             self.transparent_builder
                 .pq_inputs()
                 .iter()
-                .map(InputView::serialized_size),
+                .map(|i| i.serialized_size(self.tx_version)),
         );
 
         let sapling_spends = self

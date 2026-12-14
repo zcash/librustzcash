@@ -84,10 +84,19 @@ pub fn minimum_fee<P: consensus::Parameters>(params: &P, target_height: BlockHei
 /// [ZIP 317]: https://zips.z.cash/zip-0317
 pub const GRACE_ACTIONS: usize = 2;
 
-/// The standard size of a P2PKH input, in bytes, according to [ZIP 317].
+/// The standard size of a P2PKH input in a transaction of version 6 or earlier, in bytes,
+/// according to [ZIP 317].
+///
+/// [`transparent::standard_p2pkh_input_size`] gives the standard size for any version.
 ///
 /// [ZIP 317]: https://zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_INPUT_SIZE: usize = 150;
+
+/// The standard size of a P2PKH input in a v7 transaction, in bytes, according to [ZIP 317]
+/// Revision 3.
+///
+/// [ZIP 317]: https://zips.z.cash/zip-0317
+pub const V7_P2PKH_STANDARD_INPUT_SIZE: usize = 151;
 
 /// Legacy transparent bytes per input action from NU8 under [ZIP 317] Revision 3.
 ///
@@ -99,10 +108,12 @@ pub const REVISION_3_INPUT_BYTES_PER_ACTION: usize = 160;
 /// [ZIP 317]: https://zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_OUTPUT_SIZE: usize = 34;
 
-/// The consensus maximum size of a serialized transparent input: outpoint (36) +
-/// CompactSize prefix for the scriptSig (at most 9) + scriptSig (at most
-/// `MAX_SCRIPT_SIZE = 10_000`) + sequence (4). This is the safe upper bound for a
+/// The consensus maximum size of a serialized transparent input in a transaction of version 6
+/// or earlier: outpoint (36) + CompactSize prefix for the scriptSig (at most 9) + scriptSig (at
+/// most `MAX_SCRIPT_SIZE = 10_000`) + sequence (4). This is the safe upper bound for a
 /// transparent input whose script size is unknown.
+///
+/// [`transparent::max_legacy_input_size`] gives the bound for any version.
 pub const MAX_TRANSPARENT_INPUT_SIZE: usize = 36 + 9 + 10_000 + 4;
 
 /// The per-bundle overhead of a transparent bundle: two CompactSize vector-length

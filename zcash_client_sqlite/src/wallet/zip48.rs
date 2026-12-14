@@ -179,7 +179,10 @@ pub(crate) mod tests {
             TransactionData, TxVersion,
             fees::{
                 FeeRule as _,
-                transparent::{InputSize, OutputView as _, p2sh_input_serialized_len},
+                transparent::{
+                    InputSize, InputView as _, OutputView as _, legacy_sighash_info_size,
+                    p2sh_input_serialized_len,
+                },
                 zip317,
             },
         },
@@ -1391,16 +1394,12 @@ pub(crate) mod tests {
             )
             .unwrap();
             assert_eq!(
-                zcash_primitives::transaction::fees::transparent::InputView::serialized_size(
-                    output
-                ),
+                output.serialized_size(TxVersion::V6),
                 InputSize::Legacy(legacy_size)
             );
             assert_eq!(
-                zcash_primitives::transaction::fees::transparent::InputView::serialized_size_for_version(
-                    output, TxVersion::V7
-                ),
-                InputSize::Legacy(legacy_size + 2)
+                output.serialized_size(TxVersion::V7),
+                InputSize::Legacy(legacy_size + legacy_sighash_info_size(TxVersion::V7))
             );
         }
     }

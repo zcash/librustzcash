@@ -1410,13 +1410,10 @@ impl<NoteRef> Step<NoteRef> {
                 PoolType::Transparent => {
                     let size = match s_ref.output_index() {
                         StepOutputIndex::Payment(_) => {
-                            transparent_fees::InputSize::maximum_legacy(version)
+                            transparent_fees::max_legacy_input_size(version)
                         }
                         StepOutputIndex::Change(_) => {
-                            match transparent_fees::InputSize::standard_p2pkh(version) {
-                                transparent_fees::InputSize::Legacy(size) => size,
-                                _ => unreachable!("P2PKH input size is known"),
-                            }
+                            transparent_fees::standard_p2pkh_input_size(version)
                         }
                     };
                     prior_transparent_input_bytes += size;
@@ -1433,15 +1430,15 @@ impl<NoteRef> Step<NoteRef> {
         let transparent_input_bytes = self
             .transparent_inputs()
             .iter()
-            .map(|input| {
-                match transparent_fees::InputView::serialized_size_for_version(input, version) {
+            .map(
+                |input| match transparent_fees::InputView::serialized_size(input, version) {
                     transparent_fees::InputSize::Legacy(size) => size,
                     transparent_fees::InputSize::Pq(size) => size,
                     transparent_fees::InputSize::Unknown(_) => {
-                        transparent_fees::InputSize::maximum_legacy(version)
+                        transparent_fees::max_legacy_input_size(version)
                     }
-                }
-            })
+                },
+            )
             .sum::<usize>();
 
         // Transparent outputs. A transparent payment may be to a legacy address or to a
@@ -1579,22 +1576,13 @@ mod tests {
 
     use incrementalmerkletree::Position;
     use nonempty::NonEmpty;
-    #[cfg(feature = "transparent-inputs")]
-    use transparent::{
-        address::TransparentAddress,
-        bundle::{OutPoint, TxOut},
-    };
     use zcash_address::ZcashAddress;
-    #[cfg(feature = "transparent-inputs")]
-    use zcash_primitives::transaction::fees::transparent::InputSize;
     use zcash_primitives::transaction::{
         TxId, TxVersion,
         builder::BundlePadding,
         components::orchard::{ACTION_SIZE, bundle_version_for_branch},
     };
 
-    #[cfg(feature = "transparent-inputs")]
-    use crate::wallet::WalletTransparentOutput;
     use crate::{
         data_api::{
             anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
@@ -1622,6 +1610,19 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Proposal, ProposalError, ShieldedInputs, Step, StepOutput, StepOutputIndex};
+
+    #[cfg(feature = "transparent-inputs")]
+    use {
+        crate::wallet::WalletTransparentOutput,
+        transparent::{
+            address::TransparentAddress,
+            bundle::{OutPoint, TxOut},
+        },
+        zcash_primitives::transaction::fees::{
+            transparent::{InputSize, InputView as _},
+            zip317::{P2PKH_STANDARD_INPUT_SIZE, V7_P2PKH_STANDARD_INPUT_SIZE},
+        },
+    };
 
     // Builds an Orchard note of the given version and value. The recipient, rho, and rseed are
     // fixed; only the version and value vary, which is all `Note::pool`/`Note::protocol` depend on.
@@ -2067,10 +2068,12 @@ mod tests {
     #[test]
     #[cfg(feature = "transparent-inputs")]
     fn transparent_size_gate_uses_effective_version_at_the_block_limit() {
-        use zcash_primitives::transaction::fees::transparent::InputView as _;
+        // A number of P2PKH inputs whose size estimate fits in a block at the standard size for
+        // version 6, and exceeds the block size at the standard size for v7.
+        const INPUT_COUNT: u32 = 13_245;
 
         let address = TransparentAddress::PublicKeyHash([0; 20]);
-        let inputs = (0..13_245u32)
+        let inputs = (0..INPUT_COUNT)
             .map(|i| {
                 WalletTransparentOutput::from_parts(
                     OutPoint::new([0; 32], i),
@@ -2083,10 +2086,13 @@ mod tests {
                 .unwrap()
             })
             .collect::<Vec<_>>();
-        assert_eq!(inputs[0].serialized_size(), InputSize::Legacy(150));
         assert_eq!(
-            inputs[0].serialized_size_for_version(TxVersion::V7),
-            InputSize::Legacy(151)
+            inputs[0].serialized_size(TxVersion::V6),
+            InputSize::Legacy(P2PKH_STANDARD_INPUT_SIZE)
+        );
+        assert_eq!(
+            inputs[0].serialized_size(TxVersion::V7),
+            InputSize::Legacy(V7_P2PKH_STANDARD_INPUT_SIZE)
         );
 
         let target_height = Network::TestNetwork
@@ -2100,7 +2106,9 @@ mod tests {
             anchor_height: None,
             prior_step_inputs: vec![],
             balance: TransactionBalance::new(
-                vec![ChangeValue::transparent(Zatoshis::const_from_u64(13_245))],
+                vec![ChangeValue::transparent(Zatoshis::const_from_u64(
+                    u64::from(INPUT_COUNT),
+                ))],
                 Zatoshis::ZERO,
             )
             .unwrap(),
@@ -2131,7 +2139,8 @@ mod tests {
         assert_eq!(
             v7.estimated_serialized_size(&Network::TestNetwork)
                 - explicit_v6.estimated_serialized_size(&Network::TestNetwork),
-            13_245
+            usize::try_from(INPUT_COUNT).unwrap()
+                * (V7_P2PKH_STANDARD_INPUT_SIZE - P2PKH_STANDARD_INPUT_SIZE)
         );
     }
 

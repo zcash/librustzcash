@@ -850,10 +850,13 @@ pub(crate) mod tests {
         bundle::{OutPoint, TxOut},
     };
     use zcash_keys::keys::UnifiedSpendingKey;
-    use zcash_primitives::transaction::fees::{
-        FeeRule as _,
-        transparent::{self, InputSize},
-        zip317::{GRACE_ACTIONS, minimum_fee},
+    use zcash_primitives::transaction::{
+        TxVersion,
+        fees::{
+            FeeRule as _,
+            transparent::{self, InputSize},
+            zip317::{GRACE_ACTIONS, minimum_fee},
+        },
     };
     use zcash_protocol::{
         consensus::{Network, NetworkUpgrade, Parameters},
@@ -982,9 +985,11 @@ pub(crate) mod tests {
         fn value(&self) -> Zatoshis {
             self.coin.value()
         }
-        fn serialized_size(&self) -> InputSize {
+        fn serialized_size(&self, version: TxVersion) -> InputSize {
             match self.coin.recipient_address() {
-                Some(TransparentAddress::PublicKeyHash(_)) => InputSize::STANDARD_P2PKH,
+                Some(TransparentAddress::PublicKeyHash(_)) => {
+                    InputSize::Legacy(transparent::standard_p2pkh_input_size(version))
+                }
                 _ => InputSize::Unknown(self.outpoint.clone()),
             }
         }
