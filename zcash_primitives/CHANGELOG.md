@@ -10,52 +10,22 @@ workspace.
 
 ## [Unreleased]
 
-## [0.32.0-pre.1] - 2026-12-10
+## [0.32.0] - 2026-12-14
 
 ### Added
-- `zcash_primitives::transaction::builder::Builder::{add_transparent_pq_input,
-  add_transparent_pq_output, transparent_pq_inputs, transparent_pq_outputs}`.
-- `impl<FE, SE> From<core::convert::Infallible> for
-  zcash_primitives::transaction::builder::Error<FE, SE>`
-- `zcash_primitives::transaction::fees::transparent::InputView` for
-  `zcash_transparent::builder::PqInputInfo<Zatoshis>` and `OutputView` for
-  `zcash_transparent::bundle::pq::Output<Zatoshis>`.
-
-### Changed
-- Migrated to `zcash_protocol 0.12.0-pre.1`, `zcash_transparent 0.13.0-pre.1`.
-- The transparent authorizing digest of a V7 transaction now uses the BLAKE2b
-  personalization `ZTxAuthTransH_v7` instead of `ZTxAuthTransHash`, as
-  [ZIP 248](https://zips.z.cash/zip-0248) specifies. For each V7 transaction with
-  transparent inputs, this changes the authorizing data commitment from these items:
-  - `zcash_primitives::transaction::Transaction::auth_commitment`
-  - `zcash_primitives::transaction::bytes::TransactionBytes::v7_auth_commitment`
-  - `zcash_primitives::transaction::txid::BlockTxCommitmentDigester`
-
-  Such commitments computed by version 0.32.0-pre.0 do not match.
-- `zcash_primitives::transaction::builder::Builder::build` takes a new
-  `pq_signer: &S` argument, where `S: zcash_transparent::builder::PqSigner`.
-  Pass `zcash_transparent::builder::NoPqKeys` when the transaction has no PQ
-  inputs. `build` returns `Error<FR::Error, S::Error>`.
-- `zcash_primitives::transaction::builder::Error` has a second type parameter
-  `SE`, the error type of the PQ signer, which defaults to `Infallible`. It has
-  new variants `PqSigner(SE)` and `TooManyPqSignatureIndices`.
-- `zcash_primitives::transaction::fees::transparent::InputView` replaces
-  `coin()` with `value() -> Zatoshis` and requires `serialized_size()`.
-  `OutputView` removes `script_pubkey()` and requires `serialized_size()`.
-  Implementors must provide their input or output size explicitly.
-- `zcash_primitives::transaction::fees::zip317::FeeError::UnknownP2shInputs` has
-  been renamed to `UnknownInputSizes`. `zip317::FeeRule::fee_required` also
-  returns this error for a PQ transparent input of unknown serialized size.
-## [0.32.0-pre.0] - 2026-12-09
-
-### Added
-- `zcash_primitives::transaction::{bytes, coinbase, uninterpreted, zip248}`,
-  which implement the ZIP 248 (v7) transaction format.
+- `zcash_primitives::transaction::{bytes, uninterpreted, zip248}`, which
+  implement the ZIP 248 (v7) transaction format.
+- `zcash_primitives::transaction::coinbase`
+- `zcash_primitives::transaction::components::transparent`
+- `zcash_primitives::transaction::util::sha256d`
+- An `unstable-pczt-v3` feature flag, which enables carrying the explicit V7
+  fee and ZIP 233 amount through PCZT construction.
 - `zcash_primitives::transaction`:
   - `EffectsOnly`
   - `{TransactionBalanceError, TransactionPartsError, EffectsBytesError,
     EffectsTransactionError, V7ConversionError}`
   - `{V7ConsensusError, V7ValidationError, V7BundleMap}`
+  - `TxVersion::suggested_for_height`
   - `TransactionData::{from_parts_with_value_pool_deltas, from_parts_v7_balanced,
     from_bytes, value_pool_deltas, coinbase_bundle, fee_amount, txid_digests,
     uninterpreted_bundles, check_v7_consensus_rules, check_v7_contextual_rules}`
@@ -66,107 +36,133 @@ workspace.
   - `Transaction<EffectsOnly>::from_effects` and
     `Transaction<Authorized>::into_effects`
   - `Clone` for `TransactionData<EffectsOnly>` and `Transaction<EffectsOnly>`
-  - `TransparentDigests::from_v7_parts`
-- `zcash_primitives::transaction::sighash::{V7SighashData, V7SignatureContext,
-  SighashError, PrecomputedSighashData::new_zip244_with_context}`
+  - `TransparentDigests::{from_parts, from_v7_parts}`
+- `zcash_primitives::transaction::sighash`:
+  - `{V7SighashData, V7SignatureContext, SighashError}`
+  - `PrecomputedSighashData::new_zip244_with_context`
+  - `Zip244Error::Digest`
 - `zcash_primitives::transaction::builder`:
-  - `{V7CoinbaseConfig, BuildConfig::V7Coinbase}`
-  - `Error::{Transaction, InvalidExpiryHeight, CoinbaseBlockHeightMismatch,
-    V7Consensus, CoinbaseUnsupportedByPczt, Digest, Sighash,
-    TooManySignatureIndices, SaplingPoolDeposit}`
+  - `V7CoinbaseConfig`
+  - `Builder::{add_transparent_pq_output, transparent_pq_outputs}`
+  - `Builder::{add_transparent_pq_input, transparent_pq_inputs}` (behind the
+    `transparent-inputs` feature flag)
+  - `DeferredPcztBuilder::propose_version`
+  - `PcztParts::{from_parts, has_nonzero_explicit_amounts}`
+  - `PcztParts::{with_v7_amounts, fee, zip233_amount}` (behind the
+    `unstable-pczt-v3` feature flag)
+  - `impl<FE, SE> From<core::convert::Infallible> for Error<FE, SE>`
+  - `impl<FE, SE> From<zcash_transparent::builder::Error> for Error<FE, SE>`
 - `zcash_primitives::transaction::components::orchard::{write_v7_effects,
   write_v7_auth}`
-- `zcash_primitives::transaction::components::transparent::{read_outpoint,
-  write_outpoint, read_script, write_script, script_serialized_size, read_txin,
-  write_txin, read_txout, write_txout, value_balance}`
-- `zcash_primitives::transaction::fees::transparent::p2sh_input_serialized_len`,
-  behind the `transparent-inputs` feature flag.
-- `impl From<&zcash_transparent::bundle::pq::Input<zcash_transparent::bundle::Authorized>>
-  for zcash_primitives::transaction::fees::transparent::InputSize`
-- `zcash_primitives::transaction::fees::zip317::{marginal_fee, minimum_fee}`
-- `zcash_primitives::transaction::util::sha256d::{HashReader, HashWriter}`
+- `zcash_primitives::transaction::fees::transparent`:
+  - `PQ_OUTPUT_DUST_THRESHOLD`
+  - `{sighash_info_size, standard_p2pkh_input_size, max_legacy_input_size}`
+  - `p2sh_input_serialized_len` (behind the `transparent-inputs` feature flag)
+  - `impl From<&zcash_transparent::bundle::pq::Input<zcash_transparent::bundle::Authorized>>
+    for InputSize`
+  - `InputView` for `zcash_transparent::builder::PqInputInfo<Zatoshis>` (behind
+    the `transparent-inputs` feature flag)
+  - `OutputView` for `zcash_transparent::bundle::pq::Output<Zatoshis>`
+  - `testing` (behind the `test-dependencies` feature flag)
+- `zcash_primitives::transaction::fees::zip317`:
+  - `{marginal_fee, minimum_fee}`
+  - `{V7_P2PKH_STANDARD_INPUT_SIZE, REVISION_3_INPUT_BYTES_PER_ACTION}`
+  - `FeeRule::legacy_input_bytes_per_action`
 - `zcash_primitives::block`:
   - `BlockHash::from_hex`
-  - `testing::arb_block_hash`, behind the `test-dependencies` feature flag.
+  - `testing::arb_block_hash` (behind the `test-dependencies` feature flag)
 
 ### Changed
-- Migrated to `orchard 0.17.0-pre.0`, `sapling-crypto 0.10.0-pre.0`,
-  `zcash_encoding 0.6.0-pre.0`, `zcash_protocol 0.12.0-pre.0`,
-  `zcash_script 0.7.0-pre.0`, `zcash_transparent 0.13.0-pre.0`.
+- Migrated to `orchard 0.17.0`, `sapling-crypto 0.10.0`, `zcash_encoding 0.6.0`,
+  `zcash_protocol 0.12.0`, `zcash_script 0.7.0`, `zcash_transparent 0.13.0`.
 - MSRV is now 1.91.
+- The `multicore` feature flag also enables the `multicore` feature flag of
+  `zcash_transparent`.
 - `zcash_primitives::transaction::TxVersion::V7` uses the
   [ZIP 248](https://zips.z.cash/zip-0248) format instead of the V6 layout, and
-  no longer requires `zcash_unstable="nutachyon"`. Previously serialized V7
-  transactions are incompatible.
-  - V7 encoding and transaction identifiers use a four-field common header and
-    commit the lock time in the transparent effecting data.
-    `TransactionData::lock_time` returns zero for a V7 transaction without
+  no longer requires `--cfg zcash_unstable="nutachyon"`. Exhaustive matches on
+  `TxVersion` must handle `V7`. Previously serialized V7 transactions are
+  incompatible.
+  - `TransactionData::lock_time` returns zero for a V7 transaction without
     transparent inputs.
-  - V7 coinbase block and expiry heights may reach `u32::MAX`; non-coinbase
-    expiry heights remain bounded by 499,999,999.
-  - `TransactionData::from_parts_v7` now requires a transparent value balance,
-    a referenced-output value lookup, a ZIP 233 amount and a fee, and returns a
-    `Result`.
-  - `TransactionData::{from_parts, from_parts_with_zip233}` return a `Result`
-    and reject V7; use `from_parts_v7` for ordinary V7 transactions.
-- `zcash_primitives::transaction::TxVersion::suggested_for_branch` and the
-  transaction builders default to V6 at NU8, and to V7 at the experimental
-  NuTachyon upgrade. At NU8, select V7 explicitly with
+  - `TransactionData::from_parts_v7` requires a transparent value balance, a
+    lookup of the values of the spent outputs, a ZIP 233 amount and a fee, and
+    returns a `Result`.
+  - `TransactionData::{from_parts, from_parts_with_zip233}` return a `Result`,
+    and reject V7. Use `from_parts_v7` for a non-coinbase V7 transaction.
+  - `TransactionData::fee_paid` reads the explicit fee of a V7 transaction
+    without calling `get_prevout`, and returns `Ok(None)` for a V7 coinbase
+    transaction.
+  - `Transaction::read` returns an error for a V7 transaction that has an
+    effecting bundle of a type that this crate cannot interpret. Use
+    `Transaction::read_with_bundle_digests` to supply the digests of such
+    bundles.
+- `zcash_primitives::transaction::TxVersion::suggested_for_branch` suggests V6
+  for `BranchId::Nu8` and V7 for `BranchId::NuTachyon`, and the transaction
+  builders use these defaults. To build a V7 transaction at NU8, select V7 with
   `Builder::propose_version`.
-- `zcash_primitives::transaction::{Transaction, TransactionData}` store their
-  Sprout, Sapling, Orchard and Ironwood bundles on the heap, so an absent bundle
-  no longer occupies space inline. On 64-bit targets this reduces
-  `size_of::<Transaction>()` from 2,760 bytes to 136 bytes. Public signatures
-  are unchanged.
 - `zcash_primitives::transaction`:
-  - `Transaction` is now `Transaction<A: Authorization = Authorized>`. Immutable
-    data access, `txid` and `into_data` support both authorized and
-    effects-only transactions. Complete reading, writing and authorization
-    commitments remain restricted to `Transaction<Authorized>`.
-  - `TransactionData::map_authorization` requires equal source and destination
-    anchor representations. Use `map_bundles` with the protocol anchor mappers
-    when changing that representation.
-  - `TransactionData::digest`, `Transaction::auth_commitment`, and
+  - `Transaction` is now `Transaction<A: Authorization = Authorized>`.
+    `Deref`, `txid` and `into_data` are available for every `A`. Reading,
+    writing and `auth_commitment` remain available only for
+    `Transaction<Authorized>`.
+  - `TransactionData::map_authorization` requires the source and destination
+    Sapling authorizations to have the same `Anchor` type, and likewise the
+    Orchard authorizations. Use `TransactionData::map_bundles` to change the
+    `Anchor` type.
+  - `TransactionData::digest`, `Transaction::auth_commitment` and
     `sighash::PrecomputedSighashData::{new, new_zip244}` take a
-    `zip248::BundleDigestProvider` and return a `Result`. Pass `&()` when no
-    external bundle digests are available.
+    `&impl zip248::BundleDigestProvider` argument and return a `Result`. Pass
+    `&()` when no external bundle digests are available.
+  - `TransactionData::freeze` and transaction serialization return an error
+    for a bundle or ZIP 233 amount that the transaction version cannot encode,
+    instead of omitting it. `TransactionData::freeze` also returns an error
+    for V7 value pool deltas whose sum is nonzero.
+  - `TransparentDigests` has private fields. Construct it with
+    `TransparentDigests::from_parts`, or for V7 with
+    `TransparentDigests::from_v7_parts`.
 - `zcash_primitives::transaction::TransactionDigest`:
-  - `digest_transparent` takes the transaction version as its first argument,
-    and the transaction lock time. Construct `TransparentDigests` with
-    `from_parts`; for V7, use `from_v7_parts` with the PQ effects digest and
-    `Some(lock_time)` exactly when inputs are present.
-  - `digest_ironwood` takes a leading `TxVersion` argument.
-  - `digest_sapling`, `digest_orchard` and `digest_ironwood` return a `Result`.
-  - Implementations must provide the `CoinbaseDigest`, `ValuePoolDeltasDigest`
-    and `UnrecognizedBundleDigest` associated types and the `digest_coinbase`,
-    `digest_value_pool_deltas` and `digest_unrecognized_bundles` methods.
-    `combine` takes the additional digests.
+  - `digest_transparent` takes the transaction version as its first argument
+    and the transaction lock time as its last argument.
+  - `digest_ironwood` takes the transaction version as its first argument.
+  - `digest_sapling`, `digest_orchard` and `digest_ironwood` return a
+    `Result<_, zip248::V7DigestError>`.
+  - Implementations must provide the associated types `CoinbaseDigest`,
+    `ValuePoolDeltasDigest` and `UnrecognizedBundleDigest`, and the methods
+    `digest_coinbase`, `digest_value_pool_deltas` and
+    `digest_unrecognized_bundles`. `combine` takes the three additional
+    digests as its last arguments.
+  - The trait is no longer dyn-compatible. Replace `dyn TransactionDigest`
+    with a generic parameter.
 - `zcash_primitives::transaction::sighash`:
-  - `PrecomputedSighashData` and `SignableInput` are for pre-V7 signatures.
-    `PrecomputedSighashData::signature_hash` returns
-    `Result<SignatureHash, SighashError>`.
-  - For V7, construct a `V7SighashData` with `V7SighashData::from_transaction`
-    and outpoint-bound spent outputs, or with
-    `V7SighashData::from_authorizing_context` to use the transparent
-    authorization's spent outputs, and pass a `V7SignatureContext` to
-    `V7SighashData::signature_hash`.
-  - For a V7 legacy transparent signature, enforce `SIGHASH_ALL` before
-    selecting `V7SignatureContext::Transparent { index }`. To sign a V7 PQ
-    input, sign the digest for `V7SignatureContext::Pq { index }` as the
-    message, with the Bonsai context
-    `zcash_transparent::bundle::pq::SIGNING_CONTEXT`.
-  - `PrecomputedSighashData::{new, new_zip244, new_zip244_with_context}` reject
-    transparent contexts whose outpoints differ from the transaction's input
-    prevouts, for V5 and V6 transactions. Coinbase transactions are exempt.
-- `zcash_primitives::transaction::TransactionData::freeze` and transaction
-  serialization reject bundles that the selected format does not support,
-  instead of silently omitting them. `TransactionData::freeze` also rejects V7
-  value pool deltas whose sum is nonzero.
-- `zcash_primitives::transaction::TransactionData::fee_paid` reads the explicit
-  fee of a V7 transaction without resolving prevouts, and returns `Ok(None)`
-  for V7 coinbases, including retained unsupported coinbase variants.
-- `zcash_primitives::transaction::Transaction::read` rejects V7 effecting
-  bundles that need external digests before reading their payloads.
+  - `PrecomputedSighashData` and `SignableInput` are for transactions before
+    V7. `PrecomputedSighashData::new` returns
+    `zip248::V7DigestError::EffectsVersionMismatch` for a V7 transaction or a
+    transaction with PQ transparent data, and `new_zip244` returns
+    `Zip244Error::NotZip244` for a V7 transaction. For V7, construct a
+    `V7SighashData` with `V7SighashData::from_transaction` or
+    `V7SighashData::from_authorizing_context`, and pass a `V7SignatureContext`
+    to `V7SighashData::signature_hash`.
+  - `PrecomputedSighashData::new` requires the Sapling authorization's
+    `Anchor` type to be `jubjub::Base`.
+  - For V5 and V6 transactions, `PrecomputedSighashData::{new, new_zip244,
+    new_zip244_with_context}` return
+    `zip248::V7DigestError::MissingTransparentInputContext` if the transparent
+    authorization does not supply a previous output for each input, and
+    `zip248::V7DigestError::MismatchedTransparentInputContext` if a supplied
+    outpoint differs from the input's previous outpoint. Coinbase
+    transactions are exempt from these checks.
+  - `PrecomputedSighashData::signature_hash` returns
+    `Result<SignatureHash, SighashError>`. It returns
+    `SighashError::UnsupportedVersion` for a transaction before Overwinter,
+    where it previously panicked. For a `SignableInput::Transparent`, it
+    returns an error in these cases:
+    - the transaction has no input at the given index, or the transaction is
+      a coinbase transaction;
+    - the outpoint or sequence differs from those of the transaction's input
+      at that index;
+    - for V5 and V6, the value or `scriptPubKey` differs from the previous
+      output that the transparent authorization supplied.
 - The transparent types in the following items are now written with the value
   parameter of `zcash_transparent` set to `Zatoshis` (for example
   `TxOut<Zatoshis>`, `transparent::bundle::Bundle<A, Zatoshis>` and
@@ -179,38 +175,82 @@ workspace.
     PrecomputedSighashData}`
   - `zcash_primitives::transaction::fees::transparent::{InputView, OutputView}`
 - `zcash_primitives::transaction::builder`:
+  - `Error` is now `#[non_exhaustive]`. It has a second type parameter `SE`,
+    the error type of the PQ signer, which defaults to `Infallible`. It has the
+    new variants `Transaction`, `Digest`, `Sighash`, `TooManySignatureIndices`,
+    `TooManyPqSignatureIndices`, `NullDataTooLong`, `TransparentPczt`,
+    `SaplingPczt`, `OrchardPczt`, `IronwoodPczt`, `PcztBalance`,
+    `SaplingPoolDeposit`, `InvalidExpiryHeight`, `CoinbaseBlockHeightMismatch`,
+    `V7Consensus`, `CoinbaseUnsupportedByPczt` and `PqSigner`.
   - `Error::Coinbase` wraps `zcash_primitives::transaction::coinbase::Error`
-    instead of `zcash_transparent::coinbase::Error`. The variants are unchanged.
+    instead of `zcash_transparent::coinbase::Error`. The variants are
+    unchanged.
+  - `Builder::build` takes a new second argument `pq_signer: &S`, where
+    `S: zcash_transparent::builder::PqSigner`, and returns
+    `Error<FR::Error, S::Error>`. Pass `&zcash_transparent::builder::NoPqKeys`
+    when the transaction has no PQ inputs.
+  - `Builder::propose_version` requires `P: consensus::Parameters`.
   - `Builder::add_transparent_null_data_output` reports data that is too long
     as `Error::NullDataTooLong` instead of
     `Error::TransparentBuild(zcash_transparent::builder::Error::NullDataTooLong)`.
-    Exhaustive matches on `Error` must handle the new `NullDataTooLong` variant.
-  - `Builder::build_for_pczt` rejects coinbase configurations, and builds PCZT
-    parts without the `circuits` feature.
+  - `Builder::build_for_pczt` returns `Error::CoinbaseUnsupportedByPczt` for a
+    coinbase configuration. For a V7 transaction at NU8 or later, it includes
+    the PQ transparent inputs and outputs in the `PcztParts`.
+  - `Builder::build_for_pczt` and `DeferredPcztBuilder::build_for_pczt` check
+    a V7 transaction against the transaction-local consensus rules and the
+    availability of its bundles at the target height, and return an error if
+    the transaction violates them. With the `unstable-pczt-v3` feature flag,
+    the check uses the fee and ZIP 233 amount stored in the `PcztParts`.
+  - `Builder::build_for_pczt` returns `Error::Zip233UnsupportedByPczt` for a
+    nonzero ZIP 233 amount, unless the transaction is V7 and the
+    `unstable-pczt-v3` feature flag is enabled.
+  - `PcztParts` is now `#[non_exhaustive]`. Construct it with
+    `PcztParts::from_parts` instead of a struct literal, and add `..` to
+    patterns that destructure it.
+  - `BuildConfig` has the new variant `V7Coinbase`. Exhaustive matches on
+    `BuildConfig` must handle it.
   - `BuildConfig::sapling_builder_config` takes `params: &P` and
     `target_height: BlockHeight` arguments. It returns `None` for
-    `BuildConfig::Coinbase` when NU8 is active at `target_height`, so a
-    `Builder` created with that configuration has no Sapling builder, and
-    `Builder::add_sapling_output` returns `Error::SaplingBuilderNotAvailable`.
-  - When NU8 is active at the target height, `Builder::{build, build_for_pczt}`
-    return `Error::SaplingPoolDeposit` for every transaction version if the
-    Sapling outputs are worth more than the Sapling spends.
-  - `Builder::set_zip233_amount` and `Error::Zip233UnsupportedByPczt` are
-    available without the `zip-233` feature and
-    `--cfg zcash_unstable="zip233"`. Exhaustive matches on `Error` must handle
-    `Zip233UnsupportedByPczt`.
-- `zcash_primitives::transaction::TxVersion::has_zip233` and
-  `zcash_primitives::transaction::TransactionData::{zip233_amount,
-  from_parts_with_zip233, from_parts_v6_with_zip233}` are available without the
-  `zip-233` feature and `--cfg zcash_unstable="zip233"`.
-- `zcash_primitives::transaction::fees::zip317::FeeRule`:
-  - `standard` charges `zip317::marginal_fee` at the `params` and
-    `target_height` passed to `fee_required`, per logical action (1000 zatoshis
-    once the ZIP 2009 fee reduction is in effect). Previously it always charged
-    5000 zatoshis.
-  - `marginal_fee` takes `params: &impl Parameters` and
-    `target_height: BlockHeight`, and returns the marginal fee in effect at
-    that height.
+    `BuildConfig::V7Coinbase`, and for `BuildConfig::Coinbase` when NU8 is
+    active at `target_height`. A `Builder` created with either configuration
+    then has no Sapling builder, and `Builder::add_sapling_output` returns
+    `Error::SaplingBuilderNotAvailable`.
+  - When NU8 is active at the target height, `Builder::{build,
+    build_for_pczt}` return `Error::SaplingPoolDeposit` if the Sapling outputs
+    are worth more than the Sapling spends.
+- The following items no longer require the `zip-233` feature flag and
+  `--cfg zcash_unstable="zip233"`:
+  - `zcash_primitives::transaction::TxVersion::has_zip233`
+  - `zcash_primitives::transaction::TransactionData::{zip233_amount,
+    from_parts_with_zip233, from_parts_v6_with_zip233}`
+  - `zcash_primitives::transaction::builder::Builder::set_zip233_amount`
+  - `zcash_primitives::transaction::builder::Error::Zip233UnsupportedByPczt`
+  - `zcash_primitives::transaction::tests::data::zip_0233` (behind the
+    `test-dependencies` feature flag)
+- `zcash_primitives::transaction::fees`:
+  - `zip317::FeeRule::standard` charges `zip317::marginal_fee` at the `params`
+    and `target_height` passed to `fee_required` per logical action (1000
+    zatoshis once the ZIP 2009 fee reduction is in effect). Previously it
+    always charged 5000 zatoshis.
+  - `zip317::FeeRule::marginal_fee` takes `params: &P` and
+    `target_height: BlockHeight` arguments, and returns the marginal fee in
+    effect at that height.
+  - From NU8 activation, `zip317::FeeRule` counts post-quantum transparent
+    input bytes at one fifth the weight of legacy input bytes, and the
+    standard rule charges one action per 160 legacy input bytes. A rule from
+    `FeeRule::non_standard` keeps its `p2pkh_standard_input_size` at every
+    height.
+  - `zip317::FeeError` is now `#[non_exhaustive]`. `UnknownP2shInputs` is
+    renamed to `UnknownInputSizes`, which `FeeRule::fee_required` also returns
+    for a PQ input of unknown size. The new variant `SizeOverflow` reports an
+    overflow of a size or an action count.
+  - `transparent::InputSize::Known` is renamed to `Legacy`, and the new
+    variant `Pq` holds the size of a post-quantum input.
+  - `transparent::InputView` replaces `coin()` with `value() -> Zatoshis`.
+    `serialized_size` has no default implementation, and takes the `TxVersion`
+    of the transaction that spends the input.
+  - `transparent::OutputView` no longer has `script_pubkey()`, and
+    `serialized_size` has no default implementation.
 
 ### Deprecated
 - `zcash_primitives::transaction::fees::zip317::{MARGINAL_FEE, MINIMUM_FEE}`.
@@ -219,6 +259,13 @@ workspace.
 ### Removed
 - The `zip-233` feature flag. `--cfg zcash_unstable="zip233"` is no longer
   recognized.
+- `zcash_primitives::transaction::TransactionData::from_parts_v7_with_zip233`,
+  which required `--cfg zcash_unstable="nutachyon"` and
+  `--cfg zcash_unstable="zip233"`. `TransactionData::from_parts_v7` takes the
+  ZIP 233 amount.
+- `zcash_primitives::transaction::fees::zip317::FeeRule::p2pkh_standard_input_size`.
+  Use `FeeRule::legacy_input_bytes_per_action`, which gives the number of
+  legacy input bytes per action at a target height.
 
 ### Fixed
 - The documentation of the following items in `zcash_primitives::transaction`,
@@ -230,18 +277,11 @@ workspace.
   - `txid::TxIdDigester`
 - `zcash_primitives::transaction::Transaction::read` rejects nonzero Sapling
   balances in V4 transactions with no Sapling spends or outputs.
-- `zcash_primitives::transaction::sighash::PrecomputedSighashData`
-  constructors reject incomplete transparent previous-output context with
-  `zip248::V7DigestError::MissingTransparentInputContext`. Explicit contexts
-  with mismatched previous-output identifiers return
-  `zip248::V7DigestError::MismatchedTransparentInputContext`.
-- Version 7 transaction digests and signature-hash precomputation reject
-  inconsistent typed data, including present empty bundles and conflicting
-  Sapling spend anchors.
 - `zcash_primitives::transaction::sighash::PrecomputedSighashData::signature_hash`
   rejects undefined V5 and V6 transparent hash types
   (`SighashError::UndefinedZip244SighashType`) and `SIGHASH_SINGLE` inputs
   without a corresponding output (`SighashError::MissingSighashSingleOutput`).
+
 ## [0.31.1] - 2026-11-12
 
 ### Fixed
