@@ -65,10 +65,10 @@ impl Signer {
             .into_ironwood_parsed_preverified_for_signing(anchor_requirement)
             .map_err(|e| Error::OrchardParse(OrchardParseError::Parse(e)))?;
 
-        f(&pczt, &mut parsed.bundle, &mut tx_modifiable).map_err(Error::Custom)?;
+        f(&pczt, &mut parsed, &mut tx_modifiable).map_err(Error::Custom)?;
 
         pczt.global.tx_modifiable = tx_modifiable;
-        pczt.ironwood = parsed.reserialize();
+        pczt.ironwood = crate::orchard::Bundle::serialize_from(parsed);
         restore_spend_fvks(&mut pczt.ironwood, &fvk_snapshot).map_err(Error::OrchardParse)?;
         validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
 
@@ -108,10 +108,10 @@ impl Signer {
             .into_parsed_with_version_preverified_for_signing(bundle_version, anchor_requirement)
             .map_err(|e| Error::OrchardParse(OrchardParseError::Parse(e)))?;
 
-        f(&pczt, &mut parsed.bundle, &mut tx_modifiable).map_err(Error::Custom)?;
+        f(&pczt, &mut parsed, &mut tx_modifiable).map_err(Error::Custom)?;
 
         pczt.global.tx_modifiable = tx_modifiable;
-        pczt.orchard = parsed.reserialize();
+        pczt.orchard = crate::orchard::Bundle::serialize_from(parsed);
         restore_spend_fvks(&mut pczt.orchard, &fvk_snapshot).map_err(Error::OrchardParse)?;
         validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
 

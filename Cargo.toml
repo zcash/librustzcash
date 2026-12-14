@@ -73,7 +73,7 @@ redjubjub = { version = "0.9", default-features = false }
 sapling = { package = "sapling-crypto", version = "0.10", default-features = false }
 
 # - Orchard
-orchard = { version = "=0.17.0-pre.0", default-features = false }
+orchard = { version = "0.17", default-features = false }
 pasta_curves = "0.6"
 
 # - Transparent

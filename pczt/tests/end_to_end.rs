@@ -2802,6 +2802,23 @@ fn redacted_orchard_anchor_can_be_restored_after_signing() {
             .is_err()
     );
 
+    // An anchor that an `update_orchard_with` closure installs is checked against the
+    // present witness, and kept when the witness roots to it.
+    assert!(matches!(
+        Updater::new(redacted.clone())
+            .expect("valid PCZT")
+            .update_orchard_with(|mut u| u.set_anchor(orchard::Anchor::empty_tree())),
+        Err(pczt::roles::updater::OrchardError::Witness(
+            pczt::roles::updater::WitnessUpdateError::InconsistentWitness
+        ))
+    ));
+    let installed = Updater::new(redacted.clone())
+        .expect("valid PCZT")
+        .update_orchard_with(|mut u| u.set_anchor(anchor))
+        .unwrap()
+        .finish();
+    assert_eq!(installed.orchard().anchor(), &Some(anchor.to_bytes()));
+
     let mut signer = Signer::new(redacted).unwrap();
     let sighash = signer.shielded_sighash().unwrap();
     signer

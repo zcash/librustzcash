@@ -42,17 +42,10 @@ pub(crate) const DEFAULT_LOCK_TIME: u32 = 0;
 /// ZIP 248 variant 0 signature indices include every u16 value.
 pub(crate) const MAX_V7_SIGNATURE_COUNT: usize = u16::MAX as usize + 1;
 
-/// A placeholder anchor used internally when parsing a shielded bundle for an
+/// A placeholder anchor used internally when parsing a Sapling bundle for an
 /// operation that does not read the anchor's value. Zero is always a valid anchor
 /// encoding for the Sapling, Orchard, and Ironwood note commitment trees.
-#[cfg(any(
-    test,
-    feature = "io-finalizer",
-    feature = "orchard",
-    feature = "sapling",
-    feature = "signer",
-    feature = "tx-extractor"
-))]
+#[cfg(any(test, feature = "sapling"))]
 pub(crate) const PLACEHOLDER_ANCHOR: [u8; 32] = [0; 32];
 
 /// Governs whether a non-empty shielded bundle's `anchor` must be set in order to parse
@@ -71,8 +64,8 @@ pub(crate) const PLACEHOLDER_ANCHOR: [u8; 32] = [0; 32];
 ))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AnchorRequirement {
-    /// The operation does not read the anchor, so an absent anchor is parsed using a
-    /// placeholder value.
+    /// The operation does not read the anchor, so a bundle with an absent anchor can
+    /// be parsed.
     ///
     /// Only constructed when the `orchard` or `sapling` feature is enabled, as those
     /// are the only operations lenient enough to use it.
@@ -105,24 +98,39 @@ impl AnchorRequirement {
         }
     }
 
-    /// Resolves a shielded bundle's wire `anchor` to the anchor that should be used
-    /// when parsing it, given whether the bundle has no transaction items (no Sapling
-    /// spends or outputs, or no Orchard-protocol actions).
+    /// Returns whether this requirement permits a shielded bundle to be parsed with
+    /// its anchor absent.
     ///
-    /// Returns `None` to mean "the anchor is absent and required"; callers should map
-    /// that case to their own missing-anchor error. An absent anchor on an empty bundle
-    /// resolves to [`PLACEHOLDER_ANCHOR`], since there is nothing to prove or extract.
+    /// - Preconditions: none.
+    /// - Inputs: `bundle_is_empty` is `true` when the bundle has no transaction items
+    ///   (no Sapling spends or outputs, or no Orchard-protocol actions).
+    /// - Outputs: `true` if the requirement is [`AnchorRequirement::NotRequired`], or if
+    ///   the bundle is empty, because an empty bundle has nothing to prove or extract.
+    /// - Side effects: none.
+    pub(crate) fn permits_absent_anchor(self, bundle_is_empty: bool) -> bool {
+        matches!(self, AnchorRequirement::NotRequired) || bundle_is_empty
+    }
+
+    /// Resolves the wire `anchor` of a Sapling bundle to the anchor that the parser uses.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `anchor` is the wire anchor of the bundle. `bundle_is_empty` is `true`
+    ///   when the bundle has no spends or outputs.
+    /// - Outputs: the wire anchor when it is present. Otherwise
+    ///   [`PLACEHOLDER_ANCHOR`] if [`Self::permits_absent_anchor`] returns `true`, and
+    ///   `None` if it returns `false`. The caller maps `None` to its own missing-anchor
+    ///   error.
+    /// - Side effects: none.
+    #[cfg(feature = "sapling")]
     pub(crate) fn resolve(
         self,
         anchor: Option<[u8; 32]>,
         bundle_is_empty: bool,
     ) -> Option<[u8; 32]> {
-        match (self, anchor) {
-            (_, Some(anchor)) => Some(anchor),
-            (AnchorRequirement::NotRequired, None) => Some(PLACEHOLDER_ANCHOR),
-            (AnchorRequirement::Required, None) if bundle_is_empty => Some(PLACEHOLDER_ANCHOR),
-            (AnchorRequirement::Required, None) => None,
-        }
+        anchor.or_else(|| {
+            self.permits_absent_anchor(bundle_is_empty)
+                .then_some(PLACEHOLDER_ANCHOR)
+        })
     }
 }
 

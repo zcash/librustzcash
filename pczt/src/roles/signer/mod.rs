@@ -172,8 +172,8 @@ pub struct Signer {
     global: Global,
     transparent: transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
     sapling: crate::sapling::Parsed,
-    orchard: crate::orchard::Parsed,
-    ironwood: crate::orchard::Parsed,
+    orchard: ::orchard::pczt::Bundle,
+    ironwood: ::orchard::pczt::Bundle,
     empty_ironwood: Option<crate::orchard::Bundle>,
     /// Cached across multiple signatures.
     sighash_data: PcztSighashData,
@@ -429,7 +429,7 @@ impl Signer {
     ///
     /// Returns an error if `index` is invalid for this PCZT.
     pub fn orchard_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
-        if index >= self.orchard.bundle.actions().len() {
+        if index >= self.orchard.actions().len() {
             return Err(Error::InvalidIndex);
         }
         if let PcztSighashData::V7(data) = &self.sighash_data {
@@ -452,7 +452,7 @@ impl Signer {
     ///
     /// Returns an error if `index` is invalid for this PCZT.
     pub fn ironwood_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
-        if index >= self.ironwood.bundle.actions().len() {
+        if index >= self.ironwood.actions().len() {
             return Err(Error::InvalidIndex);
         }
         if let PcztSighashData::V7(data) = &self.sighash_data {
@@ -731,7 +731,6 @@ impl Signer {
         let sighash = self.orchard_sighash(index)?;
         let action = self
             .orchard
-            .bundle
             .actions_mut()
             .get_mut(index)
             .ok_or(Error::InvalidIndex)?;
@@ -800,7 +799,6 @@ impl Signer {
         let sighash = self.ironwood_sighash(index)?;
         let action = self
             .ironwood
-            .bundle
             .actions_mut()
             .get_mut(index)
             .ok_or(Error::InvalidIndex)?;
@@ -868,8 +866,9 @@ impl Signer {
             global,
             transparent: crate::transparent::Bundle::serialize_from(transparent),
             sapling: sapling.reserialize(),
-            orchard: orchard.reserialize(),
-            ironwood: empty_ironwood.unwrap_or_else(|| ironwood.reserialize()),
+            orchard: crate::orchard::Bundle::serialize_from(orchard),
+            ironwood: empty_ironwood
+                .unwrap_or_else(|| crate::orchard::Bundle::serialize_from(ironwood)),
         }
     }
 }
@@ -1200,7 +1199,7 @@ mod tests {
     }
 
     /// [ZIP 374] permits signing before the authorizing anchor is supplied.
-    /// Effects-only extraction must not expose the parser's internal placeholder.
+    /// The effects of a bundle whose anchor is absent carry no anchor.
     ///
     /// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
     #[test]

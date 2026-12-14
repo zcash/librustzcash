@@ -629,8 +629,8 @@ fn assert_unproven_migration(parts: PcztParts<LocalNetwork>, deferred: bool) {
     assert!(ironwood.zkproof().is_none());
     assert!(orchard.bsk().is_none());
     assert!(ironwood.bsk().is_none());
-    assert_eq!(*orchard.anchor_deferred(), deferred);
-    assert_eq!(*ironwood.anchor_deferred(), deferred);
+    assert_eq!(orchard.anchor().is_none(), deferred);
+    assert_eq!(ironwood.anchor().is_none(), deferred);
     assert_eq!(
         ZatBalance::from_i64(i64::try_from(*orchard.value_sum()).unwrap()).unwrap(),
         NOTE_VALUE.into(),
