@@ -3,6 +3,11 @@
 This library contains Rust parsing functions and data types for working with
 Zcash ZIP 321 Payment Request URIs.
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

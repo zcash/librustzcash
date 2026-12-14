@@ -3,6 +3,11 @@
 This library contains Rust parsing functions and data types for working
 with [Ethereum EIP 681 Payment Request URIs](https://eips.ethereum.org/EIPS/eip-681).
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

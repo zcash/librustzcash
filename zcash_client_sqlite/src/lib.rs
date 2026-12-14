@@ -5,6 +5,31 @@
 //! combination with [`zcash_client_backend`], it provides a full implementation of a SQLite-backed
 //! client for the Zcash network.
 //!
+//! # Scope
+//!
+//! This crate provides SQLite storage for a Zcash wallet:
+//!
+//! - implementations of the [`zcash_client_backend`] storage traits ([`WalletDb`],
+//!   [`BlockDb`]);
+//! - the wallet database schema, with the migrations that produce the schema
+//!   ([`wallet::init`]);
+//! - storage for note commitment trees ([`wallet::commitment_tree`]);
+//! - storage for pool migration state ([`pool_migration`]). This module implements the
+//!   storage traits from the `zcash_pool_migration` crate;
+//! - a way to run several wallet operations in one database transaction
+//!   ([`WalletDb::transactionally`]);
+//! - behind the `zewif` feature flag: wallet import from a ZeWIF (Zcash Wallet
+//!   Interchange Format) document.
+//!
+//! The following belong in other crates:
+//!
+//! - a wallet operation whose result does not depend on the storage system:
+//!   `zcash_client_backend`. Change computation is one example. This crate calls such an
+//!   operation, and does not implement the operation a second time;
+//! - the planning of a pool migration: `zcash_pool_migration`;
+//! - the canonical binary encoding of a type that this crate stores as a blob. This crate
+//!   calls the `read` and `write` functions that another crate provides for the type.
+//!
 //! # Design
 //!
 //! The light client is built around two SQLite databases:

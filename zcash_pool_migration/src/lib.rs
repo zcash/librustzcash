@@ -6,6 +6,42 @@
 //! backend; the consuming application broadcasts the transactions and reports results back. See
 //! [`denomination`] for the denomination planning.
 //!
+//! ## Scope
+//!
+//! This crate provides the planning and the execution of a [ZIP 318] pool migration, for
+//! any wallet backend:
+//!
+//! - a planner for the amounts that cross between pools ([`denomination`]);
+//! - a planner for the transactions that prepare notes with those amounts
+//!   ([`preparation`]);
+//! - a scheduler for the block heights at which the application broadcasts transactions
+//!   ([`scheduling`]);
+//! - the grouping of transactions into signing rounds ([`signing_rounds`]). A signing
+//!   round holds the transactions that a signer signs in one interaction;
+//! - migration state, and the changes to this state ([`state`], [`satisfiability`]);
+//! - the migration engine ([`engine`]). The engine runs a migration through traits that a
+//!   wallet backend implements;
+//! - behind the `orchard` feature flag: functions that build and sign the migration
+//!   transactions as PCZTs;
+//! - behind the `wallet` feature flag: an implementation of the engine traits for any
+//!   wallet backend that implements the `zcash_client_backend` storage traits.
+//!
+//! The following do not belong in this crate:
+//!
+//! - the ZIP 318 parameters, such as the denomination series. `zcash_protocol::zip318`
+//!   provides them;
+//! - storage for migration state. A storage crate implements
+//!   [`engine::PoolMigrationRead`] and [`engine::PoolMigrationWrite`]. The
+//!   `zcash_client_sqlite` crate implements both traits for SQLite;
+//! - transaction broadcast, and the detection of mined transactions. The application does
+//!   both, and reports the results to the engine.
+//!
+//! Without feature flags, this crate depends on `zcash_primitives` and `zcash_protocol`
+//! among the crates of this workspace. This crate depends on `zcash_client_backend` only
+//! behind the `wallet` feature flag.
+//!
+//! [ZIP 318]: https://zips.z.cash/zip-0318
+//!
 //! Inspired by an original implementation by Adam Tucker from ValarGroup, originally made
 //! available in [Vizor Wallet](https://github.com/chainapsis/vizor-wallet).
 

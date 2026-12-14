@@ -1,5 +1,25 @@
 //! To be used in Zebra. Originally also consumed by zcashd via FFI bindings,
 //! which reached End-of-Support in July 2026.
+//!
+//! ## Scope
+//!
+//! This crate provides the chain history tree that [ZIP 221] specifies. The tree is a
+//! Merkle Mountain Range, and each leaf holds data about one block. This crate provides:
+//!
+//! - the node data for each tree version, with the node data encoding ([`V1`], [`V2`],
+//!   [`V3`]);
+//! - operations on a partially loaded tree ([`Tree`]): append a leaf, remove the last
+//!   leaf, and read the root node.
+//!
+//! The following do not belong in this crate:
+//!
+//! - storage for the tree nodes. The caller loads the nodes that an operation needs into
+//!   a [`Tree`]. The caller then stores the nodes that the operation creates;
+//! - block types and block header types. The `zcash_primitives` crate provides them.
+//!
+//! Among the crates of this workspace, this crate depends on `zcash_encoding` only.
+//!
+//! [ZIP 221]: https://zips.z.cash/zip-0221
 
 #![no_std]
 // Catch documentation errors caused by code changes.
