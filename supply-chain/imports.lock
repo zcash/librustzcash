@@ -5,6 +5,10 @@
 version = "0.15.0"
 audited_as = "0.15.0-pre.1"
 
+[[unpublished.zcash_keys]]
+version = "0.18.0"
+audited_as = "0.18.0-pre.1"
+
 [[unpublished.zcash_primitives]]
 version = "0.32.0"
 audited_as = "0.32.0-pre.1"

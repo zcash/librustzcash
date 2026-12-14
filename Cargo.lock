@@ -7663,7 +7663,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_keys"
-version = "0.18.0-pre.1"
+version = "0.18.0"
 dependencies = [
  "assert_matches",
  "bech32",
