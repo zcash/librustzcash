@@ -1755,7 +1755,11 @@ mod pq_tests {
 
         /// A Bonsai key determined by `seed`.
         fn bonsai_key(seed: u8) -> SigningKey {
-            SigningKey::from_seed(KeyMode::Regular, [seed; 40], [seed.wrapping_add(1); 20])
+            SigningKey::from_seed(
+                KeyMode::Regular,
+                &mut [seed; 40],
+                [seed.wrapping_add(1); 20],
+            )
         }
 
         fn public_key(key: &SigningKey) -> bonsai::PublicKey {

@@ -8005,9 +8005,9 @@ dependencies = [
 
 [[package]]
 name = "zpq-blake2-160"
-version = "0.4.0-rc.2"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "144e6f956bcce15400f7347934868c3a1e9818408a19c442856a10b0e8ed6b18"
+checksum = "07ca987b8fa532bd7443a30e8fd5043617cf4ccbb2111ecf0e9137f13d100308"
 dependencies = [
  "blake2",
  "zeroize",

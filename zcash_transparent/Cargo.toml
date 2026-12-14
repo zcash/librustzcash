@@ -56,14 +56,14 @@ hex.workspace = true
 ripemd.workspace = true
 
 # - Post-quantum spend verification
-zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, optional = true }
+zpq-blake2-160 = { version = "0.4", default-features = false, optional = true }
 
 # - Post-quantum signing
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
-zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
+zpq-blake2-160 = { version = "0.4", default-features = false, features = ["sign"] }
 
 [features]
 default = ["std"]

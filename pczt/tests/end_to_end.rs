@@ -912,7 +912,7 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
         .map(|sk| sk.derive_signing_key(zip32::Scope::External, NonHardenedChildIndex::ZERO));
     let signing_key = SigningKey::from_seed(
         KeyMode::Regular,
-        [7; pq::bonsai::SECRET_BYTES],
+        &mut [7; pq::bonsai::SECRET_BYTES],
         [8; pq::bonsai::PUBLIC_SEED_BYTES],
     );
     let public_key = pq::bonsai::PublicKey::from_array(signing_key.public_key());

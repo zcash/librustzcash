@@ -362,7 +362,7 @@ mod pq_policy_tests {
 
     #[test]
     fn pq_finalization_respects_sighash_policy() {
-        let key = SigningKey::from_seed(KeyMode::Regular, [3; 40], [4; 20]);
+        let key = SigningKey::from_seed(KeyMode::Regular, &mut [3; 40], [4; 20]);
         let body = bonsai::PublicKey::from_array(key.public_key()).single_key_body();
         let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
             .unwrap()

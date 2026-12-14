@@ -422,7 +422,7 @@ pub(crate) mod pq_tests {
 
     #[test]
     fn pq_single_key_unsigned_size_matches_signed_input() {
-        let key = SigningKey::from_seed(KeyMode::Regular, [1; 2 * N], [2; N]);
+        let key = SigningKey::from_seed(KeyMode::Regular, &mut [1; 2 * N], [2; N]);
         let mut body = Vec::from(&LargeValue::PushdataBytelength(
             key.public_key().to_vec().try_into().unwrap(),
         ));
