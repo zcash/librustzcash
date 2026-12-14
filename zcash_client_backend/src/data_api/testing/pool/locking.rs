@@ -1176,7 +1176,7 @@ where
     assert_matches!(
         st.wallet()
             .get_spendable_transparent_outputs(
-                taddr,
+                &(*taddr).into(),
                 target_height,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
@@ -1188,7 +1188,7 @@ where
     assert_matches!(
         st.wallet()
             .get_spendable_transparent_outputs(
-                taddr,
+                &(*taddr).into(),
                 target_height,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
@@ -1205,7 +1205,7 @@ where
         .get_transparent_balances(account_id, target_height, ConfirmationsPolicy::MIN)
         .unwrap();
     let (_, bal) = balances
-        .get(taddr)
+        .get(&(*taddr).into())
         .expect("the address has a balance entry");
     assert_eq!(bal.locked_value(), value);
     assert_eq!(bal.spendable_value(), Zatoshis::ZERO);
@@ -1225,7 +1225,7 @@ where
         .get_transparent_balances(account_id, expired_target, ConfirmationsPolicy::MIN)
         .unwrap();
     let (_, bal) = balances
-        .get(taddr)
+        .get(&(*taddr).into())
         .expect("the address has a balance entry");
     assert_eq!(bal.spendable_value(), value);
     assert_eq!(bal.locked_value(), Zatoshis::ZERO);
@@ -1254,7 +1254,7 @@ where
         .get_transparent_balances(account_id, expired_target, ConfirmationsPolicy::MIN)
         .unwrap();
     let (_, bal) = balances
-        .get(taddr)
+        .get(&(*taddr).into())
         .expect("the address has a balance entry");
     assert_eq!(bal.spendable_value(), value);
 }

@@ -1150,7 +1150,7 @@ where
                 .map_err(ZewifImportError::Wallet)?
                 .into_iter()
                 .filter(|(_, meta)| matches!(meta.exposure(), Exposure::Exposed { .. }))
-                .map(|(taddr, _)| taddr),
+                .filter_map(|(receiver, _)| receiver.legacy().copied()),
         );
     }
     Ok(exposed)
@@ -1211,7 +1211,12 @@ where
             wdb.get_transparent_receivers(*account_uuid, true, true)
                 .map_err(ZewifImportError::Wallet)?
                 .into_iter()
-                .map(|(taddr, meta)| (taddr, (*account_uuid, meta))),
+                .filter_map(|(receiver, meta)| {
+                    receiver
+                        .legacy()
+                        .copied()
+                        .map(|address| (address, (*account_uuid, meta)))
+                }),
         );
     }
 
@@ -1305,8 +1310,13 @@ where
     exposures.sort();
 
     if !exposures.is_empty() {
-        wdb.mark_transparent_addresses_exposed(&exposures)
-            .map_err(ZewifImportError::Wallet)?;
+        wdb.mark_transparent_addresses_exposed(
+            &exposures
+                .iter()
+                .map(|(address, height)| ((*address).into(), *height))
+                .collect::<Vec<_>>(),
+        )
+        .map_err(ZewifImportError::Wallet)?;
     }
     report.addresses_marked_exposed = exposures.len();
 
@@ -2312,7 +2322,11 @@ mod tests {
             .unwrap();
         let exposure_at = |index: u32| {
             receivers
-                .get(&TransparentAddress::decode(&TEST_NETWORK, &addr_at(index)).unwrap())
+                .get(
+                    &TransparentAddress::decode(&TEST_NETWORK, &addr_at(index))
+                        .unwrap()
+                        .into(),
+                )
                 .expect("the address is a receiver of the imported account")
                 .exposure()
         };
@@ -2633,7 +2647,7 @@ mod tests {
             .get_transparent_receivers(report.imported_accounts[0].account_uuid, true, true)
             .unwrap();
         let exposure = receivers
-            .get(&taddr)
+            .get(&taddr.into())
             .expect("the receiver is tracked by the account")
             .exposure();
         assert!(
@@ -2695,7 +2709,7 @@ mod tests {
             .get_transparent_receivers(report.imported_accounts[0].account_uuid, true, true)
             .unwrap();
         let exposure = receivers
-            .get(&change_addr)
+            .get(&change_addr.into())
             .expect("the change address is tracked by the account")
             .exposure();
         assert!(

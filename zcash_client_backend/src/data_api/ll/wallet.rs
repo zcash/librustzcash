@@ -90,7 +90,7 @@ where
         // This closure can do DB lookups to fetch the value of each transparent input.
         #[cfg(feature = "transparent-inputs")]
         if let Some(out) = _wallet_db.get_wallet_transparent_output(_outpoint, None)? {
-            Ok(Some(out.txout().value()))
+            Ok(Some(out.value()))
         } else {
             // If we can’t find it, fee computation can't complete accurately
             Ok(None)
@@ -1610,11 +1610,9 @@ where
     // a problem in wallet recovery, where transactions can be processed out of
     // order: queuing here ensures the spend is detected even when the receive
     // side is processed first.
-    wallet_db.queue_transparent_spend_detection(
-        *output.recipient_address(),
-        tx_ref,
-        output.outpoint().n(),
-    )?;
+    if let Some(address) = output.recipient().legacy() {
+        wallet_db.queue_transparent_spend_detection(*address, tx_ref, output.outpoint().n())?;
+    }
 
     Ok(())
 }

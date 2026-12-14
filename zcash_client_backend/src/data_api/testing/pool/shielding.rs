@@ -9,10 +9,10 @@ use std::{
 
 use ambassador::delegate_to_methods;
 use secrecy::SecretVec;
-use transparent::{address::TransparentAddress, bundle::OutPoint};
+use transparent::bundle::OutPoint;
 use zcash_address::unified::PqP2shReceiver;
 use zcash_keys::{
-    address::UnifiedAddress,
+    address::{TransparentReceiver, UnifiedAddress},
     keys::{
         UnifiedAddressRequest, UnifiedFullViewingKey, UnifiedSpendingKey,
         transparent::{TransparentKeyScope, pq::PqKeyIndex},
@@ -163,7 +163,7 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
 
     fn get_spendable_transparent_outputs_for_addresses(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[TransparentReceiver],
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
@@ -184,7 +184,7 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
 
     fn get_immature_coinbase_outputs_for_addresses(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[TransparentReceiver],
         target_height: TargetHeight,
         output_filter: CoinbaseFilter,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {

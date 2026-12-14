@@ -11,6 +11,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(all(test, feature = "transparent-inputs"))]
+use {std::cell::RefCell, zcash_primitives::transaction::TxVersion};
+
 #[cfg(feature = "pczt")]
 use super::wallet::{create_pczt_from_proposal, extract_and_store_transaction_from_pczt};
 use assert_matches::assert_matches;
@@ -43,7 +46,10 @@ use {
         bundle::OutPoint,
     },
     zcash_address::unified::PqP2shReceiver,
-    zcash_keys::keys::transparent::{TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex},
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::transparent::{TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex},
+    },
     zcash_protocol::value::BalanceError,
 };
 
@@ -3269,6 +3275,8 @@ pub struct MockWalletDb {
     account_ids: Vec<u32>,
     addresses_by_account: HashMap<u32, Vec<AddressInfo>>,
     ufvks_by_account: HashMap<u32, UnifiedFullViewingKey>,
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    transparent_metadata: HashMap<(u32, TransparentReceiver), TransparentAddressMetadata>,
 }
 
 impl MockWalletDb {
@@ -3282,6 +3290,8 @@ impl MockWalletDb {
             account_ids: vec![],
             addresses_by_account: HashMap::new(),
             ufvks_by_account: HashMap::new(),
+            #[cfg(all(test, feature = "transparent-inputs"))]
+            transparent_metadata: HashMap::new(),
         }
     }
 
@@ -3311,6 +3321,17 @@ impl MockWalletDb {
         }
         wallet.account_ids.sort_unstable();
         wallet
+    }
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn add_transparent_metadata(
+        &mut self,
+        account: u32,
+        receiver: TransparentReceiver,
+        metadata: TransparentAddressMetadata,
+    ) {
+        self.transparent_metadata
+            .insert((account, receiver), metadata);
     }
 }
 
@@ -3586,7 +3607,7 @@ impl WalletRead for MockWalletDb {
     fn get_transparent_receiver_accounts(
         &self,
     ) -> Result<
-        HashMap<TransparentAddress, (Self::AccountId, Option<TransparentKeyScope>)>,
+        HashMap<TransparentReceiver, (Self::AccountId, Option<TransparentKeyScope>)>,
         Self::Error,
     > {
         Ok(HashMap::new())
@@ -3598,7 +3619,7 @@ impl WalletRead for MockWalletDb {
         _account: Self::AccountId,
         _include_change: bool,
         _include_standalone: bool,
-    ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
+    ) -> Result<HashMap<TransparentReceiver, TransparentAddressMetadata>, Self::Error> {
         Ok(HashMap::new())
     }
 
@@ -3616,16 +3637,23 @@ impl WalletRead for MockWalletDb {
     fn get_transparent_address_metadata(
         &self,
         _account: Self::AccountId,
-        _address: &TransparentAddress,
+        _address: &TransparentReceiver,
     ) -> Result<Option<TransparentAddressMetadata>, Self::Error> {
-        Ok(None)
+        #[cfg(test)]
+        let metadata = self
+            .transparent_metadata
+            .get(&(_account, *_address))
+            .cloned();
+        #[cfg(not(test))]
+        let metadata = None;
+        Ok(metadata)
     }
 
     #[cfg(feature = "transparent-inputs")]
     fn get_transparent_addresses_metadata(
         &self,
         _account: Self::AccountId,
-        addresses: &[TransparentAddress],
+        addresses: &[TransparentReceiver],
     ) -> Result<Vec<Option<TransparentAddressMetadata>>, Self::Error> {
         Ok(vec![None; addresses.len()])
     }
@@ -4220,6 +4248,14 @@ pub struct FixedNotes {
     exclude_handling: FilterHandling,
     selection_limit: Option<usize>,
     selections: Cell<usize>,
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    transparent: Option<FixedTransparentOutputs>,
+}
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+struct FixedTransparentOutputs {
+    outputs: Vec<WalletTransparentOutput<u32>>,
+    gathers: RefCell<Vec<Option<Vec<TransparentReceiver>>>>,
 }
 
 impl FixedNotes {
@@ -4250,7 +4286,26 @@ impl FixedNotes {
             exclude_handling: FilterHandling::Honored,
             selection_limit: None,
             selections: Cell::new(0),
+            #[cfg(all(test, feature = "transparent-inputs"))]
+            transparent: None,
         }
+    }
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn with_transparent_outputs(
+        mut self,
+        outputs: Vec<WalletTransparentOutput<u32>>,
+    ) -> Self {
+        self.transparent = Some(FixedTransparentOutputs {
+            outputs,
+            gathers: RefCell::default(),
+        });
+        self
+    }
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn transparent_gathers(&self) -> Vec<Option<Vec<TransparentReceiver>>> {
+        self.transparent.as_ref().unwrap().gathers.borrow().clone()
     }
 
     /// Returns the source with the `sources` argument of the selection methods ignored, so
@@ -4335,6 +4390,47 @@ impl InputSource for FixedNotes {
     type Error = FixedNotesError;
     type AccountId = u32;
     type NoteRef = u32;
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    fn select_spendable_transparent_outputs(
+        &self,
+        account: Self::AccountId,
+        _target_height: TargetHeight,
+        _tx_version: TxVersion,
+        _confirmations_policy: ConfirmationsPolicy,
+        _output_filter: CoinbaseFilter,
+        address_allow_list: Option<&[TransparentReceiver]>,
+        target_value: TargetValue,
+        max_inputs: usize,
+        _fee_rule: &StandardFeeRule,
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        let transparent = self
+            .transparent
+            .as_ref()
+            .ok_or(FixedNotesError::Unsupported)?;
+        transparent
+            .gathers
+            .borrow_mut()
+            .push(address_allow_list.map(<[_]>::to_vec));
+        let mut selected = vec![];
+        let mut total = Zatoshis::ZERO;
+        for output in &transparent.outputs {
+            if selected.len() == max_inputs
+                || matches!(target_value, TargetValue::AtLeast(target) if total >= target)
+            {
+                break;
+            }
+            if output.recipient_account() == Some(&account)
+                && address_allow_list.is_none_or(|allowed| allowed.contains(&output.recipient()))
+            {
+                // This gather ignores fees: the proposal loop must retry with a higher target.
+                total = (total + output.value()).unwrap();
+                selected.push(output.clone());
+            }
+        }
+        Ok(selected)
+    }
 
     fn get_spendable_note(
         &self,

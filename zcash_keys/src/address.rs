@@ -60,7 +60,7 @@ impl std::error::Error for PruneError {}
 /// Address that holds a post-quantum P2SH receiver holds no P2PKH or P2SH receiver.
 ///
 /// [ZIP 273]: https://zips.z.cash/zip-0273
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TransparentReceiver {
     /// A P2PKH or P2SH receiver. A sender pays this receiver with a legacy transparent
     /// output.
@@ -100,6 +100,18 @@ impl TransparentReceiver {
             }
             TransparentReceiver::PqP2sh(receiver) => unified::Receiver::PqP2sh(receiver),
         }
+    }
+}
+
+impl From<TransparentAddress> for TransparentReceiver {
+    fn from(address: TransparentAddress) -> Self {
+        Self::Legacy(address)
+    }
+}
+
+impl From<unified::PqP2shReceiver> for TransparentReceiver {
+    fn from(receiver: unified::PqP2shReceiver) -> Self {
+        Self::PqP2sh(receiver)
     }
 }
 
@@ -788,6 +800,24 @@ impl From<PaymentAddress> for Address {
 impl From<TransparentAddress> for Address {
     fn from(addr: TransparentAddress) -> Self {
         Address::Transparent(addr)
+    }
+}
+
+impl From<TransparentReceiver> for Address {
+    fn from(receiver: TransparentReceiver) -> Self {
+        match receiver {
+            TransparentReceiver::Legacy(address) => Self::Transparent(address),
+            TransparentReceiver::PqP2sh(receiver) => {
+                let unified_address = UnifiedAddress::from_pq_p2sh_receiver(
+                    #[cfg(feature = "orchard")]
+                    None,
+                    receiver,
+                    None,
+                    None,
+                );
+                Self::from(unified_address)
+            }
+        }
     }
 }
 

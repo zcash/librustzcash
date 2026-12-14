@@ -1,4 +1,8 @@
-use core::cmp::{Ordering, max, min};
+use core::{
+    cmp::{Ordering, max, min},
+    iter,
+    ops::Add,
+};
 use std::num::{NonZeroU64, NonZeroUsize};
 
 use zcash_primitives::transaction::TxVersion;
@@ -674,6 +678,10 @@ where
         };
 
         check_for_uneconomic_inputs(
+            cfg.params,
+            cfg.fee_rule,
+            target_height.into(),
+            tx_version,
             transparent_inputs,
             transparent_outputs,
             sapling,
@@ -964,21 +972,48 @@ fn can_receive_change(change_receivers: &ChangeReceivers, change: &ChangeValue) 
     change_receivers.can_receive(change.output_pool())
 }
 
+/// The total serialized sizes of a set of transparent inputs, by the kind of input.
+#[derive(Clone, Copy, Debug, Default)]
+struct TransparentInputBytes {
+    legacy: usize,
+    pq: usize,
+}
+
+impl Add for TransparentInputBytes {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            legacy: self.legacy + other.legacy,
+            pq: self.pq + other.pq,
+        }
+    }
+}
+
 /// Returns a `[ChangeStrategy::DustInputs]` error if some of the inputs provided
-/// to the transaction have value less than or equal to the marginal fee, and could not be
+/// to the transaction are worth no more than their standalone marginal fee, and could not be
 /// determined to have any economic value in the context of this input selection.
 ///
 /// This determination is potentially conservative in the sense that outputs
-/// with value less than or equal to the marginal fee might be excluded, even though in
+/// worth no more than their standalone marginal fee might be excluded, even though in
 /// practice they would not cause the fee to increase. Outputs with value
-/// greater than the marginal fee will never be excluded.
+/// greater than their standalone marginal fee will never be excluded.
 ///
 /// `possible_change` is a slice of [`OutputManifest`] values indicating possible
 /// combinations of how many change outputs (0 or 1) might be included in the
 /// transaction for each pool. The shape of the manifest does not depend on which
 /// protocol features are enabled.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
+pub(crate) fn check_for_uneconomic_inputs<
+    P: consensus::Parameters,
+    NoteRefT: Clone,
+    F: FeeRule,
+    E,
+>(
+    params: &P,
+    fee_rule: &F,
+    target_height: BlockHeight,
+    tx_version: TxVersion,
     transparent_inputs: &[impl transparent::InputView],
     transparent_outputs: &[impl transparent::OutputView],
     sapling: &impl sapling_fees::BundleView<NoteRefT>,
@@ -993,19 +1028,61 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
     grace_actions: usize,
     possible_change: &[OutputManifest],
     ephemeral_balance: Option<EphemeralBalance>,
-) -> Result<(), ChangeError<E, NoteRefT>> {
-    let mut t_dust: Vec<_> = transparent_inputs
-        .iter()
-        .filter_map(|i| {
-            // For now, we're just assuming P2PKH inputs, so we don't check the
-            // size of the input script.
-            if i.value() <= marginal_fee {
-                Some(i.outpoint().clone())
-            } else {
-                None
-            }
-        })
-        .collect();
+) -> Result<(), ChangeError<E, NoteRefT>>
+where
+    E: From<F::Error> + From<BalanceError>,
+{
+    // Returns the number of logical actions that the fee rule charges for transparent inputs
+    // and outputs of the given total sizes. The fee rule determines how input bytes convert to
+    // actions, which depends on the kind of input and on the target height. The grace actions
+    // are charged as shielded actions, so that the rule's minimum does not hide the transparent
+    // count.
+    let transparent_actions = |input_bytes: TransparentInputBytes, output_bytes: usize| {
+        let fee = fee_rule
+            .fee_required(
+                params,
+                target_height,
+                [
+                    transparent::InputSize::Legacy(input_bytes.legacy),
+                    transparent::InputSize::Pq(input_bytes.pq),
+                ],
+                [output_bytes],
+                0,
+                0,
+                grace_actions,
+                0,
+            )
+            .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
+        u64::from(fee)
+            .checked_div(u64::from(marginal_fee))
+            .and_then(|actions| usize::try_from(actions).ok())
+            .and_then(|actions| actions.checked_sub(grace_actions))
+            .ok_or(ChangeError::StrategyError(E::from(BalanceError::Underflow)))
+    };
+
+    // Partition the transparent inputs into those worth more than the fee they would add on
+    // their own, and the rest.
+    let mut t_non_dust_bytes = TransparentInputBytes::default();
+    if ephemeral_balance.is_some_and(|b| b.is_input()) {
+        t_non_dust_bytes.legacy += transparent::standard_p2pkh_input_size(tx_version);
+    }
+    let mut t_dust = vec![];
+    for input in transparent_inputs {
+        let mut size = TransparentInputBytes::default();
+        match input.serialized_size(tx_version) {
+            transparent::InputSize::Legacy(bytes) => size.legacy = bytes,
+            transparent::InputSize::Pq(bytes) => size.pq = bytes,
+            // Fee computation rejects an input with an unknown size.
+            transparent::InputSize::Unknown(_) => continue,
+        }
+        let cost = (marginal_fee * transparent_actions(size, 0)?)
+            .ok_or(ChangeError::StrategyError(E::from(BalanceError::Overflow)))?;
+        if input.value() <= cost {
+            t_dust.push((input.outpoint().clone(), size));
+        } else {
+            t_non_dust_bytes = t_non_dust_bytes + size;
+        }
+    }
 
     let mut s_dust: Vec<_> = sapling
         .inputs()
@@ -1054,10 +1131,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         return Ok(());
     }
 
-    let (t_inputs_len, t_outputs_len) = (
-        transparent_inputs.len() + usize::from(ephemeral_balance.is_some_and(|b| b.is_input())),
-        transparent_outputs.len() + usize::from(ephemeral_balance.is_some_and(|b| b.is_output())),
-    );
     let (s_inputs_len, s_outputs_len) = (sapling.inputs().len(), sapling.outputs().len());
     #[cfg(feature = "orchard")]
     let (o_inputs_len, o_outputs_len) = (orchard.inputs().len(), orchard.outputs().len());
@@ -1068,7 +1141,25 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
     #[cfg(not(feature = "orchard"))]
     let (i_inputs_len, i_outputs_len) = (0usize, 0usize);
 
-    let t_non_dust = t_inputs_len.checked_sub(t_dust.len()).unwrap();
+    // The total input sizes with the first `n` dust inputs included, for each `n`.
+    let t_input_bytes = iter::once(t_non_dust_bytes)
+        .chain(t_dust.iter().scan(t_non_dust_bytes, |total, (_, size)| {
+            *total = *total + *size;
+            Some(*total)
+        }))
+        .collect::<Vec<_>>();
+    let t_output_bytes = transparent_outputs
+        .iter()
+        .map(|output| output.serialized_size())
+        .sum::<usize>()
+        + usize::from(ephemeral_balance.is_some_and(|b| b.is_output()))
+            * P2PKH_STANDARD_OUTPUT_SIZE;
+    let t_actions = |dust_count: usize, change: &OutputManifest| {
+        transparent_actions(
+            t_input_bytes[dust_count],
+            t_output_bytes + change.transparent * P2PKH_STANDARD_OUTPUT_SIZE,
+        )
+    };
     let s_non_dust = s_inputs_len.checked_sub(s_dust.len()).unwrap();
     let o_non_dust = o_inputs_len.checked_sub(o_dust.len()).unwrap();
     let i_non_dust = i_inputs_len.checked_sub(i_dust.len()).unwrap();
@@ -1087,10 +1178,11 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         // the number of dust inputs in each pool that will be allowed regardless of
         // padding or grace.
 
-        let t_allowed = min(
-            t_dust.len(),
-            (t_outputs_len + change.transparent).saturating_sub(t_non_dust),
-        );
+        let t_required_actions = t_actions(0, change)?;
+        let mut t_allowed = 0;
+        while t_allowed < t_dust.len() && t_actions(t_allowed + 1, change)? <= t_required_actions {
+            t_allowed += 1;
+        }
         let s_allowed = min(
             s_dust.len(),
             (s_outputs_len + change.sapling).saturating_sub(s_non_dust),
@@ -1105,7 +1197,6 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
         );
 
         // We'll be spending the non-dust and allowed dust in each pool.
-        let t_req_inputs = t_non_dust + t_allowed;
         let s_req_inputs = s_non_dust + s_allowed;
         #[cfg(feature = "orchard")]
         let o_req_inputs = o_non_dust + o_allowed;
@@ -1172,14 +1263,10 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
             #[cfg(not(feature = "orchard"))]
             let i_action_count = 0;
 
-            // To calculate the number of unused actions, we assume that transparent inputs
-            // and outputs are P2PKH.
-            Ok(
-                max(t_req_inputs + t_extra, t_outputs_len + change.transparent)
-                    + max(s_spend_count, s_output_count)
-                    + o_action_count
-                    + i_action_count,
-            )
+            Ok(t_actions(t_allowed + t_extra, change)?
+                + max(s_spend_count, s_output_count)
+                + o_action_count
+                + i_action_count)
         };
 
         // First calculate the baseline number of logical actions with only the definitely
@@ -1231,7 +1318,11 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
 
     // The inputs in the tail of each list after the first `*_allowed` are returned as uneconomic.
     // The caller should order the inputs from most to least preferred to spend.
-    let t_dust = t_dust.split_off(allowed.transparent);
+    let t_dust: Vec<_> = t_dust
+        .split_off(allowed.transparent)
+        .into_iter()
+        .map(|(outpoint, _)| outpoint)
+        .collect();
     let s_dust = s_dust.split_off(allowed.sapling);
     let o_dust = o_dust.split_off(allowed.orchard);
     let i_dust = i_dust.split_off(allowed.ironwood);
@@ -1247,6 +1338,207 @@ pub(crate) fn check_for_uneconomic_inputs<NoteRefT: Clone, E>(
             #[cfg(feature = "orchard")]
             ironwood: i_dust,
         })
+    }
+}
+
+#[cfg(test)]
+mod transparent_dust_tests {
+    use ::transparent::{
+        address::TransparentAddress,
+        bundle::{OutPoint, TxOut, pq},
+    };
+    use zcash_address::unified::{PqP2shReceiver, PqScheme};
+    use zcash_primitives::transaction::{
+        TxVersion,
+        fees::{
+            transparent::{
+                OutputView,
+                testing::{
+                    NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS,
+                    SINGLE_KEY_INPUT_BYTES,
+                },
+            },
+            zip317::{FeeError, FeeRule, GRACE_ACTIONS, marginal_fee},
+        },
+    };
+    use zcash_protocol::{
+        consensus::{BlockHeight, NetworkUpgrade, Parameters as _, TEST_NETWORK},
+        value::Zatoshis,
+    };
+
+    use super::{ChangeError, OutputManifest, check_for_uneconomic_inputs};
+    use crate::{
+        fees::sapling::EmptyBundleView as EmptySaplingBundle, wallet::WalletTransparentOutput,
+    };
+    #[cfg(feature = "orchard")]
+    use {
+        crate::{
+            data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
+            fees::orchard::EmptyBundleView as EmptyOrchardBundle,
+        },
+        zcash_primitives::transaction::builder::BundlePadding,
+        zcash_protocol::zip318::BlockSpacing,
+    };
+
+    /// The smallest amount by which a value can exceed a dust threshold.
+    const ONE_ZATOSHI: Zatoshis = Zatoshis::const_from_u64(1);
+
+    fn nu8() -> BlockHeight {
+        TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap()
+    }
+
+    fn check(
+        target_height: BlockHeight,
+        tx_version: TxVersion,
+        inputs: &[WalletTransparentOutput<()>],
+        outputs: &[impl OutputView],
+    ) -> Result<(), ChangeError<FeeError, u32>> {
+        check_for_uneconomic_inputs(
+            &TEST_NETWORK,
+            &FeeRule::standard(),
+            target_height,
+            tx_version,
+            inputs,
+            outputs,
+            &EmptySaplingBundle,
+            #[cfg(feature = "orchard")]
+            &EmptyOrchardBundle,
+            #[cfg(feature = "orchard")]
+            &EmptyOrchardBundle,
+            #[cfg(feature = "orchard")]
+            BundlePadding::DEFAULT,
+            #[cfg(feature = "orchard")]
+            BlockHeight::from_u32(1),
+            #[cfg(feature = "orchard")]
+            &PoolMigrationParams::new(BlockSpacing::UNIFORM, AnchorRetentionInterval::ZIP_318),
+            marginal_fee(&TEST_NETWORK, target_height),
+            GRACE_ACTIONS,
+            &[OutputManifest::ZERO],
+            None,
+        )
+    }
+
+    fn legacy_input(n: u32, value: Zatoshis) -> WalletTransparentOutput<()> {
+        WalletTransparentOutput::from_parts(
+            OutPoint::new([2; 32], n),
+            legacy_output(value),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn legacy_output(value: Zatoshis) -> TxOut<Zatoshis> {
+        TxOut::new(
+            value,
+            TransparentAddress::PublicKeyHash([1; 20]).script().into(),
+        )
+    }
+
+    fn pq_input(value: Zatoshis) -> WalletTransparentOutput<()> {
+        let coin = pq_output(value);
+        let receiver = PqP2shReceiver::from_parts(
+            PqScheme::from_u8(coin.scheme().to_byte()),
+            *coin.commitment().as_bytes(),
+        );
+        WalletTransparentOutput::from_pq_parts(
+            OutPoint::new([4; 32], 0),
+            coin,
+            receiver,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
+    }
+
+    fn pq_output(value: Zatoshis) -> pq::Output<Zatoshis> {
+        pq::Output::new(
+            value,
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([3; pq::COMMITMENT_BYTES]),
+        )
+    }
+
+    #[test]
+    fn pq_input_is_dust_up_to_the_fee_it_adds() {
+        for (height, actions) in [
+            (nu8() - 1, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS),
+            (nu8(), NU8_SINGLE_KEY_INPUT_ACTIONS),
+        ] {
+            let cost = (marginal_fee(&TEST_NETWORK, height) * actions).unwrap();
+            let dust = pq_input(cost);
+            assert!(matches!(
+                check(height, TxVersion::V7, std::slice::from_ref(&dust), &[pq_output(cost)]),
+                Err(ChangeError::DustInputs { transparent, .. })
+                    if transparent == vec![dust.outpoint().clone()]
+            ));
+
+            let economic = pq_input((cost + ONE_ZATOSHI).unwrap());
+            assert!(check(height, TxVersion::V7, &[economic], &[pq_output(cost)]).is_ok());
+        }
+    }
+
+    #[test]
+    fn mixed_input_sizes_reuse_output_actions_in_preference_order() {
+        let height = nu8();
+        let marginal = marginal_fee(&TEST_NETWORK, height);
+        let pq_cost = (marginal * NU8_SINGLE_KEY_INPUT_ACTIONS).unwrap();
+        let economic = pq_input((pq_cost + ONE_ZATOSHI).unwrap());
+        let preferred = legacy_input(0, marginal);
+        let last = legacy_input(1, marginal);
+        let rejected = last.outpoint().clone();
+        // Eleven standard outputs cover the PQ input and one legacy input, but not two.
+        let inputs = [economic, preferred, last];
+        let outputs = vec![legacy_output(marginal); NU8_SINGLE_KEY_INPUT_ACTIONS as usize + 1];
+        let result = check(height, TxVersion::V7, &inputs, &outputs);
+        assert!(matches!(
+            result,
+            Err(ChangeError::DustInputs { transparent, .. }) if transparent == vec![rejected]
+        ));
+    }
+
+    #[test]
+    fn pq_output_size_makes_room_for_a_second_legacy_dust_input() {
+        let height = nu8();
+        let value = marginal_fee(&TEST_NETWORK, height);
+        let inputs = [legacy_input(0, value), legacy_input(1, value)];
+        let rejected = inputs[1].outpoint().clone();
+        let with_legacy_output = check(height, TxVersion::V7, &inputs, &[legacy_output(value)]);
+        assert!(matches!(
+            with_legacy_output,
+            Err(ChangeError::DustInputs { transparent, .. }) if transparent == vec![rejected]
+        ));
+        let with_pq_output = check(height, TxVersion::V7, &inputs, &[pq_output(value)]);
+        assert!(with_pq_output.is_ok());
+    }
+
+    #[test]
+    fn legacy_input_still_uses_output_action_without_extra_fee() {
+        for (height, version) in [(nu8() - 1, TxVersion::V6), (nu8(), TxVersion::V7)] {
+            let value = marginal_fee(&TEST_NETWORK, height);
+            let result = check(
+                height,
+                version,
+                &[legacy_input(0, value)],
+                &[legacy_output(value)],
+            );
+            assert!(result.is_ok());
+        }
+    }
+
+    #[test]
+    fn p2pkh_input_above_the_marginal_fee_is_never_dust() {
+        for (height, version) in [(nu8() - 1, TxVersion::V6), (nu8(), TxVersion::V7)] {
+            let value = (marginal_fee(&TEST_NETWORK, height) + ONE_ZATOSHI).unwrap();
+            // More inputs than the grace actions, so that none is free.
+            let inputs = [0, 1, 2, 3].map(|n| legacy_input(n, value));
+            assert!(check(height, version, &inputs, &[] as &[TxOut<Zatoshis>]).is_ok());
+        }
     }
 }
 

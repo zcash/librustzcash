@@ -6,11 +6,11 @@ use incrementalmerkletree::Position;
 
 use ::transparent::{
     address::TransparentAddress,
-    bundle::{OutPoint, TxOut},
+    bundle::{OutPoint, TxOut, pq},
 };
-use zcash_address::ZcashAddress;
+use zcash_address::{ZcashAddress, unified::PqP2shReceiver};
 use zcash_keys::{
-    address::Receiver,
+    address::{Receiver, TransparentReceiver},
     keys::{OutgoingViewingKey, transparent::TransparentKeyScope},
 };
 use zcash_note_encryption::EphemeralKeyBytes;
@@ -20,8 +20,10 @@ use zcash_protocol::{
     consensus::{BlockHeight, TxIndex},
     value::{BalanceError, Zatoshis},
 };
-#[cfg(feature = "transparent-inputs")]
-use zcash_script::script;
+use zcash_script::{
+    script::PubKey,
+    solver::{self, ScriptKind},
+};
 use zip32::Scope;
 
 use crate::{TransferType, fees::sapling as sapling_fees};
@@ -30,7 +32,10 @@ use crate::{TransferType, fees::sapling as sapling_fees};
 use crate::fees::orchard as orchard_fees;
 
 #[cfg(feature = "transparent-inputs")]
-use {std::time::SystemTime, zcash_keys::keys::transparent::NonHardenedChildIndex};
+use {
+    std::time::SystemTime, zcash_keys::keys::transparent::NonHardenedChildIndex,
+    zcash_script::script,
+};
 
 /// A unique identifier for a shielded transaction output
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -310,15 +315,34 @@ impl<AccountId> WalletTx<AccountId> {
     }
 }
 
+/// The coin held by a wallet transparent output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WalletTransparentCoin {
+    /// An output with a legacy scriptPubKey.
+    Legacy(TxOut<Zatoshis>),
+    /// An output with a post-quantum scheme and commitment.
+    Pq(pq::Output<Zatoshis>),
+}
+
+impl WalletTransparentCoin {
+    /// Returns the coin's value.
+    pub fn value(&self) -> Zatoshis {
+        match self {
+            Self::Legacy(output) => output.value(),
+            Self::Pq(output) => output.value(),
+        }
+    }
+}
+
 /// A transparent output controlled by the wallet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletTransparentOutput<AccountId> {
     outpoint: OutPoint,
-    txout: TxOut<Zatoshis>,
+    coin: WalletTransparentCoin,
     mined_height: Option<BlockHeight>,
     recipient_account: Option<AccountId>,
     recipient_key_scope: Option<TransparentKeyScope>,
-    recipient_address: TransparentAddress,
+    recipient: TransparentReceiver,
     funding_account: Option<AccountId>,
     /// The known serialized input size for this output, if available.
     /// This is set for P2SH outputs where the redeem script is known.
@@ -342,14 +366,41 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             .recipient_address()
             .map(|recipient_address| WalletTransparentOutput {
                 outpoint,
-                txout,
+                coin: WalletTransparentCoin::Legacy(txout),
                 mined_height,
                 recipient_account,
                 recipient_key_scope,
-                recipient_address,
+                recipient: TransparentReceiver::Legacy(recipient_address),
                 funding_account,
                 known_input_size: None,
             })
+    }
+
+    /// Constructs a wallet output for a PQ coin whose receiver matches its scheme and commitment.
+    ///
+    /// Returns `None` when the receiver and coin do not match.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_pq_parts(
+        outpoint: OutPoint,
+        coin: pq::Output<Zatoshis>,
+        receiver: PqP2shReceiver,
+        mined_height: Option<BlockHeight>,
+        recipient_account: Option<AccountId>,
+        recipient_key_scope: Option<TransparentKeyScope>,
+        funding_account: Option<AccountId>,
+    ) -> Option<Self> {
+        (receiver.scheme().to_u8() == coin.scheme().to_byte()
+            && receiver.commitment() == coin.commitment().as_bytes())
+        .then_some(Self {
+            outpoint,
+            coin: WalletTransparentCoin::Pq(coin),
+            mined_height,
+            recipient_account,
+            recipient_key_scope,
+            recipient: TransparentReceiver::PqP2sh(receiver),
+            funding_account,
+            known_input_size: None,
+        })
     }
 
     /// Returns a copy of this output with account-identifying data redacted,
@@ -372,11 +423,11 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
     pub(crate) fn redact_account_data(self) -> WalletTransparentOutput<()> {
         WalletTransparentOutput {
             outpoint: self.outpoint,
-            txout: self.txout,
+            coin: self.coin,
             mined_height: self.mined_height,
             recipient_account: self.recipient_account.map(|_| ()),
             recipient_key_scope: self.recipient_key_scope,
-            recipient_address: self.recipient_address,
+            recipient: self.recipient,
             funding_account: None,
             known_input_size: self.known_input_size,
         }
@@ -389,6 +440,9 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
     /// input that spends this output in a transaction of version 6 or earlier; the fee
     /// computation adds the sighash information of a v7 input. The fee computation ignores
     /// `size` for a P2PKH output, and uses the [ZIP 317] standard P2PKH input size instead.
+    ///
+    /// For a PQ output, `size` is the complete size of the v7 input that spends it, including
+    /// its sighash information.
     ///
     /// [ZIP 317]: https://zips.z.cash/zip-0317
     pub fn with_known_input_size(mut self, size: usize) -> Self {
@@ -406,9 +460,21 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
         self.outpoint.n() as usize
     }
 
-    /// Returns the transaction output itself.
+    /// Returns the legacy transaction output.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this is a PQ coin. Use [`Self::coin`] to handle both kinds.
     pub fn txout(&self) -> &TxOut<Zatoshis> {
-        &self.txout
+        match &self.coin {
+            WalletTransparentCoin::Legacy(txout) => txout,
+            WalletTransparentCoin::Pq(_) => panic!("PQ coin has no legacy txout"),
+        }
+    }
+
+    /// Returns the legacy or PQ coin.
+    pub fn coin(&self) -> &WalletTransparentCoin {
+        &self.coin
     }
 
     /// Returns the height at which the UTXO was mined, if any.
@@ -467,9 +533,20 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
         self.recipient_account.as_ref()
     }
 
-    /// Returns the wallet address that received the UTXO.
+    /// Returns the legacy wallet address that received the UTXO.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this is a PQ coin. Use [`Self::recipient`] to handle both kinds.
     pub fn recipient_address(&self) -> &TransparentAddress {
-        &self.recipient_address
+        self.recipient
+            .legacy()
+            .expect("PQ coin has no legacy address")
+    }
+
+    /// Returns the wallet receiver that received the output.
+    pub fn recipient(&self) -> TransparentReceiver {
+        self.recipient
     }
 
     /// The identifier for the wallet account that provided funds in the transaction
@@ -487,7 +564,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
 
     /// Returns the value of the UTXO
     pub fn value(&self) -> Zatoshis {
-        self.txout.value()
+        self.coin.value()
     }
 }
 
@@ -663,24 +740,32 @@ impl<AccountId: Debug> transparent_fees::InputView for WalletTransparentOutput<A
         &self.outpoint
     }
     fn value(&self) -> Zatoshis {
-        self.txout.value()
+        self.coin.value()
     }
     fn serialized_size(
         &self,
         version: zcash_primitives::transaction::TxVersion,
     ) -> transparent_fees::InputSize {
-        let script_kind = zcash_script::script::PubKey::parse(&self.txout.script_pubkey().0)
+        let txout = match &self.coin {
+            WalletTransparentCoin::Legacy(txout) => txout,
+            // A PQ input occurs only in a v7 transaction, so its recorded size is complete.
+            WalletTransparentCoin::Pq(_) => {
+                return self.known_input_size.map_or_else(
+                    || transparent_fees::InputSize::Unknown(self.outpoint.clone()),
+                    transparent_fees::InputSize::Pq,
+                );
+            }
+        };
+        let script_kind = PubKey::parse(&txout.script_pubkey().0)
             .ok()
             .as_ref()
-            .and_then(zcash_script::solver::standard);
+            .and_then(solver::standard);
         match (script_kind, self.known_input_size) {
             // The standard P2PKH size applies whatever size the wallet recorded, so that this
             // size agrees with the size the transaction builder uses.
-            (Some(zcash_script::solver::ScriptKind::PubKeyHash { .. }), _) => {
-                transparent_fees::InputSize::Legacy(transparent_fees::standard_p2pkh_input_size(
-                    version,
-                ))
-            }
+            (Some(ScriptKind::PubKeyHash { .. }), _) => transparent_fees::InputSize::Legacy(
+                transparent_fees::standard_p2pkh_input_size(version),
+            ),
             // The recorded size excludes the sighash information of a v7 input. A recorded size
             // near `usize::MAX` saturates, and the fee computation then reports an overflow.
             (_, Some(size)) => transparent_fees::InputSize::Legacy(
@@ -693,6 +778,134 @@ impl<AccountId: Debug> transparent_fees::InputView for WalletTransparentOutput<A
             // estimator falls back to the consensus-maximum input size rather than guessing.
             (_, None) => transparent_fees::InputSize::Unknown(self.outpoint.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod transparent_coin_tests {
+    use ::transparent::{
+        address::testing::arb_transparent_addr,
+        bundle::{TxOut, pq, testing::arb_outpoint},
+    };
+    use proptest::prelude::*;
+    use zcash_address::unified::{PqP2shReceiver, PqScheme, testing::arb_pq_p2sh_receiver};
+    use zcash_keys::address::{Address, TransparentReceiver};
+    use zcash_primitives::transaction::{
+        TxVersion,
+        fees::{
+            FeeRule as _,
+            transparent::{
+                InputSize, InputView as _,
+                testing::{
+                    NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS,
+                    SINGLE_KEY_INPUT_BYTES,
+                },
+            },
+            zip317,
+        },
+    };
+    use zcash_protocol::{
+        consensus::{NetworkUpgrade, Parameters as _, TEST_NETWORK},
+        value::testing::arb_zatoshis,
+    };
+
+    use super::{WalletTransparentCoin, WalletTransparentOutput};
+
+    #[cfg(feature = "transparent-inputs")]
+    use super::{Exposure, TransparentAddressMetadata};
+
+    proptest! {
+        #[test]
+        fn legacy_coin_keeps_standard_fee_size(
+            address in arb_transparent_addr(),
+            value in arb_zatoshis(),
+            outpoint in arb_outpoint(),
+        ) {
+            let coin = TxOut::new(value, address.script().into());
+            let output = WalletTransparentOutput::<u32>::from_parts(
+                outpoint,
+                coin.clone(),
+                None,
+                None,
+                None,
+                None,
+            ).unwrap();
+            let size = output.serialized_size(TxVersion::V6);
+            prop_assert_eq!(output.txout(), &coin);
+            prop_assert_eq!(output.recipient_address(), &address);
+            prop_assert_eq!(size, InputSize::STANDARD_P2PKH);
+        }
+
+        #[test]
+        fn pq_coin_requires_matching_receiver(
+            receiver in arb_pq_p2sh_receiver(),
+            value in arb_zatoshis(),
+            outpoint in arb_outpoint(),
+        ) {
+            let scheme = receiver.scheme();
+            let commitment = *receiver.commitment();
+            let coin = pq::Output::new(
+                value,
+                pq::Scheme::from_byte(scheme.to_u8()),
+                pq::Commitment::from_bytes(commitment),
+            );
+            let make = |receiver| {
+                WalletTransparentOutput::<u32>::from_pq_parts(
+                    outpoint.clone(), coin.clone(), receiver, None, None, None, None,
+                )
+            };
+            let wrong_scheme = PqScheme::from_u8(scheme.to_u8().wrapping_add(1));
+            let mut wrong_commitment = commitment;
+            wrong_commitment[0] ^= 1;
+            prop_assert!(make(PqP2shReceiver::from_parts(wrong_scheme, commitment)).is_none());
+            prop_assert!(make(PqP2shReceiver::from_parts(scheme, wrong_commitment)).is_none());
+            let output = make(receiver).unwrap();
+            prop_assert_eq!(output.coin(), &WalletTransparentCoin::Pq(coin));
+            prop_assert_eq!(output.value(), value);
+            prop_assert_eq!(output.recipient(), TransparentReceiver::from(receiver));
+            prop_assert!(matches!(Address::from(output.recipient()), Address::Unified(_)));
+            prop_assert_eq!(
+                output.serialized_size(TxVersion::V7),
+                InputSize::Unknown(outpoint)
+            );
+        }
+
+        #[test]
+        fn pq_coin_uses_the_fee_schedule_at_the_target_height(
+            commitment in proptest::array::uniform32(any::<u8>()),
+            value in arb_zatoshis(),
+            outpoint in arb_outpoint(),
+        ) {
+            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            let coin = pq::Output::new(value, pq::Scheme::BONSAI, pq::Commitment::from_bytes(commitment));
+            let output = WalletTransparentOutput::<u32>::from_pq_parts(
+                outpoint, coin, receiver, None, None, None, None,
+            ).unwrap().with_known_input_size(SINGLE_KEY_INPUT_BYTES);
+            let size = output.serialized_size(TxVersion::V7);
+            prop_assert_eq!(&size, &InputSize::Pq(SINGLE_KEY_INPUT_BYTES));
+
+            let params = TEST_NETWORK;
+            let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let rule = zip317::FeeRule::standard();
+            for (target, exp_actions) in [
+                (nu8 - 1, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS),
+                (nu8, NU8_SINGLE_KEY_INPUT_ACTIONS),
+            ] {
+                let fee = rule.fee_required(&params, target, [size.clone()], [], 0, 0, 0, 0).unwrap();
+                let exp_fee = (zip317::marginal_fee(&params, target) * exp_actions).unwrap();
+                prop_assert_eq!(fee, exp_fee);
+            }
+        }
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn pq_receiver_metadata_keeps_key_index() {
+        let metadata =
+            TransparentAddressMetadata::pq_p2sh(pq::PqKeyIndex::ZERO, Exposure::Unknown, None);
+        assert_eq!(metadata.pq_key_index(), Some(pq::PqKeyIndex::ZERO));
+        assert_eq!(metadata.address_index(), None);
+        assert_eq!(metadata.scope(), None);
     }
 }
 
@@ -1312,6 +1525,19 @@ impl TransparentAddressMetadata {
         }
     }
 
+    /// Returns metadata for a PQ P2SH receiver at the specified key index.
+    pub fn pq_p2sh(
+        key_index: pq::PqKeyIndex,
+        exposure: Exposure,
+        next_check_time: Option<SystemTime>,
+    ) -> Self {
+        Self {
+            source: TransparentAddressSource::PqP2sh { key_index },
+            exposure,
+            next_check_time,
+        }
+    }
+
     /// Returns a [`TransparentAddressMetadata`] with [`TransparentAddressSource::StandalonePubkey`]
     /// source information for a P2PKH address and the specified exposure height.
     #[cfg(feature = "transparent-key-import")]
@@ -1402,6 +1628,14 @@ impl TransparentAddressMetadata {
         self.source.address_index()
     }
 
+    /// Returns the PQ key index, if the receiver is PQ P2SH.
+    pub fn pq_key_index(&self) -> Option<pq::PqKeyIndex> {
+        match self.source {
+            TransparentAddressSource::PqP2sh { key_index } => Some(key_index),
+            _ => None,
+        }
+    }
+
     /// Returns the redeem script stored with the address, if this is a standalone P2SH address.
     /// Returns `None` for other addresses.
     #[cfg(feature = "transparent-key-import")]
@@ -1414,6 +1648,11 @@ impl TransparentAddressMetadata {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg(feature = "transparent-inputs")]
 pub enum TransparentAddressSource {
+    /// The key index of a PQ P2SH receiver.
+    PqP2sh {
+        /// The key's position within its post-quantum scope.
+        key_index: pq::PqKeyIndex,
+    },
     /// BIP 44 path derivation information for the address below account pubkey level, i.e. the
     /// `change` and `index` elements of the path.
     Derived {
@@ -1460,6 +1699,7 @@ impl TransparentAddressSource {
     /// if known. Returns `None` for standalone addresses in the wallet.
     pub fn scope(&self) -> Option<TransparentKeyScope> {
         match self {
+            TransparentAddressSource::PqP2sh { .. } => None,
             TransparentAddressSource::Derived { scope, .. } => Some(*scope),
             TransparentAddressSource::Zip48 { scope, .. } => Some((*scope).into()),
             #[cfg(feature = "transparent-key-import")]
@@ -1475,6 +1715,7 @@ impl TransparentAddressSource {
     /// Returns `None` for standalone addresses in the wallet.
     pub fn address_index(&self) -> Option<NonHardenedChildIndex> {
         match self {
+            TransparentAddressSource::PqP2sh { .. } => None,
             TransparentAddressSource::Derived { address_index, .. }
             | TransparentAddressSource::Zip48 { address_index, .. } => Some(*address_index),
             #[cfg(feature = "transparent-key-import")]
@@ -1491,6 +1732,7 @@ impl TransparentAddressSource {
     #[cfg(feature = "transparent-key-import")]
     pub fn redeem_script(&self) -> Option<&script::Redeem> {
         match self {
+            TransparentAddressSource::PqP2sh { .. } => None,
             TransparentAddressSource::Derived { .. } | TransparentAddressSource::Zip48 { .. } => {
                 None
             }

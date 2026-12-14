@@ -5993,7 +5993,7 @@ pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, 
         assert_matches!(
             propose!(from_addrs),
             Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
-                if address == foreign_taddr,
+                if address == foreign_taddr.into(),
             "from {from_addrs:?}"
         );
     }
@@ -6107,7 +6107,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
     assert_matches!(
         check!(foreign_proposal, &BTreeSet::new()),
         Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
-            if address == foreign_taddr
+            if address == foreign_taddr.into()
     );
     assert_matches!(
         check!(foreign_proposal, &BTreeSet::from([&foreign])),
@@ -6120,7 +6120,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
         let own_snapshot = st
             .wallet()
             .get_spendable_transparent_outputs_for_addresses(
-                &[taddr],
+                &[taddr.into()],
                 target_height,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
@@ -6150,7 +6150,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
                 Some(lock),
             ),
             Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
-                if address == foreign_taddr
+                if address == foreign_taddr.into()
         );
         wallet.assert_snapshots_consumed();
         for account in [account_id, other_id] {
@@ -6226,7 +6226,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
     let candidates = st
         .wallet()
         .get_spendable_transparent_outputs_for_addresses(
-            &[taddr_a, taddr_b],
+            &[taddr_a.into(), taddr_b.into()],
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -6624,7 +6624,9 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
         .unwrap()
         .into_iter()
         .find_map(|(address, metadata)| {
-            (metadata.scope() == Some(TransparentKeyScope::INTERNAL)).then_some(address)
+            (metadata.scope() == Some(TransparentKeyScope::INTERNAL))
+                .then(|| address.legacy().copied())
+                .flatten()
         })
         .expect("the wallet tracks internal addresses within the gap limit");
     let second_value = Zatoshis::const_from_u64(40_000);
@@ -6696,7 +6698,14 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
                 .unwrap()
                 .derive_secret_key(metadata.scope().unwrap(), metadata.address_index().unwrap())
                 .unwrap();
-            (address.script().into(), sk)
+            (
+                address
+                    .legacy()
+                    .expect("legacy signing key")
+                    .script()
+                    .into(),
+                sk,
+            )
         })
         .collect::<Vec<(Script, _)>>();
 
@@ -7609,7 +7618,9 @@ pub fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses<
         .unwrap()
         .into_iter()
         .find_map(|(address, metadata)| {
-            (metadata.scope() == Some(TransparentKeyScope::INTERNAL)).then_some(address)
+            (metadata.scope() == Some(TransparentKeyScope::INTERNAL))
+                .then(|| address.legacy().copied())
+                .flatten()
         })
         .expect("the wallet tracks internal addresses within the gap limit");
     let [(ephemeral_taddr, _)] = &st
@@ -7730,14 +7741,14 @@ pub fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoolTester
         .unwrap()
         .into_keys()
         .collect::<Vec<_>>();
-    assert!(every_receiver.contains(&taddr));
+    assert!(every_receiver.contains(&taddr.into()));
     assert!(every_receiver.len() > 1);
     let unknown_taddr =
         UnifiedSpendingKey::from_seed(st.network(), &[0x3e; 32], zip32::AccountId::ZERO)
             .unwrap()
             .default_transparent_address()
             .0;
-    assert!(!every_receiver.contains(&unknown_taddr));
+    assert!(!every_receiver.contains(&unknown_taddr.into()));
 
     macro_rules! propose {
         ($from_addrs:expr, $mode:expr) => {
@@ -7757,9 +7768,13 @@ pub fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoolTester
     }
 
     let expected = propose!(&[taddr], MaxSpendMode::Everything).unwrap();
+    let every_legacy_address = every_receiver
+        .into_iter()
+        .filter_map(|receiver| receiver.legacy().copied())
+        .collect();
     for (case, from_addrs) in [
         ("duplicate", vec![taddr, taddr]),
-        ("every receiver", every_receiver),
+        ("every receiver", every_legacy_address),
         ("unknown address", vec![unknown_taddr, taddr]),
     ] {
         let proposal = propose!(&from_addrs, MaxSpendMode::Everything).unwrap();
@@ -12586,7 +12601,7 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
         let spendable_utxos = st
             .wallet()
             .get_spendable_transparent_outputs(
-                &t_addr,
+                &t_addr.into(),
                 TargetHeight::from(h + i),
                 ConfirmationsPolicy::default(),
                 CoinbaseFilter::AllTransparentOutputs,
@@ -12610,7 +12625,7 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
     let spendable_utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &t_addr,
+            &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::AllTransparentOutputs,
@@ -12698,7 +12713,7 @@ where
     let all_utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &t_addr,
+            &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::AllTransparentOutputs,
@@ -12724,7 +12739,7 @@ where
     let coinbase_utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &t_addr,
+            &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::CoinbaseOnly,
@@ -12745,7 +12760,7 @@ where
     let non_coinbase_utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &t_addr,
+            &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::NonCoinbaseOnly,

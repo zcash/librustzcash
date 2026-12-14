@@ -30,7 +30,7 @@ use zcash_client_backend::{
     wallet::{Exposure, GapMetadata, TransparentAddressMetadata, WalletTransparentOutput},
 };
 use zcash_keys::{
-    address::Address,
+    address::{Address, TransparentReceiver},
     encoding::AddressCodec,
     keys::{
         AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey,
@@ -46,7 +46,7 @@ use zcash_keys::{
 };
 use zcash_primitives::transaction::fees::{
     FeeRule,
-    transparent::{InputSize, InputView, p2sh_input_serialized_len, standard_p2pkh_input_size},
+    transparent::{InputSize, InputView, max_legacy_input_size, p2sh_input_serialized_len},
     zip317,
 };
 use zcash_protocol::{
@@ -2744,12 +2744,10 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
         match output.serialized_size(tx_version) {
             InputSize::Legacy(size) => cumulative_legacy_size += size,
             InputSize::Pq(size) => cumulative_pq_size += size,
-            // Fall back to the standard P2PKH size for inputs whose exact serialized size is
-            // not known (e.g. a P2SH output with an unrecognized redeem script). This is an
-            // estimate for the purposes of this gather only; the real fee is computed by the
-            // caller's actual change strategy once the transaction is built.
+            // An unknown script size must not make the gather underestimate fees.
+            // The change strategy rejects inputs without a known size.
             InputSize::Unknown(_) => {
-                cumulative_legacy_size += standard_p2pkh_input_size(tx_version);
+                cumulative_legacy_size += max_legacy_input_size(tx_version);
             }
         }
         accumulated_value = accumulated_value.saturating_add(u64::from(output.value()));
@@ -2822,7 +2820,9 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
                 ))
             })?;
 
-        let entry = result.entry(taddr).or_insert((key_origin, Balance::ZERO));
+        let entry = result
+            .entry(taddr.into())
+            .or_insert((key_origin, Balance::ZERO));
         if value <= uneconomic_threshold {
             entry.1.add_uneconomic_value(value)?;
         } else if is_locked_at(lock_expiry_height, target_height) {
@@ -2887,7 +2887,9 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
                     ))
                 })?;
 
-            let entry = result.entry(taddr).or_insert((key_origin, Balance::ZERO));
+            let entry = result
+                .entry(taddr.into())
+                .or_insert((key_origin, Balance::ZERO));
             if value <= uneconomic_threshold {
                 entry.1.add_uneconomic_value(value)?;
             } else {
@@ -3362,7 +3364,7 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
 pub(crate) fn mark_transparent_addresses_exposed<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
-    exposures: &[(TransparentAddress, BlockHeight)],
+    exposures: &[(TransparentReceiver, BlockHeight)],
 ) -> Result<(), SqliteClientError> {
     if exposures.is_empty() {
         return Ok(());
@@ -3378,14 +3380,17 @@ pub(crate) fn mark_transparent_addresses_exposed<P: consensus::Parameters>(
          WHERE cached_transparent_receiver_address = :addr_str",
     )?;
 
-    for (address, exposure_height) in exposures {
+    for (receiver, exposure_height) in exposures {
+        let address = receiver
+            .legacy()
+            .ok_or(SqliteClientError::AddressNotRecognized(*receiver))?;
         let updated = stmt.execute(named_params! {
             ":height": u32::from(*exposure_height),
             ":addr_str": address.encode(params),
         })?;
 
         if updated == 0 {
-            return Err(SqliteClientError::AddressNotRecognized(*address));
+            return Err(SqliteClientError::AddressNotRecognized(*receiver));
         }
     }
 
@@ -4129,7 +4134,12 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
     known_unspent: bool,
     gap_advance: GapAdvance,
 ) -> Result<(AccountRef, AccountUuid, KeyScope, UtxoId), SqliteClientError> {
-    let addr_str = output.recipient_address().encode(params);
+    let address = output
+        .recipient()
+        .legacy()
+        .copied()
+        .ok_or(SqliteClientError::AddressNotRecognized(output.recipient()))?;
+    let addr_str = address.encode(params);
 
     // Unlike the shielded pools, we only can receive transparent outputs on addresses for which we
     // have an `addresses` table entry, so we can just query for that here.
@@ -4150,9 +4160,7 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
             },
         )
         .optional()?
-        .ok_or(SqliteClientError::AddressNotRecognized(
-            *output.recipient_address(),
-        ))?;
+        .ok_or(SqliteClientError::AddressNotRecognized(output.recipient()))?;
 
     let key_scope = KeyScope::decode(key_scope_code)?;
 
@@ -4793,7 +4801,7 @@ mod tests {
                 #[cfg(feature = "spend-index")]
                 TransactionDataRequest::GetSpendingTx(spent) => *spent == outpoint,
                 TransactionDataRequest::TransactionsInvolvingAddress(involving) => {
-                    involving.address() == taddr
+                    involving.address() == taddr.into()
                 }
                 _ => false,
             })
@@ -4896,7 +4904,7 @@ mod tests {
                     matches!(
                         request,
                         TransactionDataRequest::TransactionsInvolvingAddress(involving)
-                            if involving.address() == address
+                            if involving.address() == address.into()
                     )
                 })
         };
@@ -5927,7 +5935,8 @@ mod tests {
                             .unwrap();
                         }
                         ReservationOp::MarkExposed => {
-                            mark_addresses_exposed(&conn, st.network(), &[(address, tip)]).unwrap();
+                            let exposures = [(TransparentReceiver::from(address), tip)];
+                            mark_addresses_exposed(&conn, st.network(), &exposures).unwrap();
                         }
                     }
                 }
