@@ -686,6 +686,10 @@ imported names would collide, import the parent module or rename one import with
   expression, is a variable, a constant, a closure, a reference to one of these, or a
   constructor applied to them. Bind any other expression to a named variable with `let`
   first, and pass the variable.
+- **Convert once, at the boundary.** When a function receives a value in one type and uses
+  it in another, convert it once, where the value enters the function, and use the
+  converted value from there on. Do not repeat the conversion at each use. If several
+  callers convert the same argument, change the parameter type instead.
 
 ### Error Handling
 
@@ -693,6 +697,11 @@ imported names would collide, import the parent module or rename one import with
   a type, return `Option` or `Result`, even if no current caller can reach the other
   variants. When you add a variant to a type, change the accessors that the new variant
   makes partial, so that the compiler reports every caller.
+- **Reject what the code does not support. Do not ignore it.** When an operation cannot
+  handle an input, return an error that names the input. Do not return `Ok(())`,
+  `Ok(None)`, or an empty collection, and do not drop the input with `filter_map`: the
+  caller cannot tell these results from "nothing to do" or "nothing found". An empty
+  result is correct only when it is the true answer, and the documentation then says so.
 - Always use `Result<T, E>` with custom error `enum`s.
   * In the past we've used `thiserror`, but have had good results with `snafu` and prefer to
     continue with `snafu`.
@@ -714,6 +723,10 @@ Type safety is paramount. This is a security-critical codebase.
   Rust collection indexing.
 - Use `enum`s liberally. Prefer custom `enum` variants with semantic meaning over
   boolean arguments/return values.
+- Match every variant of an enum that this workspace defines. Do not use a `_` arm, so
+  that a new variant causes a compile error at each place that must handle it. A `_` arm is
+  correct for a `#[non_exhaustive]` enum of another crate, and for a type with too many
+  values to list, such as an integer.
 - Prefer immutability. Only use `mut` when strictly needed for performance.
 - When structured enum variants are needed, wrap an immutable type rather than using
   inline fields, to ensure safe construction. This can be relaxed for error enum types.
@@ -966,6 +979,10 @@ either path can read a skill's `SKILL.md` directly.
   edit it to record something that happened after the release, such as a
   clarification or a later re-export. Anything a user needs in order to adapt
   to a new change belongs in the `## [Unreleased]` section.
+- **Keep behavior changes out of mechanical commits.** A rename, a move, or a type
+  conversion across many call sites goes in its own commit, which changes no behavior. Put
+  each behavior change in a separate commit, and describe the old and the new behavior in
+  the commit message.
 - Commits must be discrete semantic changes — no WIP commits in final PR history.
 - Each commit that alters public API must also update docs and changelog in the same commit.
 - Use `git revise` to maintain clean history within a PR.
