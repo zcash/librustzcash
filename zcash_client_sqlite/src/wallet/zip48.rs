@@ -179,10 +179,7 @@ pub(crate) mod tests {
             TransactionData, TxVersion,
             fees::{
                 FeeRule as _,
-                transparent::{
-                    InputSize, InputView as _, OutputView as _, legacy_sighash_info_size,
-                    p2sh_input_serialized_len,
-                },
+                transparent::{InputSize, OutputView as _, p2sh_input_serialized_len},
                 zip317,
             },
         },
@@ -212,9 +209,14 @@ pub(crate) mod tests {
     };
 
     #[cfg(feature = "transparent-key-import")]
-    use zcash_client_backend::data_api::{
-        CoinbaseFilter, InputSource as _, MaxSpendMode, TargetValue, locking::LockedInputPolicy,
-        wallet::input_selection::LockFilter,
+    use {
+        zcash_client_backend::data_api::{
+            CoinbaseFilter, InputSource as _, MaxSpendMode, TargetValue,
+            locking::LockedInputPolicy, wallet::input_selection::LockFilter,
+        },
+        zcash_primitives::transaction::fees::transparent::{
+            InputView as _, legacy_sighash_info_size,
+        },
     };
 
     #[cfg(feature = "pczt-tests")]

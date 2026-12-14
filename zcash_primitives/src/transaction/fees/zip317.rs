@@ -269,7 +269,8 @@ impl FeeRule {
     ///
     /// Outputs: for the standard rule, [`P2PKH_STANDARD_INPUT_SIZE`] before the NU8 activation
     /// height and [`REVISION_3_INPUT_BYTES_PER_ACTION`] from it; for a rule from
-    /// [`FeeRule::non_standard`], its `p2pkh_standard_input_size` at every height.
+    /// `FeeRule::non_standard` (with the `non-standard-fees` feature), its
+    /// `p2pkh_standard_input_size` at every height.
     ///
     /// Side effects: None.
     pub fn legacy_input_bytes_per_action<P: consensus::Parameters>(
