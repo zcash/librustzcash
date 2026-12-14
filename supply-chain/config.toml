@@ -1721,7 +1721,7 @@ version = "0.8.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.zcash_script]]
-version = "0.7.0-pre.0"
+version = "0.7.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zerofrom-derive]]
