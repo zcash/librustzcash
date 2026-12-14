@@ -41,7 +41,7 @@ pub const PUBLIC_SEED_BYTES: usize = 20;
 // `PUSH_PUBLIC_KEY` from truncating.
 const _: () = assert!(PUBLIC_KEY_BYTES <= MAX_DIRECT_PUSH);
 /// The opcode that pushes a public key directly.
-pub(super) const PUSH_PUBLIC_KEY: u8 = PUBLIC_KEY_BYTES as u8;
+const PUSH_PUBLIC_KEY: u8 = PUBLIC_KEY_BYTES as u8;
 
 #[cfg(feature = "pq-verification")]
 const _: () = {

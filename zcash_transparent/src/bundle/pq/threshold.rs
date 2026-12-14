@@ -23,19 +23,17 @@ use core::fmt;
 
 use zcash_script::{
     Opcode, op,
-    opcode::{Bad, Operation, PossiblyBad, PushValue, push_value::LargeValue},
+    opcode::{Bad, PossiblyBad, PushValue, push_value::LargeValue},
     pattern::push_num,
     pq::{OP_CHECKPQSIG, OP_CHECKPQSIGADD},
+    pv,
+    script::{self, Evaluable},
 };
 
 use super::{
     Commitment, Push,
-    bonsai::{PUBLIC_KEY_BYTES, PUSH_PUBLIC_KEY, PublicKey, SIGNATURE_BYTES},
+    bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES},
 };
-
-/// The opcode that ends a threshold body: it compares the count of valid signatures with
-/// the threshold.
-const OP_NUMEQUAL: u8 = Operation::OP_NUMEQUAL as u8;
 
 /// The most keys that a threshold body can have: `MaxCosigners` of the draft Revision 1 of
 /// ZIP 48.
@@ -50,10 +48,6 @@ pub const MAX_KEYS: usize = 20;
 /// at least 2 keys: a wallet with one key uses the single-key body of ZIP 273, and a script
 /// of this template with one key is not a threshold body.
 pub const MIN_KEYS: usize = 2;
-
-/// The size of one key in a threshold body: a direct push of the key, then a checking
-/// opcode.
-const KEY_ENTRY_BYTES: usize = 1 + PUBLIC_KEY_BYTES + 1;
 
 /// A k-of-n threshold body: see the module documentation for the script.
 ///
@@ -141,9 +135,13 @@ impl fmt::Display for ThresholdBodyError {
 
 impl core::error::Error for ThresholdBodyError {}
 
-/// Returns the shortest push of the threshold `required`.
-fn push_required(required: u8) -> Vec<u8> {
-    Vec::from(&push_num(i64::from(required)))
+// A key fits in a push of `zcash_script`, so `push_key` cannot fail.
+const _: () = assert!(PUBLIC_KEY_BYTES <= LargeValue::MAX_SIZE);
+
+/// Returns the shortest push of `key`: a direct push of its 40 bytes.
+fn push_key(key: &PublicKey) -> PossiblyBad {
+    let push = pv::push_value(key.as_bytes()).expect("a key fits in a push, as asserted above");
+    PossiblyBad::from(push)
 }
 
 /// Returns the check opcode of the key entry at `position` in a threshold body:
@@ -296,16 +294,18 @@ impl ThresholdBody {
 
     /// Returns the body script.
     pub fn to_body(&self) -> Vec<u8> {
-        let push = push_required(self.required);
-        let mut body = Vec::with_capacity(self.keys.len() * KEY_ENTRY_BYTES + push.len() + 1);
-        for (position, key) in self.keys.iter().enumerate() {
-            body.push(PUSH_PUBLIC_KEY);
-            body.extend_from_slice(key.as_bytes());
-            body.push(check_opcode(position));
-        }
-        body.extend_from_slice(&push);
-        body.push(OP_NUMEQUAL);
-        body
+        let key_entries = self.keys.iter().enumerate().flat_map(|(position, key)| {
+            [
+                push_key(key),
+                // `zcash_script` decodes the PQ check opcodes as unknown opcodes.
+                PossiblyBad::from(Bad::Unknown(check_opcode(position))),
+            ]
+        });
+        let threshold = [
+            PossiblyBad::from(push_num(i64::from(self.required))),
+            PossiblyBad::from(op::NUMEQUAL),
+        ];
+        script::Component(key_entries.chain(threshold).collect::<Vec<_>>()).to_bytes()
     }
 
     /// Returns the format-0 commitment to the body.
