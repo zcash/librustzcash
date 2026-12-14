@@ -78,6 +78,11 @@
 //! committed before this migration was, in fact, evaluated under.
 //!
 //! [`orchard_ironwood_migration_tables`]: super::orchard_ironwood_migration_tables
+#![cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`backfill_txids`]: self"
+)]
 
 use std::collections::HashSet;
 

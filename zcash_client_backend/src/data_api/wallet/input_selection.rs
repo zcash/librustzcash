@@ -596,6 +596,11 @@ impl<T> NonEmptyBTreeSet<T> {
 /// The default permits every shielded pool present in the build and no transparent spending,
 /// preserving the historical fully-shielded behavior while letting a caller restrict the set to,
 /// for example, `{Orchard}` to forbid pool crossing.
+#[cfg_attr(
+    not(feature = "transparent-inputs"),
+    doc = "",
+    doc = "[`TransparentSpendPolicy`]: self"
+)]
 #[derive(Clone, Debug)]
 pub struct SpendPolicy {
     shielded: BTreeSet<ShieldedPool>,

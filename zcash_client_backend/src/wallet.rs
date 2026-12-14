@@ -131,6 +131,12 @@ pub use crate::data_api::locking::LockOwner;
 ///   the decrypted [`Note`], since the recipient address is not itself externally
 ///   meaningful) or transparent (in which case what is recorded is the on-chain-observable
 ///   recipient address, since transparent outputs carry no analogous decryptable payload).
+#[cfg_attr(
+    not(feature = "transparent-inputs"),
+    doc = "",
+    doc = "[`Self::EphemeralTransparent`]: Self",
+    doc = "[`Self::InternalTransparent`]: Self"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recipient<AccountId> {
     /// An output sent to a recipient external to the wallet.

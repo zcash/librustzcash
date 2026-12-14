@@ -676,7 +676,7 @@ impl Advance {
 ///   none to two transactions sit between broadcast and mining), and it is the only check for
 ///   transactions the kernel will never name as a step;
 /// - per PROVED transaction, one PCZT parse and txid derivation
-///   ([`pczt_txid`](crate::pczt_txid::pczt_txid)) plus the same indexed lookup, catching a
+///   ([`pczt_txid`]) plus the same indexed lookup, catching a
 ///   broadcast the consumer failed to record. This is the sweep's only per-row cost that is not a
 ///   database query, and it is paid on a set that empties as transactions are broadcast. A store
 ///   that persists each transaction's derived id could answer from there instead; nothing here
@@ -723,10 +723,22 @@ impl Advance {
 /// dispatched it offers proving work in the same loop — so a wallet honoring the separation stops
 /// driving the migration after broadcasting and leaves the offered proving work to its next sync
 /// wake-up.
-///
-/// [`prove_transfer`]: crate::engine::prove_transfer
-/// [`prove_preparation`]: crate::engine::prove_preparation
-/// [`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer
+#[cfg_attr(
+    feature = "orchard",
+    doc = "",
+    doc = "[`pczt_txid`]: crate::pczt_txid::pczt_txid",
+    doc = "[`prove_preparation`]: crate::engine::prove_preparation",
+    doc = "[`prove_transfer`]: crate::engine::prove_transfer",
+    doc = "[`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer"
+)]
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`pczt_txid`]: crate",
+    doc = "[`prove_preparation`]: crate::engine",
+    doc = "[`prove_transfer`]: crate::engine",
+    doc = "[`rebuild_expired_transfer`]: crate::engine"
+)]
 pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
     store: &mut St,
     state: &mut MigrationState,
