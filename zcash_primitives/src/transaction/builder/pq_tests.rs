@@ -316,7 +316,7 @@ mod signing {
         fn new() -> Self {
             Self(SigningKey::from_seed(
                 KeyMode::Regular,
-                [7; pq::bonsai::SECRET_BYTES],
+                &mut [7; pq::bonsai::SECRET_BYTES],
                 [8; pq::bonsai::PUBLIC_SEED_BYTES],
             ))
         }

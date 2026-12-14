@@ -323,10 +323,12 @@ impl SigningKey {
             KeyMode::Regular => zpq_blake2_160::KeyMode::Regular,
             KeyMode::HighVolume => zpq_blake2_160::KeyMode::Custody,
         };
-        // The scheme erases the copy of the secret that it receives.
+        // The scheme's constructor erases the buffer that it receives, so it is given a
+        // copy and `secret` keeps its bytes.
+        let mut scheme_secret = secret.0.clone();
         Self(zpq_blake2_160::SigningKey::from_seed(
             scheme_mode,
-            *secret.0,
+            &mut scheme_secret,
             *public_seed,
         ))
     }

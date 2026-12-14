@@ -274,7 +274,11 @@ mod tests {
 
     /// A Bonsai key determined by `seed`.
     fn signing_key(seed: u8) -> SigningKey {
-        SigningKey::from_seed(KeyMode::Regular, [seed; 2 * N], [seed.wrapping_add(1); N])
+        SigningKey::from_seed(
+            KeyMode::Regular,
+            &mut [seed; 2 * N],
+            [seed.wrapping_add(1); N],
+        )
     }
 
     /// The Bonsai output that commits to `body`.

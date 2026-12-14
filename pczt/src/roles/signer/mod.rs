@@ -1607,7 +1607,7 @@ mod pq_security_tests {
     };
 
     fn key(seed: u8) -> SigningKey {
-        SigningKey::from_seed(KeyMode::Regular, [seed; 40], [seed + 1; 20])
+        SigningKey::from_seed(KeyMode::Regular, &mut [seed; 40], [seed + 1; 20])
     }
 
     fn input(index: u32, key: &SigningKey) -> PqInput {
