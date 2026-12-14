@@ -4729,7 +4729,7 @@ pub trait WalletWrite:
     /// Stores post-quantum P2SH receivers of the given account in the external key scope.
     ///
     /// The receiver at index `i` is [`pq_receiver`] of the key at
-    /// [`PqKeyOrigin::new`]`(network, account, External, i, scheme, mode)`.
+    /// [`PqKeyOrigin::zip333`]`(network, account, External, i, scheme, mode)`.
     /// The wallet cannot verify this relation from public data. All indices of an account use
     /// the same mode, and the account's signer must retain the derivation parameters for restore.
     ///
@@ -4752,7 +4752,7 @@ pub trait WalletWrite:
     /// the error and committing the transaction can commit receivers inserted before the failure.
     ///
     /// [`pq_receiver`]: zcash_keys::keys::transparent::pq::pq_receiver
-    /// [`PqKeyOrigin::new`]: zcash_keys::keys::transparent::pq::PqKeyOrigin::new
+    /// [`PqKeyOrigin::zip333`]: zcash_keys::keys::transparent::pq::PqKeyOrigin::zip333
     /// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
     #[cfg(feature = "transparent-inputs")]
     fn store_pq_p2sh_receivers(

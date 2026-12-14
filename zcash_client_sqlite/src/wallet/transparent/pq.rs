@@ -1497,7 +1497,7 @@ mod tests {
         let start = *request.indices().start();
         let receivers = (start.to_u32()..=request.indices().end().to_u32())
             .map(|i| {
-                let origin = PqKeyOrigin::new(
+                let origin = PqKeyOrigin::zip333(
                     network,
                     zip32_account,
                     Scope::External,
