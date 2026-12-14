@@ -482,6 +482,7 @@ mod tests {
         wallet::{
             KeyScope, ViewingKey, add_account,
             encoding::{TransparentCoinKind, encode_diversifier_index_be},
+            transparent::get_wallet_transparent_output,
         },
     };
 
@@ -1690,7 +1691,7 @@ mod tests {
         }
 
         #[test]
-        fn received_pq_coin_is_returned_and_counted(
+        fn received_pq_coin_is_counted_but_not_spendable(
             generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
         ) {
             let mut st = setup();
@@ -1706,13 +1707,17 @@ mod tests {
             let outpoint = output.outpoint();
             st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
 
-            // The coin.
+            // The wallet holds the coin, and does not offer the coin as a spendable output.
             let target_height = next_height(&st);
-            let stored = st
+            let unspent = st
                 .wallet()
-                .get_unspent_transparent_output(output.outpoint(), target_height)
-                .unwrap()
+                .get_unspent_transparent_output(outpoint, target_height)
                 .unwrap();
+            prop_assert_eq!(unspent, None);
+            let stored =
+                get_wallet_transparent_output(&st.wallet().db().conn, st.network(), outpoint, None)
+                    .unwrap()
+                    .unwrap();
             prop_assert_eq!(stored.coin(), generated.coin());
             prop_assert_eq!(stored.recipient(), exp_receiver);
             prop_assert_eq!(stored.recipient_account(), Some(&exp_account));

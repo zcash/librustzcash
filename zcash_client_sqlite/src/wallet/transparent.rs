@@ -2246,7 +2246,9 @@ pub(crate) fn get_received_output_value(
 /// # Parameters
 /// - `outpoint`: The identifier for the output to be retrieved.
 /// - `target_height`: The target height of a transaction under construction that will spend the
-///   returned output. If this is `None`, no spendability checks are performed.
+///   returned output. If this is `None`, no spendability checks are performed. If this is
+///   `Some`, the function returns no output that pays a post-quantum receiver, because the
+///   wallet cannot spend such an output.
 pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -2277,6 +2279,7 @@ pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
                  ({}) -- the transaction is unexpired
                  AND u.id NOT IN ({}) -- and the output is unspent
                  AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
+                 AND u.coin_kind = :legacy_coin_kind -- the wallet can spend legacy coins only
              )
          )",
         tx_unexpired_condition(params, "t"),
@@ -2288,11 +2291,13 @@ pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
     let output_index = outpoint.n();
     let target_height_arg = target_height.map(u32::from);
     let allow_unspendable = target_height.is_none();
+    let legacy_coin_kind = TransparentCoinKind::Legacy.encode();
     let sql_params: Vec<(&str, &dyn ToSql)> = vec![
         (":txid", &txid_bytes),
         (":output_index", &output_index),
         (":target_height", &target_height_arg),
         (":allow_unspendable", &allow_unspendable),
+        (":legacy_coin_kind", &legacy_coin_kind),
     ];
 
     let result: Result<Option<WalletTransparentOutput<_>>, SqliteClientError> = stmt_select_utxo
