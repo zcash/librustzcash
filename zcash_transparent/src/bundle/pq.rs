@@ -317,15 +317,17 @@ pub enum SpendBody {
 impl SpendBody {
     /// Parses `body` as a Bonsai single-key body or a threshold body.
     ///
-    /// Returns `None` for any other body. A script that follows the threshold template but
-    /// has an invalid key count, a key that occurs twice or an invalid threshold also gives
-    /// `None`.
-    pub fn parse(body: &[u8]) -> Option<Self> {
+    /// # Errors
+    ///
+    /// - [`threshold::ThresholdBodyError::NotThresholdBody`] if `body` is neither a
+    ///   single-key body nor a script of the threshold template.
+    /// - The other errors of [`threshold::ThresholdBody::parse`] if `body` is a script of
+    ///   the threshold template with an invalid key count, a key that occurs twice or an
+    ///   invalid threshold.
+    pub fn parse(body: &[u8]) -> Result<Self, threshold::ThresholdBodyError> {
         match bonsai::parse_single_key_body(body) {
-            Some(key) => Some(Self::SingleKey(bonsai::PublicKey::from_array(*key))),
-            None => threshold::ThresholdBody::parse(body)
-                .ok()
-                .map(Self::Threshold),
+            Some(key) => Ok(Self::SingleKey(bonsai::PublicKey::from_array(*key))),
+            None => threshold::ThresholdBody::parse(body).map(Self::Threshold),
         }
     }
 

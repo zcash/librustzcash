@@ -39,10 +39,12 @@ impl<V> Bundle<V> {
     ///   for each PQ input.
     /// - [`SpendFinalizerError::InvalidPqBody`] if a body is missing, does not match its
     ///   coin, or is neither a single-key nor a threshold body.
-    /// - [`SpendFinalizerError::InvalidSignature`] if a stored signature by a key of the body
-    ///   does not verify.
-    /// - [`SpendFinalizerError::MissingSignature`] if fewer keys have signed than the body
-    ///   requires.
+    /// - [`SpendFinalizerError::InvalidPqSignature`] if a stored signature by a key of the
+    ///   body does not verify. The error names the input and the key. One such signature
+    ///   stops the role, also when enough other keys have signed: the party that combined
+    ///   the signatures removes it and runs the role again.
+    /// - [`SpendFinalizerError::MissingPqSignatures`] if fewer keys have signed than the body
+    ///   requires. The error names the input and holds both numbers.
     /// - [`SpendFinalizerError::InvalidPqInputScript`] if the input script exceeds a limit
     ///   of ZIP 273.
     ///
@@ -52,16 +54,19 @@ impl<V> Bundle<V> {
         if digests.len() != self.pq_inputs.len() {
             return Err(SpendFinalizerError::InvalidPqDigestCount);
         }
-        for (input, digest) in self.pq_inputs.iter_mut().zip(digests) {
+        for (input_index, (input, digest)) in self.pq_inputs.iter_mut().zip(digests).enumerate() {
             let body = input
                 .spend_body()
                 .map_err(SpendFinalizerError::InvalidPqBody)?;
             for key in body.keys() {
                 if let Some(signature_bytes) = input.partial_signatures.get(key.as_bytes()) {
-                    let signature = bonsai::Signature::from_bytes(signature_bytes)
-                        .map_err(|_| SpendFinalizerError::InvalidSignature)?;
-                    if !key.verify(digest, &signature) {
-                        return Err(SpendFinalizerError::InvalidSignature);
+                    let valid = bonsai::Signature::from_bytes(signature_bytes)
+                        .is_ok_and(|signature| key.verify(digest, &signature));
+                    if !valid {
+                        return Err(SpendFinalizerError::InvalidPqSignature {
+                            input_index,
+                            key: *key,
+                        });
                     }
                 }
             }
@@ -69,11 +74,21 @@ impl<V> Bundle<V> {
                 |key: &bonsai::PublicKey| input.partial_signatures.get(key.as_bytes());
             let arguments: Vec<&[u8]> = match &body {
                 SpendBody::SingleKey(key) => {
-                    vec![&signature_of(key).ok_or(SpendFinalizerError::MissingSignature)?[..]]
+                    let signature =
+                        signature_of(key).ok_or(SpendFinalizerError::MissingPqSignatures {
+                            input_index,
+                            found: 0,
+                            required: SINGLE_SIGNATURE,
+                        })?;
+                    vec![&signature[..]]
                 }
                 SpendBody::Threshold(threshold) => threshold
                     .spend_arguments(signature_of)
-                    .map_err(|_| SpendFinalizerError::MissingSignature)?,
+                    .map_err(|e| SpendFinalizerError::MissingPqSignatures {
+                        input_index,
+                        found: e.found(),
+                        required: e.required(),
+                    })?,
             };
             // `spend_body` succeeded, so the input has a body and this error cannot occur.
             let body_script = input
@@ -313,6 +328,24 @@ pub enum SpendFinalizerError {
     /// The PQ input script exceeds ZIP 273 limits.
     #[cfg(feature = "pq-verification")]
     InvalidPqInputScript(crate::bundle::pq::InputScriptError),
+    /// A stored signature of a PQ input, by a key of the input's body, does not verify.
+    #[cfg(feature = "pq-verification")]
+    InvalidPqSignature {
+        /// The position of the input in the PQ inputs of the bundle.
+        input_index: usize,
+        /// The key of the body that the signature is stored for.
+        key: bonsai::PublicKey,
+    },
+    /// Fewer keys of the body of a PQ input have a signature than the body requires.
+    #[cfg(feature = "pq-verification")]
+    MissingPqSignatures {
+        /// The position of the input in the PQ inputs of the bundle.
+        input_index: usize,
+        /// The number of keys of the body that have a signature.
+        found: usize,
+        /// The number of signatures that the body requires.
+        required: u8,
+    },
     /// A partial signature's sighash type is not permitted by the Spend Finalizer's
     /// [`SighashPolicy`].
     DisallowedSighashType(SighashType),
@@ -570,10 +603,10 @@ mod tests {
 
 #[cfg(all(test, feature = "pq-verification"))]
 mod pq_tests {
-    use alloc::{collections::BTreeMap, vec};
+    use alloc::{collections::BTreeMap, vec, vec::Vec};
 
     use crate::{
-        bundle::pq::{Commitment, bonsai},
+        bundle::pq::{Commitment, bonsai, threshold::ThresholdBodyError},
         pczt::{Bundle, PqInput, SpendFinalizerError, VerifyError},
     };
 
@@ -588,7 +621,6 @@ mod pq_tests {
             },
             pczt::SignerError,
         },
-        alloc::vec::Vec,
         zcash_script::script::Code,
     };
 
@@ -633,7 +665,8 @@ mod pq_tests {
             Bundle::parse_with_pq(vec![], vec![], vec![invalid_signature], vec![]).unwrap();
         assert!(matches!(
             bundle.finalize_pq_spends(&[[0; 32]]),
-            Err(SpendFinalizerError::InvalidSignature)
+            Err(SpendFinalizerError::InvalidPqSignature { input_index: 0, key })
+                if key == bonsai::PublicKey::from_array([1; bonsai::PUBLIC_KEY_BYTES])
         ));
         assert!(bundle.pq_inputs[0].input_script.is_none());
         assert_eq!(bundle.pq_inputs[0].partial_signatures.len(), 1);
@@ -681,7 +714,40 @@ mod pq_tests {
             Bundle::parse_with_pq(vec![], vec![], vec![signed_by(&keys[2..])], vec![]).unwrap();
         assert!(matches!(
             bundle.finalize_pq_spends(&[digest]),
-            Err(SpendFinalizerError::MissingSignature)
+            Err(SpendFinalizerError::MissingPqSignatures {
+                input_index: 0,
+                found: 1,
+                required: 2
+            })
+        ));
+        // The second PQ input has two valid signatures, and a third one for another digest.
+        // The role stops, and names that input and the key of the third signature.
+        let mut with_invalid = signed_by(&keys[..2]);
+        with_invalid.partial_signatures.insert(
+            *keys[2].public_key().as_bytes(),
+            *keys[2].sign(&[8; 32]).as_bytes(),
+        );
+        let mut bundle = Bundle::parse_with_pq(
+            vec![],
+            vec![],
+            vec![signed_by(&keys[..2]), with_invalid],
+            vec![],
+        )
+        .unwrap();
+        assert!(matches!(
+            bundle.finalize_pq_spends(&[digest, digest]),
+            Err(SpendFinalizerError::InvalidPqSignature { input_index: 1, key })
+                if key == keys[2].public_key()
+        ));
+        // A single-key input without a signature gives both numbers too.
+        let mut bundle = Bundle::parse_with_pq(vec![], vec![], vec![input()], vec![]).unwrap();
+        assert!(matches!(
+            bundle.finalize_pq_spends(&[digest]),
+            Err(SpendFinalizerError::MissingPqSignatures {
+                input_index: 0,
+                found: 0,
+                required: 1
+            })
         ));
         // With all three signatures, the finalizer uses exactly two, and the input script
         // spends the coin.
@@ -720,6 +786,35 @@ mod pq_tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn a_refused_body_keeps_its_reason() {
+        let with_body = |body: Vec<u8>| {
+            let mut input = input();
+            input.commitment = Commitment::from_body(&body);
+            input.body = Some(body);
+            input
+        };
+        // `<K1> OP_CHECKPQSIG OP_1 OP_NUMEQUAL`: the threshold template with one key.
+        let mut one_key = vec![0x28];
+        one_key.extend_from_slice(&[1; bonsai::PUBLIC_KEY_BYTES]);
+        one_key.extend_from_slice(&[0xba, 0x51, 0x9c]);
+        assert!(matches!(
+            with_body(one_key).spend_body(),
+            Err(VerifyError::InvalidThresholdBody(
+                ThresholdBodyError::KeyCount(1)
+            ))
+        ));
+        // `OP_1`: not a script of either template.
+        let mut bundle =
+            Bundle::parse_with_pq(vec![], vec![], vec![with_body(vec![0x51])], vec![]).unwrap();
+        assert!(matches!(
+            bundle.finalize_pq_spends(&[[0; 32]]),
+            Err(SpendFinalizerError::InvalidPqBody(
+                VerifyError::UnsupportedPqBody
+            ))
+        ));
     }
 
     /// A signer refuses a threshold body whose keys are not sorted, as the draft Revision 1

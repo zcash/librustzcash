@@ -5,7 +5,9 @@ use crate::address::TransparentAddress;
 #[cfg(feature = "pq-verification")]
 use {
     super::PqKeyOrigin,
-    crate::bundle::pq::{Commitment, Format, Scheme, SpendBody, bonsai},
+    crate::bundle::pq::{
+        Commitment, Format, Scheme, SpendBody, bonsai, threshold::ThresholdBodyError,
+    },
     core::borrow::Borrow,
 };
 
@@ -227,11 +229,19 @@ impl<V> super::PqInput<V> {
     /// - The errors of [`Self::verify_body`].
     /// - [`VerifyError::MissingPqBody`] if the input has no body.
     /// - [`VerifyError::UnsupportedPqBody`] if the body is neither a single-key body nor a
-    ///   threshold body.
+    ///   script of the threshold template.
+    /// - [`VerifyError::InvalidThresholdBody`] if the body is a script of the threshold
+    ///   template with an invalid key count, a key that occurs twice or an invalid
+    ///   threshold.
     pub fn spend_body(&self) -> Result<SpendBody, VerifyError> {
         self.verify_body()?;
         let body = self.body.as_deref().ok_or(VerifyError::MissingPqBody)?;
-        SpendBody::parse(body).ok_or(VerifyError::UnsupportedPqBody)
+        SpendBody::parse(body).map_err(|e| match e {
+            ThresholdBodyError::NotThresholdBody => VerifyError::UnsupportedPqBody,
+            ThresholdBodyError::KeyCount(_)
+            | ThresholdBodyError::Required { .. }
+            | ThresholdBodyError::DuplicateKey => VerifyError::InvalidThresholdBody(e),
+        })
     }
 
     /// Returns the parsed body of this input, for a party that signs the input.
@@ -293,9 +303,13 @@ pub enum VerifyError {
     /// The PQ input has no body.
     #[cfg(feature = "pq-verification")]
     MissingPqBody,
-    /// The body is neither a single-key body nor a threshold body.
+    /// The body is neither a single-key body nor a script of the threshold template.
     #[cfg(feature = "pq-verification")]
     UnsupportedPqBody,
+    /// The body is a script of the threshold template, but it is not a valid threshold
+    /// body. Holds the reason.
+    #[cfg(feature = "pq-verification")]
+    InvalidThresholdBody(ThresholdBodyError),
     /// The body is a threshold body, but the operation takes no key. The caller must use
     /// an operation that names the key that signs.
     #[cfg(feature = "pq-verification")]

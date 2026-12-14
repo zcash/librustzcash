@@ -69,7 +69,7 @@ pub struct ThresholdBody {
     keys: Vec<PublicKey>,
 }
 
-/// An error in building, parsing or spending a [`ThresholdBody`].
+/// An error in building or parsing a [`ThresholdBody`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ThresholdBodyError {
@@ -86,14 +86,39 @@ pub enum ThresholdBodyError {
     },
     /// A key occurs more than once.
     DuplicateKey,
-    /// Fewer keys have a signature than the threshold requires.
-    NotEnoughSignatures {
-        /// The number of keys that have a signature.
-        found: usize,
-        /// The threshold.
-        required: u8,
-    },
 }
+
+/// The error of a spend of a [`ThresholdBody`]: fewer keys have a signature than the
+/// threshold requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotEnoughSignatures {
+    found: usize,
+    required: u8,
+}
+
+impl NotEnoughSignatures {
+    /// Returns the number of keys of the body that have a signature.
+    pub fn found(&self) -> usize {
+        self.found
+    }
+
+    /// Returns the threshold of the body.
+    pub fn required(&self) -> u8 {
+        self.required
+    }
+}
+
+impl fmt::Display for NotEnoughSignatures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} keys have a signature, but {} are required",
+            self.found, self.required
+        )
+    }
+}
+
+impl core::error::Error for NotEnoughSignatures {}
 
 impl fmt::Display for ThresholdBodyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -109,12 +134,6 @@ impl fmt::Display for ThresholdBodyError {
                 write!(f, "a threshold of {required} is invalid for {keys} keys")
             }
             Self::DuplicateKey => f.write_str("a key occurs twice in the threshold body"),
-            Self::NotEnoughSignatures { found, required } => {
-                write!(
-                    f,
-                    "{found} keys have a signature, but {required} are required"
-                )
-            }
         }
     }
 }
@@ -280,12 +299,11 @@ impl ThresholdBody {
     ///
     /// # Errors
     ///
-    /// [`ThresholdBodyError::NotEnoughSignatures`] if fewer keys than the threshold have a
-    /// signature.
+    /// [`NotEnoughSignatures`] if fewer keys than the threshold have a signature.
     pub fn spend_arguments<'a>(
         &self,
         signature_of: impl Fn(&PublicKey) -> Option<&'a [u8; SIGNATURE_BYTES]>,
-    ) -> Result<Vec<&'a [u8]>, ThresholdBodyError> {
+    ) -> Result<Vec<&'a [u8]>, NotEnoughSignatures> {
         let mut used = 0;
         let mut arguments: Vec<&'a [u8]> = Vec::with_capacity(self.keys.len());
         for key in &self.keys {
@@ -298,7 +316,7 @@ impl ThresholdBody {
             }
         }
         if used < usize::from(self.required) {
-            return Err(ThresholdBodyError::NotEnoughSignatures {
+            return Err(NotEnoughSignatures {
                 found: used,
                 required: self.required,
             });
@@ -312,7 +330,7 @@ impl ThresholdBody {
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use super::{MAX_KEYS, ThresholdBody, ThresholdBodyError};
+    use super::{MAX_KEYS, NotEnoughSignatures, ThresholdBody, ThresholdBodyError};
     use crate::bundle::pq::bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES};
 
     fn key(id: u8) -> PublicKey {
@@ -471,7 +489,7 @@ mod tests {
         assert_eq!(arguments, [&[][..], &two[..], &one[..]]);
         assert_eq!(
             body.spend_arguments(|key| (key.as_bytes()[0] == 2).then_some(&two)),
-            Err(ThresholdBodyError::NotEnoughSignatures {
+            Err(NotEnoughSignatures {
                 found: 1,
                 required: 2
             })
