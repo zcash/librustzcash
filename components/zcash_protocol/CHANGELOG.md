@@ -10,12 +10,9 @@ workspace.
 
 ## [Unreleased]
 
-## [0.12.0-pre.1] - 2026-12-10
+## [0.12.0] - 2026-12-13
 
-### Changed
-- `zcash_protocol::consensus::TestNetwork` now activates NU8 at height `4726000`.
-
-## [0.12.0-pre.0] - 2026-12-09
+This release sets the NU8 mainnet activation height to 3685000.
 
 ### Added
 - `core::error::Error` for `zcash_protocol::value::BalanceError` without `std`.
@@ -24,12 +21,16 @@ workspace.
   OVERWINTER_DEFAULT_TX_EXPIRY_DELTA, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
   NU7_DEFAULT_TX_EXPIRY_DELTA}`
 - `zcash_protocol::zip318::REFERENCE_BLOCK_SPACING`
-- `zcash_protocol::consensus::{NetworkUpgrade::Nu8, BranchId::Nu8}`. NU8 has
-  no activation height on `MainNetwork` or `TestNetwork`.
-- `zcash_protocol::local_consensus::LocalNetwork::nu8`
+- `zcash_protocol::consensus::{NetworkUpgrade::Nu8, BranchId::Nu8}`. NU8
+  activates at height `3685000` on `MainNetwork` and at height `4726000` on
+  `TestNetwork`.
+- `zcash_protocol::consensus::BranchId::supports_v7_transactions`
+- `zcash_protocol::local_consensus::LocalNetwork::{new, activating_through}`
+- `zcash_protocol::local_consensus::ActivationOrderError`
+- `zcash_protocol::local_consensus::testing::arb_local_network`
 
 ### Changed
-- Migrated to `zcash_encoding 0.6.0-pre.0`.
+- Migrated to `zcash_encoding 0.6.0`.
 - MSRV is now 1.91.
 - `zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID}` are now
   available without `zcash_unstable="nutachyon"`.
@@ -41,8 +42,21 @@ workspace.
   network upgrades activate in the order of
   `zcash_protocol::consensus::UPGRADES_IN_ORDER`. The results of functions
   that take consensus parameters are unspecified for an implementation that
-  violates it, including a `zcash_protocol::local_consensus::LocalNetwork`
-  whose activation heights are out of order.
+  violates it.
+- The fields of `zcash_protocol::local_consensus::LocalNetwork` are no longer
+  public, so that a `LocalNetwork` always activates its network upgrades in
+  order.
+  - Construct one with `LocalNetwork::new`, which takes activation steps in
+    place of one height per upgrade. A step `(upgrade, height)` activates at
+    `height` every upgrade up to and including `upgrade` that no earlier step
+    activates, so a struct literal that set each field to `Some` becomes one
+    step per upgrade, and upgrades that shared a height need only one step.
+  - In place of struct update syntax, `LocalNetwork::activating_through`
+    activates further upgrades on an existing network.
+  - Read an activation height with
+    `Parameters::activation_height(NetworkUpgrade)` in place of a field.
+  - A set of heights in which a later upgrade activates below an earlier one,
+    or without it, can no longer be expressed.
 
 ### Deprecated
 - `zcash_protocol::zip318::BlockSpacing::nu7_activation`. Use
