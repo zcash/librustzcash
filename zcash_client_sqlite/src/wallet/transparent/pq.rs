@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, num::NonZeroU32, ops::RangeInclusive};
 
 use rusqlite::{OptionalExtension, named_params};
 use zcash_address::unified::PqP2shReceiver;
+use zcash_client_backend::data_api::Account as _;
 use zcash_keys::{
     address::UnifiedAddress,
     keys::{
@@ -25,7 +26,7 @@ use crate::{
     AccountRef,
     error::SqliteClientError,
     wallet::{
-        KeyScope, chain_tip_height,
+        Account, KeyScope, chain_tip_height,
         encoding::{ReceiverFlags, encode_diversifier_index_be},
     },
 };
@@ -283,11 +284,13 @@ pub(crate) fn store_uivk_receivers<P: consensus::Parameters>(
 /// Inputs:
 /// - `conn`: the transaction that holds the write, so that a caller can make this operation
 ///   atomic with others.
+/// - `params`: the network parameters used to encode the address.
 /// - `gap_limits`: the gap limits of the wallet.
-/// - `account_id`: the account.
+/// - `account`: the account.
 ///
 /// Outputs: the post-quantum-only Unified Address that the wallet stores for the issued key
-/// index, and that key index. Returns an error in these cases:
+/// index, and that key index. A receiver that matches the UIVK's list at its key index
+/// inherits the key's expiry bounds. Returns an error in these cases:
 /// - [`SqliteClientError::ChainHeightUnknown`], if the wallet knows no chain tip.
 /// - [`SqliteClientError::PqReceiversNotProvisioned`], if each stored receiver in the window is
 ///   issued or has received an output, and the window holds key indices
@@ -300,16 +303,18 @@ pub(crate) fn store_uivk_receivers<P: consensus::Parameters>(
 /// - The errors of [`used_key_indices`] and [`provisioned_len`], and
 ///   [`SqliteClientError::DbError`] if a statement fails.
 ///
-/// Side effects: sets the exposure height of the row of the issued key index to the chain tip.
-/// The function writes nothing when it returns an error.
+/// Side effects: stores the issued address encoding and sets its exposure height to the chain
+/// tip in the same update. The function writes nothing when it returns an error.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333
 /// [`SETTLEMENT_DEPTH`]: zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH
-pub(crate) fn issue_address(
+pub(crate) fn issue_address<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
+    params: &P,
     gap_limits: &GapLimits,
-    account_id: AccountRef,
+    account: &Account,
 ) -> Result<(UnifiedAddress, PqKeyIndex), SqliteClientError> {
+    let account_id = account.internal_id();
     let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
     let settled: BTreeSet<PqKeyIndex> = match settled_at_or_below(chain_tip) {
         Some(height) => used_key_indices(conn, account_id, KeyScope::PqExternal, Some(height))?,
@@ -365,17 +370,31 @@ pub(crate) fn issue_address(
     };
     let key_index = decode_key_index::<PqKeyIndex>(key_index)?;
     let receiver = decode_receiver(&receiver_bytes, key_index)?;
+    let uivk = account.uivk();
+    let listed_receiver = uivk.pq_p2sh().and_then(|list| {
+        let index = usize::try_from(key_index.to_u32()).ok()?;
+        list.get(index)
+    });
+    let (expiry_height, expiry_time) = if listed_receiver == Some(receiver) {
+        (uivk.expiry_height(), uivk.expiry_time())
+    } else {
+        (None, None)
+    };
     let ua = UnifiedAddress::from_pq_p2sh_receiver(
         #[cfg(feature = "orchard")]
         None,
         receiver,
-        None,
-        None,
+        expiry_height,
+        expiry_time,
     );
 
     conn.execute(
-        "UPDATE addresses SET exposed_at_height = :height WHERE id = :id",
-        named_params![":height": u32::from(chain_tip), ":id": row_id],
+        "UPDATE addresses SET address = :address, exposed_at_height = :height WHERE id = :id",
+        named_params![
+            ":address": ua.encode(params),
+            ":height": u32::from(chain_tip),
+            ":id": row_id,
+        ],
     )?;
     Ok((ua, key_index))
 }
@@ -398,8 +417,8 @@ mod tests {
     use assert_matches::assert_matches;
     use rusqlite::{OptionalExtension as _, named_params};
     use zcash_address::unified::{
-        Encoding as _, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision, Typecode, Uitem,
-        Uivk,
+        Encoding as _, Ivk, MetadataItem, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision,
+        Typecode, Uitem, Uivk,
     };
     use zcash_client_backend::data_api::{
         Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
@@ -414,7 +433,10 @@ mod tests {
         },
     };
     use zcash_primitives::block::BlockHash;
-    use zcash_protocol::{consensus::Parameters as _, local_consensus::LocalNetwork};
+    use zcash_protocol::{
+        consensus::{BlockHeight, Parameters as _},
+        local_consensus::LocalNetwork,
+    };
     use zip32::DiversifierIndex;
 
     use crate::{
@@ -1130,6 +1152,65 @@ mod tests {
                 .unwrap(),
             Some(issued)
         );
+    }
+
+    #[test]
+    fn issued_pq_addresses_inherit_expiry_only_for_uivk_list_receivers() {
+        let mut st = setup();
+        let expiry_height = BlockHeight::from_u32(1_000_000);
+        let expiry_time = 2_000_000_000;
+        let list = PqP2shReceivers::from_receivers(&[receiver(0), receiver(1)]).unwrap();
+        let container = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::PqP2sh(list)),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(expiry_height.into())),
+                Uitem::Metadata(MetadataItem::ExpiryTime(expiry_time)),
+            ],
+        )
+        .unwrap();
+        let uivk = UnifiedIncomingViewingKey::decode(
+            st.network(),
+            &container.encode(&st.network().network_type()),
+        )
+        .unwrap();
+        let account = import_uivk_account(&mut st, uivk);
+        // The signer supplies the same receiver as the UIVK at index 1 and extends
+        // the list of stored receivers at index 2.
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(1), &[receiver(1), receiver(2)])
+            .unwrap();
+
+        let request = UnifiedAddressRequest::PQ_P2SH_ONLY;
+        for (i, expected_expiry) in [
+            (1, (Some(expiry_height), Some(expiry_time))),
+            (2, (None, None)),
+        ] {
+            // Advance past the previous receiver, starting with the exposed default.
+            record_payment(&st, account, index(u32::from(i - 1)), [i; 32], true);
+            let paid_at = st.wallet().chain_height().unwrap().unwrap();
+            st.wallet_mut()
+                .update_chain_tip(paid_at + (SETTLEMENT_DEPTH - 1))
+                .unwrap();
+
+            let (issued, j) = st
+                .wallet_mut()
+                .get_next_available_address(account, request)
+                .unwrap()
+                .unwrap();
+            assert_eq!(j, DiversifierIndex::from(u32::from(i)));
+            assert_eq!(issued.pq_p2sh(), Some(&receiver(i)));
+            assert_eq!(
+                (issued.expiry_height(), issued.expiry_time()),
+                expected_expiry
+            );
+            let looked_up = st
+                .wallet()
+                .get_last_generated_address_matching(account, request)
+                .unwrap()
+                .unwrap();
+            assert_eq!(looked_up.encode(st.network()), issued.encode(st.network()));
+        }
     }
 
     #[test]

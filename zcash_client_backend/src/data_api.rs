@@ -4738,7 +4738,9 @@ pub trait WalletWrite:
     ///
     /// Side effects: stores each receiver that the wallet does not hold yet. The wallet ignores
     /// a receiver equal to the one stored at its key index. Implementations must apply the
-    /// update atomically: after an error, nothing is stored.
+    /// update atomically. If the implementation relies on an enclosing transaction for rollback,
+    /// the caller must propagate a provisioning error to roll back that transaction. Handling
+    /// the error and committing the transaction can commit receivers inserted before the failure.
     ///
     /// [`pq_receiver`]: zcash_keys::keys::transparent::pq::pq_receiver
     /// [`PqKeyOrigin::new`]: zcash_keys::keys::transparent::pq::PqKeyOrigin::new

@@ -1305,8 +1305,7 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
                 ),
             ));
         }
-        let (ua, key_index) =
-            transparent::pq::issue_address(conn, gap_limits, account.internal_id())?;
+        let (ua, key_index) = transparent::pq::issue_address(conn, params, gap_limits, &account)?;
         return Ok(Some((ua, DiversifierIndex::from(key_index.to_u32()))));
     }
 

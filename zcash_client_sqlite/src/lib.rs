@@ -722,8 +722,8 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
     ///
     /// This has two main uses:
     /// - Ensuring that several [`WalletRead`] and/or [`WalletWrite`] operations either
-    ///   all succeed, or nothing happens. If an error occurs inside the given function,
-    ///   any operations completed by it are rolled back.
+    ///   all succeed, or nothing happens. If the given function returns an error, its
+    ///   writes are rolled back.
     /// - Amortizing the cost of database transactionality. If several identical
     ///   operations are planned in sequence (e.g. [`WalletWrite::store_decrypted_tx`]),
     ///   this function can be used to avoid the overhead of a separate database
@@ -2873,6 +2873,10 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
     }
 
+    /// When provisioning receivers inside [`WalletDb::transactionally`], propagate a
+    /// provisioning error to roll back the enclosing transaction. If the batch fails partway
+    /// through and the closure handles the error and returns `Ok`, receivers inserted earlier
+    /// in the batch can be committed.
     #[cfg(feature = "transparent-inputs")]
     fn store_pq_p2sh_receivers(
         &mut self,
