@@ -682,9 +682,10 @@ imported names would collide, import the parent module or rename one import with
 - **Name the target type of a conversion.** Write `TransparentReceiver::from(address)`
   instead of `address.into()`. The meaning of `into()` changes without notice when the type
   of the parameter that receives the value changes.
-- **Bind arguments with `let`.** When an argument of a function or a field of a struct
-  expression is itself a call with arguments, or is gated by a `#[cfg(...)]` attribute,
-  bind the value to a named variable first, and pass the variable.
+- **Pass values, not computations.** An argument of a function, or a field of a struct
+  expression, is a variable, a constant, a closure, a reference to one of these, or a
+  constructor applied to them. Bind any other expression to a named variable with `let`
+  first, and pass the variable.
 
 ### Error Handling
 
