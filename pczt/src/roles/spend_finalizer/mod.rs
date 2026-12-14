@@ -125,7 +125,7 @@ impl SpendFinalizer {
             return Ok(Pczt {
                 global,
                 transparent: crate::transparent::Bundle::serialize_from(transparent),
-                sapling: sapling.reserialize(),
+                sapling: crate::sapling::Bundle::serialize_from(sapling),
                 orchard: crate::orchard::Bundle::serialize_from(orchard),
                 ironwood: crate::orchard::Bundle::serialize_from(ironwood),
             });

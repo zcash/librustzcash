@@ -19,13 +19,13 @@ impl super::Verifier {
             .into_parsed(anchor_requirement)
             .map_err(SaplingError::Parser)?;
 
-        f(&parsed.bundle)?;
+        f(&parsed)?;
 
         Ok(Self {
             pczt: Pczt {
                 global,
                 transparent,
-                sapling: parsed.reserialize(),
+                sapling: crate::sapling::Bundle::serialize_from(parsed),
                 orchard,
                 ironwood,
             },

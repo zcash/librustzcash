@@ -136,10 +136,10 @@ impl Signer {
             .into_parsed(anchor_requirement)
             .map_err(Error::SaplingParse)?;
 
-        f(&pczt, &mut parsed.bundle, &mut tx_modifiable).map_err(Error::Custom)?;
+        f(&pczt, &mut parsed, &mut tx_modifiable).map_err(Error::Custom)?;
 
         pczt.global.tx_modifiable = tx_modifiable;
-        pczt.sapling = parsed.reserialize();
+        pczt.sapling = crate::sapling::Bundle::serialize_from(parsed);
         validate_and_freeze(&mut pczt).map_err(Error::InvalidPczt)?;
 
         Ok(Self { pczt })

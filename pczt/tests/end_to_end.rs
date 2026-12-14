@@ -2030,6 +2030,23 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
             .is_err()
     );
 
+    // An anchor that an `update_sapling_with` closure installs is kept, and the present
+    // witness must verify against it.
+    assert!(matches!(
+        Updater::new(redacted.clone())
+            .expect("valid PCZT")
+            .update_sapling_with(|mut u| u.set_anchor(sapling::Anchor::empty_tree())),
+        Err(pczt::roles::updater::SaplingError::Witness(
+            pczt::roles::updater::WitnessUpdateError::InconsistentWitness
+        ))
+    ));
+    let closure_updated = Updater::new(redacted.clone())
+        .expect("valid PCZT")
+        .update_sapling_with(|mut u| u.set_anchor(anchor))
+        .unwrap()
+        .finish();
+    assert_eq!(closure_updated.sapling().anchor(), &Some(anchor.to_bytes()));
+
     let updated = Updater::new(redacted)
         .expect("valid PCZT")
         .set_sapling_anchor(anchor)

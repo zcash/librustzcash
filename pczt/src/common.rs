@@ -42,12 +42,6 @@ pub(crate) const DEFAULT_LOCK_TIME: u32 = 0;
 /// ZIP 248 variant 0 signature indices include every u16 value.
 pub(crate) const MAX_V7_SIGNATURE_COUNT: usize = u16::MAX as usize + 1;
 
-/// A placeholder anchor used internally when parsing a Sapling bundle for an
-/// operation that does not read the anchor's value. Zero is always a valid anchor
-/// encoding for the Sapling, Orchard, and Ironwood note commitment trees.
-#[cfg(any(test, feature = "sapling"))]
-pub(crate) const PLACEHOLDER_ANCHOR: [u8; 32] = [0; 32];
-
 /// Governs whether a non-empty shielded bundle's `anchor` must be set in order to parse
 /// it into the form used by the payment protocol crates.
 ///
@@ -109,28 +103,6 @@ impl AnchorRequirement {
     /// - Side effects: none.
     pub(crate) fn permits_absent_anchor(self, bundle_is_empty: bool) -> bool {
         matches!(self, AnchorRequirement::NotRequired) || bundle_is_empty
-    }
-
-    /// Resolves the wire `anchor` of a Sapling bundle to the anchor that the parser uses.
-    ///
-    /// - Preconditions: none.
-    /// - Inputs: `anchor` is the wire anchor of the bundle. `bundle_is_empty` is `true`
-    ///   when the bundle has no spends or outputs.
-    /// - Outputs: the wire anchor when it is present. Otherwise
-    ///   [`PLACEHOLDER_ANCHOR`] if [`Self::permits_absent_anchor`] returns `true`, and
-    ///   `None` if it returns `false`. The caller maps `None` to its own missing-anchor
-    ///   error.
-    /// - Side effects: none.
-    #[cfg(feature = "sapling")]
-    pub(crate) fn resolve(
-        self,
-        anchor: Option<[u8; 32]>,
-        bundle_is_empty: bool,
-    ) -> Option<[u8; 32]> {
-        anchor.or_else(|| {
-            self.permits_absent_anchor(bundle_is_empty)
-                .then_some(PLACEHOLDER_ANCHOR)
-        })
     }
 }
 

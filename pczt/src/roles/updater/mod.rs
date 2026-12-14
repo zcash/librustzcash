@@ -409,7 +409,7 @@ fn check_sapling_witnesses(bundle: &crate::sapling::Bundle) -> Result<(), Witnes
         .clone()
         .into_parsed(AnchorRequirement::Required)
         .map_err(|_| WitnessUpdateError::InvalidBundle)?;
-    crate::sapling::verify_witnesses_root_to_anchor(&parsed.bundle, *parsed.bundle.anchor())
+    crate::sapling::verify_witnesses_root_to_anchor(&parsed)
         .map_err(|_| WitnessUpdateError::InconsistentWitness)
 }
 
@@ -858,6 +858,33 @@ mod tests {
         assert!(matches!(
             install_anchor(BranchId::Nu6_2),
             Err(super::orchard::OrchardError::AnchorUpdate(
+                AnchorUpdateError::UnsupportedTransactionFormat
+            ))
+        ));
+    }
+
+    /// An `update_sapling_with` closure installs the anchor of an empty Sapling bundle:
+    /// the Updater keeps the anchor in a V6 PCZT, and refuses it in a V5 PCZT.
+    #[cfg(feature = "sapling")]
+    #[test]
+    fn closure_installed_sapling_anchor_is_kept_only_where_anchor_updates_are_supported() {
+        let anchor = ::sapling::Anchor::empty_tree();
+        let install_anchor = |branch: BranchId| {
+            let pczt = Creator::new(branch.into(), 0, 133, None, None)
+                .unwrap()
+                .build()
+                .unwrap();
+            Updater::new(pczt)
+                .unwrap()
+                .update_sapling_with(|mut updater| updater.set_anchor(anchor))
+        };
+
+        let updated = install_anchor(BranchId::Nu6_3).unwrap().finish();
+        assert_eq!(updated.sapling.anchor, Some(anchor.to_bytes()));
+
+        assert!(matches!(
+            install_anchor(BranchId::Nu6_2),
+            Err(super::SaplingError::AnchorUpdate(
                 AnchorUpdateError::UnsupportedTransactionFormat
             ))
         ));

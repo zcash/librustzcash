@@ -573,23 +573,27 @@ pub(crate) mod v2 {
 impl Bundle {
     /// Parses this bundle into the form used by the `sapling` crate.
     ///
-    /// If the bundle's `anchor` is absent and `anchor_requirement` is
-    /// [`AnchorRequirement::Required`], returns [`ParseError::MissingAnchor`] unless the
-    /// bundle has no spends or outputs (in which case there is nothing to prove or
-    /// extract).
+    /// - Preconditions: none.
+    /// - Inputs: `anchor_requirement` says whether the caller permits an absent anchor.
+    /// - Outputs: the parsed bundle. An absent anchor yields a bundle whose anchor is
+    ///   deferred ([ZIP 374]). Otherwise, one of these errors:
+    ///   - [`ParseError::MissingAnchor`] if the anchor is absent, the bundle has spends
+    ///     or outputs, and `anchor_requirement` is [`AnchorRequirement::Required`];
+    ///   - [`ParseError::Bundle`] if the `sapling` crate refuses a field.
+    /// - Side effects: none.
     ///
+    /// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
     /// [`AnchorRequirement::Required`]: crate::common::AnchorRequirement::Required
     pub(crate) fn into_parsed(
         self,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
-        let wire_anchor = self.anchor;
-        let anchor = anchor_requirement
-            .resolve(
-                wire_anchor,
-                self.spends.is_empty() && self.outputs.is_empty(),
-            )
-            .ok_or(ParseError::MissingAnchor)?;
+    ) -> Result<sapling::pczt::Bundle, ParseError> {
+        if self.anchor.is_none()
+            && !anchor_requirement
+                .permits_absent_anchor(self.spends.is_empty() && self.outputs.is_empty())
+        {
+            return Err(ParseError::MissingAnchor);
+        }
 
         let spends = self
             .spends
@@ -657,20 +661,13 @@ impl Bundle {
             })
             .collect::<Result<_, _>>()?;
 
-        let bundle = sapling::pczt::Bundle::parse(
+        Ok(sapling::pczt::Bundle::parse(
             spends,
             outputs,
             self.value_sum,
-            // `anchor_requirement` has already resolved an absent anchor, so the bundle is
-            // never parsed with a deferred anchor.
-            Some(anchor),
+            self.anchor,
             self.bsk.as_ref().map(|bsk| *bsk.expose_secret()),
-        )?;
-
-        Ok(Parsed {
-            bundle,
-            wire_anchor,
-        })
+        )?)
     }
 
     pub(crate) fn serialize_from(bundle: sapling::pczt::Bundle) -> Self {
@@ -754,7 +751,8 @@ impl Bundle {
             spends,
             outputs,
             value_sum: bundle.value_sum().to_raw(),
-            anchor: Some(bundle.anchor().to_bytes()),
+            // A deferred anchor (ZIP 374) is absent on the wire.
+            anchor: (!bundle.anchor_deferred()).then(|| bundle.anchor().to_bytes()),
             bsk: bundle
                 .bsk()
                 .as_ref()
@@ -802,8 +800,7 @@ impl From<sapling::pczt::ParseError> for ParseError {
 /// consistent with its anchor.
 #[cfg(feature = "sapling")]
 #[derive(Debug)]
-#[non_exhaustive]
-pub enum AnchorConsistencyError {
+pub(crate) enum AnchorConsistencyError {
     /// A spend has a `witness` but is missing note data required
     /// to compute its Merkle path root.
     IncompleteSpendData,
@@ -811,18 +808,30 @@ pub enum AnchorConsistencyError {
     WitnessDoesNotRootToAnchor,
 }
 
-/// Checks that every spend in `bundle` whose `witness` is present has a
-/// Merkle path that roots to `anchor` (\[ZIP 374\] "Anchors and pre-authorization").
+/// Checks that the present spend witnesses of a Sapling bundle root to the anchor of
+/// the bundle (\[ZIP 374\] "Anchors and pre-authorization").
 ///
-/// Zero-valued spends are skipped, as their Merkle paths are not checked by the Sapling
-/// circuit.
+/// - Preconditions: none.
+/// - Inputs: `bundle` is the parsed bundle to check.
+/// - Outputs: `Ok(())` if the anchor of `bundle` is deferred, or if the witness of each
+///   spend of non-zero value is absent or roots the spent note to the anchor. The Sapling
+///   circuit does not check the Merkle path of a spend of zero value, so the check skips
+///   such spends. Otherwise, one of these errors:
+///   - [`AnchorConsistencyError::IncompleteSpendData`] if a spend has a witness but
+///     lacks the note data that computes the root;
+///   - [`AnchorConsistencyError::WitnessDoesNotRootToAnchor`] if a witness roots the
+///     spent note to a different anchor.
+/// - Side effects: none.
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
 #[cfg(feature = "sapling")]
 pub(crate) fn verify_witnesses_root_to_anchor(
     bundle: &sapling::pczt::Bundle,
-    anchor: sapling::Anchor,
 ) -> Result<(), AnchorConsistencyError> {
+    if bundle.anchor_deferred() {
+        return Ok(());
+    }
+    let anchor = *bundle.anchor();
     for spend in bundle.spends() {
         let Some(witness) = spend.witness() else {
             continue;
@@ -849,34 +858,6 @@ pub(crate) fn verify_witnesses_root_to_anchor(
     }
 
     Ok(())
-}
-
-/// The result of parsing a Sapling bundle via [`Bundle::into_parsed`].
-///
-/// Carries the bundle's original wire `anchor` alongside the parsed form, so that
-/// [`Parsed::reserialize`] can restore it after an operation that does not itself
-/// change the anchor, even though parsing may have substituted a placeholder for it
-/// (see [ZIP 374: Anchors and pre-authorization](https://zips.z.cash/zip-0374#anchorsandpre-authorization)).
-#[cfg(feature = "sapling")]
-pub(crate) struct Parsed {
-    pub(crate) bundle: sapling::pczt::Bundle,
-    pub(crate) wire_anchor: Option<[u8; 32]>,
-}
-
-#[cfg(feature = "sapling")]
-impl Parsed {
-    /// Serializes the parsed bundle back into its wire representation, using
-    /// [`Self::wire_anchor`] as the result's `anchor` in place of any placeholder
-    /// substituted while parsing.
-    ///
-    /// Must not be used after an operation that legitimately changes the anchor;
-    /// such operations should set `wire_anchor` to the new value first.
-    pub(crate) fn reserialize(self) -> Bundle {
-        Bundle {
-            anchor: self.wire_anchor,
-            ..Bundle::serialize_from(self.bundle)
-        }
-    }
 }
 
 #[cfg(all(test, feature = "sapling"))]
@@ -927,10 +908,11 @@ mod tests {
         let output_count = bundle.outputs.len();
 
         let parsed = bundle.into_parsed(AnchorRequirement::NotRequired).unwrap();
-        assert!(parsed.bundle.spends().is_empty());
-        assert_eq!(parsed.bundle.outputs().len(), output_count);
+        assert!(parsed.anchor_deferred());
+        assert!(parsed.spends().is_empty());
+        assert_eq!(parsed.outputs().len(), output_count);
 
-        let reserialized = parsed.reserialize();
+        let reserialized = Bundle::serialize_from(parsed);
         assert!(reserialized.anchor.is_none());
         assert_eq!(reserialized.outputs.len(), output_count);
     }

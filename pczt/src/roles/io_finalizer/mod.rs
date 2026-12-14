@@ -116,7 +116,6 @@ impl IoFinalizer {
                     .map_err(ExtractError::Sighash)?
                     .as_ref();
                 sapling
-                    .bundle
                     .finalize_io(shielded_sighash, &mut rng)
                     .map_err(Error::SaplingFinalize)?;
                 if has_orchard_actions {
@@ -131,7 +130,7 @@ impl IoFinalizer {
                 }
             }
             PcztSighashData::V7(data) => {
-                let spend_sighashes = (0..sapling.bundle.spends().len())
+                let spend_sighashes = (0..sapling.spends().len())
                     .map(|index| {
                         data.signature_hash(&V7SignatureContext::SaplingSpend { index })
                             .map(|hash| *hash.as_ref())
@@ -139,7 +138,6 @@ impl IoFinalizer {
                     })
                     .collect::<Result<alloc::vec::Vec<_>, _>>()?;
                 sapling
-                    .bundle
                     .finalize_io_with_sighashes(&spend_sighashes, &mut rng)
                     .map_err(Error::SaplingFinalize)?;
 
@@ -171,7 +169,7 @@ impl IoFinalizer {
         Ok(Pczt {
             global,
             transparent: crate::transparent::Bundle::serialize_from(transparent),
-            sapling: sapling.reserialize(),
+            sapling: crate::sapling::Bundle::serialize_from(sapling),
             orchard: crate::orchard::Bundle::serialize_from(orchard),
             ironwood: crate::orchard::Bundle::serialize_from(ironwood),
         })
