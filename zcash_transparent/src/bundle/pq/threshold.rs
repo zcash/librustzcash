@@ -515,6 +515,29 @@ mod tests {
         );
     }
 
+    /// The rows of the "Size and fees" table of the draft Revision 1 of ZIP 48: the
+    /// threshold, the number of keys, the size of the body in bytes, and the size of the
+    /// input script in bytes.
+    const ZIP_48_SIZE_TABLE: [(u8, u8, usize, usize); 4] = [
+        (2, 2, 86, 15_718),
+        (2, 3, 128, 15_761),
+        (3, 5, 212, 23_661),
+        (20, 20, 843, 157_146),
+    ];
+
+    #[test]
+    fn the_body_and_spend_sizes_match_the_size_table_of_zip_48() {
+        for (required, key_count, exp_body_bytes, exp_input_script_bytes) in ZIP_48_SIZE_TABLE {
+            let body = ThresholdBody::new(required, (1..=key_count).map(key).collect()).unwrap();
+
+            let body_bytes = body.to_body().len();
+            let input_script_bytes = body.spend_script_size();
+
+            assert_eq!(body_bytes, exp_body_bytes);
+            assert_eq!(input_script_bytes, exp_input_script_bytes);
+        }
+    }
+
     #[test]
     fn spend_script_size_matches_a_built_input_script() {
         for (required, count) in [(1, 2), (2, 3), (3, 5), (20, 20)] {

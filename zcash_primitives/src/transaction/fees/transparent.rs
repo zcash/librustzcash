@@ -331,9 +331,14 @@ pub(crate) mod pq_tests {
         fees::{FeeRule as _, zip317},
     };
 
-    /// The byte count of a 2-of-3 threshold input in the draft Revision 1 of ZIP 48: a
-    /// 15,761-byte input script with two signatures.
-    const TWO_OF_THREE_INPUT_BYTES: usize = 15_806;
+    /// The rows of the "Size and fees" table of the draft Revision 1 of ZIP 48: the
+    /// threshold, the number of keys, and the size of the input in bytes.
+    const ZIP_48_INPUT_SIZE_TABLE: [(u8, u8, usize); 4] = [
+        (2, 2, 15_763),
+        (2, 3, 15_806),
+        (3, 5, 23_706),
+        (20, 20, 157_193),
+    ];
     /// The height used by fee fixtures, before the ZIP 2009 fee reduction and before NU8.
     const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
     /// The version of the transactions that spend fixture inputs; PQ inputs require v7.
@@ -449,15 +454,18 @@ pub(crate) mod pq_tests {
     }
 
     #[test]
-    fn pq_threshold_input_size_matches_the_two_of_three_of_zip_48() {
-        let keys = (1..=3)
-            .map(|id| pq::bonsai::PublicKey::from_array([id; pq::bonsai::PUBLIC_KEY_BYTES]))
-            .collect();
-        let threshold = pq::threshold::ThresholdBody::new(2, keys).unwrap();
-        assert_eq!(
-            input(script::Code(threshold.to_body())).serialized_size(VERSION),
-            InputSize::Pq(TWO_OF_THREE_INPUT_BYTES)
-        );
+    fn pq_threshold_input_sizes_match_the_size_table_of_zip_48() {
+        for (required, key_count, exp_input_bytes) in ZIP_48_INPUT_SIZE_TABLE {
+            let keys = (1..=key_count)
+                .map(|id| pq::bonsai::PublicKey::from_array([id; pq::bonsai::PUBLIC_KEY_BYTES]))
+                .collect();
+            let threshold = pq::threshold::ThresholdBody::new(required, keys).unwrap();
+            let body = script::Code(threshold.to_body());
+
+            let input_size = input(body).serialized_size(VERSION);
+
+            assert_eq!(input_size, InputSize::Pq(exp_input_bytes));
+        }
     }
 
     #[test]
