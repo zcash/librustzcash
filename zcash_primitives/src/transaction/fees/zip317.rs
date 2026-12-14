@@ -436,6 +436,7 @@ mod tests {
 
     #[cfg(feature = "non-standard-fees")]
     use super::{P2PKH_STANDARD_INPUT_SIZE, P2PKH_STANDARD_OUTPUT_SIZE};
+    use crate::transaction::fees::transparent::testing::SINGLE_KEY_INPUT_BYTES;
 
     /// The regtest NU7 activation height used by the schedule tests.
     const REGTEST_NU7_HEIGHT: BlockHeight = BlockHeight::from_u32(10);
@@ -470,7 +471,10 @@ mod tests {
         };
         assert_eq!(rule.legacy_input_bytes_per_action(&params, nu8 - 1), 150);
         assert_eq!(rule.legacy_input_bytes_per_action(&params, nu8), 160);
-        assert_eq!(actions(nu8, vec![InputSize::Pq(7_903)]), 10);
+        assert_eq!(
+            actions(nu8, vec![InputSize::Pq(SINGLE_KEY_INPUT_BYTES)]),
+            10
+        );
         assert_eq!(actions(nu8, vec![InputSize::Pq(15_806)]), 20);
         assert_eq!(
             actions(nu8, vec![InputSize::Legacy(179), InputSize::Pq(1_505)]),
@@ -577,9 +581,18 @@ mod tests {
         .unwrap();
         assert_eq!(rule.legacy_input_bytes_per_action(&params, nu8), 150);
         assert_eq!(
-            rule.fee_required(&params, nu8, [InputSize::Pq(7_903)], [], 0, 0, 0, 0)
-                .unwrap()
-                .into_u64(),
+            rule.fee_required(
+                &params,
+                nu8,
+                [InputSize::Pq(SINGLE_KEY_INPUT_BYTES)],
+                [],
+                0,
+                0,
+                0,
+                0
+            )
+            .unwrap()
+            .into_u64(),
             11_000
         );
 
@@ -592,7 +605,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            wide_rule.fee_required(&params, nu8, [InputSize::Pq(7_903)], [], 0, 0, 0, 0),
+            wide_rule.fee_required(
+                &params,
+                nu8,
+                [InputSize::Pq(SINGLE_KEY_INPUT_BYTES)],
+                [],
+                0,
+                0,
+                0,
+                0
+            ),
             Ok((REVISION_2_MARGINAL_FEE * GRACE_ACTIONS).unwrap())
         );
     }

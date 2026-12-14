@@ -9,7 +9,7 @@ use crate::transaction::fees::zip317;
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    crate::transaction::fees::transparent::pq_tests::{
+    crate::transaction::fees::transparent::testing::{
         NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS,
     },
     transparent::{builder::PqInputInfo, bundle::OutPoint},

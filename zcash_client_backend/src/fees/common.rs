@@ -991,13 +991,13 @@ impl Add for TransparentInputBytes {
 }
 
 /// Returns a `[ChangeStrategy::DustInputs]` error if some of the inputs provided
-/// to the transaction have value less than or equal to the marginal fee, and could not be
+/// to the transaction are worth no more than their standalone marginal fee, and could not be
 /// determined to have any economic value in the context of this input selection.
 ///
 /// This determination is potentially conservative in the sense that outputs
-/// with value less than or equal to the marginal fee might be excluded, even though in
+/// worth no more than their standalone marginal fee might be excluded, even though in
 /// practice they would not cause the fee to increase. Outputs with value
-/// greater than the marginal fee will never be excluded.
+/// greater than their standalone marginal fee will never be excluded.
 ///
 /// `possible_change` is a slice of [`OutputManifest`] values indicating possible
 /// combinations of how many change outputs (0 or 1) might be included in the
@@ -1351,7 +1351,13 @@ mod transparent_dust_tests {
     use zcash_primitives::transaction::{
         TxVersion,
         fees::{
-            transparent::OutputView,
+            transparent::{
+                OutputView,
+                testing::{
+                    NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS,
+                    SINGLE_KEY_INPUT_BYTES,
+                },
+            },
             zip317::{FeeError, FeeRule, GRACE_ACTIONS, marginal_fee},
         },
     };
@@ -1374,12 +1380,6 @@ mod transparent_dust_tests {
         zcash_protocol::zip318::BlockSpacing,
     };
 
-    /// The serialized size of a single-key PQ input, from ZIP 273.
-    const SINGLE_KEY_PQ_INPUT_BYTES: usize = 7_903;
-    /// The logical actions of one single-key PQ input before NU8: ceiling(7903 / 150).
-    const PRE_NU8_SINGLE_KEY_PQ_INPUT_ACTIONS: u64 = 53;
-    /// The logical actions of one single-key PQ input from NU8: ceiling(7903 / 800).
-    const NU8_SINGLE_KEY_PQ_INPUT_ACTIONS: u64 = 10;
     /// The smallest amount by which a value can exceed a dust threshold.
     const ONE_ZATOSHI: Zatoshis = Zatoshis::const_from_u64(1);
 
@@ -1453,7 +1453,7 @@ mod transparent_dust_tests {
             None,
         )
         .unwrap()
-        .with_known_input_size(SINGLE_KEY_PQ_INPUT_BYTES)
+        .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
     }
 
     fn pq_output(value: Zatoshis) -> pq::Output<Zatoshis> {
@@ -1467,8 +1467,8 @@ mod transparent_dust_tests {
     #[test]
     fn pq_input_is_dust_up_to_the_fee_it_adds() {
         for (height, actions) in [
-            (nu8() - 1, PRE_NU8_SINGLE_KEY_PQ_INPUT_ACTIONS),
-            (nu8(), NU8_SINGLE_KEY_PQ_INPUT_ACTIONS),
+            (nu8() - 1, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS),
+            (nu8(), NU8_SINGLE_KEY_INPUT_ACTIONS),
         ] {
             let cost = (marginal_fee(&TEST_NETWORK, height) * actions).unwrap();
             let dust = pq_input(cost);
@@ -1481,6 +1481,40 @@ mod transparent_dust_tests {
             let economic = pq_input((cost + ONE_ZATOSHI).unwrap());
             assert!(check(height, TxVersion::V7, &[economic], &[pq_output(cost)]).is_ok());
         }
+    }
+
+    #[test]
+    fn mixed_input_sizes_reuse_output_actions_in_preference_order() {
+        let height = nu8();
+        let marginal = marginal_fee(&TEST_NETWORK, height);
+        let pq_cost = (marginal * NU8_SINGLE_KEY_INPUT_ACTIONS).unwrap();
+        let economic = pq_input((pq_cost + ONE_ZATOSHI).unwrap());
+        let preferred = legacy_input(0, marginal);
+        let last = legacy_input(1, marginal);
+        let rejected = last.outpoint().clone();
+        // Eleven standard outputs cover the PQ input and one legacy input, but not two.
+        let inputs = [economic, preferred, last];
+        let outputs = vec![legacy_output(marginal); NU8_SINGLE_KEY_INPUT_ACTIONS as usize + 1];
+        let result = check(height, TxVersion::V7, &inputs, &outputs);
+        assert!(matches!(
+            result,
+            Err(ChangeError::DustInputs { transparent, .. }) if transparent == vec![rejected]
+        ));
+    }
+
+    #[test]
+    fn pq_output_size_makes_room_for_a_second_legacy_dust_input() {
+        let height = nu8();
+        let value = marginal_fee(&TEST_NETWORK, height);
+        let inputs = [legacy_input(0, value), legacy_input(1, value)];
+        let rejected = inputs[1].outpoint().clone();
+        let with_legacy_output = check(height, TxVersion::V7, &inputs, &[legacy_output(value)]);
+        assert!(matches!(
+            with_legacy_output,
+            Err(ChangeError::DustInputs { transparent, .. }) if transparent == vec![rejected]
+        ));
+        let with_pq_output = check(height, TxVersion::V7, &inputs, &[pq_output(value)]);
+        assert!(with_pq_output.is_ok());
     }
 
     #[test]

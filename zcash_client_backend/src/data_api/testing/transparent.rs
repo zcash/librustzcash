@@ -14,6 +14,7 @@ use transparent::{
     address::{Script, TransparentAddress},
     bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
 };
+use zcash_address::unified::{PqP2shReceiver, PqScheme};
 use zcash_keys::{
     address::{Address, TransparentReceiver},
     keys::{
@@ -687,10 +688,15 @@ where
     };
 
     // The batched query over all three addresses returns one output per address.
+    let receivers = taddrs
+        .iter()
+        .copied()
+        .map(TransparentReceiver::from)
+        .collect::<Vec<_>>();
     let all = st
         .wallet()
         .get_spendable_transparent_outputs_for_addresses(
-            &taddrs.iter().copied().map(Into::into).collect::<Vec<_>>(),
+            &receivers,
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -705,11 +711,11 @@ where
 
     // It is equivalent to the union of per-address queries.
     let mut per_address = Vec::new();
-    for taddr in &taddrs {
+    for receiver in &receivers {
         per_address.extend(
             st.wallet()
                 .get_spendable_transparent_outputs(
-                    &(*taddr).into(),
+                    receiver,
                     target_height,
                     ConfirmationsPolicy::MIN,
                     CoinbaseFilter::AllTransparentOutputs,
@@ -724,14 +730,11 @@ where
     );
 
     // A subset request returns only the requested address's output.
+    let subset_receivers = &receivers[..1];
     let subset = st
         .wallet()
         .get_spendable_transparent_outputs_for_addresses(
-            &taddrs[..1]
-                .iter()
-                .copied()
-                .map(Into::into)
-                .collect::<Vec<_>>(),
+            subset_receivers,
             target_height,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -3929,7 +3932,7 @@ where
             account.id(),
             &input_selector,
             &change_strategy,
-            request,
+            request.clone(),
             ConfirmationsPolicy::MIN,
             &SpendPolicy::default()
                 .with_transparent(TransparentSpendPolicy::from_one_address(addr_named)),
@@ -3950,6 +3953,42 @@ where
         !selected.contains(&&other_outpoint),
         "an unnamed address's UTXO must not be selected",
     );
+
+    let pq = PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; 32]);
+    let pq_receiver = TransparentReceiver::from(pq);
+    let pq_only = TransparentSpendPolicy::from_receivers(NonEmpty::singleton(pq_receiver));
+    let result = st.propose_transfer_with_policy(
+        account.id(),
+        &input_selector,
+        &change_strategy,
+        request.clone(),
+        ConfirmationsPolicy::MIN,
+        &SpendPolicy::shielded_pools([]).with_transparent(pq_only),
+    );
+    assert_matches!(
+        result,
+        Err(crate::data_api::error::Error::InsufficientFunds { available, .. })
+            if available == Zatoshis::ZERO
+    );
+
+    let named_receiver = TransparentReceiver::from(addr_named);
+    let mixed = TransparentSpendPolicy::from_receivers(NonEmpty {
+        head: pq_receiver,
+        tail: vec![named_receiver],
+    });
+    let mixed_proposal = st
+        .propose_transfer_with_policy(
+            account.id(),
+            &input_selector,
+            &change_strategy,
+            request,
+            ConfirmationsPolicy::MIN,
+            &SpendPolicy::shielded_pools([]).with_transparent(mixed),
+        )
+        .expect("the mixed restriction permits the named legacy address");
+    let selected = mixed_proposal.steps().head.transparent_inputs();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].outpoint(), &named_outpoint);
 }
 
 /// Verifies that the value-bounded `select_spendable_transparent_outputs` gather returns

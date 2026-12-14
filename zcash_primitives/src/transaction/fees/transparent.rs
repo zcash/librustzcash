@@ -297,6 +297,17 @@ impl OutputView for pq::Output<Zatoshis> {
     }
 }
 
+/// Reference values for testing ZIP 317 fees for a single-key Bonsai input.
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing {
+    /// The size in bytes of the single-key input in the ZIP 273 worked example.
+    pub const SINGLE_KEY_INPUT_BYTES: usize = 7_903;
+    /// The logical actions of that input before NU8, with 150 bytes per action.
+    pub const PRE_NU8_SINGLE_KEY_INPUT_ACTIONS: u64 = 53;
+    /// The logical actions of that input from NU8, with 800 bytes per action.
+    pub const NU8_SINGLE_KEY_INPUT_ACTIONS: u64 = 10;
+}
+
 #[cfg(all(test, feature = "transparent-inputs"))]
 pub(crate) mod pq_tests {
     use alloc::{vec, vec::Vec};
@@ -320,20 +331,17 @@ pub(crate) mod pq_tests {
     };
     use zpq_blake2_160::{KeyMode, SIGNATURE_BYTES, SigningKey, params::N};
 
-    use super::{InputSize, InputView, OutputView};
+    use super::{
+        InputSize, InputView, OutputView,
+        testing::{
+            NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS, SINGLE_KEY_INPUT_BYTES,
+        },
+    };
     use crate::transaction::{
         TxVersion,
         fees::{FeeRule as _, zip317},
     };
 
-    /// ZIP 273's single-key input byte count.
-    const SINGLE_KEY_INPUT_BYTES: usize = 7_903;
-    /// ZIP 273's count of ZIP 317 logical actions for one single-key input before NU8, when
-    /// a PQ input byte counts as much as a legacy input byte: ceiling(7903 / 150).
-    pub(crate) const PRE_NU8_SINGLE_KEY_INPUT_ACTIONS: usize = 53;
-    /// The count of ZIP 317 Revision 3 logical actions for one single-key input from NU8, when
-    /// a PQ input byte counts one fifth as much: ceiling(7903 / 800).
-    pub(crate) const NU8_SINGLE_KEY_INPUT_ACTIONS: usize = 10;
     /// The height used by fee fixtures, before the ZIP 2009 fee reduction and before NU8.
     const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
     /// The version of the transactions that spend fixture inputs; PQ inputs require v7.

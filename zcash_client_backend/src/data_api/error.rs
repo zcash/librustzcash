@@ -227,7 +227,7 @@ pub enum PcztError {
     /// PCZT parsing resulted in an invalid condition.
     Invalid(String),
 
-    /// The proposal pays a post-quantum P2SH receiver, which a PCZT cannot yet carry.
+    /// The wallet PCZT operation does not support post-quantum transparent components.
     PqReceiverNotSupported,
 
     /// The PCZT has no transparent inputs, but the operation requires at least one.
@@ -492,7 +492,10 @@ impl fmt::Display for PcztError {
                 write!(f, "PCZT parsing resulted in an invalid condition: {e}.")
             }
             PcztError::PqReceiverNotSupported => {
-                write!(f, "A PCZT cannot yet pay a post-quantum P2SH receiver.")
+                write!(
+                    f,
+                    "This wallet PCZT operation does not support post-quantum transparent components."
+                )
             }
             #[cfg(feature = "zip-48")]
             PcztError::NoTransparentInputs => write!(f, "The PCZT has no transparent inputs."),

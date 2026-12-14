@@ -808,13 +808,14 @@ impl From<TransparentReceiver> for Address {
         match receiver {
             TransparentReceiver::Legacy(address) => Self::Transparent(address),
             TransparentReceiver::PqP2sh(receiver) => {
-                Self::from(UnifiedAddress::from_pq_p2sh_receiver(
+                let unified_address = UnifiedAddress::from_pq_p2sh_receiver(
                     #[cfg(feature = "orchard")]
                     None,
                     receiver,
                     None,
                     None,
-                ))
+                );
+                Self::from(unified_address)
             }
         }
     }

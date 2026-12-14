@@ -2268,8 +2268,9 @@ pub trait InputSource {
     /// eligible output up to `max_inputs`.
     ///
     /// When `address_allow_list` is `Some`, only outputs received at one of the listed
-    /// transparent addresses are eligible; when `None`, outputs received at any of the
-    /// account's transparent addresses are eligible. The restriction must be applied
+    /// transparent receivers are eligible, including receivers with no legacy address. `Some`
+    /// with an empty list permits no outputs. With `None`, any of the account's transparent
+    /// receivers are eligible. The restriction must be applied
     /// *within* the gather (not to its results), so that outputs excluded by the allow list
     /// do not consume the value bound.
     ///

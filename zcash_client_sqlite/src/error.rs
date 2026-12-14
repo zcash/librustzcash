@@ -39,6 +39,7 @@ use {
     ::transparent::address::TransparentAddress,
     std::ops::RangeInclusive,
     zcash_keys::{
+        address::TransparentReceiver,
         encoding::{TransparentCodecError, UnifiedDecodingError},
         keys::transparent::{
             TransparentKeyScope, gap_limits::GapAddressesError, pq::PqKeyIndex,
@@ -149,7 +150,7 @@ pub enum SqliteClientError {
     /// The address associated with a record being inserted was not recognized as
     /// belonging to the wallet.
     #[cfg(feature = "transparent-inputs")]
-    AddressNotRecognized(zcash_keys::address::TransparentReceiver),
+    AddressNotRecognized(TransparentReceiver),
 
     /// An error occurred in inserting data into or accessing data from one of the wallet's note
     /// commitment trees.

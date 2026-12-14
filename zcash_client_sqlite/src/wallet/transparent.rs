@@ -30,7 +30,7 @@ use zcash_client_backend::{
     wallet::{Exposure, GapMetadata, TransparentAddressMetadata, WalletTransparentOutput},
 };
 use zcash_keys::{
-    address::Address,
+    address::{Address, TransparentReceiver},
     encoding::AddressCodec,
     keys::{
         AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey,
@@ -3364,7 +3364,7 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
 pub(crate) fn mark_transparent_addresses_exposed<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
-    exposures: &[(TransparentAddress, BlockHeight)],
+    exposures: &[(TransparentReceiver, BlockHeight)],
 ) -> Result<(), SqliteClientError> {
     if exposures.is_empty() {
         return Ok(());
@@ -3380,14 +3380,17 @@ pub(crate) fn mark_transparent_addresses_exposed<P: consensus::Parameters>(
          WHERE cached_transparent_receiver_address = :addr_str",
     )?;
 
-    for (address, exposure_height) in exposures {
+    for (receiver, exposure_height) in exposures {
+        let address = receiver
+            .legacy()
+            .ok_or(SqliteClientError::AddressNotRecognized(*receiver))?;
         let updated = stmt.execute(named_params! {
             ":height": u32::from(*exposure_height),
             ":addr_str": address.encode(params),
         })?;
 
         if updated == 0 {
-            return Err(SqliteClientError::AddressNotRecognized((*address).into()));
+            return Err(SqliteClientError::AddressNotRecognized(*receiver));
         }
     }
 
@@ -5932,7 +5935,8 @@ mod tests {
                             .unwrap();
                         }
                         ReservationOp::MarkExposed => {
-                            mark_addresses_exposed(&conn, st.network(), &[(address, tip)]).unwrap();
+                            let exposures = [(TransparentReceiver::from(address), tip)];
+                            mark_addresses_exposed(&conn, st.network(), &exposures).unwrap();
                         }
                     }
                 }

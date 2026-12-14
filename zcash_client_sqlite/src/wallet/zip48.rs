@@ -222,13 +222,15 @@ pub(crate) mod tests {
     use {
         crate::testing::db::test_rng,
         ::transparent::{
-            pczt::{Bip32Derivation, SignatureStatus},
+            bundle::pq,
+            pczt::{Bip32Derivation, Bundle as PcztBundle, PqOutput, SignatureStatus},
             sighash::{SighashPolicy, SighashType, SignableInput as TransparentSignableInput},
         },
         bip32::ChildNumber,
         pczt::roles::{
-            combiner::Combiner, prover::Prover, signer::Signer, spend_finalizer::SpendFinalizer,
-            tx_extractor::TransactionExtractor, updater::Updater, verifier::Verifier,
+            combiner::Combiner, creator::Creator, prover::Prover, signer::Signer,
+            spend_finalizer::SpendFinalizer, tx_extractor::TransactionExtractor, updater::Updater,
+            verifier::Verifier,
         },
         zcash_address::unified::{Address as EncodedUa, PqP2shReceiver, PqScheme, Receiver},
         zcash_client_backend::{
@@ -245,6 +247,7 @@ pub(crate) mod tests {
         zcash_keys::keys::transparent::{extract_zip_48_fields, zip48::CosignerDerivationError},
         zcash_primitives::transaction::{
             Transaction,
+            builder::PcztParts,
             sighash::{PrecomputedSighashData, SignableInput},
         },
         zcash_proofs::prover::LocalTxProver,
@@ -467,7 +470,7 @@ pub(crate) mod tests {
 
     /// Returns the addresses of the given account's transparent receivers in `scope`, by index.
     fn receivers_in_scope(
-        receivers: &HashMap<zcash_keys::address::TransparentReceiver, TransparentAddressMetadata>,
+        receivers: &HashMap<TransparentReceiver, TransparentAddressMetadata>,
         scope: zip32::Scope,
     ) -> BTreeMap<NonHardenedChildIndex, TransparentAddress> {
         receivers
@@ -2802,6 +2805,44 @@ pub(crate) mod tests {
                 }
             )
         );
+    }
+
+    #[test]
+    #[cfg(feature = "pczt-tests")]
+    fn zip48_cosigner_derivations_reject_pq_outputs() {
+        let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
+        let (st, account) = funded_zip48_account_on(&fvk, nu8_network());
+        let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5a; 32]);
+        let output = PqOutput::parse(
+            u64::from(TRANSPARENT_PAYMENT_VALUE),
+            pq::Format::V0.to_byte(),
+            receiver.scheme().to_u8(),
+            *receiver.commitment(),
+            None,
+            BTreeMap::new(),
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let bundle = PcztBundle::parse_with_pq(vec![], vec![], vec![], vec![output]).unwrap();
+        let network = *st.network();
+        let target = network.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let parts = PcztParts::from_parts(
+            network,
+            TxVersion::V7,
+            BranchId::Nu8,
+            0,
+            target,
+            Some(bundle),
+            None,
+            None,
+            None,
+        );
+        let pczt = Creator::build_from_parts(parts).unwrap();
+        let key = keys[0].to_account_pubkey();
+        let seed_fp = SeedFingerprint::from_seed(&COSIGNER_SEEDS[0]).unwrap();
+        let result = add_zip48_cosigner_derivations(st.wallet(), account, pczt, &key, &seed_fp);
+        assert_matches!(result, Err(Error::Pczt(PcztError::PqReceiverNotSupported)));
     }
 
     #[test]

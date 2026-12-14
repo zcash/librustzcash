@@ -745,16 +745,20 @@ impl TransparentSpendPolicy {
     /// Spends non-coinbase UTXOs only from the specified transparent addresses, intentionally
     /// linking them.
     pub fn from_addresses(taddrs: NonEmpty<TransparentAddress>) -> Self {
-        Self {
-            source: TransparentSource::FromAddresses(NonEmptyBTreeSet::from_nonempty(taddrs)),
-            coinbase: CoinbasePolicy::NonCoinbase,
-        }
+        Self::from_receivers(taddrs.map(TransparentReceiver::from))
     }
 
     /// Spends non-coinbase UTXOs only from a single transparent address.
     pub fn from_one_address(taddr: TransparentAddress) -> Self {
+        Self::from_addresses(NonEmpty::singleton(taddr))
+    }
+
+    /// Spends non-coinbase UTXOs only from the specified legacy or post-quantum receivers,
+    /// intentionally linking them.
+    pub fn from_receivers(receivers: NonEmpty<TransparentReceiver>) -> Self {
+        let receivers = NonEmptyBTreeSet::from_nonempty(receivers);
         Self {
-            source: TransparentSource::FromAddresses(NonEmptyBTreeSet::singleton(taddr)),
+            source: TransparentSource::FromAddresses(receivers),
             coinbase: CoinbasePolicy::NonCoinbase,
         }
     }
@@ -775,9 +779,8 @@ impl TransparentSpendPolicy {
         self.coinbase
     }
 
-    /// Returns the explicit list of transparent addresses UTXOs may be drawn from, or `None` if
-    /// any of the account's transparent receivers are permitted.
-    fn address_allow_list(&self) -> Option<Vec<TransparentAddress>> {
+    /// Returns the explicit list of receivers, or `None` if any account receiver is permitted.
+    fn address_allow_list(&self) -> Option<Vec<TransparentReceiver>> {
         match &self.source {
             TransparentSource::FromAddresses(addrs) => Some(addrs.iter().copied().collect()),
             TransparentSource::AnyAccountAddr => None,
@@ -792,8 +795,8 @@ pub enum TransparentSource {
     /// Any transparent receiver belonging to the account. The proposer chooses which, potentially
     /// linking them.
     AnyAccountAddr,
-    /// Only the specified transparent addresses.
-    FromAddresses(NonEmptyBTreeSet<TransparentAddress>),
+    /// Only the specified legacy or post-quantum receivers.
+    FromAddresses(NonEmptyBTreeSet<TransparentReceiver>),
 }
 
 /// An [`InputSelector`] implementation that uses a greedy strategy to select between available
@@ -879,9 +882,7 @@ impl<DbT> GreedyInputSelector<DbT> {
         tx_version: TxVersion,
         confirmations_policy: ConfirmationsPolicy,
         account: <DbT as InputSource>::AccountId,
-        // The list used to filter addresses.
-        // If `None`, any address is allowed.
-        address_allow_list: Option<&[TransparentAddress]>,
+        address_allow_list: Option<&[TransparentReceiver]>,
         // Which coinbase outputs are eligible for selection.
         coinbase: CoinbaseFilter,
         transaction_request: &TransactionRequest,
@@ -932,6 +933,7 @@ impl<DbT> GreedyInputSelector<DbT> {
         // proposal and spending it would recreate the conflict that locking exists to prevent; the
         // `PreferUnlocked`/`PreferLocked` overrides let a caller draw through a lock it recognizes
         // (e.g. its own pool-migration PCZTs).
+        let max_inputs = shielding_max_inputs(self.shielding_block_space_percent, tx_version);
         Ok(wallet_db
             .select_spendable_transparent_outputs(
                 account,
@@ -939,15 +941,9 @@ impl<DbT> GreedyInputSelector<DbT> {
                 tx_version,
                 confirmations_policy,
                 coinbase,
-                address_allow_list
-                    .map(|addrs| {
-                        // The spend policy's explicit address list contains only legacy addresses.
-                        // PQ receivers can still be selected by `AnyAccountAddr`.
-                        addrs.iter().copied().map(Into::into).collect::<Vec<_>>()
-                    })
-                    .as_deref(),
+                address_allow_list,
                 target_value,
-                shielding_max_inputs(self.shielding_block_space_percent, tx_version),
+                max_inputs,
                 &StandardFeeRule::Zip317,
                 LockFilter::Policy(locked_input_policy),
             )
@@ -1175,21 +1171,27 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         #[cfg(feature = "transparent-inputs")]
         let mut amount_at_transparent_gather = Zatoshis::ZERO;
         #[cfg(feature = "transparent-inputs")]
+        let address_allow_list = spend_policy
+            .transparent()
+            .and_then(TransparentSpendPolicy::address_allow_list);
+        #[cfg(feature = "transparent-inputs")]
+        let address_allow_list = address_allow_list.as_deref();
+        #[cfg(feature = "transparent-inputs")]
         let mut transparent_inputs = match spend_policy.transparent() {
             None => {
                 // No transparent spending is permitted; skip the gather entirely.
                 Vec::new()
             }
             Some(transparent) => {
-                let address_allow_list = transparent.address_allow_list();
+                let coinbase = CoinbaseFilter::from(transparent.coinbase());
                 self.gather_transparent::<ChangeT>(
                     wallet_db,
                     target_height,
                     tx_version,
                     confirmations_policy,
                     account,
-                    address_allow_list.as_deref(),
-                    transparent.coinbase().into(),
+                    address_allow_list,
+                    coinbase,
                     &transaction_request,
                     &mut amount_at_transparent_gather,
                     spend_policy.locked_input_policy(),
@@ -1646,7 +1648,11 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     if let Some(transparent) = spend_policy.transparent()
                         && required > amount_at_transparent_gather
                     {
-                        let address_allow_list = transparent.address_allow_list();
+                        let coinbase = CoinbaseFilter::from(transparent.coinbase());
+                        let target_value = TargetValue::AtLeast(required);
+                        let max_inputs =
+                            shielding_max_inputs(self.shielding_block_space_percent, tx_version);
+                        let lock_filter = LockFilter::Policy(spend_policy.locked_input_policy());
                         // Honor the caller's `SpendPolicy::locked_input_policy`, as at the
                         // initial gather above.
                         transparent_inputs = wallet_db
@@ -1655,20 +1661,12 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 target_height,
                                 tx_version,
                                 confirmations_policy,
-                                transparent.coinbase().into(),
-                                address_allow_list
-                                    .as_deref()
-                                    .map(|addrs| {
-                                        addrs.iter().copied().map(Into::into).collect::<Vec<_>>()
-                                    })
-                                    .as_deref(),
-                                TargetValue::AtLeast(required),
-                                shielding_max_inputs(
-                                    self.shielding_block_space_percent,
-                                    tx_version,
-                                ),
+                                coinbase,
+                                address_allow_list,
+                                target_value,
+                                max_inputs,
                                 &StandardFeeRule::Zip317,
-                                LockFilter::Policy(spend_policy.locked_input_policy()),
+                                lock_filter,
                             )
                             .map_err(InputSelectorError::DataSource)?
                             .into_iter()
@@ -2667,13 +2665,14 @@ where
     // `GreedyInputSelector::with_locked_input_policy`): by default (`Exclude`) a locked output is
     // never drawn upon, since it belongs to another in-flight proposal and spending it would
     // recreate the conflict that locking exists to prevent.
+    let source_receivers = source_addrs
+        .iter()
+        .copied()
+        .map(TransparentReceiver::from)
+        .collect::<Vec<_>>();
     let mut utxos = wallet_db
         .get_spendable_transparent_outputs_for_addresses(
-            &source_addrs
-                .iter()
-                .copied()
-                .map(Into::into)
-                .collect::<Vec<_>>(),
+            &source_receivers,
             target_height,
             confirmations_policy,
             output_filter,
@@ -3495,6 +3494,11 @@ mod greedy_selection_tests {
         use super::*;
         use crate::data_api::testing::FixedNotesError;
 
+        #[cfg(feature = "transparent-inputs")]
+        use zcash_primitives::transaction::fees::transparent::testing::{
+            NU8_SINGLE_KEY_INPUT_ACTIONS, SINGLE_KEY_INPUT_BYTES,
+        };
+
         /// A payment that the Sapling note covers, with change above the dust threshold.
         const PAYMENT: Zatoshis = Zatoshis::const_from_u64(10_000);
 
@@ -3618,6 +3622,96 @@ mod greedy_selection_tests {
 
         fn fee(proposal: &Proposal<Zip317FeeRule, u32>) -> Zatoshis {
             proposal.steps().head.balance().fee_required()
+        }
+
+        #[cfg(feature = "transparent-inputs")]
+        #[test]
+        fn explicit_pq_source_is_used_in_initial_and_retry_gathers() {
+            let params = Network::TestNetwork;
+            let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let target_height = TargetHeight::from(nu8);
+            let payment_value = Zatoshis::const_from_u64(1_000_000);
+            let recipient = TransparentAddress::PublicKeyHash([7; 20]);
+            let recipient_address = Address::Transparent(recipient).to_zcash_address(&params);
+            let payment = Payment::without_memo(recipient_address, payment_value);
+            let request = TransactionRequest::new(vec![payment]).unwrap();
+
+            let commitment = [0x5a; pq::COMMITMENT_BYTES];
+            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            let make_pq_input = |index, value| {
+                let outpoint = OutPoint::new([1; 32], index);
+                let coin = pq::Output::new(
+                    value,
+                    pq::Scheme::BONSAI,
+                    pq::Commitment::from_bytes(commitment),
+                );
+                WalletTransparentOutput::from_pq_parts(
+                    outpoint,
+                    coin,
+                    receiver,
+                    None,
+                    Some(ACCOUNT),
+                    None,
+                    None,
+                )
+                .unwrap()
+                .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
+            };
+            let fee = (marginal_fee(&params, nu8) * (2 * NU8_SINGLE_KEY_INPUT_ACTIONS)).unwrap();
+            let first = make_pq_input(0, payment_value);
+            let second = make_pq_input(1, fee);
+
+            let legacy_outpoint = OutPoint::new([2; 32], 0);
+            let legacy_value = (payment_value + fee).unwrap();
+            let legacy_coin = TxOut::new(legacy_value, recipient.script().into());
+            let legacy = WalletTransparentOutput::from_parts(
+                legacy_outpoint,
+                legacy_coin,
+                None,
+                Some(ACCOUNT),
+                None,
+                None,
+            )
+            .unwrap();
+            let wallet = FixedNotes::new(&[]).with_transparent_outputs(vec![
+                legacy,
+                first.clone(),
+                second.clone(),
+            ]);
+
+            let receiver = TransparentReceiver::from(receiver);
+            let source = TransparentSpendPolicy::from_receivers(NonEmpty::singleton(receiver));
+            let spend_policy = SpendPolicy::shielded_pools([]).with_transparent(source);
+            let zip318 = PoolMigrationParams::new(
+                zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                AnchorRetentionInterval::ZIP_318,
+            );
+            let change_strategy = strategy(DustAction::Reject);
+            let proposal = GreedyInputSelector::new()
+                .propose_transaction(
+                    &params,
+                    &wallet,
+                    target_height,
+                    nu8 - 1,
+                    &zip318,
+                    ConfirmationsPolicy::MIN,
+                    ACCOUNT,
+                    request,
+                    &change_strategy,
+                    &spend_policy,
+                    Some(TxVersion::V7),
+                )
+                .unwrap();
+            let exp_allow_list = Some(vec![receiver]);
+            assert_eq!(
+                wallet.transparent_gathers(),
+                [exp_allow_list.clone(), exp_allow_list]
+            );
+            let selected = proposal.steps().head.transparent_inputs();
+            assert_eq!(
+                selected,
+                &[first.redact_account_data(), second.redact_account_data()]
+            );
         }
 
         #[test]

@@ -7768,15 +7768,13 @@ pub fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoolTester
     }
 
     let expected = propose!(&[taddr], MaxSpendMode::Everything).unwrap();
+    let every_legacy_address = every_receiver
+        .into_iter()
+        .filter_map(|receiver| receiver.legacy().copied())
+        .collect();
     for (case, from_addrs) in [
         ("duplicate", vec![taddr, taddr]),
-        (
-            "every receiver",
-            every_receiver
-                .into_iter()
-                .filter_map(|receiver| receiver.legacy().copied())
-                .collect(),
-        ),
+        ("every receiver", every_legacy_address),
         ("unknown address", vec![unknown_taddr, taddr]),
     ] {
         let proposal = propose!(&from_addrs, MaxSpendMode::Everything).unwrap();
