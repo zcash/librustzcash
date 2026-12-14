@@ -407,8 +407,10 @@ impl PqKeyOrigin {
     /// 2. The key that the signer derives at that origin is the key that the PCZT holds
     ///    the origin for.
     ///
-    /// This function checks the first condition. [`SeedPqSigner`] checks the second when
-    /// it signs.
+    /// This function checks the first condition. `SeedPqSigner`, which the `pq-transparent`
+    /// feature enables, checks both. Its `register_pczt_origins` method checks the first
+    /// condition, and the second for each key that it registers. The signer checks the
+    /// second condition again for every key before it signs with the key.
     ///
     /// - Preconditions: none.
     /// - Inputs: `origin` is a key origin of a PQ input or a PQ output of a PCZT.
