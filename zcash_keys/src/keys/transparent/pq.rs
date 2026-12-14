@@ -6,9 +6,8 @@
 //! are available without the `pq-transparent` feature. That feature adds the derivation of
 //! keys from a wallet seed and a signer for post-quantum transparent inputs.
 //!
-//! ZIP 333 is a draft. While its context string is provisional, no Mainnet key can be
-//! derived ([ZIP 333], "Provisional constants"). The keys of ZIP 48 use the same context
-//! string.
+//! A key can be derived for Mainnet, Testnet, or Regtest. The path of each key holds the
+//! coin type of its network. Testnet and Regtest share a coin type, so they share keys.
 //!
 //! [ZIP 333]: https://zips.z.cash/zip-0333
 //! [ZIP 48]: https://zips.z.cash/zip-0048
@@ -41,7 +40,7 @@ use {
 
 pub use transparent::bundle::pq::PqKeyIndex;
 
-/// The context string of both key trees. It is provisional in ZIP 333.
+/// The context string of both key trees, as specified in ZIP 333.
 #[cfg(feature = "pq-transparent")]
 const CONTEXT_STRING: &[u8] = b"Zcash PQ transparent keys";
 /// The ZIP number of the key tree of ZIP 333: the path element after `m_pq`.
@@ -411,8 +410,6 @@ pub enum PqDerivationError {
     InvalidSeed,
     /// Neither ZIP defines a key for this signature scheme.
     UnsupportedScheme(Scheme),
-    /// No Mainnet key may be derived while ZIP 333's context string is provisional.
-    ProvisionalMainnet,
     /// No key of the internal scope may be derived: ZIP 333's initial restrictions exclude
     /// the internal scope. An origin in [`PqKeyTree::Zip48Threshold`] never has the
     /// internal scope.
@@ -427,9 +424,6 @@ impl fmt::Display for PqDerivationError {
             Self::UnsupportedScheme(scheme) => {
                 write!(f, "no key is defined for scheme {}", scheme.to_byte())
             }
-            Self::ProvisionalMainnet => f.write_str(
-                "Mainnet keys cannot be derived while the context string of ZIP 333 is provisional",
-            ),
             Self::InternalScope => f.write_str("keys of the internal scope cannot be derived"),
         }
     }
@@ -448,7 +442,6 @@ impl core::error::Error for PqDerivationError {}
 /// Outputs: the key that Bonsai key generation gives in the mode of `origin` from the
 /// cryptovalue `C` of the path of `origin`. The secret `K` is bytes 0 to 39 of `C`, the
 /// public seed `S` is bytes 40 to 59, and the rest is discarded. The errors are:
-/// - [`PqDerivationError::ProvisionalMainnet`] if `origin` is a Mainnet origin;
 /// - [`PqDerivationError::InternalScope`] if the scope of `origin` is internal;
 /// - [`PqDerivationError::UnsupportedScheme`] if the scheme of `origin` is not Bonsai;
 /// - [`PqDerivationError::InvalidSeed`] if `seed` is not a ZIP 32 wallet seed.
@@ -456,9 +449,7 @@ impl core::error::Error for PqDerivationError {}
 /// Side effects: none.
 #[cfg(feature = "pq-transparent")]
 fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, PqDerivationError> {
-    if origin.network == NetworkType::Main {
-        Err(PqDerivationError::ProvisionalMainnet)
-    } else if origin.scope != Scope::External {
+    if origin.scope != Scope::External {
         Err(PqDerivationError::InternalScope)
     } else if origin.scheme != Scheme::BONSAI {
         Err(PqDerivationError::UnsupportedScheme(origin.scheme))
@@ -1199,27 +1190,49 @@ mod derivation_tests {
             refuse(&[7; MAX_SEED_BYTES + 1], &valid),
             Some(PqDerivationError::InvalidSeed)
         );
-        let with = |network, scheme| {
-            external_origin(
-                tree,
-                network,
-                valid.account(),
-                valid.index(),
-                scheme,
-                valid.mode(),
-            )
-        };
-        assert_eq!(
-            refuse(&SEED, &with(NetworkType::Main, Scheme::BONSAI)),
-            Some(PqDerivationError::ProvisionalMainnet)
-        );
         let unknown = Scheme::from_byte(u8::MAX);
+        let unknown_scheme = external_origin(
+            tree,
+            NetworkType::Test,
+            valid.account(),
+            valid.index(),
+            unknown,
+            valid.mode(),
+        );
         assert_eq!(
-            refuse(&SEED, &with(NetworkType::Test, unknown)),
+            refuse(&SEED, &unknown_scheme),
             Some(PqDerivationError::UnsupportedScheme(unknown))
         );
         // The longest seed ZIP 32 allows is accepted.
         assert!(derive_signing_key(&[7; MAX_SEED_BYTES], &valid).is_ok());
+    }
+
+    #[test]
+    fn a_mainnet_origin_in_the_zip_333_tree_derives_its_own_key() {
+        a_mainnet_origin_derives_its_own_key(PqKeyTree::Zip333);
+    }
+
+    #[test]
+    fn a_mainnet_origin_in_the_zip_48_tree_derives_its_own_key() {
+        a_mainnet_origin_derives_its_own_key(PqKeyTree::Zip48Threshold);
+    }
+
+    /// Checks that a Mainnet origin in `tree` derives a key, and that the key differs from
+    /// the key of the Testnet origin with the same account and key index.
+    fn a_mainnet_origin_derives_its_own_key(tree: PqKeyTree) {
+        let testnet = origin_in(tree, 3, 5, KeyMode::Regular);
+        let mainnet = external_origin(
+            tree,
+            NetworkType::Main,
+            testnet.account(),
+            testnet.index(),
+            testnet.scheme(),
+            testnet.mode(),
+        );
+        let mainnet_key = derive_signing_key(&SEED, &mainnet)
+            .expect("a Mainnet key can be derived")
+            .public_key();
+        assert_ne!(mainnet_key, public_key(&testnet));
     }
 
     /// The error type of the signing calls in these tests.
@@ -1402,20 +1415,18 @@ mod derivation_tests {
     fn the_signer_reports_a_registered_origin_it_cannot_derive() {
         let mut signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
         let public_key = public_key(&origin(0, 0, KeyMode::Regular));
-        let mainnet = PqKeyOrigin::zip333(
-            NetworkType::Main,
+        let internal = PqKeyOrigin::zip333(
+            NetworkType::Test,
             AccountId::ZERO,
-            Scope::External,
+            Scope::Internal,
             PqKeyIndex::ZERO,
             Scheme::BONSAI,
             KeyMode::Regular,
         );
-        signer.register(mainnet, public_key);
+        signer.register(internal, public_key);
         assert_eq!(
             signer.sign(&[PqSigningRequest::new(public_key, DIGEST)]),
-            Err(PqSignError::Derivation(
-                PqDerivationError::ProvisionalMainnet
-            ))
+            Err(PqSignError::Derivation(PqDerivationError::InternalScope))
         );
     }
 
