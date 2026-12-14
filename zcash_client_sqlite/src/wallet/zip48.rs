@@ -1359,16 +1359,7 @@ pub(crate) mod tests {
     #[cfg(feature = "transparent-key-import")]
     fn zip48_gather_preserves_legacy_size_and_applies_v7_overhead() {
         let fvk = testnet_2_of_3_fvk();
-        let network = LocalNetwork {
-            nu6: Some(BlockHeight::from_u32(100_000)),
-            nu6_1: Some(BlockHeight::from_u32(100_000)),
-            nu6_2: Some(BlockHeight::from_u32(100_000)),
-            nu6_3: Some(BlockHeight::from_u32(100_000)),
-            nu7: Some(BlockHeight::from_u32(100_010)),
-            nu8: Some(BlockHeight::from_u32(100_050)),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        };
-        let (st, account) = funded_zip48_account_on(&fvk, network);
+        let (st, account) = funded_zip48_account_on(&fvk, nu8_network());
         let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
         let outputs = st
             .wallet()
@@ -1405,6 +1396,72 @@ pub(crate) mod tests {
                 InputSize::Legacy(legacy_size + legacy_sighash_info_size(TxVersion::V7))
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-key-import")]
+    fn zip48_gather_stops_at_the_target_for_the_transaction_version() {
+        // Eight 2-of-3 inputs cost 15 input actions at their size in version 6 and 16 at their
+        // size in v7. A target of the value of eight inputs less the fee of 15 actions is met by
+        // eight inputs for v6, and needs a ninth for v7.
+        const SPENT_INPUTS: u64 = 8;
+        const V6_INPUT_ACTIONS: u64 = 15;
+        let funded_inputs = usize::try_from(SPENT_INPUTS).unwrap() + 1;
+
+        let fvk = testnet_2_of_3_fvk();
+        let (mut st, account) = funded_zip48_account_on(&fvk, nu8_network());
+        let address = fvk.derive_address(zip32::Scope::External, child_index(0));
+        for n in FUNDING_OUTPOINTS.len()..funded_inputs {
+            receive(
+                &mut st,
+                &address.0,
+                OutPoint::new([u8::try_from(n).unwrap(); 32], 1),
+            );
+        }
+        let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
+        let height = BlockHeight::from(target_height);
+        assert!(st.network().is_nu_active(NetworkUpgrade::Nu8, height));
+
+        // The input sizes put the two versions on either side of an action boundary.
+        let legacy_size = p2sh_input_serialized_len(&address.1.weaken()).unwrap();
+        let actions = |input_size: usize| {
+            (usize::try_from(SPENT_INPUTS).unwrap() * input_size)
+                .div_ceil(zip317::REVISION_3_INPUT_BYTES_PER_ACTION)
+        };
+        assert_eq!(
+            actions(legacy_size),
+            usize::try_from(V6_INPUT_ACTIONS).unwrap()
+        );
+        assert_eq!(
+            actions(legacy_size + legacy_sighash_info_size(TxVersion::V7)),
+            usize::try_from(V6_INPUT_ACTIONS).unwrap() + 1
+        );
+
+        let target = ((RECEIVED_VALUE * SPENT_INPUTS).unwrap()
+            - (zip317::marginal_fee(st.network(), height) * V6_INPUT_ACTIONS).unwrap())
+        .unwrap();
+        let gather = |version| {
+            st.wallet()
+                .select_spendable_transparent_outputs(
+                    account,
+                    target_height,
+                    version,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    None,
+                    TargetValue::AtLeast(target),
+                    usize::MAX,
+                    &StandardFeeRule::Zip317,
+                    LockFilter::Policy(&LockedInputPolicy::Exclude),
+                )
+                .unwrap()
+                .len()
+        };
+        assert_eq!(
+            gather(TxVersion::V6),
+            usize::try_from(SPENT_INPUTS).unwrap()
+        );
+        assert_eq!(gather(TxVersion::V7), funded_inputs);
     }
 
     /// Returns the full viewing key of a 2-of-3 multisig that the wallets of the tests do not
@@ -2644,7 +2701,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(feature = "pczt-tests")]
+    #[cfg(any(feature = "pczt-tests", feature = "transparent-key-import"))]
     fn nu8_network() -> LocalNetwork {
         let after_sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap() + 1;
         LocalNetwork {
