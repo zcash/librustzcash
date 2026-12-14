@@ -4327,11 +4327,17 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
     };
 
     // Migrations that precede the `coin_kind` column store legacy outputs through this function,
-    // so the statement names that column only for a post-quantum output. The outpoint determines
-    // the kind, so a conflicting row already has the same kind.
-    let (kind_column, kind_value) = match coin_kind {
-        TransparentCoinKind::Legacy => ("", String::new()),
-        TransparentCoinKind::PqP2sh => (", coin_kind", format!(", {}", coin_kind.encode())),
+    // so the statement names that column only for a post-quantum output. An update of an existing
+    // row also sets the kind of a post-quantum output, so that the `CHECK` constraint of the table
+    // applies to the new script. A legacy output never has a 33-byte script, so that constraint
+    // rejects a legacy update of a post-quantum row.
+    let (kind_column, kind_value, kind_update) = match coin_kind {
+        TransparentCoinKind::Legacy => ("", String::new(), String::new()),
+        TransparentCoinKind::PqP2sh => (
+            ", coin_kind",
+            format!(", {}", coin_kind.encode()),
+            format!(",\n            coin_kind = {}", coin_kind.encode()),
+        ),
     };
     let mut stmt_upsert_transparent_output = conn.prepare_cached(&format!(
         "INSERT INTO transparent_received_outputs (
@@ -4350,7 +4356,7 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
             address = :address,
             script = :script,
             value_zat = :value_zat,
-            max_observed_unspent_height = IFNULL(:max_observed_unspent_height, max_observed_unspent_height)
+            max_observed_unspent_height = IFNULL(:max_observed_unspent_height, max_observed_unspent_height){kind_update}
         RETURNING id",
     ))?;
 

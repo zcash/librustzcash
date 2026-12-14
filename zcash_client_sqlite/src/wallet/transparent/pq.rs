@@ -1872,6 +1872,50 @@ mod tests {
             let requests = st.wallet().transaction_data_requests().unwrap();
             prop_assert_eq!(requests, exp_requests);
         }
+
+        #[test]
+        fn put_received_pq_coin_over_a_legacy_row_stores_a_pq_coin(
+            generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+        ) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            let receiver = paid_receiver(&generated);
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+                .unwrap();
+            let output = received_at_tip(&st, &generated);
+            st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+
+            // Give the stored row the kind and the script length of a legacy P2PKH coin at
+            // the same outpoint.
+            st.wallet()
+                .db()
+                .conn
+                .execute(
+                    "UPDATE transparent_received_outputs
+                     SET coin_kind = :legacy_coin_kind, script = zeroblob(25)",
+                    named_params![":legacy_coin_kind": TransparentCoinKind::Legacy.encode()],
+                )
+                .unwrap();
+
+            st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+
+            let kind: i64 = st
+                .wallet()
+                .db()
+                .conn
+                .query_row("SELECT coin_kind FROM transparent_received_outputs", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            prop_assert_eq!(kind, TransparentCoinKind::PqP2sh.encode());
+            let balances = st.wallet().get_transparent_balances(
+                account,
+                next_height(&st),
+                ConfirmationsPolicy::MIN,
+            );
+            prop_assert!(balances.is_ok());
+        }
     }
 
     #[cfg(feature = "pq-transparent-tests")]
