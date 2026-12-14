@@ -168,6 +168,10 @@ pub enum TransparentKeyOrigin {
     Imported,
     /// The address was derived from the account's HD key tree.
     Derived { scope: TransparentKeyScope },
+    /// The receiver is a post-quantum P2SH receiver of the external key scope of [ZIP 333].
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    PqExternal,
 }
 
 /// A mapping from transparent addresses to their key origin and balance.
