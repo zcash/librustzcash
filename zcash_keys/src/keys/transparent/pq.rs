@@ -1,55 +1,87 @@
-//! Post-quantum transparent keys and receivers, derived from a wallet seed as specified in
-//! [ZIP 333].
+//! Post-quantum transparent keys and receivers, as specified in [ZIP 333].
+//!
+//! The key indices, key origins, and receivers of post-quantum transparent keys are available
+//! without the `pq-transparent` feature. That feature adds the derivation of keys from a
+//! wallet seed and a signer for post-quantum transparent inputs.
 //!
 //! ZIP 333 is a draft. While its context string is provisional, no Mainnet key can be
 //! derived ([ZIP 333], "Provisional constants").
 //!
 //! [ZIP 333]: https://zips.z.cash/zip-0333
 
-use alloc::vec::Vec;
-use core::fmt;
-
-use secrecy::{ExposeSecret, SecretVec, zeroize::Zeroizing};
-use transparent::{
-    builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-    bundle::pq::{
-        Commitment, Scheme,
-        bonsai::{KeyMode, PUBLIC_SEED_BYTES, PublicKey, SECRET_BYTES, SigningKey, SigningSecret},
-    },
+use transparent::bundle::pq::{
+    Commitment, Scheme,
+    bonsai::{KeyMode, PublicKey},
 };
 use zcash_address::unified::{PqP2shReceiver, PqScheme};
-use zcash_protocol::consensus::{NetworkConstants, NetworkType};
-use zip32::{
-    AccountId, ChildIndex, Scope,
-    registered::{DerivationError, PathElement, cryptovalue_from_subpath},
+use zcash_protocol::consensus::NetworkType;
+use zip32::{AccountId, Scope};
+
+use super::window::BoundedIndex;
+
+#[cfg(feature = "pq-transparent")]
+use {
+    alloc::vec::Vec,
+    core::fmt,
+    secrecy::{ExposeSecret, SecretVec, zeroize::Zeroizing},
+    transparent::{
+        builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
+        bundle::pq::bonsai::{PUBLIC_SEED_BYTES, SECRET_BYTES, SigningKey, SigningSecret},
+    },
+    zcash_protocol::consensus::NetworkConstants,
+    zip32::{
+        ChildIndex,
+        registered::{DerivationError, PathElement, cryptovalue_from_subpath},
+    },
 };
 
 pub use transparent::bundle::pq::PqKeyIndex;
 
 /// The context string of the ZIP 333 key tree. It is provisional in ZIP 333.
+#[cfg(feature = "pq-transparent")]
 const CONTEXT_STRING: &[u8] = b"Zcash PQ transparent keys";
 /// The number of the ZIP that defines the key tree.
+#[cfg(feature = "pq-transparent")]
 const ZIP_NUMBER: u16 = 333;
 /// The size of the cryptovalue that ZIP 32 registered key derivation gives.
+#[cfg(feature = "pq-transparent")]
 const CRYPTOVALUE_BYTES: usize = 64;
 /// The shortest wallet seed that ZIP 32 allows.
+#[cfg(feature = "pq-transparent")]
 pub const MIN_SEED_BYTES: usize = 32;
 /// The longest wallet seed that ZIP 32 allows.
+#[cfg(feature = "pq-transparent")]
 pub const MAX_SEED_BYTES: usize = 252;
 /// The child index, before hardening, of the external scope in the ZIP 333 key tree.
+#[cfg(feature = "pq-transparent")]
 const EXTERNAL_SCOPE_INDEX: u32 = 0;
 /// The child index, before hardening, of the internal scope in the ZIP 333 key tree.
+#[cfg(feature = "pq-transparent")]
 const INTERNAL_SCOPE_INDEX: u32 = 1;
 // The secret `K` and the public seed `S` are a prefix of the cryptovalue.
+#[cfg(feature = "pq-transparent")]
 const _: () = assert!(SECRET_BYTES + PUBLIC_SEED_BYTES <= CRYPTOVALUE_BYTES);
 
 /// Returns the child index, before hardening, of `scope` in the key tree of [ZIP 333].
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
+#[cfg(feature = "pq-transparent")]
 const fn scope_index(scope: Scope) -> u32 {
     match scope {
         Scope::External => EXTERNAL_SCOPE_INDEX,
         Scope::Internal => INTERNAL_SCOPE_INDEX,
+    }
+}
+
+impl BoundedIndex for PqKeyIndex {
+    const MAX: Self = PqKeyIndex::MAX;
+
+    fn from_index(i: u32) -> Option<Self> {
+        PqKeyIndex::from_u32(i)
+    }
+
+    fn index(self) -> u32 {
+        self.to_u32()
     }
 }
 
@@ -127,6 +159,7 @@ impl PqKeyOrigin {
 /// signer to refuse.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333#key-derivation
+#[cfg(feature = "pq-transparent")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PqDerivationError {
@@ -141,6 +174,7 @@ pub enum PqDerivationError {
     InternalScope,
 }
 
+#[cfg(feature = "pq-transparent")]
 impl fmt::Display for PqDerivationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -158,11 +192,13 @@ impl fmt::Display for PqDerivationError {
     }
 }
 
+#[cfg(feature = "pq-transparent")]
 impl core::error::Error for PqDerivationError {}
 
 /// Derives the Bonsai signing key of `origin` from `seed`, as specified in [ZIP 333].
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333#key-derivation
+#[cfg(feature = "pq-transparent")]
 fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, PqDerivationError> {
     if origin.network == NetworkType::Main {
         Err(PqDerivationError::ProvisionalMainnet)
@@ -217,6 +253,7 @@ pub fn pq_receiver(public_key: &PublicKey) -> PqP2shReceiver {
 }
 
 /// An error of a [`SeedPqSigner`].
+#[cfg(feature = "pq-transparent")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PqSignError {
@@ -227,6 +264,7 @@ pub enum PqSignError {
     KeyMismatch,
 }
 
+#[cfg(feature = "pq-transparent")]
 impl fmt::Display for PqSignError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -238,6 +276,7 @@ impl fmt::Display for PqSignError {
     }
 }
 
+#[cfg(feature = "pq-transparent")]
 impl core::error::Error for PqSignError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
@@ -256,11 +295,13 @@ impl core::error::Error for PqSignError {
 /// registered.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333
+#[cfg(feature = "pq-transparent")]
 pub struct SeedPqSigner {
     seed: SecretVec<u8>,
     keys: Vec<(PublicKey, PqKeyOrigin)>,
 }
 
+#[cfg(feature = "pq-transparent")]
 impl SeedPqSigner {
     /// Constructs a signer for `seed`, with no keys registered.
     ///
@@ -300,6 +341,7 @@ impl SeedPqSigner {
     }
 }
 
+#[cfg(feature = "pq-transparent")]
 impl fmt::Debug for SeedPqSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SeedPqSigner")
@@ -321,6 +363,7 @@ impl fmt::Debug for SeedPqSigner {
 /// - [`PqSignError::Derivation`] if the key of an origin cannot be derived.
 /// - [`PqSignError::KeyMismatch`] if the key derived for an origin does not have the
 ///   public key registered with it.
+#[cfg(feature = "pq-transparent")]
 fn derive_distinct_keys(
     seed: &[u8],
     registered: &[&(PublicKey, PqKeyOrigin)],
@@ -341,6 +384,7 @@ fn derive_distinct_keys(
     )
 }
 
+#[cfg(feature = "pq-transparent")]
 impl PqSigner for SeedPqSigner {
     type Error = PqSignError;
 
@@ -389,8 +433,140 @@ impl PqSigner for SeedPqSigner {
     }
 }
 
+/// Proptest strategies for the types of this module.
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing {
+    use proptest::prelude::*;
+
+    use super::PqKeyIndex;
+
+    /// Returns a strategy that generates a [`PqKeyIndex`] below `bound`.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `bound`: the exclusive upper bound of the generated index, clipped to the key index
+    ///   space. A `bound` of 0 acts as 1.
+    ///
+    /// Outputs: the strategy.
+    ///
+    /// Side effects: None.
+    pub fn arb_pq_key_index(bound: u32) -> impl Strategy<Value = PqKeyIndex> {
+        let bound = bound.clamp(1, PqKeyIndex::MAX.to_u32().saturating_add(1));
+        (0..bound).prop_map(|i| PqKeyIndex::from_u32(i).expect("index is in range"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use alloc::collections::BTreeSet;
+    use core::num::NonZeroU32;
+
+    use proptest::{collection::btree_set, prelude::*};
+    use transparent::bundle::pq::{Scheme, bonsai::PublicKey};
+
+    use super::{PqKeyIndex, pq_receiver, testing::arb_pq_key_index};
+    use crate::keys::transparent::{
+        NonHardenedChildIndex,
+        window::{Window, testing::check_bounded_index_laws},
+    };
+
+    /// The number of positions from which the tests draw a set of positions; small, so that
+    /// windows overlap often.
+    const POSITION_BOUND: u32 = 64;
+
+    /// The largest small window size that the tests generate.
+    const MAX_WINDOW_SIZE: u32 = 12;
+
+    /// The first of the `POSITION_BOUND` positions at the end of the key index space.
+    const END_POSITIONS_START: u32 = PqKeyIndex::MAX.to_u32() - (POSITION_BOUND - 1);
+
+    /// Returns a strategy that generates a set of positions either at the start or at the end
+    /// of the key index space.
+    fn arb_positions() -> impl Strategy<Value = BTreeSet<u32>> {
+        prop_oneof![
+            btree_set(0..POSITION_BOUND, 0..24),
+            btree_set(END_POSITIONS_START..=PqKeyIndex::MAX.to_u32(), 0..24),
+        ]
+    }
+
+    /// Returns a strategy that generates a window size: either small, or large enough that a
+    /// window starting near the start of the key index space reaches its end.
+    fn arb_window_size() -> impl Strategy<Value = NonZeroU32> {
+        prop_oneof![1..=MAX_WINDOW_SIZE, END_POSITIONS_START..=u32::MAX]
+            .prop_map(|size| NonZeroU32::new(size).expect("each generated size is at least 1"))
+    }
+
+    #[test]
+    fn receiver_of_the_zip_273_worked_example() {
+        let public_key = PublicKey::from_bytes(
+            &hex::decode(
+                "c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let receiver = pq_receiver(&public_key);
+        assert_eq!(receiver.scheme().to_u8(), Scheme::BONSAI.to_byte());
+        assert_eq!(
+            hex::encode(receiver.commitment()),
+            "40ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303"
+        );
+    }
+
+    #[test]
+    fn key_indices_have_their_zip_333_range() {
+        // ZIP 32 has 2^31 hardened child indices.
+        const HARDENED_INDEX_COUNT: u32 = 1 << 31;
+        assert_eq!(
+            PqKeyIndex::from_u32(HARDENED_INDEX_COUNT - 1).map(PqKeyIndex::to_u32),
+            Some(HARDENED_INDEX_COUNT - 1)
+        );
+        assert_eq!(PqKeyIndex::from_u32(HARDENED_INDEX_COUNT), None);
+    }
+
+    #[test]
+    fn max_key_index_is_the_last_hardened_index() {
+        // ZIP 32 has 2^31 hardened child indices.
+        const HARDENED_INDEX_COUNT: u32 = 1 << 31;
+        assert_eq!(PqKeyIndex::MAX.to_u32(), HARDENED_INDEX_COUNT - 1);
+    }
+
+    proptest! {
+        #[test]
+        fn pq_key_index_satisfies_bounded_index_laws(
+            x in arb_pq_key_index(u32::MAX),
+            n in any::<u32>(),
+        ) {
+            check_bounded_index_laws(x, n);
+        }
+
+        #[test]
+        fn window_over_pq_key_index_equals_window_over_non_hardened_child_index(
+            positions in arb_positions(),
+            size in arb_window_size(),
+        ) {
+            let pq = positions
+                .iter()
+                .map(|p| PqKeyIndex::from_u32(*p).unwrap())
+                .collect::<BTreeSet<_>>();
+            let non_hardened = positions
+                .iter()
+                .map(|p| NonHardenedChildIndex::from_index(*p).unwrap())
+                .collect::<BTreeSet<_>>();
+            // Near the end of the index space, the window is clipped, or absent when the space
+            // is exhausted; both index types must agree in each case.
+            let pq_window = Window::compute(&pq, size)
+                .map(|window| (window.start().to_u32(), window.last().to_u32()));
+            let non_hardened_window = Window::compute(&non_hardened, size)
+                .map(|window| (window.start().index(), window.last().index()));
+            prop_assert_eq!(pq_window, non_hardened_window);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "pq-transparent"))]
+mod derivation_tests {
     use alloc::{vec, vec::Vec};
 
     use secrecy::SecretVec;
@@ -537,23 +713,6 @@ mod tests {
         );
         // The longest seed ZIP 32 allows is accepted.
         assert!(derive_signing_key(&[7; MAX_SEED_BYTES], &valid).is_ok());
-    }
-
-    #[test]
-    fn receiver_of_the_zip_273_worked_example() {
-        let public_key = PublicKey::from_bytes(
-            &hex::decode(
-                "c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07",
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let receiver = pq_receiver(&public_key);
-        assert_eq!(receiver.scheme().to_u8(), Scheme::BONSAI.to_byte());
-        assert_eq!(
-            hex::encode(receiver.commitment()),
-            "40ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303"
-        );
     }
 
     /// The error type of the signing calls in these tests.
@@ -752,17 +911,6 @@ mod tests {
     fn scopes_have_their_zip_333_child_indices() {
         assert_eq!(scope_index(Scope::External), 0);
         assert_eq!(scope_index(Scope::Internal), 1);
-    }
-
-    #[test]
-    fn key_indices_have_their_zip_333_range() {
-        // ZIP 32 has 2^31 hardened child indices.
-        const HARDENED_INDEX_COUNT: u32 = 1 << 31;
-        assert_eq!(
-            PqKeyIndex::from_u32(HARDENED_INDEX_COUNT - 1).map(PqKeyIndex::to_u32),
-            Some(HARDENED_INDEX_COUNT - 1)
-        );
-        assert_eq!(PqKeyIndex::from_u32(HARDENED_INDEX_COUNT), None);
     }
 
     #[test]

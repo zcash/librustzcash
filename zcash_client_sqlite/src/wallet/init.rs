@@ -314,6 +314,12 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         SqliteClientError::FeeRuleError(_) => {
             unreachable!("we don't use fee rules in migrations")
         }
+        #[cfg(feature = "transparent-inputs")]
+        e @ (SqliteClientError::PqReceiverGap { .. }
+        | SqliteClientError::PqReceiverMismatch(_)
+        | SqliteClientError::PqReceiverConflict(_)
+        | SqliteClientError::PqReceiversNotProvisioned(_)
+        | SqliteClientError::PqWindowFull(_)) => WalletMigrationError::Other(Box::new(e)),
     }
 }
 
@@ -924,6 +930,7 @@ mod tests {
             db::INDEX_ADDRESSES_ACCOUNTS,
             db::INDEX_ADDRESSES_CACHED_TRANSPARENT_RECEIVER_ADDRESS,
             db::INDEX_ADDRESSES_INDICES,
+            db::INDEX_ADDRESSES_PQ_INDICES,
             db::INDEX_ADDRESSES_PUBKEYS,
             db::INDEX_ADDRESSES_T_INDICES,
             db::INDEX_IRONWOOD_RNS_NOTE,

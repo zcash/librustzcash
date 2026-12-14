@@ -145,10 +145,11 @@ use {
     ::transparent::{address::TransparentAddress, bundle::OutPoint},
     ReceiverRequirement::*,
     std::time::SystemTime,
+    zcash_address::unified::PqP2shReceiver,
     zcash_client_backend::{
         data_api::{
-            CoinbaseFilter, TransactionExpiry, TransactionsInvolvingAddress, TransparentBalances,
-            ll::wallet::generate_transparent_gap_addresses,
+            CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
+            TransparentBalances, ll::wallet::generate_transparent_gap_addresses,
         },
         fees::StandardFeeRule,
         wallet::{TransparentAddressMetadata, TransparentAddressObservation},
@@ -156,6 +157,7 @@ use {
     zcash_keys::keys::transparent::{
         NonHardenedChildIndex, TransparentKeyScope,
         gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
+        pq::PqKeyIndex,
         window::Window,
     },
 };
@@ -745,8 +747,8 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
     ///
     /// This has two main uses:
     /// - Ensuring that several [`WalletRead`] and/or [`WalletWrite`] operations either
-    ///   all succeed, or nothing happens. If an error occurs inside the given function,
-    ///   any operations completed by it are rolled back.
+    ///   all succeed, or nothing happens. If the given function returns an error, its
+    ///   writes are rolled back.
     /// - Amortizing the cost of database transactionality. If several identical
     ///   operations are planned in sequence (e.g. [`WalletWrite::store_decrypted_tx`]),
     ///   this function can be used to avoid the overhead of a separate database
@@ -1719,6 +1721,20 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         wallet::transparent::utxo_query_height(self.conn.borrow(), account_ref, &self.gap_limits)
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn pq_p2sh_receiver_request(
+        &self,
+        account_id: Self::AccountId,
+    ) -> Result<Option<PqReceiverRequest<Self::AccountId>>, Self::Error> {
+        let account_ref = wallet::get_account_ref(self.conn.borrow(), account_id)?;
+        Ok(wallet::transparent::pq::receiver_request(
+            self.conn.borrow(),
+            account_ref,
+            self.gap_limits.pq_external(),
+        )?
+        .map(|indices| PqReceiverRequest::from_parts(account_id, indices)))
+    }
+
     fn transaction_data_requests(&self) -> Result<Vec<TransactionDataRequest>, Self::Error> {
         if let Some(_chain_tip_height) = wallet::chain_tip_height(self.conn.borrow())? {
             let iter =
@@ -2247,6 +2263,16 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n, expiry))
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        start: PqKeyIndex,
+        receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| wdb.store_pq_p2sh_receivers(account_id, start, receivers))
     }
 
     #[cfg(feature = "zip-48")]
@@ -2870,6 +2896,27 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         )?;
 
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
+    }
+
+    /// When provisioning receivers inside [`WalletDb::transactionally`], propagate a
+    /// provisioning error to roll back the enclosing transaction. If the batch fails partway
+    /// through and the closure handles the error and returns `Ok`, receivers inserted earlier
+    /// in the batch can be committed.
+    #[cfg(feature = "transparent-inputs")]
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        start: PqKeyIndex,
+        receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        let account_ref = wallet::get_account_ref(self.conn.0, account_id)?;
+        wallet::transparent::pq::store_receivers(
+            self.conn.0,
+            &self.params,
+            account_ref,
+            start,
+            receivers,
+        )
     }
 
     #[cfg(feature = "zip-48")]
