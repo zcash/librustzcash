@@ -475,9 +475,48 @@ mod tests {
 
     #[cfg(feature = "transparent-inputs")]
     use {
+        super::TransparentCoinKind, proptest::prelude::*,
         zcash_client_backend::data_api::TransparentKeyOrigin,
         zcash_keys::keys::transparent::TransparentKeyScope,
     };
+
+    #[cfg(feature = "transparent-inputs")]
+    fn arb_transparent_coin_kind() -> impl Strategy<Value = TransparentCoinKind> {
+        prop_oneof![
+            Just(TransparentCoinKind::Legacy),
+            Just(TransparentCoinKind::PqP2sh),
+        ]
+    }
+
+    /// Generates codes near the codes that the wallet database stores, which often decode,
+    /// and codes from the whole range of the column.
+    #[cfg(feature = "transparent-inputs")]
+    fn arb_coin_kind_code() -> impl Strategy<Value = i64> {
+        let near_valid_code = (arb_transparent_coin_kind(), -1i64..=1)
+            .prop_map(|(kind, offset)| kind.encode() + offset);
+        prop_oneof![near_valid_code, any::<i64>()]
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    proptest! {
+        #[test]
+        fn transparent_coin_kind_round_trips(exp_kind in arb_transparent_coin_kind()) {
+            let code = exp_kind.encode();
+
+            let kind = TransparentCoinKind::decode(code).unwrap();
+
+            prop_assert_eq!(kind, exp_kind);
+        }
+
+        #[test]
+        fn decoded_transparent_coin_kind_encodes_to_its_code(exp_code in arb_coin_kind_code()) {
+            if let Ok(kind) = TransparentCoinKind::decode(exp_code) {
+                let code = kind.encode();
+
+                prop_assert_eq!(code, exp_code);
+            }
+        }
+    }
 
     const KEY_SCOPES: [KeyScope; 5] = [
         KeyScope::EXTERNAL,
