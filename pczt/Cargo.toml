@@ -60,7 +60,9 @@ getset.workspace = true
 document-features = { workspace = true, optional = true }
 
 # - ZIP 48 multisig
-#   - Also enabled by the `internal-tests` feature, for the end-to-end tests.
+#   - Also enabled by the `internal-tests` feature, for the tests that derive keys. This
+#     must not be a dev-dependency: that would enable `zcash_keys/transparent-inputs` for
+#     every crate in a workspace build, including those built without `transparent-inputs`.
 zcash_keys = { workspace = true, features = ["transparent-inputs"], optional = true }
 
 [dev-dependencies]
@@ -79,7 +81,6 @@ zcash_primitives = { workspace = true, features = [
     "test-dependencies",
     "transparent-inputs",
 ] }
-zcash_keys = { workspace = true, features = ["pq-transparent"] }
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
@@ -212,6 +213,7 @@ internal-tests = [
     "spend-finalizer",
     "transparent",
     "tx-extractor",
+    "zcash_keys?/pq-transparent",
     "zcash_script/signature-validation",
     "zcp-builder",
 ]

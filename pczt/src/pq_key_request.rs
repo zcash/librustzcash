@@ -606,7 +606,7 @@ mod tests {
             receiver_commitment.as_bytes(),
             Commitment::from_body(&answered_keys(&pczt).unwrap()[0].1.single_key_body()).as_bytes()
         );
-        #[cfg(feature = "unstable-pczt-v3")]
+        #[cfg(all(feature = "internal-tests", feature = "unstable-pczt-v3"))]
         {
             let receiver = zcash_keys::keys::transparent::pq::pq_receiver(&key);
             assert_eq!(receiver.commitment(), receiver_commitment.as_bytes());
