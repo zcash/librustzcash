@@ -328,6 +328,11 @@ copy the item to get around the obstacle:
 - **The item is private to an external crate.** Tell the user, and propose the change
   to the external crate.
 
+Test constants follow the same rules. When tests in more than one module or crate need
+the same value (the size of an input, the action count that a specification gives for it),
+define the constant once, in the `testing` module of the crate that defines the concept,
+behind `test-dependencies`. Do not copy the constant into each test module.
+
 If you find that the workspace already holds two copies of an item, do not add a third.
 Tell the user which copies you found.
 
@@ -337,10 +342,9 @@ Tell the user which copies you found.
   whose meaning is not obvious from context. Give it a `const` with a
   doc-commented rationale, and reuse the protocol's own named constants
   (`COIN`, `MAX_MONEY`, the ZIP-317 `MARGINAL_FEE`, `PREP_TX_ACTIONS`,
-  `DENOM_CAP`, ...) rather than re-deriving their values. In test code, a
-  fixture value used in only one place may be written inline or as a `const`
-  local to that test; a value reused across tests or places needs a shared
-  named `const`.
+  `DENOM_CAP`, ...) rather than re-deriving their values. Test code is not
+  exempt: generate the values that a test does not depend on, and name the fixed
+  values that it does (see [Writing Tests](#writing-tests)).
 
 - **Public APIs use semantic types, never bare primitives.** A `pub` function,
   trait method, struct field accessor, or constructor must not represent a
@@ -461,6 +465,47 @@ scope it to the affected crate rather than the workspace.
 Report which tests were actually run. Never describe a change as "tests pass" on the
 strength of a narrower run than that phrase implies.
 
+### Writing Tests
+
+Write each test in this order:
+
+1. **Setup.** Take the inputs from `proptest` strategies, as named arguments of the test.
+2. **Computation.** Bind the result under test to a variable.
+3. **Check.** Compare that variable with the expected values. Name each expected value
+   with an `exp_` prefix.
+4. **Teardown.** Add this step only for state that `Drop` does not clean up.
+
+```rust
+proptest! {
+    #[test]
+    fn txid_encoding_round_trips(exp_txid in arb_txid()) {
+        let mut encoded = vec![];
+        exp_txid.write(&mut encoded).unwrap();
+
+        let txid = TxId::read(&encoded[..]).unwrap();
+
+        prop_assert_eq!(txid, exp_txid);
+    }
+}
+```
+
+- **Generate every value that the assertion does not depend on.** Use an `arb_*` strategy
+  for setup values such as a block hash, an outpoint, or a receiver, instead of a fixed
+  value such as `BlockHash([0; 32])`. Each run then covers more cases, and the reader can
+  see which values matter. If the test needs a constraint on a value, put the constraint
+  in the strategy.
+- **Use a fixed value only when the test is about that value:** a boundary, a published
+  test vector, or the input of a past failure. Give the value a name that says why it was
+  chosen.
+- **Limit the number of cases only when each case is expensive**, for example when a case
+  builds a wallet database or creates a proof. `ProptestConfig::with_cases(n)` overrides
+  the `PROPTEST_CASES` environment variable, so a test that uses it cannot be run with
+  more cases without an edit. Elsewhere, keep the default configuration.
+- **Keep a counterexample as a unit test.** When `proptest` finds a failure, add a named
+  unit test with the failing input. Do not commit new `proptest-regressions/` files.
+- **Apply these rules to the tests that you add or change.** Do not rewrite or rename
+  unrelated tests to match.
+
 ## Lint & Format
 
 ```sh
@@ -555,6 +600,11 @@ crate for the item.
   what the flag enables. The `document-features` crate copies these comments into the
   crate documentation. A new flag is part of the public API, and needs a changelog
   entry.
+- **Test the flag in CI, in the pull request that adds the flag.** The CI jobs that do not
+  enable all features take their list of flags from `.github/actions/prepare/action.yml`,
+  and from the `extra-features` input that a job in `.github/workflows/ci.yml` passes to
+  that action. Add the new flag to one of them. Otherwise, only the jobs that enable all
+  features run the tests behind the flag.
 
 Check the result with `-p <crate>`. In a workspace build, Cargo gives each crate the
 union of all requested features. Features that dev-dependencies request are part of this
@@ -623,8 +673,35 @@ unstable, and rustfmt deliberately leaves `#[cfg]`-gated imports untouched
 (rust-lang/rustfmt#6666), so it will neither merge these groups nor split them.
 Grouping is the author's responsibility, and is stable under `cargo fmt` once written.
 
+Import a type and refer to it by its short name. Do not write a full path such as
+`zcash_keys::address::TransparentReceiver` in a signature or an expression. Where two
+imported names would collide, import the parent module or rename one import with `as`.
+
+### Expressions
+
+- **Name the target type of a conversion.** Write `TransparentReceiver::from(address)`
+  instead of `address.into()`. The meaning of `into()` changes without notice when the type
+  of the parameter that receives the value changes.
+- **Pass values, not computations.** An argument of a function, or a field of a struct
+  expression, is a variable, a constant, a closure, a reference to one of these, or a
+  constructor applied to them. Bind any other expression to a named variable with `let`
+  first, and pass the variable.
+- **Convert once, at the boundary.** When a function receives a value in one type and uses
+  it in another, convert it once, where the value enters the function, and use the
+  converted value from there on. Do not repeat the conversion at each use. If several
+  callers convert the same argument, change the parameter type instead.
+
 ### Error Handling
 
+- **Do not panic in an accessor.** When a value exists only for some variants or states of
+  a type, return `Option` or `Result`, even if no current caller can reach the other
+  variants. When you add a variant to a type, change the accessors that the new variant
+  makes partial, so that the compiler reports every caller.
+- **Reject what the code does not support. Do not ignore it.** When an operation cannot
+  handle an input, return an error that names the input. Do not return `Ok(())`,
+  `Ok(None)`, or an empty collection, and do not drop the input with `filter_map`: the
+  caller cannot tell these results from "nothing to do" or "nothing found". An empty
+  result is correct only when it is the true answer, and the documentation then says so.
 - Always use `Result<T, E>` with custom error `enum`s.
   * In the past we've used `thiserror`, but have had good results with `snafu` and prefer to
     continue with `snafu`.
@@ -646,13 +723,17 @@ Type safety is paramount. This is a security-critical codebase.
   Rust collection indexing.
 - Use `enum`s liberally. Prefer custom `enum` variants with semantic meaning over
   boolean arguments/return values.
+- Match every variant of an enum that this workspace defines. Do not use a `_` arm, so
+  that a new variant causes a compile error at each place that must handle it. A `_` arm is
+  correct for a `#[non_exhaustive]` enum of another crate, and for a type with too many
+  values to list, such as an integer.
 - Prefer immutability. Only use `mut` when strictly needed for performance.
 - When structured enum variants are needed, wrap an immutable type rather than using
   inline fields, to ensure safe construction. This can be relaxed for error enum types.
 - No magic numbers: give every literal a named `const` with a documented meaning. Prefer an
   existing protocol constant (e.g. `zcash_protocol::value::COIN` / `MAX_MONEY`,
-  `zip317::MARGINAL_FEE`) over redefining one. Single-use values in test code are exempt (see
-  Code Conventions).
+  `zip317::MARGINAL_FEE`) over redefining one. This applies to test code too (see
+  [Writing Tests](#writing-tests)).
 - Make a library `no_std` (with `extern crate alloc`) whenever its dependencies allow it, keeping
   `std` to `#[cfg(test)]` and dev-dependencies.
 
@@ -661,7 +742,8 @@ Type safety is paramount. This is a security-critical codebase.
 - Feature flags: `kebab-case` — `transparent-inputs`, `test-dependencies`
 - Acronyms as words in types: `TxId`, `Pczt`, `Ufvk` (not `TXID`, `PCZT`)
 - Proptest generators: `arb_` prefix — `arb_bundle`, `arb_transparent_addr`
-  * If possible use `proptest` for rigorous testing, especially when parsing
+- Expected values in tests: `exp_` prefix, as in `exp_fee` (see
+  [Writing Tests](#writing-tests))
 
 ### Visibility
 
@@ -897,6 +979,10 @@ either path can read a skill's `SKILL.md` directly.
   edit it to record something that happened after the release, such as a
   clarification or a later re-export. Anything a user needs in order to adapt
   to a new change belongs in the `## [Unreleased]` section.
+- **Keep behavior changes out of mechanical commits.** A rename, a move, or a type
+  conversion across many call sites goes in its own commit, which changes no behavior. Put
+  each behavior change in a separate commit, and describe the old and the new behavior in
+  the commit message.
 - Commits must be discrete semantic changes — no WIP commits in final PR history.
 - Each commit that alters public API must also update docs and changelog in the same commit.
 - Use `git revise` to maintain clean history within a PR.
