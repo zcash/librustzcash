@@ -151,9 +151,12 @@ impl Updater {
     /// spend proofs depend on the witnesses, so this must be called before proof
     /// creation for the updated spends.
     ///
+    /// Each witness also sets the spend's `position`.
+    ///
     /// Returns an error if any witness references a spend index that does not
-    /// exist, a target spend proof is already present, or a present witness cannot
-    /// be verified against the bundle's anchor.
+    /// exist, a target spend proof is already present, a witness is for a note
+    /// position other than the spend's `position`, or a present witness cannot be
+    /// verified against the bundle's anchor.
     #[cfg(feature = "sapling")]
     pub fn set_sapling_spend_witnesses(
         mut self,
@@ -336,10 +339,17 @@ fn set_sapling_spend_witnesses(
         }
         let position = u32::try_from(u64::from(merkle_path.position()))
             .map_err(|_| SpendWitnessUpdateError::PositionOutOfRange)?;
+        if spend
+            .position
+            .is_some_and(|spend_position| spend_position != position)
+        {
+            return Err(SpendWitnessUpdateError::MismatchedPosition(spend_index));
+        }
         let mut auth_path = [[0; 32]; 32];
         for (target, node) in auth_path.iter_mut().zip(merkle_path.path_elems()) {
             *target = node.to_bytes();
         }
+        spend.position = Some(position);
         spend.witness = Some((position, auth_path));
     }
 
@@ -494,6 +504,9 @@ pub enum SpendWitnessUpdateError {
     ProofAlreadyPresent,
     /// The witness position cannot be represented in the PCZT wire format.
     PositionOutOfRange,
+    /// The witness for the Sapling spend at this index is for a note position other
+    /// than the spend's `position`.
+    MismatchedPosition(usize),
     /// The bundle's note-plaintext version does not match the pool being updated.
     UnexpectedNoteVersion,
 }
@@ -513,6 +526,12 @@ impl core::fmt::Display for SpendWitnessUpdateError {
                 write!(
                     f,
                     "witness position cannot be represented in the PCZT wire format"
+                )
+            }
+            SpendWitnessUpdateError::MismatchedPosition(index) => {
+                write!(
+                    f,
+                    "witness for Sapling spend {index} is for a different note position"
                 )
             }
             SpendWitnessUpdateError::UnexpectedNoteVersion => {
@@ -719,6 +738,79 @@ mod witness_tests {
                 Err(super::SaplingError::Witness(
                     WitnessUpdateError::InconsistentWitness
                 ))
+            ));
+        }
+
+        /// Both update APIs refuse a witness for a note position other than the
+        /// spend's `position`.
+        #[test]
+        fn witness_updates_refuse_a_witness_for_another_note_position(
+            spend in arb_sapling_spend()
+        ) {
+            let SaplingSpend { mut pczt, path, index, .. } = spend;
+            let witness_position = u32::try_from(u64::from(path.position())).unwrap();
+            pczt.sapling.spends[index].witness = None;
+            pczt.sapling.spends[index].position = Some(witness_position.wrapping_add(1));
+            prop_assert!(matches!(
+                Updater::new(pczt.clone())
+                    .unwrap()
+                    .set_sapling_spend_witnesses([(index, path.clone())]),
+                Err(SpendWitnessUpdateError::MismatchedPosition(i)) if i == index
+            ));
+            prop_assert!(matches!(
+                Updater::new(pczt)
+                    .unwrap()
+                    .update_sapling_with(|mut updater| updater
+                        .update_spend_with(index, |mut spend| spend.set_witness(path))),
+                Err(super::SaplingError::Updater(
+                    ::sapling::pczt::UpdaterError::MismatchedWitnessPosition
+                ))
+            ));
+        }
+
+        /// `set_sapling_spend_witnesses` sets the `position` of a spend that had none.
+        #[test]
+        fn a_witness_sets_the_position_of_a_spend_without_one(spend in arb_sapling_spend()) {
+            let SaplingSpend { mut pczt, path, index, .. } = spend;
+            pczt.sapling.spends[index].witness = None;
+            pczt.sapling.spends[index].position = None;
+            let updated = Updater::new(pczt)
+                .unwrap()
+                .set_sapling_spend_witnesses([(index, path.clone())])
+                .unwrap()
+                .finish();
+            prop_assert_eq!(
+                updated.sapling.spends[index].position,
+                Some(u32::try_from(u64::from(path.position())).unwrap())
+            );
+        }
+
+        /// Every role refuses a PCZT whose Sapling spend has a `position` and a `witness`
+        /// for different note positions, and the Combiner refuses to produce one.
+        #[test]
+        fn roles_refuse_a_spend_whose_position_and_witness_differ(spend in arb_sapling_spend()) {
+            let SaplingSpend { pczt, index, .. } = spend;
+            let witness_position = pczt.sapling.spends[index].witness.unwrap().0;
+            let other_position = witness_position.wrapping_add(1);
+
+            let mut mismatched = pczt.clone();
+            mismatched.sapling.spends[index].position = Some(other_position);
+            prop_assert_eq!(
+                Updater::new(mismatched).err(),
+                Some(crate::ValidationError::MismatchedSaplingWitnessPosition(index))
+            );
+
+            // Each input is valid alone, and only the merged spend holds both fields.
+            let mut position_only = pczt.clone();
+            position_only.sapling.spends[index].witness = None;
+            position_only.sapling.spends[index].position = Some(other_position);
+            let mut witness_only = pczt;
+            witness_only.sapling.spends[index].position = None;
+            prop_assert!(matches!(
+                crate::roles::combiner::Combiner::new(vec![position_only, witness_only]).combine(),
+                Err(crate::roles::combiner::Error::InvalidPczt(
+                    crate::ValidationError::MismatchedSaplingWitnessPosition(i)
+                )) if i == index
             ));
         }
 

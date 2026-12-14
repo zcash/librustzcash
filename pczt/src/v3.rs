@@ -31,7 +31,7 @@ use crate::{EncodingError, ParseError, ValidationError, common, orchard, sapling
 pub struct Pczt {
     global: Global,
     transparent: Option<TransparentBundle>,
-    sapling: Option<sapling::v2::Bundle>,
+    sapling: Option<sapling::v3::Bundle>,
     orchard: Option<orchard::v3::Bundle>,
     ironwood: Option<orchard::v3::Bundle>,
 }

@@ -1072,6 +1072,7 @@ mod tests {
                 sapling_key.expsk().proof_generation_key().ak().to_bytes(),
                 sapling_key.expsk().proof_generation_key().nsk().to_bytes(),
             )),
+            position: None,
             witness: None,
             alpha: None,
             zip32_derivation: None,

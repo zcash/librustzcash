@@ -150,6 +150,13 @@ impl SpendRedactor<'_> {
         });
     }
 
+    /// Removes the position of the spent note in the note commitment tree.
+    pub fn clear_position(&mut self) {
+        self.redact(|spend| {
+            spend.position = None;
+        });
+    }
+
     /// Removes the witness from the note to the bundle's anchor.
     pub fn clear_witness(&mut self) {
         self.redact(|spend| {

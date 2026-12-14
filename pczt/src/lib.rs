@@ -2518,6 +2518,7 @@ mod extraction_tests {
                 rseed: None,
                 rcv: None,
                 proof_generation_key: None,
+                position: None,
                 witness: None,
                 alpha: None,
                 zip32_derivation: None,

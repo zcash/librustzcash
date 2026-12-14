@@ -143,6 +143,19 @@ pub struct Spend {
     /// - This is required by the Prover.
     pub(crate) proof_generation_key: Option<([u8; 32], [u8; 32])>,
 
+    /// The position of the spent note in the Sapling note commitment tree. The spend's
+    /// `nullifier` depends on this position.
+    ///
+    /// - This is set by the Constructor, and is required for a spend that has no
+    ///   `witness`.
+    /// - When `witness` is also present, the position in `witness` equals this position.
+    /// - Signers and Verifiers use this to verify `nullifier` while `witness` is absent.
+    ///
+    /// Only the v3 PCZT encoding carries this field. The v1 and v2 encodings omit it,
+    /// and a parser of those encodings takes the position from `witness`.
+    #[getset(get = "pub")]
+    pub(crate) position: Option<u32>,
+
     /// A witness from the note to the bundle's anchor.
     ///
     /// - This is set by the Updater.
@@ -385,6 +398,7 @@ impl Bundle {
                 rseed,
                 rcv,
                 proof_generation_key,
+                position,
                 witness,
                 alpha,
                 zip32_derivation,
@@ -404,6 +418,7 @@ impl Bundle {
                 && merge_optional(&mut lhs.rseed, rseed)
                 && merge_optional(&mut lhs.rcv, rcv)
                 && merge_optional(&mut lhs.proof_generation_key, proof_generation_key)
+                && merge_optional(&mut lhs.position, position)
                 && merge_optional(&mut lhs.witness, witness)
                 && merge_optional(&mut lhs.alpha, alpha)
                 && merge_optional(&mut lhs.zip32_derivation, zip32_derivation)
@@ -462,15 +477,96 @@ impl Bundle {
 
 /// Types for the v1 Sapling PCZT encoding.
 pub(crate) mod v1 {
+    use alloc::collections::BTreeMap;
+    use alloc::string::String;
     use alloc::vec::Vec;
 
     use serde::{Deserialize, Serialize};
+    use serde_with::serde_as;
+
+    use super::GROTH_PROOF_SIZE;
+    use crate::common::{SecretKeyBytes, Zip32Derivation};
+
+    /// The frozen Sapling spend layout of the v1 and v2 encodings, which have no
+    /// `position` field.
+    #[serde_as]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(crate) struct Spend {
+        cv: [u8; 32],
+        nullifier: [u8; 32],
+        rk: [u8; 32],
+        #[serde_as(as = "Option<[_; GROTH_PROOF_SIZE]>")]
+        zkproof: Option<[u8; GROTH_PROOF_SIZE]>,
+        #[serde_as(as = "Option<[_; 64]>")]
+        spend_auth_sig: Option<[u8; 64]>,
+        #[serde_as(as = "Option<[_; 43]>")]
+        recipient: Option<[u8; 43]>,
+        value: Option<u64>,
+        rcm: Option<[u8; 32]>,
+        rseed: Option<[u8; 32]>,
+        rcv: Option<[u8; 32]>,
+        proof_generation_key: Option<([u8; 32], [u8; 32])>,
+        witness: Option<(u32, [[u8; 32]; 32])>,
+        alpha: Option<[u8; 32]>,
+        zip32_derivation: Option<Zip32Derivation>,
+        dummy_ask: Option<SecretKeyBytes>,
+        proprietary: BTreeMap<String, Vec<u8>>,
+    }
+
+    /// Encodes a logical spend in the v1 and v2 layout, which omits `position`.
+    impl From<super::Spend> for Spend {
+        fn from(spend: super::Spend) -> Self {
+            Self {
+                cv: spend.cv,
+                nullifier: spend.nullifier,
+                rk: spend.rk,
+                zkproof: spend.zkproof,
+                spend_auth_sig: spend.spend_auth_sig,
+                recipient: spend.recipient,
+                value: spend.value,
+                rcm: spend.rcm,
+                rseed: spend.rseed,
+                rcv: spend.rcv,
+                proof_generation_key: spend.proof_generation_key,
+                witness: spend.witness,
+                alpha: spend.alpha,
+                zip32_derivation: spend.zip32_derivation,
+                dummy_ask: spend.dummy_ask,
+                proprietary: spend.proprietary,
+            }
+        }
+    }
+
+    /// Decodes a spend of the v1 and v2 layout, taking its `position` from `witness`.
+    impl From<Spend> for super::Spend {
+        fn from(spend: Spend) -> Self {
+            Self {
+                cv: spend.cv,
+                nullifier: spend.nullifier,
+                rk: spend.rk,
+                zkproof: spend.zkproof,
+                spend_auth_sig: spend.spend_auth_sig,
+                recipient: spend.recipient,
+                value: spend.value,
+                rcm: spend.rcm,
+                rseed: spend.rseed,
+                rcv: spend.rcv,
+                proof_generation_key: spend.proof_generation_key,
+                position: spend.witness.map(|(position, _)| position),
+                witness: spend.witness,
+                alpha: spend.alpha,
+                zip32_derivation: spend.zip32_derivation,
+                dummy_ask: spend.dummy_ask,
+                proprietary: spend.proprietary,
+            }
+        }
+    }
 
     /// PCZT fields that are specific to producing the transaction's Sapling
     /// bundle.
     #[derive(Clone, Debug, Serialize, Deserialize)]
     pub(crate) struct Bundle {
-        spends: Vec<super::Spend>,
+        spends: Vec<Spend>,
         outputs: Vec<super::Output>,
         value_sum: i128,
         anchor: [u8; 32],
@@ -488,7 +584,7 @@ pub(crate) mod v1 {
             };
 
             Ok(Self {
-                spends: bundle.spends,
+                spends: bundle.spends.into_iter().map(Spend::from).collect(),
                 outputs: bundle.outputs,
                 value_sum: bundle.value_sum,
                 anchor,
@@ -500,7 +596,7 @@ pub(crate) mod v1 {
     impl From<Bundle> for super::Bundle {
         fn from(bundle: Bundle) -> Self {
             Self {
-                spends: bundle.spends,
+                spends: bundle.spends.into_iter().map(super::Spend::from).collect(),
                 outputs: bundle.outputs,
                 value_sum: bundle.value_sum,
                 anchor: Some(bundle.anchor),
@@ -517,6 +613,70 @@ pub(crate) mod v2 {
     use serde::{Deserialize, Serialize};
 
     /// The frozen v2 Sapling bundle layout.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(crate) struct Bundle {
+        spends: Vec<super::v1::Spend>,
+        outputs: Vec<super::Output>,
+        value_sum: i128,
+        anchor: Option<[u8; 32]>,
+        bsk: Option<crate::common::SecretKeyBytes>,
+    }
+
+    impl From<super::Bundle> for Bundle {
+        fn from(bundle: super::Bundle) -> Self {
+            Self {
+                spends: bundle
+                    .spends
+                    .into_iter()
+                    .map(super::v1::Spend::from)
+                    .collect(),
+                outputs: bundle.outputs,
+                value_sum: bundle.value_sum,
+                anchor: bundle.anchor,
+                bsk: bundle.bsk,
+            }
+        }
+    }
+
+    impl From<Bundle> for super::Bundle {
+        fn from(bundle: Bundle) -> Self {
+            Self {
+                spends: bundle.spends.into_iter().map(super::Spend::from).collect(),
+                outputs: bundle.outputs,
+                value_sum: bundle.value_sum,
+                anchor: bundle.anchor,
+                bsk: bundle.bsk,
+            }
+        }
+    }
+
+    /// Encodes a logical Sapling bundle for the v2 PCZT format, owning the
+    /// decision of whether the bundle can be omitted. A bundle that is exactly
+    /// equal to [`super::EMPTY_BUNDLE`] serializes to `None` and is dropped from
+    /// the encoding. An otherwise-empty bundle carrying
+    /// [`super::DEFAULT_ANCHOR`] is treated as empty for this purpose.
+    pub(crate) fn encode(bundle: super::Bundle) -> Option<Bundle> {
+        (!is_default_empty(&bundle)).then(|| bundle.into())
+    }
+
+    fn is_default_empty(bundle: &super::Bundle) -> bool {
+        let mut bundle = bundle.clone();
+        if bundle.anchor == Some(super::DEFAULT_ANCHOR) {
+            bundle.anchor = None;
+        }
+
+        bundle == super::EMPTY_BUNDLE
+    }
+}
+
+/// Types for the v3 Sapling PCZT encoding.
+#[cfg(feature = "unstable-pczt-v3")]
+pub(crate) mod v3 {
+    use alloc::vec::Vec;
+
+    use serde::{Deserialize, Serialize};
+
+    /// The v3 Sapling bundle layout, whose spends carry `position`.
     #[derive(Clone, Debug, Serialize, Deserialize)]
     pub(crate) struct Bundle {
         spends: Vec<super::Spend>,
@@ -548,24 +708,6 @@ pub(crate) mod v2 {
                 bsk: bundle.bsk,
             }
         }
-    }
-
-    /// Encodes a logical Sapling bundle for the v2 PCZT format, owning the
-    /// decision of whether the bundle can be omitted. A bundle that is exactly
-    /// equal to [`super::EMPTY_BUNDLE`] serializes to `None` and is dropped from
-    /// the encoding. An otherwise-empty bundle carrying
-    /// [`super::DEFAULT_ANCHOR`] is treated as empty for this purpose.
-    pub(crate) fn encode(bundle: super::Bundle) -> Option<Bundle> {
-        (!is_default_empty(&bundle)).then(|| bundle.into())
-    }
-
-    fn is_default_empty(bundle: &super::Bundle) -> bool {
-        let mut bundle = bundle.clone();
-        if bundle.anchor == Some(super::DEFAULT_ANCHOR) {
-            bundle.anchor = None;
-        }
-
-        bundle == super::EMPTY_BUNDLE
     }
 }
 
@@ -611,8 +753,7 @@ impl Bundle {
                     spend.rseed,
                     spend.rcv,
                     spend.proof_generation_key,
-                    // The PCZT format records a spent note's position only in its witness.
-                    None,
+                    spend.position,
                     spend.witness,
                     spend.alpha,
                     spend
@@ -696,6 +837,9 @@ impl Bundle {
                         .proof_generation_key()
                         .as_ref()
                         .map(|key| (key.ak().to_bytes(), key.nsk().to_bytes())),
+                    position: spend.position().map(|position| {
+                        u32::try_from(u64::from(position)).expect("Sapling positions fit in u32")
+                    }),
                     witness: spend.witness().as_ref().map(|witness| {
                         (
                             u32::try_from(u64::from(witness.position()))
@@ -915,6 +1059,88 @@ mod tests {
         let reserialized = Bundle::serialize_from(parsed);
         assert!(reserialized.anchor.is_none());
         assert_eq!(reserialized.outputs.len(), output_count);
+    }
+
+    /// The tree position of the note that [`unwitnessed_spend_bundle`] spends.
+    const UNWITNESSED_SPEND_POSITION: u32 = 7;
+
+    /// A bundle with a deferred anchor and a spend that has a `position` and no
+    /// `witness`, the full viewing key of the spent note, and the index of the spend.
+    fn unwitnessed_spend_bundle() -> (Bundle, sapling::keys::FullViewingKey, usize) {
+        let extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32])
+            .expect("the derivation path yields a valid key");
+        let dfvk = extsk.to_diversifiable_full_viewing_key();
+        let note = sapling::Note::from_parts(
+            dfvk.default_address().1,
+            sapling::value::NoteValue::from_raw(1),
+            sapling::Rseed::AfterZip212([2; 32]),
+        );
+        let mut builder = sapling::builder::Builder::new_with_anchor_deferred(
+            sapling::note_encryption::Zip212Enforcement::On,
+            sapling::builder::BundleType::DEFAULT,
+        );
+        builder
+            .add_spend_unwitnessed(
+                dfvk.fvk().clone(),
+                note,
+                u64::from(UNWITNESSED_SPEND_POSITION).into(),
+            )
+            .unwrap();
+        let (bundle, metadata) = builder
+            .build_for_pczt(ChaCha20Rng::from_seed([0; 32]))
+            .unwrap();
+        (
+            Bundle::serialize_from(bundle),
+            dfvk.fvk().clone(),
+            metadata.spend_index(0).unwrap(),
+        )
+    }
+
+    /// A spend without a witness keeps its `position` through serialization, so a
+    /// Signer can verify its nullifier.
+    #[test]
+    fn unwitnessed_spend_position_lets_a_signer_verify_the_nullifier() {
+        let (bundle, fvk, index) = unwitnessed_spend_bundle();
+        assert!(bundle.anchor.is_none());
+        assert_eq!(
+            bundle.spends[index].position,
+            Some(UNWITNESSED_SPEND_POSITION)
+        );
+        assert!(bundle.spends[index].witness.is_none());
+
+        let parsed = bundle.into_parsed(AnchorRequirement::NotRequired).unwrap();
+        assert!(parsed.anchor_deferred());
+        parsed.spends()[index].verify_nullifier(Some(&fvk)).unwrap();
+    }
+
+    /// The v2 encoding omits `position`, and its parser takes the position from
+    /// `witness`.
+    #[test]
+    fn v2_encoding_takes_the_position_from_the_witness() {
+        let round_trip = |bundle: Bundle| -> Bundle {
+            let encoded = postcard::to_allocvec(&super::v2::Bundle::from(bundle)).unwrap();
+            postcard::from_bytes::<super::v2::Bundle>(&encoded)
+                .unwrap()
+                .into()
+        };
+        let (bundle, _, index) = unwitnessed_spend_bundle();
+        assert!(round_trip(bundle.clone()).spends[index].position.is_none());
+
+        let mut witnessed = bundle;
+        witnessed.spends[index].witness = Some((UNWITNESSED_SPEND_POSITION, [[0; 32]; 32]));
+        assert_eq!(round_trip(witnessed.clone()), witnessed);
+    }
+
+    /// The v3 encoding keeps the `position` of a spend that has no witness.
+    #[cfg(feature = "unstable-pczt-v3")]
+    #[test]
+    fn v3_encoding_keeps_the_position_of_an_unwitnessed_spend() {
+        let (bundle, _, _) = unwitnessed_spend_bundle();
+        let encoded = postcard::to_allocvec(&super::v3::Bundle::from(bundle.clone())).unwrap();
+        let decoded: Bundle = postcard::from_bytes::<super::v3::Bundle>(&encoded)
+            .unwrap()
+            .into();
+        assert_eq!(decoded, bundle);
     }
 }
 
