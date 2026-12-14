@@ -328,13 +328,7 @@ fn pq_input_script<V>(
             })?
         }
     };
-    // `spend_body` succeeded, so the input has a body and this error cannot occur.
-    let body_script = input
-        .body
-        .as_ref()
-        .ok_or(SpendFinalizerError::MissingSignature)?;
-    let body_code = script::Code(body_script.clone());
-    let script = pq::input_script(&arguments, &body_code)
+    let script = pq::input_script(&arguments, &body.to_body())
         .map_err(SpendFinalizerError::InvalidPqInputScript)?;
     Ok(script.0.0)
 }

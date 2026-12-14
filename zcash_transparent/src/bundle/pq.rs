@@ -337,6 +337,17 @@ impl SpendBody {
         }
     }
 
+    /// Returns the body script.
+    ///
+    /// For a body that [`Self::parse`] returned, this is the script that it parsed:
+    /// `parse` accepts only the exact encoding of each template.
+    pub fn to_body(&self) -> script::Code {
+        match self {
+            Self::SingleKey(key) => script::Code(key.single_key_body().to_vec()),
+            Self::Threshold(threshold) => threshold.to_body(),
+        }
+    }
+
     /// Returns the keys of the body, in the order of the body.
     pub fn keys(&self) -> &[bonsai::PublicKey] {
         match self {
@@ -531,15 +542,20 @@ mod tests {
 
     use proptest::{collection, prelude::*};
     use zcash_script::{
-        Opcode,
-        pq::{MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES, SpendingInput},
+        Opcode, op,
+        opcode::{Bad, PossiblyBad},
+        pattern::push_num,
+        pq::{
+            MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES, OP_CHECKPQSIG,
+            OP_CHECKPQSIGADD, SpendingInput,
+        },
         pv,
         script::{self, Evaluable as _},
     };
 
     use super::{
         COMMITMENT_BYTES, Commitment, Format, Input, InputScriptError, MAX_INPUT_PUSHES, Output,
-        Scheme, bonsai, input_script,
+        Scheme, SpendBody, bonsai, input_script, threshold,
     };
     use crate::{
         address::Script,
@@ -563,6 +579,58 @@ mod tests {
     fn reference_push(item: &[u8]) -> Option<Vec<u8>> {
         pv::push_value(item)
             .map(|value| script::Component(vec![Opcode::PushValue(value)]).to_bytes())
+    }
+
+    /// Returns the script of the threshold template with the threshold `required` and the
+    /// keys `keys`, in the order given.
+    fn threshold_template(required: u8, keys: &[[u8; bonsai::PUBLIC_KEY_BYTES]]) -> script::Code {
+        let key_entries = keys.iter().enumerate().flat_map(|(position, key)| {
+            let check = if position == 0 {
+                OP_CHECKPQSIG
+            } else {
+                OP_CHECKPQSIGADD
+            };
+            [
+                PossiblyBad::from(pv::push_value(key).unwrap()),
+                PossiblyBad::from(Bad::Unknown(check)),
+            ]
+        });
+        let threshold = [
+            PossiblyBad::from(push_num(i64::from(required))),
+            PossiblyBad::from(op::NUMEQUAL),
+        ];
+        script::Code(script::Component(key_entries.chain(threshold).collect::<Vec<_>>()).to_bytes())
+    }
+
+    /// A script that `SpendBody::parse` accepts: a single-key body, or a threshold body
+    /// with its keys in any order.
+    fn arb_spend_body_script() -> impl Strategy<Value = script::Code> {
+        prop_oneof![
+            bonsai::testing::arb_public_key()
+                .prop_map(|key| script::Code(key.single_key_body().to_vec())),
+            collection::btree_set(
+                any::<[u8; bonsai::PUBLIC_KEY_BYTES]>(),
+                threshold::MIN_KEYS..=threshold::MAX_KEYS,
+            )
+            .prop_map(|keys| keys.into_iter().collect::<Vec<_>>())
+            .prop_shuffle()
+            .prop_flat_map(|keys| {
+                let key_count = u8::try_from(keys.len()).unwrap();
+                (1..=key_count, Just(keys))
+            })
+            .prop_map(|(required, keys)| threshold_template(required, &keys)),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn a_parsed_spend_body_gives_back_the_script_that_it_parsed(
+            exp_body in arb_spend_body_script(),
+        ) {
+            let body = SpendBody::parse(&exp_body).unwrap().to_body();
+
+            prop_assert_eq!(body.0, exp_body.0);
+        }
     }
 
     #[test]
