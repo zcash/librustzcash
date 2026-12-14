@@ -260,9 +260,18 @@ impl Signer {
 
     /// Signs every PQ input in one atomic batch with a [`PqSigner`].
     ///
+    /// Every PQ input must have a single-key body. A threshold body has several keys, so
+    /// this method returns [`PqSigningError::InvalidBody`] with
+    /// `VerifyError::PqBodyHasSeveralKeys` for it. Use [`Self::sign_pq_keys`] to sign a
+    /// threshold body with a named key.
+    ///
     /// An empty PQ input list is an error, not a successful signing. A missing
     /// key is an error for this all-input operation. Use
     /// [`Self::sign_pq_indices`] to sign only inputs for which the signer has keys.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::sign_pq_indices`], for every PQ input.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn sign_pq<S: PqSigner>(&mut self, signer: &S) -> Result<(), PqSigningError<S::Error>> {
         let indices: Vec<_> = (0..self.transparent.pq_inputs().len()).collect();
@@ -275,7 +284,16 @@ impl Signer {
     /// A missing key, incorrect signature count, or invalid signature rejects
     /// the entire batch without storing any signatures.
     ///
+    /// # Errors
+    ///
     /// Each error that holds a position holds the position in `indices`.
+    ///
+    /// - [`PqSigningError::DuplicateInput`] if an index occurs twice.
+    /// - [`PqSigningError::Pczt`] with [`Error::InvalidIndex`] if there is no PQ input at an
+    ///   index.
+    /// - [`PqSigningError::InvalidBody`] if the body of a selected input is not a
+    ///   single-key body. These are the errors of `PqInput::single_key`.
+    /// - The errors of [`Self::sign_pq_keys`], for the key of each selected input.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn sign_pq_indices<S: PqSigner>(
         &mut self,
@@ -320,15 +338,21 @@ impl Signer {
     ///
     /// - [`PqSigningError::NoInputsSelected`] if `selections` is empty.
     /// - [`PqSigningError::DuplicateInput`] if a pair occurs twice.
+    /// - [`PqSigningError::Pczt`] with [`Error::InvalidIndex`] if there is no PQ input at the
+    ///   index of a pair.
     /// - [`PqSigningError::InvalidBody`] if a body is missing, does not match its coin, or is
     ///   neither a single-key nor a threshold body.
-    /// - [`PqSigningError::KeyNotInBody`] if the key of a pair is not a key of its input's
-    ///   body.
     /// - [`PqSigningError::UnsortedKeys`] if the body of a pair is a threshold body whose
     ///   keys are not sorted.
+    /// - [`PqSigningError::KeyNotInBody`] if the key of a pair is not a key of its input's
+    ///   body.
+    /// - [`PqSigningError::Pczt`] with an error of [`Self::pq_sighash`] if the signature
+    ///   digest of a selected input cannot be computed.
+    /// - [`PqSigningError::Signer`] if `signer` returns an error.
     /// - [`PqSigningError::MissingKey`] if the signer does not hold the key of a pair.
+    /// - [`PqSigningError::WrongSignatureCount`] if the signer returns a number of
+    ///   signatures other than the number of pairs.
     /// - [`PqSigningError::InvalidSignature`] if a returned signature does not verify.
-    /// - The other errors of [`Self::sign_pq_indices`].
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn sign_pq_keys<S: PqSigner>(
         &mut self,
@@ -379,10 +403,18 @@ impl Signer {
                 return Err(PqSigningError::InvalidSignature(position));
             }
         }
-        for ((index, key), signature) in selections.iter().zip(signatures) {
-            self.append_pq_signature_by(*index, key, signature)
-                .map_err(PqSigningError::Pczt)?;
+        // Each request holds the digest of its input, so the digests are not computed again.
+        for (((index, key), request), signature) in selections.iter().zip(&requests).zip(signatures)
+        {
+            let digest = *request.signature_digest();
+            self.transparent
+                .pq_inputs_mut()
+                .get_mut(*index)
+                .ok_or(PqSigningError::Pczt(Error::InvalidIndex))?
+                .append_signature_by(key, digest, signature)
+                .map_err(|e| PqSigningError::Pczt(Error::TransparentSign(e)))?;
         }
+        self.global.freeze_modifications();
         Ok(())
     }
 
