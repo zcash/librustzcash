@@ -243,10 +243,11 @@ impl ThresholdBody {
                     let PushValue::LargeValue(LargeValue::PushdataBytelength(key)) = push else {
                         return Err(not_threshold);
                     };
+                    // Every key entry is checked, also past `MAX_KEYS` keys, so a malformed
+                    // entry is never reported as a key count.
+                    let key = PublicKey::from_bytes(key.as_slice()).map_err(|_| not_threshold)?;
                     if key_count < MAX_KEYS {
-                        keys.push(
-                            PublicKey::from_bytes(key.as_slice()).map_err(|_| not_threshold)?,
-                        );
+                        keys.push(key);
                     }
                     key_count += 1;
                 }
@@ -464,6 +465,16 @@ mod tests {
         assert_eq!(
             parse(&template(&too_many, &one)),
             Err(ThresholdBodyError::KeyCount(MAX_KEYS + 1))
+        );
+        // A malformed key entry after `MAX_KEYS` keys makes the script no threshold body.
+        // The 21st entry pushes 39 bytes.
+        let mut malformed_last = template(&too_many[..MAX_KEYS], &one);
+        let threshold_at = malformed_last.len() - one.len() - 1;
+        let short_entry = [&[0x27][..], &[21; PUBLIC_KEY_BYTES - 1], &[0xbc]].concat();
+        malformed_last.splice(threshold_at..threshold_at, short_entry);
+        assert_eq!(
+            parse(&malformed_last),
+            Err(ThresholdBodyError::NotThresholdBody)
         );
         // A script with thousands of entries gives the count of all its entries.
         let far_too_many = vec![key(1); 5_000];
