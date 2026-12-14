@@ -374,7 +374,7 @@ impl Parameters for MainNetwork {
             NetworkUpgrade::Nu6_2 => Some(BlockHeight(3_364_600)),
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(3_543_405)),
-            NetworkUpgrade::Nu8 => None,
+            NetworkUpgrade::Nu8 => Some(BlockHeight(3_685_000)),
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => None,
         }
@@ -1240,21 +1240,26 @@ mod tests {
         assert_nu_ordering(&TEST_NETWORK);
     }
 
+    /// Checks that `expected` is the NU8 activation height in `params`, that the height
+    /// below `expected` is in the NU7 consensus branch, and that `expected` is in the NU8
+    /// consensus branch.
+    fn assert_nu8_activation<P: Parameters>(params: &P, expected: BlockHeight) {
+        assert_eq!(
+            params.activation_height(NetworkUpgrade::Nu8),
+            Some(expected),
+        );
+        assert_eq!(BranchId::for_height(params, expected - 1), BranchId::Nu7);
+        assert_eq!(BranchId::for_height(params, expected), BranchId::Nu8);
+    }
+
+    /// The NU8 activation heights on Mainnet and Testnet are the heights that [ZIP 280]
+    /// specifies.
+    ///
+    /// [ZIP 280]: https://zips.z.cash/zip-0280
     #[test]
-    fn nu8_activates_on_testnet_only() {
-        let activation = TEST_NETWORK
-            .activation_height(NetworkUpgrade::Nu8)
-            .expect("NU8 has a Testnet activation height");
-        assert_eq!(activation, BlockHeight(4_726_000));
-        assert_eq!(
-            BranchId::for_height(&TEST_NETWORK, activation - 1),
-            BranchId::Nu7,
-        );
-        assert_eq!(
-            BranchId::for_height(&TEST_NETWORK, activation),
-            BranchId::Nu8,
-        );
-        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
+    fn nu8_activation_heights() {
+        assert_nu8_activation(&MAIN_NETWORK, BlockHeight(3_685_000));
+        assert_nu8_activation(&TEST_NETWORK, BlockHeight(4_726_000));
     }
 
     #[test]
@@ -1404,8 +1409,16 @@ mod tests {
             BranchId::Nu7,
         );
         assert_eq!(
-            BranchId::for_height(&MAIN_NETWORK, BlockHeight(10_000_000)),
+            BranchId::for_height(&MAIN_NETWORK, BlockHeight(3_684_999)),
             BranchId::Nu7,
+        );
+        assert_eq!(
+            BranchId::for_height(&MAIN_NETWORK, BlockHeight(3_685_000)),
+            BranchId::Nu8,
+        );
+        assert_eq!(
+            BranchId::for_height(&MAIN_NETWORK, BlockHeight(10_000_000)),
+            BranchId::Nu8,
         );
     }
 }

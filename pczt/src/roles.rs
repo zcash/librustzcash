@@ -151,8 +151,7 @@ mod tests {
             fees::zip317,
         };
         use zcash_protocol::{
-            consensus::{BlockHeight, MainNetwork},
-            value::Zatoshis,
+            consensus::BlockHeight, local_consensus::LocalNetwork, value::Zatoshis,
         };
 
         use crate::{
@@ -168,6 +167,29 @@ mod tests {
         /// The height the test transactions are built for.
         const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(10_000_000);
 
+        /// A network on which every upgrade through NU7 is active from height 1, and no
+        /// later upgrade has an activation height. [`TARGET_HEIGHT`] is therefore in the
+        /// NU7 consensus branch.
+        fn params() -> LocalNetwork {
+            let height = Some(BlockHeight::from_u32(1));
+            LocalNetwork {
+                overwinter: height,
+                sapling: height,
+                blossom: height,
+                heartwood: height,
+                canopy: height,
+                nu5: height,
+                nu6: height,
+                nu6_1: height,
+                nu6_2: height,
+                nu6_3: height,
+                nu7: height,
+                nu8: None,
+                #[cfg(zcash_unstable = "nutachyon")]
+                nu_tachyon: None,
+            }
+        }
+
         /// The value of every coin the test transactions spend.
         const COIN_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
 
@@ -176,7 +198,7 @@ mod tests {
         /// transparent inputs and one transparent output pays.
         fn output_after_fee(coins: u64) -> Zatoshis {
             (COIN_VALUE * coins)
-                .and_then(|value| value - zip317::minimum_fee(&MainNetwork, TARGET_HEIGHT))
+                .and_then(|value| value - zip317::minimum_fee(&params(), TARGET_HEIGHT))
                 .expect("the coins cover the fee")
         }
 
@@ -197,9 +219,9 @@ mod tests {
             )
         }
 
-        fn builder() -> Builder<MainNetwork, ()> {
+        fn builder() -> Builder<LocalNetwork, ()> {
             Builder::new(
-                MainNetwork,
+                params(),
                 TARGET_HEIGHT,
                 BuildConfig::Standard {
                     sapling_anchor: None,
@@ -211,7 +233,7 @@ mod tests {
             )
         }
 
-        fn finalize(builder: Builder<MainNetwork, ()>) -> Pczt {
+        fn finalize(builder: Builder<LocalNetwork, ()>) -> Pczt {
             let PcztResult { pczt_parts, .. } = builder
                 .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
                 .unwrap();
