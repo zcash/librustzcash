@@ -195,7 +195,9 @@ impl KeyScope {
                 scope: TransparentKeyScope::EPHEMERAL,
             },
             KeyScope::Foreign => TransparentKeyOrigin::Imported,
-            KeyScope::PqExternal => TransparentKeyOrigin::PqExternal,
+            KeyScope::PqExternal => TransparentKeyOrigin::Pq {
+                scope: zip32::Scope::External,
+            },
         }
     }
 }
@@ -538,7 +540,9 @@ mod tests {
             assert_eq!(KeyScope::PqExternal.as_transparent(), None);
             assert_eq!(
                 KeyScope::PqExternal.as_key_origin(),
-                TransparentKeyOrigin::PqExternal
+                TransparentKeyOrigin::Pq {
+                    scope: zip32::Scope::External
+                }
             );
         }
     }

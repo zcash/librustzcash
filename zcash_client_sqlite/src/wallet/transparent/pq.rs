@@ -1724,7 +1724,12 @@ mod tests {
                 prop_assert_eq!(balance, None);
             } else {
                 let (origin, balance) = balance.unwrap();
-                prop_assert_eq!(origin, TransparentKeyOrigin::PqExternal);
+                prop_assert_eq!(
+                    origin,
+                    TransparentKeyOrigin::Pq {
+                        scope: zip32::Scope::External
+                    }
+                );
                 prop_assert_eq!((balance.total() + balance.uneconomic_value()).unwrap(), exp_value);
             }
             let summary = st
