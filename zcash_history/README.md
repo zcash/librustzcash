@@ -12,6 +12,11 @@ The main design goals of this MMR implementation are
 
 - Close to zero memory consumption.
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 # License
 
 `zcash_history` is distributed under the terms of both the MIT

@@ -7,6 +7,19 @@
 //! verify solutions for any valid `(n, k)` parameters, as long as the row indices are no
 //! larger than 32 bits (that is, `ceiling(((n / (k + 1)) + 1) / 8) <= 4`).
 //!
+//! ## Scope
+//!
+//! This crate provides:
+//!
+//! - the verification of an Equihash solution for a given input and nonce
+//!   ([`is_valid_solution`]);
+//! - an Equihash solver, when the `solver` feature flag is enabled.
+//!
+//! This crate does not provide the block header type, or the encoding of a block header.
+//! The `zcash_primitives` crate provides both.
+//!
+//! This crate depends on no other crate in this workspace.
+//!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
 #![cfg_attr(feature = "std", doc = document_features::document_features!())]
 //!

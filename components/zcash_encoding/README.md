@@ -1,7 +1,12 @@
-# zcash_encodings
+# zcash_encoding
 
 This library provides common encoding and decoding operations for stable binary
 encodings used throughout the Zcash ecosystem.
+
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
 
 ## License
 

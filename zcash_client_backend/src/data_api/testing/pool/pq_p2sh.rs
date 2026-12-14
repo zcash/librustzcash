@@ -14,7 +14,10 @@ use zcash_address::{
 use zcash_keys::address::Address;
 use zcash_primitives::{block::BlockHash, transaction::TxVersion};
 use zcash_protocol::{
-    ShieldedPool, consensus::Parameters, local_consensus::LocalNetwork, value::Zatoshis,
+    ShieldedPool,
+    consensus::{NetworkUpgrade, Parameters},
+    local_consensus::LocalNetwork,
+    value::Zatoshis,
 };
 use zip321::{Payment, TransactionRequest};
 
@@ -65,20 +68,19 @@ fn pq_only_address<P: Parameters>(params: &P) -> ZcashAddress {
 /// so that a wallet with a Sapling note can pay a post-quantum P2SH receiver in a version 7
 /// transaction.
 fn nu8_network() -> LocalNetwork {
-    let after_sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap() + 1;
-    LocalNetwork {
-        blossom: Some(after_sapling),
-        heartwood: Some(after_sapling),
-        canopy: Some(after_sapling),
-        nu5: Some(after_sapling),
-        nu6: Some(after_sapling),
-        nu6_1: Some(after_sapling),
-        nu6_2: Some(after_sapling),
-        nu6_3: Some(after_sapling),
-        nu7: Some(after_sapling),
-        nu8: Some(after_sapling),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let overwinter = default_network
+        .activation_height(NetworkUpgrade::Overwinter)
+        .expect("the default test network activates Overwinter");
+    let sapling = default_network
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, overwinter),
+        (NetworkUpgrade::Sapling, sapling),
+        (NetworkUpgrade::Nu8, sapling + 1),
+    ])
+    .expect("the activation heights are in activation order")
 }
 
 type PqTestState<Dsf, C> = TestDsl<TestScenario<SaplingPoolTester, C, Dsf>>;

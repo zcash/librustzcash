@@ -440,32 +440,27 @@ mod tests {
     /// The regtest NU7 activation height used by the schedule tests.
     const REGTEST_NU7_HEIGHT: BlockHeight = BlockHeight::from_u32(10);
 
+    /// A regtest network on which every upgrade through NU7 activates at `nu7`, or on which no
+    /// upgrade activates if `nu7` is `None`.
     fn regtest(nu7: Option<BlockHeight>) -> LocalNetwork {
-        LocalNetwork {
-            overwinter: None,
-            sapling: None,
-            blossom: None,
-            heartwood: None,
-            canopy: None,
-            nu5: None,
-            nu6: None,
-            nu6_1: None,
-            nu6_2: None,
-            nu6_3: None,
-            nu7,
-            nu8: None,
-            #[cfg(zcash_unstable = "nutachyon")]
-            nu_tachyon: None,
-        }
+        nu7.map_or(LocalNetwork::new(&[]), |height| {
+            LocalNetwork::new(&[(NetworkUpgrade::Nu7, height)])
+        })
+        .expect("at most one step is in activation order")
+    }
+
+    /// Returns the regtest network on which NU7 activates at [`REGTEST_NU7_HEIGHT`] and NU8 at
+    /// `nu8`.
+    fn regtest_with_nu8(nu8: BlockHeight) -> LocalNetwork {
+        regtest(Some(REGTEST_NU7_HEIGHT))
+            .activating_through(NetworkUpgrade::Nu8, nu8)
+            .expect("NU8 activates after NU7")
     }
 
     #[test]
     fn revision_3_input_weights_and_activation() {
         let nu8 = BlockHeight::from_u32(20);
-        let params = LocalNetwork {
-            nu8: Some(nu8),
-            ..regtest(Some(REGTEST_NU7_HEIGHT))
-        };
+        let params = regtest_with_nu8(nu8);
         let rule = FeeRule::standard();
         let actions = |height, inputs: Vec<InputSize>| {
             rule.fee_required(&params, height, inputs, [], 0, 0, 0, 0)
@@ -547,10 +542,7 @@ mod tests {
             pq_bytes in 0usize..10_000_000,
         ) {
             let nu8 = BlockHeight::from_u32(20);
-            let params = LocalNetwork {
-                nu8: Some(nu8),
-                ..regtest(Some(REGTEST_NU7_HEIGHT))
-            };
+            let params = regtest_with_nu8(nu8);
             let inputs = [InputSize::Legacy(legacy_bytes), InputSize::Pq(pq_bytes)];
             let fee = |height| {
                 FeeRule::standard()
@@ -575,10 +567,7 @@ mod tests {
     #[cfg(feature = "non-standard-fees")]
     fn non_standard_denominator_stays_fixed_across_nu8() {
         let nu8 = BlockHeight::from_u32(20);
-        let params = LocalNetwork {
-            nu8: Some(nu8),
-            ..regtest(Some(REGTEST_NU7_HEIGHT))
-        };
+        let params = regtest_with_nu8(nu8);
         let rule = FeeRule::non_standard(
             REVISION_2_MARGINAL_FEE,
             GRACE_ACTIONS,

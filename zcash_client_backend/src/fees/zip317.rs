@@ -457,10 +457,9 @@ mod tests {
             .activation_height(NetworkUpgrade::Nu7)
             .unwrap()
             + 10;
-        let params = LocalNetwork {
-            nu8: Some(nu8),
-            ..nu7_activating_network()
-        };
+        let params = nu7_activating_network()
+            .activating_through(NetworkUpgrade::Nu8, nu8)
+            .unwrap();
         let address = TransparentAddress::PublicKeyHash([1; 20]);
         let input = WalletTransparentOutput::<()>::from_parts(
             OutPoint::fake(),

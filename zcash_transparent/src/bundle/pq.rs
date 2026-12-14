@@ -126,6 +126,9 @@ impl PqKeyIndex {
     /// The first key index.
     pub const ZERO: Self = Self(0);
 
+    /// The last key index, 2<sup>31</sup> - 1.
+    pub const MAX: Self = Self(KEY_INDEX_COUNT - 1);
+
     /// Returns the key index `index`, or `None` if it is 2<sup>31</sup> or more.
     pub const fn from_u32(index: u32) -> Option<Self> {
         if index < KEY_INDEX_COUNT {

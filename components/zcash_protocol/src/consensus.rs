@@ -105,6 +105,13 @@ impl BlockHeight {
         BlockHeight(v)
     }
 
+    /// Returns this height as a `u32`, for constant contexts in which `u32::from` cannot be
+    /// called.
+    #[cfg(feature = "local-consensus")]
+    pub(crate) const fn to_u32(self) -> u32 {
+        self.0
+    }
+
     /// Subtracts the provided value from this height, returning [`H0`] if this would result in
     /// underflow of the wrapped `u32`.
     pub fn saturating_sub(self, v: u32) -> BlockHeight {
@@ -374,7 +381,7 @@ impl Parameters for MainNetwork {
             NetworkUpgrade::Nu6_2 => Some(BlockHeight(3_364_600)),
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(3_543_405)),
-            NetworkUpgrade::Nu8 => None,
+            NetworkUpgrade::Nu8 => Some(BlockHeight(3_685_000)),
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => None,
         }
@@ -1177,23 +1184,47 @@ mod tests {
     #[cfg(feature = "local-consensus")]
     fn local_epoch_bounds_match_branch_selection() {
         use crate::local_consensus::LocalNetwork;
-        for nu6_3 in [None, Some(BlockHeight(10)), Some(BlockHeight(30))] {
-            let network = LocalNetwork {
-                overwinter: None,
-                sapling: None,
-                blossom: None,
-                heartwood: None,
-                canopy: None,
-                nu5: None,
-                nu6: None,
-                nu6_1: None,
-                nu6_2: Some(BlockHeight(5)),
-                nu6_3,
-                nu7: Some(BlockHeight(20)),
-                nu8: Some(BlockHeight(25)),
+        /// The height at which every network upgrade through NU6.2 activates.
+        const NU6_2: BlockHeight = BlockHeight(5);
+        /// The height at which NU7 activates, where it does.
+        const NU7: BlockHeight = BlockHeight(20);
+        /// The height at which NU8 activates, where it does.
+        const NU8: BlockHeight = BlockHeight(25);
+        /// The height at which NuTachyon activates, where it does.
+        #[cfg(zcash_unstable = "nutachyon")]
+        const NU_TACHYON: BlockHeight = BlockHeight(35);
+        let activation_steps: [&[(NetworkUpgrade, BlockHeight)]; 4] = [
+            // NU6.3 activates with NU6.2, so the NU6.2 epoch is empty.
+            &[
+                (NetworkUpgrade::Nu6_2, NU6_2),
+                (NetworkUpgrade::Nu6_3, NU6_2),
+                (NetworkUpgrade::Nu7, NU7),
+                (NetworkUpgrade::Nu8, NU8),
                 #[cfg(zcash_unstable = "nutachyon")]
-                nu_tachyon: Some(BlockHeight(35)),
-            };
+                (NetworkUpgrade::NuTachyon, NU_TACHYON),
+            ],
+            // Every epoch from NU6.2 on is non-empty.
+            &[
+                (NetworkUpgrade::Nu6_2, NU6_2),
+                (NetworkUpgrade::Nu6_3, BlockHeight(10)),
+                (NetworkUpgrade::Nu7, NU7),
+                (NetworkUpgrade::Nu8, NU8),
+                #[cfg(zcash_unstable = "nutachyon")]
+                (NetworkUpgrade::NuTachyon, NU_TACHYON),
+            ],
+            // NU6.3 activates with NU7, so the NU6.3 epoch is empty.
+            &[
+                (NetworkUpgrade::Nu6_2, NU6_2),
+                (NetworkUpgrade::Nu7, NU7),
+                (NetworkUpgrade::Nu8, NU8),
+                #[cfg(zcash_unstable = "nutachyon")]
+                (NetworkUpgrade::NuTachyon, NU_TACHYON),
+            ],
+            // No upgrade after NU6.2 activates.
+            &[(NetworkUpgrade::Nu6_2, NU6_2)],
+        ];
+        for steps in activation_steps {
+            let network = LocalNetwork::new(steps).expect("the steps are in activation order");
             for branch in core::iter::once(BranchId::Sprout)
                 .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
             {
@@ -1240,21 +1271,26 @@ mod tests {
         assert_nu_ordering(&TEST_NETWORK);
     }
 
+    /// Checks that `expected` is the NU8 activation height in `params`, that the height
+    /// below `expected` is in the NU7 consensus branch, and that `expected` is in the NU8
+    /// consensus branch.
+    fn assert_nu8_activation<P: Parameters>(params: &P, expected: BlockHeight) {
+        assert_eq!(
+            params.activation_height(NetworkUpgrade::Nu8),
+            Some(expected),
+        );
+        assert_eq!(BranchId::for_height(params, expected - 1), BranchId::Nu7);
+        assert_eq!(BranchId::for_height(params, expected), BranchId::Nu8);
+    }
+
+    /// The NU8 activation heights on Mainnet and Testnet are the heights that [ZIP 280]
+    /// specifies.
+    ///
+    /// [ZIP 280]: https://zips.z.cash/zip-0280
     #[test]
-    fn nu8_activates_on_testnet_only() {
-        let activation = TEST_NETWORK
-            .activation_height(NetworkUpgrade::Nu8)
-            .expect("NU8 has a Testnet activation height");
-        assert_eq!(activation, BlockHeight(4_726_000));
-        assert_eq!(
-            BranchId::for_height(&TEST_NETWORK, activation - 1),
-            BranchId::Nu7,
-        );
-        assert_eq!(
-            BranchId::for_height(&TEST_NETWORK, activation),
-            BranchId::Nu8,
-        );
-        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
+    fn nu8_activation_heights() {
+        assert_nu8_activation(&MAIN_NETWORK, BlockHeight(3_685_000));
+        assert_nu8_activation(&TEST_NETWORK, BlockHeight(4_726_000));
     }
 
     #[test]
@@ -1404,8 +1440,16 @@ mod tests {
             BranchId::Nu7,
         );
         assert_eq!(
-            BranchId::for_height(&MAIN_NETWORK, BlockHeight(10_000_000)),
+            BranchId::for_height(&MAIN_NETWORK, BlockHeight(3_684_999)),
             BranchId::Nu7,
+        );
+        assert_eq!(
+            BranchId::for_height(&MAIN_NETWORK, BlockHeight(3_685_000)),
+            BranchId::Nu8,
+        );
+        assert_eq!(
+            BranchId::for_height(&MAIN_NETWORK, BlockHeight(10_000_000)),
+            BranchId::Nu8,
         );
     }
 }

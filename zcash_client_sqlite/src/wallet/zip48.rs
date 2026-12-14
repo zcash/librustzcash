@@ -117,6 +117,7 @@ pub(crate) fn get_full_viewing_key<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::wallet::tests::transparent_requests::check_transparent_only_issuance;
     use std::{
         collections::{BTreeMap, HashMap},
         convert::Infallible,
@@ -373,7 +374,7 @@ pub(crate) mod tests {
             .with_data_store_factory(TestDbFactory::default())
             .build();
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
         (st, birthday)
@@ -596,7 +597,7 @@ pub(crate) mod tests {
             .with_block_cache(BlockCache::new())
             .build();
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
         let fvk = testnet_2_of_3_fvk();
@@ -693,7 +694,7 @@ pub(crate) mod tests {
             .with_block_cache(BlockCache::new())
             .build();
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
         let fvk = testnet_2_of_3_fvk();
@@ -840,6 +841,40 @@ pub(crate) mod tests {
                 AddressGenerationError::ReceiverTypeNotSupported(_)
             ))
         );
+    }
+
+    #[test]
+    fn zip48_next_available_address_for_a_request_that_allows_transparent() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+
+        let allows_transparent = UnifiedAddressRequest::unsafe_custom(
+            ReceiverRequirement::Allow,
+            ReceiverRequirement::Omit,
+            ReceiverRequirement::Allow,
+        );
+        let mut indices = vec![];
+        for request in [UnifiedAddressRequest::ALLOW_ALL, allows_transparent] {
+            let (ua, index) = assert_matches!(
+                st.wallet_mut().get_next_available_address(account.id(), request),
+                Ok(Some(found)) => found
+            );
+            let child_index = NonHardenedChildIndex::try_from(index).unwrap();
+            let expected = fvk.derive_address(zip32::Scope::External, child_index).0;
+            assert_eq!(
+                ua.transparent().and_then(TransparentReceiver::legacy),
+                Some(&expected)
+            );
+            indices.push(child_index);
+        }
+
+        // Each call exposes the address it returns, so the second is at a later index.
+        assert!(indices[0] < indices[1]);
     }
 
     #[test]
@@ -2470,14 +2505,12 @@ pub(crate) mod tests {
     #[cfg(feature = "pczt-tests")]
     fn zip48_signature_status_and_txid_on_v6_transactions() {
         // A network on which NU6.3, and so the v6 transaction format, is active from NU5.
-        let nu5 = TestBuilder::<(), ()>::DEFAULT_NETWORK.nu5;
-        let network = LocalNetwork {
-            nu6: nu5,
-            nu6_1: nu5,
-            nu6_2: nu5,
-            nu6_3: nu5,
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        };
+        let nu5 = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activation_height(NetworkUpgrade::Nu5)
+            .expect("the default test network activates NU5");
+        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, nu5)
+            .expect("the activation heights are in activation order");
         let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
         let (mut st, account) = funded_zip48_account_on(&fvk, network);
         let request = transparent_and_shielded_request(&st);
@@ -2701,20 +2734,19 @@ pub(crate) mod tests {
 
     #[cfg(any(feature = "pczt-tests", feature = "transparent-key-import"))]
     fn nu8_network() -> LocalNetwork {
-        let after_sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap() + 1;
-        LocalNetwork {
-            blossom: Some(after_sapling),
-            heartwood: Some(after_sapling),
-            canopy: Some(after_sapling),
-            nu5: Some(after_sapling),
-            nu6: Some(after_sapling),
-            nu6_1: Some(after_sapling),
-            nu6_2: Some(after_sapling),
-            nu6_3: Some(after_sapling),
-            nu7: Some(after_sapling),
-            nu8: Some(after_sapling),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+        let overwinter = default_network
+            .activation_height(NetworkUpgrade::Overwinter)
+            .expect("the default test network activates Overwinter");
+        let sapling = default_network
+            .activation_height(NetworkUpgrade::Sapling)
+            .expect("the default test network activates Sapling");
+        LocalNetwork::new(&[
+            (NetworkUpgrade::Overwinter, overwinter),
+            (NetworkUpgrade::Sapling, sapling),
+            (NetworkUpgrade::Nu8, sapling + 1),
+        ])
+        .expect("the activation heights are in activation order")
     }
 
     #[test]
@@ -3186,5 +3218,21 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(descriptors, 0);
+    }
+
+    /// A ZIP 48 account serves every request that allows a transparent receiver from the
+    /// transparent issue window.
+    #[test]
+    fn zip48_account_serves_transparent_allowing_requests_from_the_issue_window() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .unwrap();
+        st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
+        check_transparent_only_issuance(&st, account.id(), |index| {
+            fvk.derive_address(zip32::Scope::External, index).0
+        });
     }
 }

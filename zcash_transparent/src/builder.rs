@@ -1,5 +1,6 @@
 //! Types and functions for building transparent transaction components.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::{convert::Infallible, fmt};
@@ -18,12 +19,17 @@ use crate::{
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    crate::sighash::{SignableInput, SignablePqInput},
     crate::{
         address::Script,
-        sighash::{SIGHASH_ALL, SighashType},
+        sighash::{SIGHASH_ALL, SighashType, SignableInput, SignablePqInput},
     },
-    zcash_script::{pattern::push_script, pv, script::Evaluable, solver},
+    zcash_script::{
+        pattern::push_script,
+        pq::{MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES},
+        pv,
+        script::Evaluable,
+        solver,
+    },
 };
 
 #[cfg(not(feature = "transparent-inputs"))]
@@ -37,14 +43,15 @@ pub use pq::{PqInputError, PqInputInfo, SingleKeyBody};
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// The provided script contains unsupported opcodes.
+    /// The builder does not support the script or signature scheme.
+    /// Direct PQ signing requires a Bonsai coin with a single-key body.
     UnsupportedScript,
     InvalidAddress,
     InvalidAmount,
     /// A bundle could not be built because a required signing key was missing, or
     /// insufficient keys were provided to meet a multisig threshold.
     MissingSigningKey,
-    /// Staged signing does not support PQ inputs.
+    /// Staged signing and transactions before V7 do not support PQ inputs.
     UnsupportedPq,
     /// A PQ coin uses a signature scheme that PCZT v3 cannot represent.
     UnsupportedPcztPqScheme(pq_bundle::Scheme),
@@ -90,7 +97,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::UnsupportedScript => write!(f, "Script contains unsupported opcodes"),
+            Error::UnsupportedScript => write!(f, "Unsupported script or signature scheme"),
             Error::InvalidAddress => write!(f, "Invalid address"),
             Error::InvalidAmount => write!(f, "Invalid amount"),
             Error::MissingSigningKey => write!(f, "Missing signing key"),
@@ -145,7 +152,6 @@ const PUSHDATA2_HEADER_BYTES: usize = 3;
 // single-key body, cannot fail.
 #[cfg(feature = "transparent-inputs")]
 const _: () = {
-    use zcash_script::pq::{MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES};
     assert!(bonsai::SIGNATURE_BYTES <= MAX_ARGUMENT_BYTES);
     assert!(bonsai::SINGLE_KEY_BODY_BYTES <= MAX_BODY_BYTES);
     assert!(
@@ -233,6 +239,22 @@ pub trait PqSigner {
     ///
     /// [ZIP 274]: https://zips.z.cash/zip-0274
     fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error>;
+}
+
+impl<S: PqSigner + ?Sized> PqSigner for &S {
+    type Error = S::Error;
+
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+        (**self).sign(requests)
+    }
+}
+
+impl<S: PqSigner + ?Sized> PqSigner for Box<S> {
+    type Error = S::Error;
+
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+        (**self).sign(requests)
+    }
 }
 
 /// Returns whether `signature` is a valid signature of the signature digest of `request`
@@ -847,7 +869,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ) -> Result<Bundle<Authorized, V>, Error>
     where
         F: Fn(SignableTransparentInput<V>) -> [u8; 32],
-        S: PqSigner,
+        S: PqSigner + ?Sized,
         Error: From<S::Error>,
     {
         self.try_apply_signatures(|input| Ok(calculate_sighash(input)), signing_set, pq_signer)
@@ -893,7 +915,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     ) -> Result<Bundle<Authorized, V>, E>
     where
         F: Fn(SignableTransparentInput<V>) -> Result<[u8; 32], E>,
-        S: PqSigner,
+        S: PqSigner + ?Sized,
         E: From<Error> + From<S::Error>,
     {
         self.check_legacy_signing_inputs()?;
@@ -1251,7 +1273,13 @@ impl<V: fmt::Debug> TransparentSignatureContext<V> {
 
 #[cfg(test)]
 mod pq_tests {
-    use super::{Error, NoPqKeys, TransparentBuilder, TransparentSigningSet, Unauthorized};
+    use alloc::boxed::Box;
+    use core::convert::Infallible;
+
+    use super::{
+        Error, NoPqKeys, PqSigner, PqSigningOutcome, PqSigningRequest, TransparentBuilder,
+        TransparentSigningSet, Unauthorized,
+    };
     use crate::{
         address::TransparentAddress,
         bundle::{Bundle, OutPoint, pq},
@@ -1379,6 +1407,22 @@ mod pq_tests {
     }
 
     #[test]
+    fn trait_object_signers_reach_sized_signer_bounds() {
+        fn requires_sized<S: PqSigner>(
+            signer: &S,
+            requests: &[PqSigningRequest],
+        ) -> Result<PqSigningOutcome, S::Error> {
+            signer.sign(requests)
+        }
+
+        let direct = NoPqKeys.sign(&[]);
+        let borrowed: &dyn PqSigner<Error = Infallible> = &NoPqKeys;
+        let boxed: Box<dyn PqSigner<Error = Infallible>> = Box::new(NoPqKeys);
+        assert_eq!(requires_sized(&borrowed, &[]), direct);
+        assert_eq!(requires_sized(&boxed, &[]), direct);
+    }
+
+    #[test]
     fn output_only_signing_preserves_pq_outputs_without_callbacks() {
         let mut builder = TransparentBuilder::<u64>::empty();
         let expected = outputs();
@@ -1387,9 +1431,10 @@ mod pq_tests {
         }
         let bundle = builder.build().unwrap();
         let signing_set = TransparentSigningSet::new();
+        let signer: &dyn PqSigner<Error = Infallible> = &NoPqKeys;
         let direct = bundle
             .clone()
-            .apply_signatures(|_| panic!("no inputs to hash"), &signing_set, &NoPqKeys)
+            .apply_signatures(|_| panic!("no inputs to hash"), &signing_set, signer)
             .unwrap();
         assert_eq!(direct.pq_outputs(), &expected);
         let fallible = bundle
@@ -1397,7 +1442,7 @@ mod pq_tests {
             .try_apply_signatures::<_, _, Error>(
                 |_| panic!("no inputs to hash"),
                 &signing_set,
-                &NoPqKeys,
+                signer,
             )
             .unwrap();
         assert_eq!(fallible.pq_outputs(), &expected);
@@ -1860,7 +1905,7 @@ mod pq_tests {
         fn sign(
             builder: TransparentBuilder<u64>,
             signing_set: &TransparentSigningSet,
-            signer: &impl PqSigner<Error = SignerFailure>,
+            signer: &dyn PqSigner<Error = SignerFailure>,
         ) -> Result<Bundle<Authorized, u64>, TestError> {
             builder
                 .build()

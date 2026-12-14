@@ -587,7 +587,7 @@ mod tests {
         };
         use zcash_encoding::CompactSize;
         use zcash_protocol::{
-            consensus::{BlockHeight, BranchId},
+            consensus::{BlockHeight, BranchId, NetworkUpgrade},
             local_consensus::LocalNetwork,
             value::{ZatBalance, Zatoshis},
         };
@@ -606,23 +606,8 @@ mod tests {
 
         /// A regtest network with NU8 active from height 1 and no later upgrades.
         fn nu8_test_network() -> LocalNetwork {
-            let height = || Some(1u32.into());
-            let network = LocalNetwork {
-                overwinter: height(),
-                sapling: height(),
-                blossom: height(),
-                heartwood: height(),
-                canopy: height(),
-                nu5: height(),
-                nu6: height(),
-                nu6_1: height(),
-                nu6_2: height(),
-                nu6_3: height(),
-                nu7: height(),
-                nu8: height(),
-                #[cfg(zcash_unstable = "nutachyon")]
-                nu_tachyon: None,
-            };
+            let network = LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))])
+                .expect("a single step is in activation order");
             assert_eq!(BranchId::for_height(&network, TEST_HEIGHT), BranchId::Nu8);
             network
         }

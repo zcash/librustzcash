@@ -5,6 +5,31 @@
 //! combination with [`zcash_client_backend`], it provides a full implementation of a SQLite-backed
 //! client for the Zcash network.
 //!
+//! # Scope
+//!
+//! This crate provides SQLite storage for a Zcash wallet:
+//!
+//! - implementations of the [`zcash_client_backend`] storage traits ([`WalletDb`],
+//!   [`BlockDb`]);
+//! - the wallet database schema, with the migrations that produce the schema
+//!   ([`wallet::init`]);
+//! - storage for note commitment trees ([`wallet::commitment_tree`]);
+//! - storage for pool migration state ([`pool_migration`]). This module implements the
+//!   storage traits from the `zcash_pool_migration` crate;
+//! - a way to run several wallet operations in one database transaction
+//!   ([`WalletDb::transactionally`]);
+//! - behind the `zewif` feature flag: wallet import from a ZeWIF (Zcash Wallet
+//!   Interchange Format) document.
+//!
+//! The following belong in other crates:
+//!
+//! - a wallet operation whose result does not depend on the storage system:
+//!   `zcash_client_backend`. Change computation is one example. This crate calls such an
+//!   operation, and does not implement the operation a second time;
+//! - the planning of a pool migration: `zcash_pool_migration`;
+//! - the canonical binary encoding of a type that this crate stores as a blob. This crate
+//!   calls the `read` and `write` functions that another crate provides for the type.
+//!
 //! # Design
 //!
 //! The light client is built around two SQLite databases:
@@ -120,10 +145,11 @@ use {
     ::transparent::{address::TransparentAddress, bundle::OutPoint},
     ReceiverRequirement::*,
     std::time::SystemTime,
+    zcash_address::unified::PqP2shReceiver,
     zcash_client_backend::{
         data_api::{
-            CoinbaseFilter, TransactionExpiry, TransactionsInvolvingAddress, TransparentBalances,
-            ll::wallet::generate_transparent_gap_addresses,
+            CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
+            TransparentBalances, ll::wallet::generate_transparent_gap_addresses,
         },
         fees::StandardFeeRule,
         wallet::{TransparentAddressMetadata, TransparentAddressObservation},
@@ -131,6 +157,7 @@ use {
     zcash_keys::keys::transparent::{
         NonHardenedChildIndex, TransparentKeyScope,
         gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
+        pq::PqKeyIndex,
         window::Window,
     },
 };
@@ -720,8 +747,8 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
     ///
     /// This has two main uses:
     /// - Ensuring that several [`WalletRead`] and/or [`WalletWrite`] operations either
-    ///   all succeed, or nothing happens. If an error occurs inside the given function,
-    ///   any operations completed by it are rolled back.
+    ///   all succeed, or nothing happens. If the given function returns an error, its
+    ///   writes are rolled back.
     /// - Amortizing the cost of database transactionality. If several identical
     ///   operations are planned in sequence (e.g. [`WalletWrite::store_decrypted_tx`]),
     ///   this function can be used to avoid the overhead of a separate database
@@ -1696,6 +1723,20 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         wallet::transparent::utxo_query_height(self.conn.borrow(), account_ref, &self.gap_limits)
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn pq_p2sh_receiver_request(
+        &self,
+        account_id: Self::AccountId,
+    ) -> Result<Option<PqReceiverRequest<Self::AccountId>>, Self::Error> {
+        let account_ref = wallet::get_account_ref(self.conn.borrow(), account_id)?;
+        Ok(wallet::transparent::pq::receiver_request(
+            self.conn.borrow(),
+            account_ref,
+            self.gap_limits.pq_external(),
+        )?
+        .map(|indices| PqReceiverRequest::from_parts(account_id, indices)))
+    }
+
     fn transaction_data_requests(&self) -> Result<Vec<TransactionDataRequest>, Self::Error> {
         if let Some(_chain_tip_height) = wallet::chain_tip_height(self.conn.borrow())? {
             let iter =
@@ -2224,6 +2265,16 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         self.transactionally(|wdb| wdb.reserve_next_n_internal_addresses(account_id, n, expiry))
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        start: PqKeyIndex,
+        receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| wdb.store_pq_p2sh_receivers(account_id, start, receivers))
     }
 
     #[cfg(feature = "zip-48")]
@@ -2847,6 +2898,27 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         )?;
 
         Ok(reserved.into_iter().map(|(_, a, m)| (a, m)).collect())
+    }
+
+    /// When provisioning receivers inside [`WalletDb::transactionally`], propagate a
+    /// provisioning error to roll back the enclosing transaction. If the batch fails partway
+    /// through and the closure handles the error and returns `Ok`, receivers inserted earlier
+    /// in the batch can be committed.
+    #[cfg(feature = "transparent-inputs")]
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        account_id: <Self as WalletRead>::AccountId,
+        start: PqKeyIndex,
+        receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        let account_ref = wallet::get_account_ref(self.conn.0, account_id)?;
+        wallet::transparent::pq::store_receivers(
+            self.conn.0,
+            &self.params,
+            account_ref,
+            start,
+            receivers,
+        )
     }
 
     #[cfg(feature = "zip-48")]
@@ -4592,7 +4664,7 @@ mod tests {
             .with_data_store_factory(TestDbFactory::default())
             .build();
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
         let first_seed = Secret::new(vec![FIRST_ACCOUNT_SEED_BYTE; SET_ACCOUNT_NAME_SEED_LEN]);
@@ -4622,7 +4694,7 @@ mod tests {
             .with_data_store_factory(TestDbFactory::default())
             .build();
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
         let first_seed = Secret::new(vec![FIRST_ACCOUNT_SEED_BYTE; SET_ACCOUNT_NAME_SEED_LEN]);
@@ -4655,7 +4727,7 @@ mod tests {
             .with_data_store_factory(TestDbFactory::default())
             .build();
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
         let seed = Secret::new(vec![FIRST_ACCOUNT_SEED_BYTE; SET_ACCOUNT_NAME_SEED_LEN]);
@@ -5040,7 +5112,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5136,7 +5208,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5171,7 +5243,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5249,7 +5321,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5325,7 +5397,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5379,7 +5451,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5528,7 +5600,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5560,7 +5632,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5672,7 +5744,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5740,7 +5812,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -5809,7 +5881,7 @@ mod tests {
             .build();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
 
@@ -6133,7 +6205,7 @@ mod tests {
         let mut state = create_test_wallet_with_one_account();
         let first_account_id = state.test_account().unwrap().id();
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(state.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(state.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
         let (second_account_id, _) = state
@@ -6306,10 +6378,10 @@ mod tests {
         let mut state = create_test_wallet_with_one_account();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(state.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(state.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
-        let sapling_activation = state.network().sapling.unwrap();
+        let sapling_activation = state.sapling_activation_height();
 
         let (acc1_id, _) = state
             .wallet_mut()
@@ -6359,10 +6431,10 @@ mod tests {
         let mut state = create_test_wallet_with_one_account();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(state.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(state.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
-        let sapling_activation = state.network().sapling.unwrap();
+        let sapling_activation = state.sapling_activation_height();
 
         let (acc1_id, _) = state
             .wallet_mut()
@@ -6404,10 +6476,10 @@ mod tests {
         let mut state = create_test_wallet_with_one_account();
 
         let birthday = AccountBirthday::from_parts(
-            ChainState::empty(state.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+            ChainState::empty(state.sapling_activation_height() - 1, BlockHash([0; 32])),
             None,
         );
-        let sapling_activation = state.network().sapling.unwrap();
+        let sapling_activation = state.sapling_activation_height();
 
         let seed1 = Secret::new(vec![0u8; 32]);
         let seed2 = Secret::new(vec![1u8; 32]);

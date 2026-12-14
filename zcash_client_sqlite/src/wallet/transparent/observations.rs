@@ -1399,14 +1399,10 @@ pub(crate) mod tests {
     #[test]
     #[cfg(feature = "orchard")]
     fn ironwood_address_discovery_recognizes_stored_involvement() {
-        let activation = Some(BlockHeight::from(100_000));
-        let network = LocalNetwork {
-            nu6: activation,
-            nu6_1: activation,
-            nu6_2: activation,
-            nu6_3: activation,
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        };
+        let activation = BlockHeight::from(100_000);
+        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order");
         check_address_discovery(network, |st, ufvk, index| {
             let (height, _, _) = st.generate_next_block(
                 &zcash_client_backend::data_api::testing::IronwoodFvk(
@@ -4006,13 +4002,9 @@ pub(crate) mod tests {
     #[cfg(feature = "orchard")]
     fn shielding_transfer_is_attributed_in_the_ironwood_pool() {
         let activation = BlockHeight::from_u32(100_000);
-        let ironwood_active_network = LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        };
+        let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order");
 
         let mut st = TestBuilder::new()
             .with_network(ironwood_active_network)

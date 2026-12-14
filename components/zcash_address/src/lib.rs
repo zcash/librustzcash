@@ -17,10 +17,35 @@
 //!         .encode()              ToAddress
 //! ```
 //!
-//! It is important to note that this crate does not depend on any of the Zcash protocol
-//! crates (e.g. `sapling-crypto` or `orchard`). This crate has minimal dependencies by
-//! design; it focuses solely on parsing, handling those concerns for you, while exposing
-//! APIs that enable you to convert the parsed data into the Rust types you want to use.
+//! # Scope
+//!
+//! This crate provides:
+//!
+//! - the type [`ZcashAddress`], which holds a Zcash address of any kind: Sprout, Sapling,
+//!   transparent P2PKH, transparent P2SH, [ZIP 320] TEX, or Unified;
+//! - conversion between a [`ZcashAddress`] and its string encoding;
+//! - the Unified containers that [ZIP 316] specifies ([`unified`]): Unified Addresses,
+//!   Unified Full Viewing Keys, and Unified Incoming Viewing Keys. A container holds each
+//!   item as a typecode and bytes;
+//! - the conversion traits. Another crate implements [`TryFromAddress`] to convert a
+//!   [`ZcashAddress`] into the address types of the implementing crate. The [`ToAddress`]
+//!   functions build a [`ZcashAddress`] from address bytes;
+//! - the string-encoding prefixes for addresses and Unified containers ([`constants`]).
+//!
+//! The following belong in other crates:
+//!
+//! - the conversion from item bytes to a key or an address of a payment protocol:
+//!   `zcash_keys`;
+//! - the encodings of other keys, such as Sapling extended keys: `zcash_keys`;
+//! - payment request URIs: `zip321`.
+//!
+//! Among the crates of this workspace, this crate depends on `zcash_protocol`,
+//! `zcash_encoding`, and `f4jumble`. This crate depends on no payment protocol crate
+//! (`zcash_transparent`, `sapling-crypto`, or `orchard`). An application can therefore
+//! check and show addresses without the cryptographic dependencies of those crates.
+//!
+//! [ZIP 316]: https://zips.z.cash/zip-0316
+//! [ZIP 320]: https://zips.z.cash/zip-0320
 //!
 //! # Using this crate
 //!
@@ -35,14 +60,10 @@
 //!
 //! ## I want to parse Zcash addresses in a Rust wallet app that uses the `zcash_primitives` transaction builder
 //!
-//! Use `zcash_client_backend::address::RecipientAddress`, which implements the traits in
-//! this crate to parse address strings into protocol types that work with the transaction
-//! builder in the `zcash_primitives` crate (as well as the wallet functionality in the
-//! `zcash_client_backend` crate itself).
-//!
-//! > We intend to refactor the key and address types from the `zcash_client_backend` and
-//! > `zcash_primitives` crates into a separate crate focused on dealing with Zcash key
-//! > material. That crate will then be what you should use.
+//! Use `zcash_keys::address::Address`, which implements the traits in this crate to parse
+//! address strings into protocol types that work with the transaction builder in the
+//! `zcash_primitives` crate (as well as the wallet functionality in the
+//! `zcash_client_backend` crate).
 //!
 //! ## I want to parse Unified Addresses
 //!

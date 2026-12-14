@@ -3,6 +3,45 @@
 //! `zcash_client_backend` contains Rust structs and traits for creating shielded Zcash
 //! light clients.
 //!
+//! # Scope
+//!
+//! This crate provides the parts of a Zcash wallet that do not depend on a storage
+//! system:
+//!
+//! - the storage traits that a wallet backend implements ([`data_api`]), such as
+//!   [`data_api::WalletRead`], [`data_api::WalletWrite`], [`data_api::InputSource`], and
+//!   [`data_api::WalletCommitmentTrees`];
+//! - block scanning ([`data_api::chain`], [`scanning`]);
+//! - transaction decryption ([`decrypt_transaction`]);
+//! - transaction proposals ([`proposal`]) and input selection
+//!   ([`data_api::wallet::input_selection`]);
+//! - change strategies ([`fees`]). A change strategy computes the change outputs of a
+//!   transaction under a fee rule;
+//! - transaction creation ([`data_api::wallet`]);
+//! - types for the data that a wallet tracks, such as received notes ([`wallet`]);
+//! - protobuf types for compact blocks and for the `lightwalletd` service ([`proto`]);
+//! - behind feature flags: a gRPC client for `lightwalletd`, a wallet synchronization
+//!   function, PCZT creation, and a Tor client;
+//! - behind the `test-dependencies` feature flag: tests that run against any
+//!   implementation of the storage traits.
+//!
+//! A wallet operation belongs in this crate when the result does not depend on the
+//! storage system. Such an operation reads and writes wallet data only through the
+//! storage traits. Every wallet backend then performs the operation in the same way.
+//!
+//! The following belong in other crates:
+//!
+//! - the implementation of the storage traits for one storage system. For example,
+//!   `zcash_client_sqlite` implements the traits for SQLite;
+//! - the transaction format, the transaction builder, and the fee rules:
+//!   `zcash_primitives`;
+//! - keys and addresses: `zcash_keys`;
+//! - ZIP 321 payment requests: `zip321`;
+//! - the PCZT format and the PCZT roles: `pczt`;
+//! - the planning of a ZIP 318 pool migration: `zcash_pool_migration`.
+//!
+//! This crate depends on no database library.
+//!
 //! # Design
 //!
 //! ## Wallet sync

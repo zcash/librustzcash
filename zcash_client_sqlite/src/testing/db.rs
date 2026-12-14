@@ -56,9 +56,10 @@ use crate::{
 use {
     crate::TransparentAddressMetadata,
     ::transparent::{address::TransparentAddress, bundle::OutPoint},
+    zcash_address::unified::PqP2shReceiver,
     zcash_client_backend::fees::StandardFeeRule,
     zcash_keys::keys::transparent::{
-        NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits,
+        NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex,
     },
 };
 

@@ -6,6 +6,11 @@ permutation.
 F4Jumble is used by Zcash Unified Addresses and Unified Viewing Keys to
 prevent certain kinds of malleation attacks, and is specified by [ZIP 316](https://zips.z.cash/zip-0316).
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

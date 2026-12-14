@@ -169,7 +169,7 @@ pub(crate) mod testing {
         fees::zip317,
     };
     use zcash_protocol::{
-        consensus::BlockHeight,
+        consensus::{BlockHeight, NetworkUpgrade},
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, Zatoshis},
     };
@@ -185,23 +185,13 @@ pub(crate) mod testing {
 
     /// A network on which every upgrade through NU8 is active from `ACTIVATION_HEIGHT`.
     pub(crate) fn params() -> LocalNetwork {
-        let height = Some(BlockHeight::from_u32(ACTIVATION_HEIGHT));
-        LocalNetwork {
-            overwinter: height,
-            sapling: height,
-            blossom: height,
-            heartwood: height,
-            canopy: height,
-            nu5: height,
-            nu6: height,
-            nu6_1: height,
-            nu6_2: height,
-            nu6_3: height,
-            nu7: height,
-            nu8: height,
+        let height = BlockHeight::from_u32(ACTIVATION_HEIGHT);
+        LocalNetwork::new(&[
+            (NetworkUpgrade::Nu8, height),
             #[cfg(zcash_unstable = "nutachyon")]
-            nu_tachyon: height,
-        }
+            (NetworkUpgrade::NuTachyon, height),
+        ])
+        .expect("the activation heights are in activation order")
     }
 
     /// The ZIP 317 fee of a fixture transaction.
