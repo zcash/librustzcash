@@ -70,7 +70,7 @@ blake2s_simd = { version = "1", default-features = false }
 bls12_381 = "0.9"
 jubjub = "0.11"
 redjubjub = { version = "0.9", default-features = false }
-sapling = { package = "sapling-crypto", version = "=0.10.0-pre.0", default-features = false }
+sapling = { package = "sapling-crypto", version = "0.10", default-features = false }
 
 # - Orchard
 orchard = { version = "=0.17.0-pre.0", default-features = false }
