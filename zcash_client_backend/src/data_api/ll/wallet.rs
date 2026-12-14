@@ -22,7 +22,10 @@ use shardtree::{
     store::ShardStore,
 };
 use transparent::{address::TransparentAddress, bundle::OutPoint};
-use zcash_keys::{address::Receiver, encoding::AddressCodec as _};
+use zcash_keys::{
+    address::{Receiver, TransparentReceiver},
+    encoding::AddressCodec as _,
+};
 use zcash_primitives::transaction::Transaction;
 use zcash_protocol::{
     PoolType, ShieldedPool,
@@ -1685,6 +1688,9 @@ where
 /// every feature configuration. The `transparent-inputs` feature governs only whether an output
 /// can be recognized as paying a wallet account: without it none is, so every output is recorded
 /// as a send to an external recipient, still reported at the address containing the receiver.
+///
+/// An output to a post-quantum receiver is always reported as a send to an external recipient,
+/// since [`Recipient::InternalTransparent`] holds only a legacy address.
 pub fn transparent_sent_output_recipient<AccountId, P, E>(
     params: &P,
     output: &WalletTransparentOutput<AccountId>,
@@ -1701,20 +1707,24 @@ where
         return Ok(None);
     };
 
-    let recipient = match output.recipient_account() {
+    let receiver = match output.recipient() {
+        TransparentReceiver::Legacy(address) => Receiver::Transparent(address),
+        TransparentReceiver::PqP2sh(receiver) => Receiver::PqP2sh(receiver),
+    };
+    let recipient = match (output.recipient_account(), output.recipient()) {
         #[cfg(feature = "transparent-inputs")]
-        Some(&receiving_account) => Recipient::InternalTransparent {
-            receiving_account,
-            recipient_address: *output.recipient_address(),
-        },
+        (Some(&receiving_account), TransparentReceiver::Legacy(recipient_address)) => {
+            Recipient::InternalTransparent {
+                receiving_account,
+                recipient_address,
+            }
+        }
         #[cfg(not(feature = "transparent-inputs"))]
-        Some(_) => Recipient::External {
-            recipient_address: Receiver::Transparent(*output.recipient_address())
-                .to_zcash_address(params.network_type()),
+        (Some(_), TransparentReceiver::Legacy(_)) => Recipient::External {
+            recipient_address: receiver.to_zcash_address(params.network_type()),
             output_pool: PoolType::TRANSPARENT,
         },
-        None => {
-            let receiver = Receiver::Transparent(*output.recipient_address());
+        (None, _) | (Some(_), TransparentReceiver::PqP2sh(_)) => {
             let recipient_address = select_receiving_address(from_account, &receiver)?
                 .unwrap_or_else(|| receiver.to_zcash_address(params.network_type()));
 
@@ -1726,6 +1736,43 @@ where
     };
 
     Ok(Some((from_account, recipient)))
+}
+
+#[cfg(test)]
+mod sent_output_tests {
+    use std::convert::Infallible;
+
+    use proptest::prelude::*;
+    use zcash_keys::address::Address;
+    use zcash_protocol::{PoolType, consensus::MAIN_NETWORK, value::testing::arb_zatoshis};
+
+    use super::transparent_sent_output_recipient;
+    use crate::wallet::{Recipient, testing::arb_pq_wallet_output};
+
+    proptest! {
+        #[test]
+        fn a_sent_pq_output_is_reported_at_its_receiver(
+            output in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+        ) {
+            let exp_funding_account = output.funding_account().copied();
+            let exp_address = Address::from(output.recipient()).to_zcash_address(&MAIN_NETWORK);
+
+            let sent = transparent_sent_output_recipient(&MAIN_NETWORK, &output, |_, _| {
+                Ok::<_, Infallible>(None)
+            })
+            .unwrap();
+            let funding_account = sent.as_ref().map(|(account, _)| *account);
+
+            prop_assert_eq!(funding_account, exp_funding_account);
+            if let Some((_, recipient)) = sent {
+                let Recipient::External { recipient_address, output_pool } = recipient else {
+                    panic!("a PQ output has an external recipient");
+                };
+                prop_assert_eq!(recipient_address, exp_address);
+                prop_assert_eq!(output_pool, PoolType::TRANSPARENT);
+            }
+        }
+    }
 }
 
 /// Creates subtrees from note commitments in parallel.
