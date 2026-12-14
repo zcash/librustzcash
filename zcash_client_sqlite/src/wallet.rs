@@ -2288,12 +2288,9 @@ fn upgrade_account_uivk<P: consensus::Parameters>(
         return Ok(existing_account.clone());
     }
 
-    // The new UIVK adds an item, or disagrees with the existing one. Keep the longer list. Every
-    // encoded receiver has the same length, so a prefix of the encoding is a prefix of the list.
+    // The new UIVK adds an item, or disagrees with the existing one. Keep the longer list.
     let uivk = match (uivk.pq_p2sh(), existing_uivk.pq_p2sh()) {
-        (Some(imported), Some(known))
-            if imported != known && known.as_bytes().starts_with(imported.as_bytes()) =>
-        {
+        (Some(imported), Some(known)) if imported != known && imported.is_prefix_of(known) => {
             uivk.clone().with_pq_p2sh_receivers(known.clone())?
         }
         _ => uivk.clone(),
