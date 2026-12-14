@@ -1,4 +1,5 @@
-//! Private wallet-to-signer ZIP 333 key exchange through global PCZT proprietary fields.
+//! Private wallet-to-signer exchange of post-quantum public keys through global PCZT
+//! proprietary fields.
 //!
 //! This extension is not part of any PCZT version or a public interchange
 //! specification. Its keys and byte values are an internal contract between
@@ -9,24 +10,35 @@
 //! - Each origin is the seed fingerprint (32 bytes), the ZIP number (a
 //!   little-endian u32), the number of path elements (one byte), the path elements
 //!   (little-endian u32s), then scheme and mode (one byte each). An origin with `n`
-//!   path elements is `39 + 4n` bytes: 55 bytes for ZIP 333.
+//!   path elements is `39 + 4n` bytes: 55 bytes for ZIP 333, and 59 bytes for
+//!   ZIP 48.
 //! - An answer is the field `zcash.pq-keys.response.1.` followed by the same hex
 //!   encoding. Its value is exactly 40 bytes of Bonsai public key.
 //!
 //! The canonical order of origins is the order of their encoded bytes. The Combiner
 //! merges two PCZTs that request different origins, and the result requests both.
 //!
-//! Only ZIP 333 external Bonsai origins with the coin type of Testnet and Regtest
-//! are accepted while the derivation context is provisional. Such an origin has
-//! the ZIP number 333 and the path `[1, account, 0, key_index]`. A wallet MUST
-//! authenticate the direct
-//! signer-to-wallet channel carrying the answered PCZT before trusting any
-//! returned key. These fields are not signed or MACed by this crate: anyone
-//! able to modify the PCZT can substitute a well-formed answer.
-//! [`answered_keys_for`] checks the encoding of each answer, and that each answer
-//! names an origin in the wallet's own copy of the request. It does **not** check
-//! which party wrote an answer. Do not
-//! accept answers through an unauthenticated Combiner or third-party relay.
+//! Only the origins of Bonsai keys in the external scope of a [`PqKeyTree`] are accepted.
+//! The coin type of an origin is 133 (Mainnet) or 1 (Testnet and Regtest), and it must be
+//! the coin type of the PCZT. `zcash_keys` specifies the ZIP number and the path of each
+//! key tree:
+//! - ZIP 333 external keys: ZIP number 333, path `[coin_type, account, 0, key_index]`.
+//! - Keys of post-quantum threshold wallets of the draft Revision 1 of ZIP 48:
+//!   ZIP number 48, path `[coin_type, account, 133273, 0, key_index]`.
+//!
+//! An encoder and a decoder refuse every other ZIP number and every other path.
+//!
+//! A wallet MUST authenticate the direct signer-to-wallet channel carrying the answered
+//! PCZT before trusting any returned key. These fields are not signed or MACed by this
+//! crate: anyone able to modify the PCZT can substitute a well-formed answer.
+//! [`answered_keys_for`] checks the encoding of each answer, and that each answer names
+//! an origin in the wallet's own copy of the request. It does **not** check which party
+//! wrote an answer. Do not accept answers through an unauthenticated Combiner or
+//! third-party relay.
+//!
+//! A signer MUST answer only an origin whose seed fingerprint is the fingerprint of its
+//! own seed. The Signer roles give every requested origin to the signer's callback, and
+//! the callback makes this check.
 //!
 //! Each response field names its own origin, so the answers stay readable after
 //! a Redactor removes the request.
@@ -38,12 +50,19 @@
 //! answers only from a signer that it knows to be built with the feature. A wallet
 //! that runs a Signer role of its own reads the answers first.
 
-use alloc::{collections::BTreeSet, string::String, vec, vec::Vec};
+use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use core::fmt::{self, Write};
 
-use transparent::bundle::pq::{PqKeyIndex, Scheme, bonsai};
-use zcash_protocol::constants::testnet;
-use zip32::{AccountId, fingerprint::SeedFingerprint};
+use transparent::{
+    bundle::pq::{PqKeyIndex, Scheme, bonsai},
+    pczt::{MAX_PQ_KEY_PATH_ELEMENTS, MIN_PQ_KEY_PATH_ELEMENTS},
+};
+use zcash_keys::keys::transparent::pq::{self, PqKeyTree};
+use zcash_protocol::{
+    consensus::NetworkType,
+    constants::{mainnet, testnet},
+};
+use zip32::{AccountId, Scope, fingerprint::SeedFingerprint};
 
 use crate::{Pczt, transparent::PqKeyOrigin};
 
@@ -61,55 +80,61 @@ const PATH_LEN_BYTES: usize = 1;
 const PATH_ELEMENT_BYTES: usize = size_of::<u32>();
 /// The size of the tag of an origin: the scheme byte and the mode byte.
 const TAG_BYTES: usize = 2;
+/// The size of an encoded origin without its path elements.
+const ORIGIN_FIXED_BYTES: usize = FINGERPRINT_BYTES + ZIP_NUMBER_BYTES + PATH_LEN_BYTES + TAG_BYTES;
 /// The most origins that one PCZT can request. The bound limits the work of a party
 /// that reads a request.
 const MAX_REQUESTED_KEYS: usize = 1024;
-/// The number of ZIP 333, which specifies the supported key derivation.
-const ZIP333: u32 = 333;
-/// The branch of the external scope of ZIP 333.
-const EXTERNAL_BRANCH: u32 = 0;
-/// The scheme byte of Bonsai.
-const BONSAI_SCHEME: u8 = Scheme::BONSAI.to_byte();
-/// The first hardened ZIP 32 child number. An account and a key index are below it.
-const HARDENED: u32 = 1 << 31;
 
-/// A ZIP 333 key origin, with its seed fingerprint, that this extension supports.
+/// A key origin, with its seed fingerprint, that this extension supports: the origin of a
+/// Bonsai key in the external scope of a [`PqKeyTree`], with the coin type of Mainnet or
+/// the coin type of Testnet and Regtest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestedPqKey {
     origin: PqKeyOrigin,
 }
 
 impl RequestedPqKey {
-    /// Constructs the origin of a key in the external scope of ZIP 333.
+    /// Constructs the origin of a key in the external scope of a key tree.
     ///
-    /// The origin has the coin type of Testnet and Regtest: no other coin type is
-    /// accepted while the derivation context of ZIP 333 is provisional. The wallet
-    /// remains responsible for its one-key window.
+    /// For [`PqKeyTree::Zip333`], the wallet remains responsible for its one-key window.
     ///
     /// - Preconditions: none.
-    /// - Inputs: `seed_fingerprint` is the ZIP 32 fingerprint of the wallet's seed.
-    ///   `account` is the ZIP 32 account. `index` is the key index. `mode` is the
-    ///   Bonsai key mode.
+    /// - Inputs: `tree` is the key tree. `network` is the network of the key: its coin
+    ///   type is the first path element of the origin. Testnet and Regtest share a coin
+    ///   type, so they give the same origin. `seed_fingerprint` is the ZIP 32 fingerprint
+    ///   of the seed that derives the key. `account` is the ZIP 32 account. `index` is the
+    ///   key index. `mode` is the Bonsai key mode.
     /// - Outputs: the origin. Every combination of inputs gives a supported origin.
     /// - Side effects: none.
-    pub fn zip333_external(
+    pub fn external_key(
+        tree: PqKeyTree,
+        network: NetworkType,
         seed_fingerprint: SeedFingerprint,
         account: AccountId,
         index: PqKeyIndex,
         mode: bonsai::KeyMode,
     ) -> Self {
+        let key_origin = match tree {
+            PqKeyTree::Zip333 => pq::PqKeyOrigin::zip333(
+                network,
+                account,
+                Scope::External,
+                index,
+                Scheme::BONSAI,
+                mode,
+            ),
+            PqKeyTree::Zip48Threshold => {
+                pq::PqKeyOrigin::zip48_threshold(network, account, index, Scheme::BONSAI, mode)
+            }
+        };
         Self {
             origin: PqKeyOrigin {
                 seed_fingerprint: seed_fingerprint.to_bytes(),
-                zip_number: ZIP333,
-                path: vec![
-                    testnet::COIN_TYPE,
-                    u32::from(account),
-                    EXTERNAL_BRANCH,
-                    index.to_u32(),
-                ],
-                scheme: BONSAI_SCHEME,
-                mode: mode.to_byte(),
+                zip_number: u32::from(tree.zip_number()),
+                path: key_origin.registered_path(),
+                scheme: key_origin.scheme().to_byte(),
+                mode: key_origin.mode().to_byte(),
             },
         }
     }
@@ -119,24 +144,32 @@ impl RequestedPqKey {
     /// - Preconditions: none.
     /// - Inputs: `origin` is a key origin in the form that a PCZT holds.
     /// - Outputs: the origin, or [`Error::InvalidOrigin`] unless all of these hold:
-    ///   - the ZIP number is 333, and the path is `[coin_type, account, 0, key_index]`,
-    ///     where `coin_type` is the coin type of Testnet and Regtest, and 0 is the
-    ///     external scope;
-    ///   - the account and the key index are below 2<sup>31</sup>;
+    ///   - the first path element is the coin type of Mainnet, or the coin type of
+    ///     Testnet and Regtest;
+    ///   - the ZIP number and the path are the registered path of a key of a
+    ///     [`PqKeyTree`] on the network of that coin type, which
+    ///     [`zcash_keys::keys::transparent::pq::PqKeyOrigin::from_registered_path`]
+    ///     parses;
+    ///   - the scope of the key is external;
     ///   - the scheme is Bonsai, and the mode is a Bonsai key mode.
     /// - Side effects: none.
     pub fn new(origin: PqKeyOrigin) -> Result<Self, Error> {
-        let unhardened = |value: &u32| *value < HARDENED;
-        let supported_path = origin.zip_number == ZIP333
-            && matches!(
-                origin.path.as_slice(),
-                [testnet::COIN_TYPE, account, EXTERNAL_BRANCH, index]
-                    if unhardened(account) && unhardened(index)
-            );
-        if supported_path
-            && origin.scheme == BONSAI_SCHEME
-            && bonsai::KeyMode::from_byte(origin.mode).is_some()
-        {
+        let mode = bonsai::KeyMode::from_byte(origin.mode).ok_or(Error::InvalidOrigin)?;
+        // Testnet and Regtest share a coin type, and so they share key origins.
+        let network = match origin.path.first() {
+            Some(&mainnet::COIN_TYPE) => NetworkType::Main,
+            Some(&testnet::COIN_TYPE) => NetworkType::Test,
+            _ => return Err(Error::InvalidOrigin),
+        };
+        let key_origin = pq::PqKeyOrigin::from_registered_path(
+            network,
+            origin.zip_number,
+            &origin.path,
+            Scheme::from_byte(origin.scheme),
+            mode,
+        )
+        .map_err(|_| Error::InvalidOrigin)?;
+        if key_origin.scope() == Scope::External && key_origin.scheme() == Scheme::BONSAI {
             Ok(Self { origin })
         } else {
             Err(Error::InvalidOrigin)
@@ -147,13 +180,20 @@ impl RequestedPqKey {
     pub fn origin(&self) -> &PqKeyOrigin {
         &self.origin
     }
+
+    /// Returns `true` if the coin type of this origin is `coin_type`.
+    fn has_coin_type(&self, coin_type: u32) -> bool {
+        self.origin.path.first() == Some(&coin_type)
+    }
 }
 
 /// Invalid private PQ key exchange data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// An origin violates the currently supported ZIP 333 domain.
+    /// An origin is not supported, or its coin type is not the coin type of the PCZT. A
+    /// supported origin is the origin of a Bonsai key in the external scope of a
+    /// [`PqKeyTree`], with the coin type of Mainnet or the coin type of Testnet and Regtest.
     InvalidOrigin,
     /// A request field has a malformed name, a value that is not empty, or an
     /// unsupported origin.
@@ -169,7 +209,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InvalidOrigin => "invalid ZIP 333 key origin",
+            Self::InvalidOrigin => "unsupported PQ key origin",
             Self::MalformedRequest => "malformed PQ key request",
             Self::MalformedResponse => "malformed PQ key response",
             Self::UnrequestedResponse => "PQ key response was not requested",
@@ -185,13 +225,7 @@ fn origin_bytes(key: &RequestedPqKey) -> Vec<u8> {
     let origin = &key.origin;
     let path_len = u8::try_from(origin.path.len())
         .expect("`RequestedPqKey` holds only paths whose length fits in a byte");
-    let mut bytes = Vec::with_capacity(
-        FINGERPRINT_BYTES
-            + ZIP_NUMBER_BYTES
-            + PATH_LEN_BYTES
-            + PATH_ELEMENT_BYTES * origin.path.len()
-            + TAG_BYTES,
-    );
+    let mut bytes = Vec::with_capacity(ORIGIN_FIXED_BYTES + PATH_ELEMENT_BYTES * origin.path.len());
     bytes.extend_from_slice(&origin.seed_fingerprint);
     bytes.extend_from_slice(&origin.zip_number.to_le_bytes());
     bytes.push(path_len);
@@ -243,9 +277,24 @@ fn field_name(prefix: &str, origin: &[u8]) -> String {
     name
 }
 
+/// Returns the length of the hex encoding of an origin that has `path_elements` path
+/// elements.
+const fn origin_hex_len(path_elements: usize) -> usize {
+    2 * (ORIGIN_FIXED_BYTES + PATH_ELEMENT_BYTES * path_elements)
+}
+
 /// Decodes the part of a field name that follows its prefix. Returns `None` unless that
 /// part is the lowercase hex encoding of a supported origin.
 fn decode_field_suffix(suffix: &str) -> Option<(Vec<u8>, RequestedPqKey)> {
+    // A key origin of a PCZT has from `MIN_PQ_KEY_PATH_ELEMENTS` to
+    // `MAX_PQ_KEY_PATH_ELEMENTS` path elements, so the length of its encoding has bounds.
+    // A suffix outside the bounds is refused before the function reads it or allocates
+    // for it.
+    let supported_len =
+        origin_hex_len(MIN_PQ_KEY_PATH_ELEMENTS)..=origin_hex_len(MAX_PQ_KEY_PATH_ELEMENTS);
+    if !supported_len.contains(&suffix.len()) {
+        return None;
+    }
     if !suffix
         .bytes()
         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -279,17 +328,17 @@ fn request(global: &crate::common::Global) -> Result<Vec<(Vec<u8>, RequestedPqKe
         let Some(suffix) = name.strip_prefix(REQUEST_PREFIX) else {
             continue;
         };
-        if global.coin_type != testnet::COIN_TYPE {
-            return Err(Error::InvalidOrigin);
-        }
         if !value.is_empty() {
             return Err(Error::MalformedRequest);
         }
-        let entry = decode_field_suffix(suffix).ok_or(Error::MalformedRequest)?;
+        let (bytes, origin) = decode_field_suffix(suffix).ok_or(Error::MalformedRequest)?;
+        if !origin.has_coin_type(global.coin_type) {
+            return Err(Error::InvalidOrigin);
+        }
         if requested.len() == MAX_REQUESTED_KEYS {
             return Err(Error::TooManyOrigins);
         }
-        requested.push(entry);
+        requested.push((bytes, origin));
     }
     Ok(requested)
 }
@@ -300,8 +349,8 @@ fn request(global: &crate::common::Global) -> Result<Vec<(Vec<u8>, RequestedPqKe
 /// - Inputs: `pczt` is a PCZT that can hold a request.
 /// - Outputs: the requested origins in canonical order; none if the PCZT holds no
 ///   request. The errors are:
-///   - [`Error::InvalidOrigin`] if the PCZT holds a request and its coin type is not
-///     the coin type of Testnet and Regtest;
+///   - [`Error::InvalidOrigin`] if the coin type of a requested origin is not the coin
+///     type of the PCZT;
 ///   - [`Error::MalformedRequest`] if a request field is malformed;
 ///   - [`Error::TooManyOrigins`] if the PCZT requests more origins than this module
 ///     supports.
@@ -322,8 +371,8 @@ pub fn requested_keys(pczt: &Pczt) -> Result<Vec<RequestedPqKey>, Error> {
 /// - Inputs: `pczt` is a PCZT that can hold a request, answers, or both.
 /// - Outputs: each answered origin with its public key, in canonical order. Unanswered
 ///   origins are omitted. The errors are:
-///   - [`Error::InvalidOrigin`] if the PCZT holds a request or an answer and its coin
-///     type is not the coin type of Testnet and Regtest;
+///   - [`Error::InvalidOrigin`] if the coin type of a requested or answered origin is
+///     not the coin type of the PCZT;
 ///   - [`Error::MalformedRequest`] or [`Error::TooManyOrigins`] if the PCZT holds a
 ///     request that [`requested_keys`] rejects;
 ///   - [`Error::MalformedResponse`] if an answer is malformed.
@@ -345,10 +394,10 @@ fn check_answers(
         let Some(suffix) = name.strip_prefix(RESPONSE_PREFIX) else {
             continue;
         };
-        if global.coin_type != testnet::COIN_TYPE {
+        let (bytes, origin) = decode_field_suffix(suffix).ok_or(Error::MalformedResponse)?;
+        if !origin.has_coin_type(global.coin_type) {
             return Err(Error::InvalidOrigin);
         }
-        let (bytes, origin) = decode_field_suffix(suffix).ok_or(Error::MalformedResponse)?;
         if !is_requested(&bytes) {
             return Err(Error::UnrequestedResponse);
         }
@@ -371,8 +420,8 @@ fn check_answers(
 ///   wallet requested, in any order; a repeated origin has no effect.
 /// - Outputs: each answered origin with its public key, in canonical order. Unanswered
 ///   origins are omitted. The errors are:
-///   - [`Error::InvalidOrigin`] if the PCZT holds a request or an answer and its coin
-///     type is not the coin type of Testnet and Regtest;
+///   - [`Error::InvalidOrigin`] if the coin type of a requested or answered origin is
+///     not the coin type of the PCZT;
 ///   - [`Error::MalformedRequest`] or [`Error::TooManyOrigins`] if the PCZT holds a
 ///     request that [`requested_keys`] rejects;
 ///   - [`Error::MalformedResponse`] if an answer is malformed;
@@ -393,15 +442,15 @@ pub(crate) fn add_requests(
     global: &mut crate::common::Global,
     origins: impl IntoIterator<Item = RequestedPqKey>,
 ) -> Result<(), Error> {
-    if global.coin_type != testnet::COIN_TYPE {
-        return Err(Error::InvalidOrigin);
-    }
     let mut requested: BTreeSet<_> = request(global)?
         .into_iter()
         .map(|(bytes, _)| bytes)
         .collect();
     let mut added = Vec::new();
     for origin in origins {
+        if !origin.has_coin_type(global.coin_type) {
+            return Err(Error::InvalidOrigin);
+        }
         let bytes = origin_bytes(&origin);
         if requested.insert(bytes.clone()) {
             if requested.len() > MAX_REQUESTED_KEYS {
@@ -451,16 +500,21 @@ pub(crate) fn redact_responses(global: &mut crate::common::Global) {
 mod tests {
     use alloc::{format, string::String, vec, vec::Vec};
 
+    use proptest::{collection, prelude::*, sample::select};
     use transparent::bundle::pq::{
         Commitment, PqKeyIndex,
         bonsai::{KeyMode, PublicKey},
     };
-    use zcash_protocol::{consensus::BranchId, constants::mainnet};
+    use zcash_keys::keys::transparent::pq::PqKeyTree;
+    use zcash_protocol::{
+        consensus::{BranchId, NetworkType},
+        constants::{mainnet, testnet},
+    };
     use zip32::{AccountId, fingerprint::SeedFingerprint};
 
     use super::{
-        Error, HARDENED, MAX_REQUESTED_KEYS, REQUEST_PREFIX, RESPONSE_PREFIX, RequestedPqKey,
-        TAG_BYTES, answered_keys, answered_keys_for, field_name, origin_bytes, requested_keys,
+        Error, MAX_REQUESTED_KEYS, REQUEST_PREFIX, RESPONSE_PREFIX, RequestedPqKey, TAG_BYTES,
+        answered_keys, answered_keys_for, field_name, origin_bytes, requested_keys,
     };
     use crate::{
         Pczt,
@@ -474,10 +528,15 @@ mod tests {
     #[cfg(feature = "unstable-pczt-v3")]
     use zcash_protocol::consensus::BlockHeight;
 
-    /// The origin of the key at `index` of account 0. A lower index sorts first in the
-    /// canonical order.
+    /// The first hardened ZIP 32 child number. An account and a key index are below it.
+    const HARDENED: u32 = 1 << 31;
+
+    /// The origin of the Testnet ZIP 333 key at `index` of account 0. A lower index sorts
+    /// first in the canonical order.
     fn origin(index: u32) -> RequestedPqKey {
-        RequestedPqKey::zip333_external(
+        RequestedPqKey::external_key(
+            PqKeyTree::Zip333,
+            NetworkType::Test,
             SeedFingerprint::from_bytes([9; 32]),
             AccountId::ZERO,
             PqKeyIndex::from_u32(index).unwrap(),
@@ -494,7 +553,11 @@ mod tests {
     }
 
     fn pczt(branch: BranchId) -> Pczt {
-        Creator::new(branch.into(), 100, 1, Some([0; 32]), Some([0; 32]))
+        pczt_with_coin_type(branch, testnet::COIN_TYPE)
+    }
+
+    fn pczt_with_coin_type(branch: BranchId, coin_type: u32) -> Pczt {
+        Creator::new(branch.into(), 100, coin_type, Some([0; 32]), Some([0; 32]))
             .unwrap()
             .build()
             .unwrap()
@@ -541,42 +604,261 @@ mod tests {
         // The path of a supported origin is `[coin_type, account, scope, key_index]`.
         for change in [
             (|origin: &mut PqKeyOrigin| origin.path[2] = 1) as fn(&mut PqKeyOrigin),
-            |origin| origin.path[0] = mainnet::COIN_TYPE,
+            |origin| origin.path[0] = 2,
             |origin| origin.path[3] = HARDENED,
+            |origin| origin.path[1] = HARDENED,
             |origin| {
                 origin.path.pop();
             },
+            |origin| origin.path.push(0),
             |origin| origin.zip_number = 334,
+            |origin| origin.zip_number = 48,
+            |origin| origin.scheme = 2,
+            |origin| origin.mode = 2,
         ] {
             let mut invalid = valid.clone();
             change(&mut invalid);
             assert_eq!(RequestedPqKey::new(invalid), Err(Error::InvalidOrigin));
         }
-        let mut other_index = valid;
+        let mut other_index = valid.clone();
         other_index.path[3] = 1;
         assert!(RequestedPqKey::new(other_index).is_ok());
+        // The Mainnet coin type is accepted, and the Mainnet constructor gives it.
+        let mut mainnet_origin = valid;
+        mainnet_origin.path[0] = mainnet::COIN_TYPE;
+        let mainnet_key = RequestedPqKey::external_key(
+            PqKeyTree::Zip333,
+            NetworkType::Main,
+            SeedFingerprint::from_bytes([9; 32]),
+            AccountId::ZERO,
+            PqKeyIndex::from_u32(0).unwrap(),
+            KeyMode::Regular,
+        );
+        assert_eq!(mainnet_key.origin(), &mainnet_origin);
+        assert_eq!(RequestedPqKey::new(mainnet_origin), Ok(mainnet_key));
     }
 
     #[test]
-    fn mainnet_without_a_request_has_no_pq_keys() {
-        let mut mainnet = Creator::new(
-            BranchId::Nu5.into(),
-            100,
-            mainnet::COIN_TYPE,
-            Some([0; 32]),
-            Some([0; 32]),
+    fn threshold_wallet_origins_are_requested_and_answered() {
+        let threshold = RequestedPqKey::external_key(
+            PqKeyTree::Zip48Threshold,
+            NetworkType::Test,
+            SeedFingerprint::from_bytes([9; 32]),
+            AccountId::const_from_u32(2),
+            PqKeyIndex::from_u32(4).unwrap(),
+            KeyMode::Regular,
+        );
+        assert_eq!(threshold.origin().zip_number, 48);
+        assert_eq!(threshold.origin().path, [1, 2, 133_273, 0, 4]);
+        assert_eq!(
+            RequestedPqKey::new(threshold.origin().clone()),
+            Ok(threshold.clone())
+        );
+        // Other script types, change levels and path lengths of ZIP 48 are refused, and so
+        // is every other ZIP number.
+        for change in [
+            (|origin: &mut PqKeyOrigin| origin.path[2] = 133_272) as fn(&mut PqKeyOrigin),
+            |origin| origin.path[3] = 1,
+            |origin| origin.path[0] = 2,
+            |origin| origin.path[1] = HARDENED,
+            |origin| origin.path[4] = HARDENED,
+            |origin| {
+                origin.path.pop();
+            },
+            |origin| origin.zip_number = 49,
+            |origin| origin.zip_number = 333,
+            |origin| origin.scheme = 2,
+            |origin| origin.mode = 2,
+        ] {
+            let mut other = threshold.origin().clone();
+            change(&mut other);
+            assert_eq!(RequestedPqKey::new(other), Err(Error::InvalidOrigin));
+        }
+        // The Mainnet coin type is accepted, and the Mainnet constructor gives it.
+        let mainnet_threshold = RequestedPqKey::external_key(
+            PqKeyTree::Zip48Threshold,
+            NetworkType::Main,
+            SeedFingerprint::from_bytes([9; 32]),
+            AccountId::const_from_u32(2),
+            PqKeyIndex::from_u32(4).unwrap(),
+            KeyMode::Regular,
+        );
+        assert_eq!(
+            mainnet_threshold.origin().path,
+            [mainnet::COIN_TYPE, 2, 133_273, 0, 4]
+        );
+        assert_eq!(
+            RequestedPqKey::new(mainnet_threshold.origin().clone()),
+            Ok(mainnet_threshold)
+        );
+
+        // The ZIP number 48 sorts before 333 in the canonical order.
+        let external = origin(4);
+        let pczt = requested(pczt(BranchId::Nu5), [external.clone(), threshold.clone()]);
+        assert_eq!(
+            requested_keys(&pczt).unwrap(),
+            vec![threshold.clone(), external]
+        );
+        let key = PublicKey::from_array([4; 40]);
+        let mut signer = Signer::new(pczt).unwrap();
+        signer
+            .answer_pq_key_requests(|requested| (*requested == threshold).then_some(key))
+            .unwrap();
+        let pczt = signer.finish();
+        assert_eq!(answered_keys(&pczt).unwrap(), vec![(threshold, key)]);
+        let (_, serialized) = pczt.clone().serialize_with_version().unwrap();
+        assert_eq!(
+            answered_keys(&Pczt::parse(&serialized).unwrap()).unwrap(),
+            answered_keys(&pczt).unwrap()
+        );
+    }
+
+    /// Returns `true` if `origin` is one of the origins that the extension supports, as the
+    /// module documentation lists them: Bonsai, the coin type 133 or 1, and either ZIP
+    /// number 333 with the path `[coin_type, account, 0, key_index]`, or ZIP number 48 with
+    /// the path `[coin_type, account, 133273, 0, key_index]`, where the account and the key
+    /// index are below 2^31.
+    fn is_supported(origin: &PqKeyOrigin) -> bool {
+        let unhardened = |value: &u32| *value < HARDENED;
+        let supported_path = match origin.zip_number {
+            333 => matches!(
+                origin.path.as_slice(),
+                [133 | 1, account, 0, index] if unhardened(account) && unhardened(index)
+            ),
+            48 => matches!(
+                origin.path.as_slice(),
+                [133 | 1, account, 133_273, 0, index]
+                    if unhardened(account) && unhardened(index)
+            ),
+            _ => false,
+        };
+        supported_path && origin.scheme == 1 && matches!(origin.mode, 0 | 1)
+    }
+
+    /// Origins whose fields take values near the boundaries of the supported origins.
+    fn arb_boundary_origin() -> impl Strategy<Value = PqKeyOrigin> {
+        let element = select(vec![
+            0,
+            1,
+            2,
+            132,
+            133,
+            134,
+            133_272,
+            133_273,
+            133_274,
+            HARDENED - 1,
+            HARDENED,
+            u32::MAX,
+        ]);
+        (
+            select(vec![0u32, 47, 48, 49, 332, 333, 334, u32::MAX]),
+            collection::vec(element, 0..=6),
+            0u8..=2,
+            0u8..=2,
         )
-        .unwrap()
-        .build()
-        .unwrap();
+            .prop_map(|(zip_number, path, scheme, mode)| PqKeyOrigin {
+                seed_fingerprint: [9; 32],
+                zip_number,
+                path,
+                scheme,
+                mode,
+            })
+    }
+
+    /// Origins that the extension supports, with every network, account, key index and
+    /// mode.
+    fn arb_supported_origin() -> impl Strategy<Value = PqKeyOrigin> {
+        (
+            any::<bool>(),
+            select(vec![
+                NetworkType::Main,
+                NetworkType::Test,
+                NetworkType::Regtest,
+            ]),
+            0..HARDENED,
+            0..HARDENED,
+            select(vec![KeyMode::Regular, KeyMode::HighVolume]),
+        )
+            .prop_map(|(threshold, network, account, index, mode)| {
+                RequestedPqKey::external_key(
+                    if threshold {
+                        PqKeyTree::Zip48Threshold
+                    } else {
+                        PqKeyTree::Zip333
+                    },
+                    network,
+                    SeedFingerprint::from_bytes([9; 32]),
+                    AccountId::try_from(account).unwrap(),
+                    PqKeyIndex::from_u32(index).unwrap(),
+                    mode,
+                )
+                .origin()
+                .clone()
+            })
+    }
+
+    proptest! {
+        #[test]
+        fn new_accepts_exactly_the_supported_origins(
+            origin in prop_oneof![arb_boundary_origin(), arb_supported_origin()],
+        ) {
+            prop_assert_eq!(RequestedPqKey::new(origin.clone()).is_ok(), is_supported(&origin));
+        }
+
+        #[test]
+        fn every_constructed_origin_is_supported(origin in arb_supported_origin()) {
+            prop_assert!(is_supported(&origin));
+            prop_assert_eq!(
+                RequestedPqKey::new(origin.clone()).map(|key| key.origin().clone()),
+                Ok(origin)
+            );
+        }
+    }
+
+    #[test]
+    fn a_pczt_without_a_request_has_no_pq_keys() {
+        let mainnet = pczt_with_coin_type(BranchId::Nu5, mainnet::COIN_TYPE);
         assert!(requested_keys(&mainnet).unwrap().is_empty());
         assert!(answered_keys(&mainnet).unwrap().is_empty());
-        let mut signer = Signer::new(mainnet.clone()).unwrap();
+        let mut signer = Signer::new(mainnet).unwrap();
         signer
             .answer_pq_key_requests(|_| panic!("no request reached signer callback"))
             .unwrap();
         assert!(answered_keys(&signer.finish()).unwrap().is_empty());
+    }
 
+    #[test]
+    fn a_mainnet_pczt_requests_and_answers_mainnet_origins() {
+        let mainnet_origin = RequestedPqKey::external_key(
+            PqKeyTree::Zip333,
+            NetworkType::Main,
+            SeedFingerprint::from_bytes([9; 32]),
+            AccountId::ZERO,
+            PqKeyIndex::from_u32(0).unwrap(),
+            KeyMode::Regular,
+        );
+        let pczt = requested(
+            pczt_with_coin_type(BranchId::Nu5, mainnet::COIN_TYPE),
+            [mainnet_origin.clone()],
+        );
+        let retained = requested_keys(&pczt).unwrap();
+        assert_eq!(retained, vec![mainnet_origin.clone()]);
+        let key = PublicKey::from_array([5; 40]);
+        assert_eq!(
+            answered_keys_for(&signed(pczt, key), &retained).unwrap(),
+            vec![(mainnet_origin, key)]
+        );
+    }
+
+    #[test]
+    fn an_origin_of_another_coin_type_than_the_pczt_is_refused() {
+        // A Testnet origin in a Mainnet PCZT.
+        let updater = Updater::new(pczt_with_coin_type(BranchId::Nu5, mainnet::COIN_TYPE))
+            .unwrap()
+            .request_pq_keys([origin(0)]);
+        assert_eq!(updater.err(), Some(Error::InvalidOrigin));
+        let mut mainnet = pczt_with_coin_type(BranchId::Nu5, mainnet::COIN_TYPE);
         mainnet
             .global
             .proprietary
@@ -584,9 +866,29 @@ mod tests {
         assert_eq!(requested_keys(&mainnet), Err(Error::InvalidOrigin));
         let mut signer = Signer::new(mainnet).unwrap();
         assert_eq!(
-            signer.answer_pq_key_requests(|_| panic!("mainnet request reached callback")),
+            signer.answer_pq_key_requests(|_| panic!("a refused request reached the callback")),
             Err(Error::InvalidOrigin)
         );
+        let mut answered = pczt_with_coin_type(BranchId::Nu5, mainnet::COIN_TYPE);
+        answered
+            .global
+            .proprietary
+            .insert(response_field(&origin(0)), vec![5; 40]);
+        assert_eq!(answered_keys(&answered), Err(Error::InvalidOrigin));
+
+        // A Mainnet origin in a Testnet PCZT.
+        let mainnet_origin = RequestedPqKey::external_key(
+            PqKeyTree::Zip48Threshold,
+            NetworkType::Main,
+            SeedFingerprint::from_bytes([9; 32]),
+            AccountId::ZERO,
+            PqKeyIndex::from_u32(0).unwrap(),
+            KeyMode::Regular,
+        );
+        let updater = Updater::new(pczt(BranchId::Nu5))
+            .unwrap()
+            .request_pq_keys([mainnet_origin]);
+        assert_eq!(updater.err(), Some(Error::InvalidOrigin));
     }
 
     #[test]
@@ -712,6 +1014,44 @@ mod tests {
             .proprietary
             .insert(format!("{RESPONSE_PREFIX}aa"), vec![2; 40]);
         assert_eq!(answered_keys(&pczt), Err(Error::MalformedResponse));
+    }
+
+    #[test]
+    fn a_field_name_of_an_impossible_length_is_malformed() {
+        let hex_len = |path_elements: usize| 2 * (39 + 4 * path_elements);
+        // One hex digit pair more than the longest origin, one pair less than the
+        // shortest origin, and a name that is far longer than every origin.
+        for len in [hex_len(8) + 2, hex_len(2) - 2, 1 << 20] {
+            let suffix = "0".repeat(len);
+            assert_eq!(super::decode_field_suffix(&suffix), None);
+            let mut pczt = pczt(BranchId::Nu5);
+            pczt.global
+                .proprietary
+                .insert(format!("{REQUEST_PREFIX}{suffix}"), vec![]);
+            assert_eq!(requested_keys(&pczt), Err(Error::MalformedRequest));
+            pczt.global.proprietary.clear();
+            pczt.global
+                .proprietary
+                .insert(format!("{RESPONSE_PREFIX}{suffix}"), vec![2; 40]);
+            assert_eq!(answered_keys(&pczt), Err(Error::MalformedResponse));
+        }
+        // The lengths of the two supported origins are inside the bounds.
+        let threshold = RequestedPqKey::external_key(
+            PqKeyTree::Zip48Threshold,
+            NetworkType::Test,
+            SeedFingerprint::from_bytes([9; 32]),
+            AccountId::ZERO,
+            PqKeyIndex::from_u32(0).unwrap(),
+            KeyMode::Regular,
+        );
+        for origin in [origin(0), threshold] {
+            let suffix = &request_field(&origin)[REQUEST_PREFIX.len()..];
+            assert!([hex_len(4), hex_len(5)].contains(&suffix.len()));
+            assert_eq!(
+                super::decode_field_suffix(suffix).map(|(_, decoded)| decoded),
+                Some(origin)
+            );
+        }
     }
 
     #[test]

@@ -294,8 +294,8 @@ impl Signer {
     /// transaction violate their pool-specific bounds, or a bundle cannot be
     /// extracted.
     ///
-    /// With `pq-key-request`, this removes every answer to a request for ZIP 333 public
-    /// keys that the PCZT holds, because this signer did not write them.
+    /// With `pq-key-request`, this removes every answer to a request for post-quantum
+    /// public keys that the PCZT holds, because this signer did not write them.
     pub fn new(pczt: Pczt) -> Result<Self, Error> {
         #[cfg(feature = "pq-key-request")]
         let pczt = {
@@ -825,13 +825,21 @@ impl Signer {
         Ok(())
     }
 
-    /// Answers the request for ZIP 333 public keys that the PCZT holds.
+    /// Answers the request for post-quantum public keys that the PCZT holds.
     ///
     /// - Preconditions: none.
     /// - Inputs: `answer` returns the public key of a requested origin, or `None` if the
-    ///   signer does not hold the key or does not disclose it.
-    /// - Outputs: `Ok(())`, or an error if the request is malformed or its network is
-    ///   unsupported. On an error, the PCZT is unchanged.
+    ///   signer does not hold the key or does not disclose it. This method gives every
+    ///   requested origin to `answer`, with any seed fingerprint. `answer` MUST return
+    ///   `None` unless the seed fingerprint of the origin is the fingerprint of the
+    ///   signer's own seed: a signer that derives a key from its seed for another
+    ///   fingerprint tells the wallet that the key belongs to a seed that does not
+    ///   derive it. `answer` also decides how many keys the signer derives for one
+    ///   request: the limit of the [`pq_key_request`](crate::pq_key_request) module
+    ///   bounds only the work of a party that reads a request.
+    /// - Outputs: `Ok(())`, or an error if the request is malformed, or if the coin type
+    ///   of a requested origin is not the coin type of the PCZT. On an error, the PCZT is
+    ///   unchanged.
     /// - Side effects: removes the answers of an earlier call. Then calls `answer` once
     ///   for each requested origin, in canonical order, and stores each returned key.
     ///   [`Signer::new`] has already removed the answers that the PCZT held before.

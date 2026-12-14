@@ -59,7 +59,7 @@ getset.workspace = true
 # - Documentation
 document-features = { workspace = true, optional = true }
 
-# - ZIP 48 multisig
+# - ZIP 48 multisig, and the key trees of the PQ key request
 #   - Also enabled by the `internal-tests` feature, for the tests that derive keys. This
 #     must not be a dev-dependency: that would enable `zcash_keys/transparent-inputs` for
 #     every crate in a workspace build, including those built without `transparent-inputs`.
@@ -137,9 +137,10 @@ zip-48 = [
 ]
 
 ## Enables the `pq_key_request` module and the role methods that use it. With them, a
-## wallet asks its signer for ZIP 333 public keys in `Global.proprietary`, and the signer
-## answers there. This exchange is a proprietary extension: no PCZT version specifies it.
-pq-key-request = ["transparent", "dep:zip32"]
+## wallet asks its signer for post-quantum public keys in `Global.proprietary`, and the
+## signer answers there. The keys are those of the key trees of `zcash_keys`. This
+## exchange is a proprietary extension: no PCZT version specifies it.
+pq-key-request = ["transparent", "dep:zcash_keys", "dep:zip32"]
 
 ## Enables building a PCZT from the output of `zcash_primitives`'s `Builder::build_for_pczt`.
 ## This does not enable proof creation.

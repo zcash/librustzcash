@@ -22,8 +22,8 @@ impl Signer {
     /// bundle, and shielded deltas within the V7 pool-specific ranges; with
     /// `unstable-pczt-v3`, the stored fee and ZIP 233 amount must balance.
     ///
-    /// With `pq-key-request`, this removes every answer to a request for ZIP 333 public
-    /// keys that the PCZT holds, because this signer did not write them.
+    /// With `pq-key-request`, this removes every answer to a request for post-quantum
+    /// public keys that the PCZT holds, because this signer did not write them.
     pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
         pczt.validate_for_signer()?;
         #[cfg(feature = "pq-key-request")]
@@ -176,14 +176,21 @@ impl Signer {
         Ok(Self { pczt })
     }
 
-    /// Answers the request for ZIP 333 public keys that the PCZT holds.
+    /// Answers the request for post-quantum public keys that the PCZT holds.
     ///
     /// - Preconditions: none.
     /// - Inputs: `answer` returns the public key of a requested origin, or `None` if the
-    ///   signer does not hold the key or does not disclose it.
+    ///   signer does not hold the key or does not disclose it. This method gives every
+    ///   requested origin to `answer`, with any seed fingerprint. `answer` MUST return
+    ///   `None` unless the seed fingerprint of the origin is the fingerprint of the
+    ///   signer's own seed: a signer that derives a key from its seed for another
+    ///   fingerprint tells the wallet that the key belongs to a seed that does not
+    ///   derive it. `answer` also decides how many keys the signer derives for one
+    ///   request: the limit of the [`pq_key_request`] module bounds only the work of a
+    ///   party that reads a request.
     /// - Outputs: the Signer, or one of these errors:
-    ///   - [`Error::InvalidOrigin`] if the PCZT holds a request and its coin type is not
-    ///     the coin type of Testnet and Regtest;
+    ///   - [`Error::InvalidOrigin`] if the coin type of a requested origin is not the
+    ///     coin type of the PCZT;
     ///   - [`Error::MalformedRequest`] if a request field is malformed;
     ///   - [`Error::TooManyOrigins`] if the PCZT requests more origins than the
     ///     [`pq_key_request`] module supports.
