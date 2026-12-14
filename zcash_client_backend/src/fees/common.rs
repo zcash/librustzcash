@@ -1343,32 +1343,37 @@ where
 
 #[cfg(test)]
 mod transparent_dust_tests {
-    use ::transparent::{
-        address::TransparentAddress,
-        bundle::{OutPoint, TxOut, pq},
-    };
-    use zcash_address::unified::{PqP2shReceiver, PqScheme};
+    use std::ops::RangeInclusive;
+
+    use ::transparent::bundle::{TxOut, pq::testing::arb_output};
+    use proptest::{collection::vec, prelude::*, sample::Index};
     use zcash_primitives::transaction::{
         TxVersion,
         fees::{
-            transparent::{
-                OutputView,
-                testing::{
-                    NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS,
-                    SINGLE_KEY_INPUT_BYTES,
-                },
+            self, FeeRule as _,
+            transparent::{InputSize, InputView as _, OutputView, sighash_info_size},
+            zip317::{
+                FeeError, FeeRule, GRACE_ACTIONS, MAX_TRANSPARENT_INPUT_SIZE, marginal_fee,
+                minimum_fee,
             },
-            zip317::{FeeError, FeeRule, GRACE_ACTIONS, marginal_fee},
         },
+        testing::arb_tx_version,
     };
     use zcash_protocol::{
-        consensus::{BlockHeight, NetworkUpgrade, Parameters as _, TEST_NETWORK},
-        value::Zatoshis,
+        consensus::{
+            BlockHeight, BranchId, NetworkUpgrade, Parameters, TEST_NETWORK,
+            testing::arb_block_height,
+        },
+        value::{BalanceError, MAX_MONEY, Zatoshis, testing::arb_zatoshis},
     };
 
-    use super::{ChangeError, OutputManifest, check_for_uneconomic_inputs};
+    use super::{ChangeError, EphemeralBalance, OutputManifest, check_for_uneconomic_inputs};
     use crate::{
-        fees::sapling::EmptyBundleView as EmptySaplingBundle, wallet::WalletTransparentOutput,
+        fees::sapling::EmptyBundleView as EmptySaplingBundle,
+        wallet::{
+            WalletTransparentOutput,
+            testing::{arb_p2pkh_wallet_output, arb_p2sh_wallet_output, arb_pq_wallet_output},
+        },
     };
     #[cfg(feature = "orchard")]
     use {
@@ -1380,22 +1385,77 @@ mod transparent_dust_tests {
         zcash_protocol::zip318::BlockSpacing,
     };
 
+    /// The largest number of inputs that a test spends: several more than the grace actions, so
+    /// that the grace actions do not cover them.
+    const MAX_INPUTS: usize = 4 * GRACE_ACTIONS;
+
+    /// The smallest input size that the tests use where an input has to add more actions than
+    /// the transaction has outputs or grace actions: more than the two actions of a PQ output,
+    /// under the weight of a PQ input byte from NU8.
+    const MIN_COSTLY_INPUT_BYTES: usize = 1_601;
+
     /// The smallest amount by which a value can exceed a dust threshold.
     const ONE_ZATOSHI: Zatoshis = Zatoshis::const_from_u64(1);
 
-    fn nu8() -> BlockHeight {
-        TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap()
-    }
+    /// The version of a transaction that spends a PQ input; no other version can.
+    const PQ_TX_VERSION: TxVersion = TxVersion::V7;
 
+    /// Runs the dust check on a transaction that has only the given transparent inputs and
+    /// outputs.
     fn check(
         target_height: BlockHeight,
         tx_version: TxVersion,
         inputs: &[WalletTransparentOutput<()>],
         outputs: &[impl OutputView],
     ) -> Result<(), ChangeError<FeeError, u32>> {
+        let no_change = OutputManifest::ZERO;
+        check_with_change(target_height, tx_version, inputs, outputs, no_change, None)
+    }
+
+    /// Runs the dust check as [`check`] does, on a transaction that also has the given change
+    /// and ephemeral output.
+    fn check_with_change(
+        target_height: BlockHeight,
+        tx_version: TxVersion,
+        inputs: &[WalletTransparentOutput<()>],
+        outputs: &[impl OutputView],
+        change: OutputManifest,
+        ephemeral_balance: Option<EphemeralBalance>,
+    ) -> Result<(), ChangeError<FeeError, u32>> {
+        let marginal_fee = marginal_fee(&TEST_NETWORK, target_height);
+        check_with_fee_rule(
+            &FeeRule::standard(),
+            marginal_fee,
+            target_height,
+            tx_version,
+            inputs,
+            outputs,
+            change,
+            ephemeral_balance,
+        )
+    }
+
+    /// Runs the dust check as [`check_with_change`] does, with the given fee rule and marginal
+    /// fee.
+    #[allow(clippy::too_many_arguments)]
+    fn check_with_fee_rule(
+        fee_rule: &impl fees::FeeRule<Error = FeeError>,
+        marginal_fee: Zatoshis,
+        target_height: BlockHeight,
+        tx_version: TxVersion,
+        inputs: &[WalletTransparentOutput<()>],
+        outputs: &[impl OutputView],
+        change: OutputManifest,
+        ephemeral_balance: Option<EphemeralBalance>,
+    ) -> Result<(), ChangeError<FeeError, u32>> {
+        #[cfg(feature = "orchard")]
+        let anchor_height = target_height.saturating_sub(1);
+        #[cfg(feature = "orchard")]
+        let migration_params =
+            PoolMigrationParams::new(BlockSpacing::UNIFORM, AnchorRetentionInterval::ZIP_318);
         check_for_uneconomic_inputs(
             &TEST_NETWORK,
-            &FeeRule::standard(),
+            fee_rule,
             target_height,
             tx_version,
             inputs,
@@ -1408,136 +1468,410 @@ mod transparent_dust_tests {
             #[cfg(feature = "orchard")]
             BundlePadding::DEFAULT,
             #[cfg(feature = "orchard")]
-            BlockHeight::from_u32(1),
+            anchor_height,
             #[cfg(feature = "orchard")]
-            &PoolMigrationParams::new(BlockSpacing::UNIFORM, AnchorRetentionInterval::ZIP_318),
-            marginal_fee(&TEST_NETWORK, target_height),
+            &migration_params,
+            marginal_fee,
             GRACE_ACTIONS,
-            &[OutputManifest::ZERO],
-            None,
+            &[change],
+            ephemeral_balance,
         )
     }
 
-    fn legacy_input(n: u32, value: Zatoshis) -> WalletTransparentOutput<()> {
-        WalletTransparentOutput::from_parts(
-            OutPoint::new([2; 32], n),
-            legacy_output(value),
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-    }
+    /// A fee rule that returns the same result for every transaction.
+    struct ConstantFeeRule(Result<Zatoshis, FeeError>);
 
-    fn legacy_output(value: Zatoshis) -> TxOut<Zatoshis> {
-        TxOut::new(
-            value,
-            TransparentAddress::PublicKeyHash([1; 20]).script().into(),
-        )
-    }
+    impl fees::FeeRule for ConstantFeeRule {
+        type Error = FeeError;
 
-    fn pq_input(value: Zatoshis) -> WalletTransparentOutput<()> {
-        let coin = pq_output(value);
-        let receiver = PqP2shReceiver::from_parts(
-            PqScheme::from_u8(coin.scheme().to_byte()),
-            *coin.commitment().as_bytes(),
-        );
-        WalletTransparentOutput::from_pq_parts(
-            OutPoint::new([4; 32], 0),
-            coin,
-            receiver,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-        .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
-    }
-
-    fn pq_output(value: Zatoshis) -> pq::Output<Zatoshis> {
-        pq::Output::new(
-            value,
-            pq::Scheme::BONSAI,
-            pq::Commitment::from_bytes([3; pq::COMMITMENT_BYTES]),
-        )
-    }
-
-    #[test]
-    fn pq_input_is_dust_up_to_the_fee_it_adds() {
-        for (height, actions) in [
-            (nu8() - 1, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS),
-            (nu8(), NU8_SINGLE_KEY_INPUT_ACTIONS),
-        ] {
-            let cost = (marginal_fee(&TEST_NETWORK, height) * actions).unwrap();
-            let dust = pq_input(cost);
-            assert!(matches!(
-                check(height, TxVersion::V7, std::slice::from_ref(&dust), &[pq_output(cost)]),
-                Err(ChangeError::DustInputs { transparent, .. })
-                    if transparent == vec![dust.outpoint().clone()]
-            ));
-
-            let economic = pq_input((cost + ONE_ZATOSHI).unwrap());
-            assert!(check(height, TxVersion::V7, &[economic], &[pq_output(cost)]).is_ok());
+        fn fee_required<P: Parameters>(
+            &self,
+            _params: &P,
+            _target_height: BlockHeight,
+            _transparent_input_sizes: impl IntoIterator<Item = InputSize>,
+            _transparent_output_sizes: impl IntoIterator<Item = usize>,
+            _sapling_input_count: usize,
+            _sapling_output_count: usize,
+            _orchard_action_count: usize,
+            _ironwood_action_count: usize,
+        ) -> Result<Zatoshis, Self::Error> {
+            self.0.clone()
         }
     }
 
-    #[test]
-    fn mixed_input_sizes_reuse_output_actions_in_preference_order() {
-        let height = nu8();
-        let marginal = marginal_fee(&TEST_NETWORK, height);
-        let pq_cost = (marginal * NU8_SINGLE_KEY_INPUT_ACTIONS).unwrap();
-        let economic = pq_input((pq_cost + ONE_ZATOSHI).unwrap());
-        let preferred = legacy_input(0, marginal);
-        let last = legacy_input(1, marginal);
-        let rejected = last.outpoint().clone();
-        // Eleven standard outputs cover the PQ input and one legacy input, but not two.
-        let inputs = [economic, preferred, last];
-        let outputs = vec![legacy_output(marginal); NU8_SINGLE_KEY_INPUT_ACTIONS as usize + 1];
-        let result = check(height, TxVersion::V7, &inputs, &outputs);
-        assert!(matches!(
-            result,
-            Err(ChangeError::DustInputs { transparent, .. }) if transparent == vec![rejected]
-        ));
+    /// Generates a target height, often one of the two on either side of NU8 activation, where
+    /// the weight of PQ input bytes changes.
+    fn arb_target_height() -> impl Strategy<Value = BlockHeight> {
+        let nu8 = TEST_NETWORK
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("NU8 has a Testnet activation height");
+        prop_oneof![Just(nu8 - 1), Just(nu8), arb_block_height()]
     }
 
-    #[test]
-    fn pq_output_size_makes_room_for_a_second_legacy_dust_input() {
-        let height = nu8();
-        let value = marginal_fee(&TEST_NETWORK, height);
-        let inputs = [legacy_input(0, value), legacy_input(1, value)];
-        let rejected = inputs[1].outpoint().clone();
-        let with_legacy_output = check(height, TxVersion::V7, &inputs, &[legacy_output(value)]);
-        assert!(matches!(
-            with_legacy_output,
-            Err(ChangeError::DustInputs { transparent, .. }) if transparent == vec![rejected]
-        ));
-        let with_pq_output = check(height, TxVersion::V7, &inputs, &[pq_output(value)]);
-        assert!(with_pq_output.is_ok());
+    /// Generates a value of at most `threshold`, often `threshold` itself.
+    fn arb_value_up_to(threshold: Zatoshis) -> BoxedStrategy<Zatoshis> {
+        let arb_below = (0..=u64::from(threshold)).prop_map(Zatoshis::const_from_u64);
+        prop_oneof![Just(threshold), arb_below].boxed()
     }
 
-    #[test]
-    fn legacy_input_still_uses_output_action_without_extra_fee() {
-        for (height, version) in [(nu8() - 1, TxVersion::V6), (nu8(), TxVersion::V7)] {
-            let value = marginal_fee(&TEST_NETWORK, height);
-            let result = check(
-                height,
-                version,
-                &[legacy_input(0, value)],
-                &[legacy_output(value)],
+    /// Generates a value greater than `threshold`, often the least such value.
+    fn arb_value_above(threshold: Zatoshis) -> BoxedStrategy<Zatoshis> {
+        let least = (threshold + ONE_ZATOSHI).expect("a dust threshold is far below MAX_MONEY");
+        let arb_above = (u64::from(least)..=MAX_MONEY).prop_map(Zatoshis::const_from_u64);
+        prop_oneof![Just(least), arb_above].boxed()
+    }
+
+    /// Generates a target height and a PQ input for which a transaction pays more than the
+    /// minimum fee, so that neither the grace actions nor the actions of one output cover the
+    /// input.
+    ///
+    /// `arb_value` gives the value of the input from the fee that the input adds.
+    fn arb_pq_spend(
+        arb_value: fn(Zatoshis) -> BoxedStrategy<Zatoshis>,
+    ) -> impl Strategy<Value = (BlockHeight, WalletTransparentOutput<()>)> {
+        (arb_target_height(), 0..=MAX_TRANSPARENT_INPUT_SIZE)
+            .prop_map(|(target_height, input_bytes)| {
+                let input_size = InputSize::Pq(input_bytes);
+                let input_fee = FeeRule::standard()
+                    .fee_required(&TEST_NETWORK, target_height, [input_size], [], 0, 0, 0, 0)
+                    .expect("the input size is known");
+                (target_height, input_bytes, input_fee)
+            })
+            .prop_filter(
+                "the input needs more than the grace actions",
+                |(target_height, _, input_fee)| {
+                    *input_fee > minimum_fee(&TEST_NETWORK, *target_height)
+                },
+            )
+            .prop_flat_map(move |(target_height, input_bytes, input_fee)| {
+                let value = arb_value(input_fee);
+                arb_pq_wallet_output(value).prop_map(move |output| {
+                    let input = output.with_known_input_size(input_bytes);
+                    (target_height, input)
+                })
+            })
+    }
+
+    /// Generates a target height, a transaction version for that height, and P2PKH inputs.
+    ///
+    /// `arb_value` gives the value of each input from the marginal fee, which is the fee that a
+    /// P2PKH input adds.
+    fn arb_p2pkh_spend(
+        arb_value: fn(Zatoshis) -> BoxedStrategy<Zatoshis>,
+        input_count: RangeInclusive<usize>,
+    ) -> impl Strategy<Value = (BlockHeight, TxVersion, Vec<WalletTransparentOutput<()>>)> {
+        arb_target_height().prop_flat_map(move |target_height| {
+            let branch_id = BranchId::for_height(&TEST_NETWORK, target_height);
+            let tx_version = arb_tx_version(branch_id);
+            let input_fee = marginal_fee(&TEST_NETWORK, target_height);
+            let value = arb_value(input_fee);
+            let input = arb_p2pkh_wallet_output(value);
+            let inputs = vec(input, input_count.clone());
+            (Just(target_height), tx_version, inputs)
+        })
+    }
+
+    /// Generates a PQ or P2SH input of a known size that adds more actions than one output
+    /// covers, together with the fee that it adds. Its value is often on either side of that
+    /// fee.
+    fn arb_costly_input(
+        target_height: BlockHeight,
+    ) -> impl Strategy<Value = (WalletTransparentOutput<()>, Zatoshis)> {
+        let arb_size = MIN_COSTLY_INPUT_BYTES..=MAX_TRANSPARENT_INPUT_SIZE;
+        (any::<bool>(), arb_size).prop_flat_map(move |(is_pq, input_bytes)| {
+            let input_size = if is_pq {
+                InputSize::Pq(input_bytes)
+            } else {
+                // The recorded size of a P2SH input leaves out its sighash information.
+                let v7_input_bytes = input_bytes + sighash_info_size(PQ_TX_VERSION);
+                InputSize::Legacy(v7_input_bytes)
+            };
+            let input_fee = FeeRule::standard()
+                .fee_required(&TEST_NETWORK, target_height, [input_size], [], 0, 0, 0, 0)
+                .expect("the input size is known");
+            let value = prop_oneof![arb_value_up_to(input_fee), arb_value_above(input_fee)];
+            let output = if is_pq {
+                arb_pq_wallet_output(value).boxed()
+            } else {
+                arb_p2sh_wallet_output(value).boxed()
+            };
+            output.prop_map(move |output| {
+                let input = output.with_known_input_size(input_bytes);
+                (input, input_fee)
+            })
+        })
+    }
+
+    /// Generates a target height, and inputs from [`arb_costly_input`].
+    fn arb_mixed_spend()
+    -> impl Strategy<Value = (BlockHeight, Vec<(WalletTransparentOutput<()>, Zatoshis)>)> {
+        arb_target_height().prop_flat_map(|target_height| {
+            let input = arb_costly_input(target_height);
+            let inputs = vec(input, 1..=MAX_INPUTS);
+            (Just(target_height), inputs)
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn pq_input_worth_at_most_the_fee_it_adds_is_dust(
+            (target_height, input) in arb_pq_spend(arb_value_up_to),
+            output in arb_output(arb_zatoshis()),
+        ) {
+            let exp_dust = vec![input.outpoint().clone()];
+
+            let result = check(target_height, PQ_TX_VERSION, &[input], &[output]);
+
+            prop_assert!(
+                matches!(
+                    &result,
+                    Err(ChangeError::DustInputs { transparent, .. }) if transparent == &exp_dust
+                ),
+                "expected {:?} to be dust, got {:?}", exp_dust, result
             );
-            assert!(result.is_ok());
         }
-    }
 
-    #[test]
-    fn p2pkh_input_above_the_marginal_fee_is_never_dust() {
-        for (height, version) in [(nu8() - 1, TxVersion::V6), (nu8(), TxVersion::V7)] {
-            let value = (marginal_fee(&TEST_NETWORK, height) + ONE_ZATOSHI).unwrap();
-            // More inputs than the grace actions, so that none is free.
-            let inputs = [0, 1, 2, 3].map(|n| legacy_input(n, value));
-            assert!(check(height, version, &inputs, &[] as &[TxOut<Zatoshis>]).is_ok());
+        #[test]
+        fn pq_input_worth_more_than_the_fee_it_adds_is_not_dust(
+            (target_height, input) in arb_pq_spend(arb_value_above),
+            output in arb_output(arb_zatoshis()),
+        ) {
+            let result = check(target_height, PQ_TX_VERSION, &[input], &[output]);
+
+            prop_assert!(result.is_ok(), "{:?}", result);
+        }
+
+        #[test]
+        fn p2pkh_input_that_an_output_action_covers_is_not_dust(
+            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_up_to, 1..=1),
+            output in arb_p2pkh_wallet_output::<()>(arb_zatoshis()),
+        ) {
+            let output = output.txout().clone();
+
+            let result = check(target_height, tx_version, &inputs, &[output]);
+
+            prop_assert!(result.is_ok(), "{:?}", result);
+        }
+
+        #[test]
+        fn p2pkh_input_above_the_marginal_fee_is_never_dust(
+            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_above, 1..=MAX_INPUTS),
+        ) {
+            let no_outputs: [TxOut<Zatoshis>; 0] = [];
+
+            let result = check(target_height, tx_version, &inputs, &no_outputs);
+
+            prop_assert!(result.is_ok(), "{:?}", result);
+        }
+
+        /// Each input adds more actions than the output covers, so the check names exactly the
+        /// inputs that are worth no more than the fee they add, in the order of the inputs.
+        #[test]
+        fn only_the_inputs_worth_at_most_their_fee_are_dust(
+            (target_height, inputs) in arb_mixed_spend(),
+            output in arb_output(arb_zatoshis()),
+        ) {
+            let exp_dust = inputs
+                .iter()
+                .filter(|(input, fee)| input.value() <= *fee)
+                .map(|(input, _)| input.outpoint().clone())
+                .collect::<Vec<_>>();
+            let inputs = inputs.into_iter().map(|(input, _)| input).collect::<Vec<_>>();
+
+            let result = check(target_height, PQ_TX_VERSION, &inputs, &[output]);
+            let dust = match result {
+                Ok(()) => vec![],
+                Err(ChangeError::DustInputs { transparent, .. }) => transparent,
+                Err(other) => panic!("the sizes of the inputs are known: {other:?}"),
+            };
+
+            prop_assert_eq!(dust, exp_dust);
+        }
+
+        #[test]
+        fn p2pkh_input_that_only_change_or_an_ephemeral_output_covers_is_not_dust(
+            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_up_to, 1..=1),
+            ephemeral_value in arb_zatoshis(),
+        ) {
+            let exp_dust = vec![inputs[0].outpoint().clone()];
+            let no_outputs: [TxOut<Zatoshis>; 0] = [];
+            let no_change = OutputManifest::ZERO;
+            let one_change = OutputManifest { transparent: 1, ..OutputManifest::ZERO };
+            let ephemeral_output = Some(EphemeralBalance::Output(ephemeral_value));
+
+            let uncovered = check(target_height, tx_version, &inputs, &no_outputs);
+            let with_change = check_with_change(
+                target_height, tx_version, &inputs, &no_outputs, one_change, None,
+            );
+            let with_ephemeral = check_with_change(
+                target_height, tx_version, &inputs, &no_outputs, no_change, ephemeral_output,
+            );
+
+            prop_assert!(
+                matches!(
+                    &uncovered,
+                    Err(ChangeError::DustInputs { transparent, .. }) if transparent == &exp_dust
+                ),
+                "expected {:?} to be dust, got {:?}", exp_dust, uncovered
+            );
+            prop_assert!(with_change.is_ok(), "{:?}", with_change);
+            prop_assert!(with_ephemeral.is_ok(), "{:?}", with_ephemeral);
+        }
+
+        /// The fee computation rejects an input of unknown size, so the check does not name it.
+        #[test]
+        fn pq_input_of_unknown_size_is_not_reported_as_dust(
+            target_height in arb_target_height(),
+            input in arb_pq_wallet_output::<()>(arb_zatoshis()),
+            output in arb_output(arb_zatoshis()),
+        ) {
+            let result = check(target_height, PQ_TX_VERSION, &[input], &[output]);
+
+            prop_assert!(result.is_ok(), "{:?}", result);
+        }
+
+        /// The ephemeral input uses the action of the only output.
+        #[test]
+        fn p2pkh_input_next_to_an_ephemeral_input_is_dust(
+            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_up_to, 1..=1),
+            output in arb_p2pkh_wallet_output::<()>(arb_zatoshis()),
+            ephemeral_value in arb_zatoshis(),
+        ) {
+            let exp_dust = vec![inputs[0].outpoint().clone()];
+            let outputs = [output.txout().clone()];
+            let no_change = OutputManifest::ZERO;
+            let ephemeral_input = Some(EphemeralBalance::Input(ephemeral_value));
+
+            let result = check_with_change(
+                target_height, tx_version, &inputs, &outputs, no_change, ephemeral_input,
+            );
+
+            prop_assert!(
+                matches!(
+                    &result,
+                    Err(ChangeError::DustInputs { transparent, .. }) if transparent == &exp_dust
+                ),
+                "expected {:?} to be dust, got {:?}", exp_dust, result
+            );
+        }
+
+        #[test]
+        fn an_error_of_the_fee_rule_is_returned(
+            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_above, 1..=MAX_INPUTS),
+        ) {
+            let fee_rule = ConstantFeeRule(Err(FeeError::SizeOverflow));
+            let marginal_fee = marginal_fee(&TEST_NETWORK, target_height);
+            let no_outputs: [TxOut<Zatoshis>; 0] = [];
+            let no_change = OutputManifest::ZERO;
+
+            let result = check_with_fee_rule(
+                &fee_rule, marginal_fee, target_height, tx_version, &inputs, &no_outputs,
+                no_change, None,
+            );
+
+            prop_assert!(
+                matches!(result, Err(ChangeError::StrategyError(FeeError::SizeOverflow))),
+                "{:?}", result
+            );
+        }
+
+        /// The number of actions cannot be computed from a marginal fee of zero, or from a fee
+        /// that does not cover the grace actions.
+        #[test]
+        fn a_fee_that_gives_no_action_count_is_an_error(
+            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_above, 1..=MAX_INPUTS),
+            low_fee_index in any::<Index>(),
+        ) {
+            let standard = FeeRule::standard();
+            let marginal_fee = marginal_fee(&TEST_NETWORK, target_height);
+            let minimum_fee = minimum_fee(&TEST_NETWORK, target_height);
+            let fee_bound = usize::try_from(u64::from(minimum_fee)).unwrap();
+            let low_fee = u64::try_from(low_fee_index.index(fee_bound)).unwrap();
+            let low_fee = Zatoshis::const_from_u64(low_fee);
+            let low_fee_rule = ConstantFeeRule(Ok(low_fee));
+            let no_outputs: [TxOut<Zatoshis>; 0] = [];
+            let no_change = OutputManifest::ZERO;
+
+            let without_marginal_fee = check_with_fee_rule(
+                &standard, Zatoshis::ZERO, target_height, tx_version, &inputs, &no_outputs,
+                no_change, None,
+            );
+            let with_low_fee = check_with_fee_rule(
+                &low_fee_rule, marginal_fee, target_height, tx_version, &inputs, &no_outputs,
+                no_change, None,
+            );
+
+            for result in [without_marginal_fee, with_low_fee] {
+                prop_assert!(
+                    matches!(
+                        result,
+                        Err(ChangeError::StrategyError(FeeError::Balance(BalanceError::Underflow)))
+                    ),
+                    "{:?}", result
+                );
+            }
+        }
+
+        /// The outputs cover a PQ input and one P2PKH input. The second P2PKH input is dust if
+        /// it adds an action, and the first one, which comes earlier in the inputs, is kept.
+        #[test]
+        fn output_actions_cover_inputs_in_their_order(
+            (target_height, pq_input) in arb_pq_spend(arb_value_above),
+            first in arb_p2pkh_wallet_output::<()>(Just(Zatoshis::ZERO)),
+            last in arb_p2pkh_wallet_output::<()>(Just(Zatoshis::ZERO)),
+            output in arb_p2pkh_wallet_output::<()>(arb_zatoshis()),
+        ) {
+            let marginal_fee = marginal_fee(&TEST_NETWORK, target_height);
+            let actions = |inputs: &[WalletTransparentOutput<()>]| {
+                let sizes = inputs.iter().map(|input| input.serialized_size(PQ_TX_VERSION));
+                let fee = FeeRule::standard()
+                    .fee_required(&TEST_NETWORK, target_height, sizes, [], 0, 0, 0, 0)
+                    .expect("the input sizes are known");
+                u64::from(fee) / u64::from(marginal_fee)
+            };
+            let last_outpoint = last.outpoint().clone();
+            let inputs = [pq_input, first, last];
+            let covered_actions = actions(&inputs[..2]);
+            let exp_dust = if actions(&inputs) > covered_actions {
+                vec![last_outpoint]
+            } else {
+                vec![]
+            };
+            let output_count = usize::try_from(covered_actions).unwrap();
+            let outputs = vec![output.txout().clone(); output_count];
+
+            let result = check(target_height, PQ_TX_VERSION, &inputs, &outputs);
+            let dust = match result {
+                Ok(()) => vec![],
+                Err(ChangeError::DustInputs { transparent, .. }) => transparent,
+                Err(other) => panic!("the sizes of the inputs are known: {other:?}"),
+            };
+
+            prop_assert_eq!(dust, exp_dust);
+        }
+
+        /// A PQ output takes two actions, and so covers one P2PKH input more than a P2PKH
+        /// output does.
+        #[test]
+        fn a_pq_output_covers_two_p2pkh_inputs(
+            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_up_to, 2..=2),
+            p2pkh_output in arb_p2pkh_wallet_output::<()>(arb_zatoshis()),
+            pq_output in arb_output(arb_zatoshis()),
+        ) {
+            let exp_dust = vec![inputs[1].outpoint().clone()];
+            let p2pkh_outputs = [p2pkh_output.txout().clone()];
+
+            let with_p2pkh_output = check(target_height, tx_version, &inputs, &p2pkh_outputs);
+            let with_pq_output = check(target_height, tx_version, &inputs, &[pq_output]);
+
+            prop_assert!(
+                matches!(
+                    &with_p2pkh_output,
+                    Err(ChangeError::DustInputs { transparent, .. }) if transparent == &exp_dust
+                ),
+                "expected {:?} to be dust, got {:?}", exp_dust, with_p2pkh_output
+            );
+            prop_assert!(with_pq_output.is_ok(), "{:?}", with_pq_output);
         }
     }
 }
