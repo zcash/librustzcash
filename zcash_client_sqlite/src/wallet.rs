@@ -490,7 +490,8 @@ pub(crate) fn add_account<P: consensus::Parameters>(
             }
             (ViewingKey::Incoming(_), None) => {
                 // IVK-over-IVK: the upgrade function validates that the new
-                // UIVK strictly adds capability.
+                // UIVK strictly adds capability, or holds only items that the
+                // account knows and a known export of its post-quantum list.
                 let account = upgrade_account_uivk(conn, params, &existing_account, &uivk)?;
                 // The new UIVK may extend the post-quantum P2SH list; the stored receivers
                 // must agree with it at every index that both hold.
@@ -2131,8 +2132,14 @@ pub(crate) fn get_account_for_ufvk<P: consensus::Parameters>(
     get_account_for_uivk(conn, params, &uivk)
 }
 
-/// Returns the account corresponding to a given [`UnifiedIncomingViewingKey`],
-/// if any IVK component matches an existing account.
+/// Returns the account that the given [`UnifiedIncomingViewingKey`] identifies, if any.
+///
+/// The Orchard, Sapling and transparent items of a UIVK identify its account, whatever its list
+/// of post-quantum P2SH receivers holds. If no account matches those items, the first receiver
+/// of the list identifies the account that stores it at key index 0: every export of one account
+/// holds the same receiver there, because the list is append-only under [ZIP 273].
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273
 pub(crate) fn get_account_for_uivk<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -2164,12 +2171,24 @@ pub(crate) fn get_account_for_uivk<P: consensus::Parameters>(
         .collect::<Result<Vec<_>, _>>()?;
 
     if accounts.len() > 1 {
-        Err(SqliteClientError::CorruptedData(
+        return Err(SqliteClientError::CorruptedData(
             "Multiple account records matched the provided UIVK".to_owned(),
-        ))
-    } else {
-        Ok(accounts.into_iter().next())
+        ));
     }
+    if let Some(account) = accounts.into_iter().next() {
+        return Ok(Some(account));
+    }
+
+    // Only a wallet with the `transparent-inputs` feature stores post-quantum P2SH receivers.
+    #[cfg(feature = "transparent-inputs")]
+    if let Some(first_receiver) = uivk.pq_p2sh().and_then(|list| list.get(0))
+        && let Some(account_id) =
+            transparent::pq::account_for_first_receiver(conn, &first_receiver)?
+    {
+        return get_account_internal(conn, params, account_id);
+    }
+
+    Ok(None)
 }
 
 /// Upgrades an existing account to store a full viewing key, updating the UIVK
@@ -2246,8 +2265,16 @@ fn upgrade_account_ufvk<P: consensus::Parameters>(
 /// Upgrades an existing IVK-only account with a UIVK that adds new items,
 /// updating the UIVK encoding and IVK cache columns.
 ///
-/// Returns [`SqliteClientError::AccountCollision`] if the new UIVK does not
-/// strictly add capability over the existing UIVK.
+/// The "Append-only re-exports" rule of [ZIP 273] applies to the lists of post-quantum P2SH
+/// receivers. If `uivk` holds a list, and the account knows the list and every other item of
+/// `uivk`, the import is accepted and the account is returned unchanged. If `uivk` adds an item
+/// beside a shorter prefix of the known list, the account keeps the known list.
+///
+/// Otherwise, returns [`SqliteClientError::AccountCollision`] if the new UIVK does not
+/// strictly add capability over the existing UIVK, which includes a list that changes a known
+/// entry.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273
 fn upgrade_account_uivk<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -2256,16 +2283,32 @@ fn upgrade_account_uivk<P: consensus::Parameters>(
 ) -> Result<Account, SqliteClientError> {
     let existing_uivk = existing_account.uivk();
 
+    // Every item of the new UIVK is known, and its list is a known export.
+    if uivk.has_pq_p2sh() && existing_uivk.subsumes(uivk) {
+        return Ok(existing_account.clone());
+    }
+
+    // The new UIVK adds an item, or disagrees with the existing one. Keep the longer list. Every
+    // encoded receiver has the same length, so a prefix of the encoding is a prefix of the list.
+    let uivk = match (uivk.pq_p2sh(), existing_uivk.pq_p2sh()) {
+        (Some(imported), Some(known))
+            if imported != known && known.as_bytes().starts_with(imported.as_bytes()) =>
+        {
+            uivk.clone().with_pq_p2sh_receivers(known.clone())?
+        }
+        _ => uivk.clone(),
+    };
+
     // The new UIVK must strictly add items: it must subsume the existing,
     // but not be identical to it.
-    if !uivk.subsumes(&existing_uivk) || *uivk == existing_uivk {
+    if !uivk.subsumes(&existing_uivk) || uivk == existing_uivk {
         return Err(SqliteClientError::AccountCollision(existing_account.id()));
     }
 
     let account_id = existing_account.internal_id();
     let uivk_encoded = uivk.encode(params)?;
 
-    let ivk_cache = IvkItemCache::from_uivk(uivk);
+    let ivk_cache = IvkItemCache::from_uivk(&uivk);
 
     let rows_affected = conn.execute(
         "UPDATE accounts

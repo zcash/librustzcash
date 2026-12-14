@@ -244,6 +244,29 @@ pub(crate) fn store_receivers<P: consensus::Parameters>(
     Ok(())
 }
 
+/// Returns the account that stores `receiver` at key index 0, if any.
+pub(crate) fn account_for_first_receiver(
+    conn: &rusqlite::Connection,
+    receiver: &PqP2shReceiver,
+) -> Result<Option<AccountRef>, SqliteClientError> {
+    let receiver_bytes = receiver.to_bytes();
+    let account_id = conn
+        .query_row(
+            "SELECT account_id FROM addresses
+             WHERE key_scope = :key_scope
+             AND pq_key_index = :key_index
+             AND cached_pq_p2sh_receiver = :receiver",
+            named_params![
+                ":key_scope": KeyScope::PqExternal.encode(),
+                ":key_index": PqKeyIndex::ZERO.to_u32(),
+                ":receiver": &receiver_bytes[..],
+            ],
+            |row| row.get(0).map(AccountRef),
+        )
+        .optional()?;
+    Ok(account_id)
+}
+
 /// Stores the post-quantum P2SH receivers that an account's UIVK carries, from key index 0.
 ///
 /// Preconditions: `uivk` is the UIVK of the account.
@@ -413,12 +436,14 @@ pub(super) fn decode_receiver(bytes: &[u8]) -> Result<PqP2shReceiver, SqliteClie
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use assert_matches::assert_matches;
     use proptest::prelude::*;
     use rusqlite::{OptionalExtension as _, named_params};
     use zcash_address::unified::{
         Encoding as _, Ivk, MetadataItem, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision,
-        Typecode, Uitem, Uivk,
+        Typecode, Uitem, Uivk, testing::arb_pq_p2sh_receivers,
     };
     use zcash_client_backend::{
         data_api::{
@@ -981,6 +1006,59 @@ mod tests {
             stored_receivers(&st, account),
             vec![receiver(0), receiver(1)]
         );
+    }
+
+    /// Lists of receivers, as a UIVK carries them, in which no receiver occurs twice.
+    fn arb_distinct_pq_p2sh_receivers() -> impl Strategy<Value = Vec<PqP2shReceiver>> {
+        arb_pq_p2sh_receivers()
+            .prop_map(|list| list.receivers().collect::<Vec<_>>())
+            .prop_filter("the receivers are distinct", |list| {
+                let encodings = list.iter().map(|receiver| receiver.to_bytes());
+                encodings.collect::<BTreeSet<_>>().len() == list.len()
+            })
+    }
+
+    /// Two lists that hold the same receiver at key index 0, and different receivers at key
+    /// index 1.
+    fn arb_list_and_changed_list()
+    -> impl Strategy<Value = (Vec<PqP2shReceiver>, Vec<PqP2shReceiver>)> {
+        const MIN_RECEIVERS: usize = 3;
+        arb_distinct_pq_p2sh_receivers()
+            .prop_filter("the list holds enough receivers", |list| {
+                list.len() >= MIN_RECEIVERS
+            })
+            .prop_map(|list| {
+                let mut changed = list.clone();
+                changed.remove(1);
+                (list, changed)
+            })
+    }
+
+    /// A UIVK that adds an Orchard item to a known list upgrades the account, and a shorter
+    /// export of that list keeps the known receivers.
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn upgrade_of_a_pq_only_account_with_an_orchard_item_keeps_the_longer_list() {
+        let mut st = setup();
+        let exp_receivers = vec![receiver(0), receiver(1)];
+        let uivk = pq_only_uivk(&st, &exp_receivers);
+        let exp_account = import_uivk_account(&mut st, uivk);
+
+        let uivk = orchard_uivk(&st, 5, Some(&exp_receivers[..1]));
+        let account = import_uivk_account(&mut st, uivk);
+
+        assert_eq!(account, exp_account);
+        assert_eq!(stored_receivers(&st, account), exp_receivers);
+        let stored_uivk = st.wallet().get_account(account).unwrap().unwrap().uivk();
+        let exp_uivk = orchard_uivk(&st, 5, Some(&exp_receivers));
+        assert_eq!(stored_uivk, exp_uivk);
+
+        // An export without the Orchard item holds nothing that the account lacks.
+        let uivk = pq_only_uivk(&st, &exp_receivers[..1]);
+        let account = import_uivk_account(&mut st, uivk);
+        assert_eq!(account, exp_account);
+        let stored_uivk = st.wallet().get_account(account).unwrap().unwrap().uivk();
+        assert_eq!(stored_uivk, exp_uivk);
     }
 
     #[cfg(feature = "orchard")]
@@ -1553,6 +1631,63 @@ mod tests {
     proptest! {
         // Each case builds a wallet database.
         #![proptest_config(ProptestConfig::with_cases(16))]
+
+        #[test]
+        fn reimport_of_a_prefix_of_the_list_is_accepted(
+            exp_list in arb_distinct_pq_p2sh_receivers(),
+            prefix_end in any::<prop::sample::Index>(),
+        ) {
+            let mut st = setup();
+            let prefix_len = prefix_end.index(exp_list.len()) + 1;
+            let uivk = pq_only_uivk(&st, &exp_list);
+            let exp_account = import_uivk_account(&mut st, uivk.clone());
+
+            let prefix_uivk = pq_only_uivk(&st, &exp_list[..prefix_len]);
+            let account = import_uivk_account(&mut st, prefix_uivk);
+
+            prop_assert_eq!(account, exp_account);
+            prop_assert_eq!(stored_receivers(&st, account), exp_list);
+            let stored_uivk = st.wallet().get_account(account).unwrap().unwrap().uivk();
+            prop_assert_eq!(stored_uivk, uivk);
+        }
+
+        #[test]
+        fn reimport_of_a_longer_list_adds_the_new_receivers(
+            exp_list in arb_distinct_pq_p2sh_receivers(),
+            prefix_end in any::<prop::sample::Index>(),
+        ) {
+            let mut st = setup();
+            let prefix_len = prefix_end.index(exp_list.len()) + 1;
+            let prefix_uivk = pq_only_uivk(&st, &exp_list[..prefix_len]);
+            let exp_account = import_uivk_account(&mut st, prefix_uivk);
+
+            let uivk = pq_only_uivk(&st, &exp_list);
+            let account = import_uivk_account(&mut st, uivk.clone());
+
+            prop_assert_eq!(account, exp_account);
+            prop_assert_eq!(stored_receivers(&st, account), exp_list);
+            let stored_uivk = st.wallet().get_account(account).unwrap().unwrap().uivk();
+            prop_assert_eq!(stored_uivk, uivk);
+        }
+
+        #[test]
+        fn reimport_of_a_list_with_a_changed_entry_changes_nothing(
+            (exp_list, changed_list) in arb_list_and_changed_list(),
+        ) {
+            let mut st = setup();
+            let uivk = pq_only_uivk(&st, &exp_list);
+            let exp_account = import_uivk_account(&mut st, uivk.clone());
+
+            let changed_uivk = pq_only_uivk(&st, &changed_list);
+            let result = try_import_uivk_account(&mut st, changed_uivk);
+
+            prop_assert!(matches!(
+                result, Err(SqliteClientError::AccountCollision(id)) if id == exp_account
+            ));
+            prop_assert_eq!(stored_receivers(&st, exp_account), exp_list);
+            let stored_uivk = st.wallet().get_account(exp_account).unwrap().unwrap().uivk();
+            prop_assert_eq!(stored_uivk, uivk);
+        }
 
         #[test]
         fn received_pq_coin_is_returned_and_counted(
