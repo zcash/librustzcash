@@ -841,16 +841,6 @@ pub trait ChangeStrategy {
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>>;
 }
 
-fn default_tx_version<P: consensus::Parameters>(
-    params: &P,
-    target_height: TargetHeight,
-) -> TxVersion {
-    TxVersion::suggested_for_branch(consensus::BranchId::for_height(
-        params,
-        BlockHeight::from(target_height),
-    ))
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use core::iter;

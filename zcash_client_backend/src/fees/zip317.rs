@@ -180,7 +180,10 @@ where
         self.compute_balance_with_version(
             params,
             target_height,
-            super::default_tx_version(params, target_height),
+            zcash_primitives::transaction::TxVersion::suggested_for_height(
+                params,
+                BlockHeight::from(target_height),
+            ),
             anchor_height,
             zip318,
             transparent_inputs,
@@ -374,7 +377,10 @@ where
         self.compute_balance_with_version(
             params,
             target_height,
-            super::default_tx_version(params, target_height),
+            zcash_primitives::transaction::TxVersion::suggested_for_height(
+                params,
+                BlockHeight::from(target_height),
+            ),
             anchor_height,
             zip318,
             transparent_inputs,

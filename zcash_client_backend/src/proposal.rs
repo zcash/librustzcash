@@ -633,10 +633,7 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
 
     fn effective_version<P: consensus::Parameters>(&self, params: &P) -> TxVersion {
         self.proposed_version.unwrap_or_else(|| {
-            TxVersion::suggested_for_branch(BranchId::for_height(
-                params,
-                self.min_target_height.into(),
-            ))
+            TxVersion::suggested_for_height(params, self.min_target_height.into())
         })
     }
 

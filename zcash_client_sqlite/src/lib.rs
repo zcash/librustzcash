@@ -1231,11 +1231,9 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             &self.params,
             account,
             target_height,
-            zcash_primitives::transaction::TxVersion::suggested_for_branch(
-                zcash_protocol::consensus::BranchId::for_height(
-                    &self.params,
-                    BlockHeight::from(target_height),
-                ),
+            zcash_primitives::transaction::TxVersion::suggested_for_height(
+                &self.params,
+                BlockHeight::from(target_height),
             ),
             confirmations_policy,
             output_filter,

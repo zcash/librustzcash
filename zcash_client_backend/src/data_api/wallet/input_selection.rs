@@ -1159,10 +1159,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         let tx_version = proposed_version
             .or(pays_pq_receiver.then_some(TxVersion::V7))
             .unwrap_or_else(|| {
-                TxVersion::suggested_for_branch(consensus::BranchId::for_height(
-                    params,
-                    BlockHeight::from(target_height),
-                ))
+                TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
             });
 
         #[cfg(not(feature = "transparent-inputs"))]
