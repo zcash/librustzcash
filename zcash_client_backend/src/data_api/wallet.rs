@@ -979,6 +979,10 @@ where
             proposed_version,
         )?,
     };
+    // Record the requested version on the proposal so that it is carried through to transaction
+    // building, keeping a version that input selection chose when none was requested. When the
+    // proposal has none, building falls back to the version implied by the target height. The
+    // size check uses the recorded version.
     let version = proposed_version.or(proposal.proposed_version());
     let proposal = proposal.with_proposed_version(version);
     proposal.check_transaction_size(params)?;
@@ -987,9 +991,6 @@ where
         lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
     }
 
-    // Record the requested version on the proposal so that it is carried through to transaction
-    // building, keeping a version that input selection chose when none was requested. When the
-    // proposal has none, building falls back to the version implied by the target height.
     Ok(proposal)
 }
 
