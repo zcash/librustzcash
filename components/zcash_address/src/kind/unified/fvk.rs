@@ -5,7 +5,7 @@ use zcash_protocol::consensus::NetworkType;
 
 use super::{
     Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem,
-    private::{SealedContainer, SealedItem, validate_p2sh_item},
+    private::{ContainerKind, SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
 
@@ -77,16 +77,17 @@ impl SealedItem for Fvk {
                 .map_err(ParseError::InvalidP2shItem)?;
             return Ok(Fvk::P2sh(data.to_vec()));
         }
-        if typecode == DataTypecode::PqP2sh {
-            return Err(ParseError::NotPermittedInContainer(typecode));
-        }
         let data = data.to_vec();
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Fvk::P2pkh),
             DataTypecode::P2sh => unreachable!("handled above"),
-            DataTypecode::PqP2sh => unreachable!("handled above"),
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Fvk::Orchard),
+            // No ZIP defines a full viewing key item with the post-quantum P2SH typecode.
+            DataTypecode::PqP2sh => Ok(Fvk::Unknown {
+                typecode: u32::from(typecode),
+                data,
+            }),
             DataTypecode::Unknown(tc) => Ok(Fvk::Unknown { typecode: tc, data }),
         }
         .map_err(|e| {
@@ -185,7 +186,7 @@ impl SealedContainer for Ufvk {
     const TESTNET_R2_TI: &'static str = constants::testnet::HRP_UNIFIED_FVK_R2;
     const REGTEST_R2_TI: &'static str = constants::regtest::HRP_UNIFIED_FVK_R2;
 
-    const IS_ADDRESS: bool = false;
+    const KIND: ContainerKind = ContainerKind::FullViewingKey;
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Fvk>>) -> Self {
         Self { revision, items }
@@ -752,28 +753,40 @@ mod tests {
     }
 
     #[test]
-    fn ufvk_with_pq_p2sh_item_is_rejected() {
-        let items = vec![
-            Uitem::Data(Fvk::Orchard([0; 96])),
-            Uitem::Data(Fvk::Unknown {
-                typecode: u32::from(DataTypecode::PqP2sh),
-                data: vec![0; 33],
-            }),
-        ];
-        let expected = Err(ParseError::NotPermittedInContainer(DataTypecode::PqP2sh));
+    fn ufvk_with_pq_p2sh_typecode_item_decodes_with_the_item_as_unknown() {
+        // ZIP 273 assigns this typecode to a post-quantum P2SH receiver. No ZIP defines a
+        // full viewing key item with this typecode.
+        let pq_p2sh_typecode = u32::from(DataTypecode::PqP2sh);
+        let unknown_item = Fvk::Unknown {
+            typecode: pq_p2sh_typecode,
+            data: vec![0; 33],
+        };
 
-        for (revision, hrp) in [
-            (Revision::R0, Ufvk::MAINNET),
-            (Revision::R2, Ufvk::MAINNET_R2),
-        ] {
-            assert_eq!(Ufvk::try_from_items(revision, items.clone()), expected);
-
+        for revision in [Revision::R0, Revision::R2] {
             let encoded = Ufvk {
                 revision,
-                items: items.clone(),
+                items: vec![
+                    Uitem::Data(Fvk::Orchard([0; 96])),
+                    Uitem::Data(unknown_item.clone()),
+                ],
             }
-            .to_jumbled_bytes(hrp);
-            assert_eq!(Ufvk::parse_internal(hrp, &encoded[..], revision), expected);
+            .encode(&NetworkType::Main);
+
+            let (network, decoded_revision, decoded) = Ufvk::decode(&encoded).unwrap();
+            assert_eq!(network, NetworkType::Main);
+            assert_eq!(decoded_revision, revision);
+            assert_eq!(
+                decoded.items_as_parsed(),
+                &[
+                    Uitem::Data(Fvk::Orchard([0; 96])),
+                    Uitem::Data(unknown_item.clone()),
+                ]
+            );
+            assert_eq!(decoded.encode(&NetworkType::Main), encoded);
+            assert_eq!(
+                Ufvk::try_from_items(revision, decoded.items_as_parsed().to_vec()),
+                Ok(decoded)
+            );
         }
     }
 }

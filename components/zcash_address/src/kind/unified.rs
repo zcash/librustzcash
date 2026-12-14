@@ -33,9 +33,11 @@ const PADDING_LEN: usize = 16;
 
 /// Typecodes for data items (receivers / viewing keys).
 ///
-/// The derived ordering coincides with ascending typecode value order (the canonical
-/// encoding order of the corresponding items) for all values constructible by this
-/// crate's parsers, as an `Unknown` typecode never holds a known code's value.
+/// The derived ordering places every `Unknown` typecode after every known typecode.
+/// A decoder can return an `Unknown` typecode that holds the value of a known typecode,
+/// such as `Unknown(0x01)` in a Revision 0 viewing key. The derived ordering therefore
+/// does not always match ascending typecode value, which is the canonical encoding
+/// order of items. To compare typecodes in encoding order, compare their `u32` values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DataTypecode {
     /// A transparent P2PKH address, FVK, or IVK encoding as specified in [ZIP 316].
@@ -63,11 +65,14 @@ pub enum DataTypecode {
     /// In an address, a post-quantum pay-to-script-hash receiver for post-quantum output
     /// format 0, as specified in [ZIP 273]. This is a transparent receiver.
     ///
-    /// In a Revision 2 incoming viewing key, a list of such receivers. This typecode is
-    /// not permitted in a full viewing key of any revision, nor in a Revision 0 incoming
-    /// viewing key. A producer must not put an item of this typecode in a Revision 0
-    /// address. A consumer accepts a Revision 0 address that holds the item beside an
-    /// Orchard item, if the address is otherwise valid.
+    /// In a Revision 2 incoming viewing key, a list of such receivers. No ZIP defines an
+    /// item of this typecode in a full viewing key of any revision, or in a Revision 0
+    /// incoming viewing key. In those keys, a decoder returns an item of this typecode
+    /// as an unknown item, with the typecode `Unknown(0x04)`.
+    ///
+    /// A producer must not put an item of this typecode in a Revision 0 address. A
+    /// consumer accepts a Revision 0 address that holds the item beside an Orchard item,
+    /// if the address is otherwise valid.
     ///
     /// A container that holds an item of this typecode cannot also hold a P2PKH item, a
     /// P2SH item or a Sapling item.
@@ -492,9 +497,6 @@ pub enum ParseError {
     /// typecode. A container that holds a post-quantum P2SH item cannot also hold a
     /// P2PKH item, a P2SH item or a Sapling item.
     NotPermittedBesidePqP2sh(DataTypecode),
-    /// The unified container holds a data item of this typecode, which is not permitted
-    /// in a container of this type in any revision.
-    NotPermittedInContainer(DataTypecode),
 }
 
 impl fmt::Display for ParseError {
@@ -557,13 +559,6 @@ impl fmt::Display for ParseError {
                 write!(
                     f,
                     "Typecode 0x{:02X} is not permitted beside a post-quantum P2SH item",
-                    u32::from(*typecode)
-                )
-            }
-            ParseError::NotPermittedInContainer(typecode) => {
-                write!(
-                    f,
-                    "Typecode 0x{:02X} is not permitted in this type of unified container",
                     u32::from(*typecode)
                 )
             }
@@ -651,6 +646,69 @@ pub(crate) mod private {
         Consumer,
     }
 
+    /// The type of a unified container.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ContainerKind {
+        /// A Unified Address.
+        Address,
+        /// A Unified Full Viewing Key.
+        FullViewingKey,
+        /// A Unified Incoming Viewing Key.
+        IncomingViewingKey,
+    }
+
+    impl ContainerKind {
+        /// Returns whether [ZIP 316] or [ZIP 273] defines a data item of a typecode in a
+        /// container of this kind at a revision.
+        ///
+        /// Under ZIP 316, a consumer must treat an item of a typecode without a defined
+        /// meaning as an item with a typecode that the consumer does not recognise. The
+        /// decoder therefore returns such an item as an unknown item.
+        ///
+        /// Preconditions: None.
+        ///
+        /// Inputs:
+        /// - `revision`: the revision of the container.
+        /// - `typecode`: the typecode of a data item.
+        ///
+        /// Outputs: `false` for the P2SH typecode in a Revision 0 viewing key. `false` for
+        /// the post-quantum P2SH typecode in a full viewing key of any revision, and in a
+        /// Revision 0 incoming viewing key. `true` in every other case, which includes
+        /// every unknown typecode.
+        ///
+        /// Side effects: None.
+        ///
+        /// [ZIP 316]: https://zips.z.cash/zip-0316
+        /// [ZIP 273]: https://zips.z.cash/zip-0273
+        pub fn defines_data_typecode(
+            self,
+            revision: Revision,
+            typecode: super::DataTypecode,
+        ) -> bool {
+            let is_r2 = match revision {
+                Revision::R0 => false,
+                Revision::R2 => true,
+            };
+            match (typecode, self) {
+                (super::DataTypecode::P2sh, ContainerKind::Address) => true,
+                (
+                    super::DataTypecode::P2sh,
+                    ContainerKind::FullViewingKey | ContainerKind::IncomingViewingKey,
+                ) => is_r2,
+                (super::DataTypecode::PqP2sh, ContainerKind::Address) => true,
+                (super::DataTypecode::PqP2sh, ContainerKind::FullViewingKey) => false,
+                (super::DataTypecode::PqP2sh, ContainerKind::IncomingViewingKey) => is_r2,
+                (
+                    super::DataTypecode::P2pkh
+                    | super::DataTypecode::Sapling
+                    | super::DataTypecode::Orchard
+                    | super::DataTypecode::Unknown(_),
+                    _,
+                ) => true,
+            }
+        }
+    }
+
     /// A Unified Container containing addresses or viewing keys.
     pub trait SealedContainer: super::Container + core::marker::Sized {
         const MAINNET: &'static str;
@@ -668,8 +726,8 @@ pub(crate) mod private {
         const TESTNET_R2_TI: &'static str;
         const REGTEST_R2_TI: &'static str;
 
-        /// Whether this container type is an Address container (as opposed to a viewing key).
-        const IS_ADDRESS: bool;
+        /// The type of this container.
+        const KIND: ContainerKind;
 
         /// Implementations of this method should act as unchecked constructors
         /// of the container type; the caller is guaranteed to check the
@@ -840,9 +898,11 @@ pub(crate) mod private {
         /// - `typecode`: the typecode of the item.
         /// - `data`: the data of the item.
         ///
-        /// Outputs: the data item or metadata item that `typecode` and `data` encode.
-        /// Returns an error if `typecode` is not permitted in a container of this type at
-        /// `revision`, or if `data` is not valid for an item of that typecode.
+        /// Outputs: the data item or metadata item that `typecode` and `data` encode. A
+        /// data item is an unknown item if no ZIP defines `typecode` in a container of
+        /// this type at `revision`. Returns an error if `typecode` is not a valid typecode
+        /// value, if `data` is not valid for a typed item of `typecode`, or if the
+        /// metadata item is not permitted at `revision`.
         ///
         /// Side effects: None.
         fn parse_item(
@@ -852,17 +912,10 @@ pub(crate) mod private {
         ) -> Result<Uitem<Self::Item>, ParseError> {
             match Typecode::try_from(typecode)? {
                 Typecode::Data(dtc) => {
-                    // ZIP 316 gives Typecode 0x01 no meaning in a Revision 0 viewing key,
-                    // so a consumer must treat it as unrecognised instead of as a P2SH
-                    // viewing key item. In an address, 0x01 is a P2SH receiver in every
-                    // revision.
-                    let dtc = if revision == Revision::R0
-                        && !Self::IS_ADDRESS
-                        && dtc == super::DataTypecode::P2sh
-                    {
-                        super::DataTypecode::Unknown(u32::from(dtc))
-                    } else {
+                    let dtc = if Self::KIND.defines_data_typecode(revision, dtc) {
                         dtc
+                    } else {
+                        super::DataTypecode::Unknown(u32::from(dtc))
                     };
                     Self::Item::parse(dtc, &data).map(Uitem::Data)
                 }
@@ -889,9 +942,10 @@ pub(crate) mod private {
         ///
         /// Outputs: the interpreted item for an unknown data item or an unknown metadata
         /// item, and `item` unchanged for every other item. Returns an error if the
-        /// decoder rejects the encoding of `item`. A typed P2SH item in a Revision 0
-        /// viewing key is an exception: this function returns the item unchanged, and
-        /// `try_from_items_internal` rejects the item.
+        /// decoder rejects the encoding of `item`. A typed data item is an exception if
+        /// no ZIP defines its typecode in a container of this type at `revision`. This
+        /// function returns such an item unchanged, and `try_from_items_internal` rejects
+        /// the item.
         ///
         /// Side effects: None.
         fn canonical_item(
@@ -903,11 +957,9 @@ pub(crate) mod private {
                     super::DataTypecode::Unknown(tc) => {
                         Self::parse_item(revision, tc, d.data().to_vec())
                     }
-                    // ZIP 316 defines no P2SH item in a Revision 0 viewing key, so the
-                    // payload has no format to check.
-                    super::DataTypecode::P2sh if revision == Revision::R0 && !Self::IS_ADDRESS => {
-                        Ok(item)
-                    }
+                    // No ZIP defines a format for the data of this item, so there is no
+                    // format to check.
+                    typecode if !Self::KIND.defines_data_typecode(revision, typecode) => Ok(item),
                     typecode => Self::Item::parse(typecode, d.data()).map(Uitem::Data),
                 },
                 Uitem::Metadata(MetadataItem::Unknown { typecode, data }) => {
@@ -941,9 +993,7 @@ pub(crate) mod private {
 
                 match item {
                     Uitem::Data(d) => {
-                        if revision == Revision::R0
-                            && is_undefined_in_r0::<Self>(role, d.typecode())
-                        {
+                        if !is_permitted_data_typecode::<Self>(role, revision, d.typecode()) {
                             return Err(ParseError::NotDefinedInRevision {
                                 typecode: t,
                                 revision,
@@ -1051,34 +1101,35 @@ pub(crate) mod private {
         }
     }
 
-    /// Returns whether a data item of the given typecode is undefined in a Revision 0
-    /// container of type `C`, for a caller in the given role.
+    /// Returns whether a container of type `C` may hold a data item of a typecode, for a
+    /// caller in the given role.
     ///
     /// Preconditions: None.
     ///
     /// Inputs:
-    /// - `C`: the type of the container: an address or a viewing key.
+    /// - `C`: the type of the container.
     /// - `role`: the role of the caller that validates the container.
+    /// - `revision`: the revision of the container.
     /// - `typecode`: the typecode of a data item in the container.
     ///
-    /// Outputs: `true` for the P2SH typecode if `C` is a viewing key, because a P2SH item
-    /// has no meaning in a Revision 0 viewing key. `true` for the post-quantum P2SH
-    /// typecode if `C` is a viewing key, because under ZIP 273 only a Revision 2
-    /// incoming viewing key may hold that item. `true` for the post-quantum P2SH typecode
-    /// if `C` is an address and `role` is [`Role::Producer`], because under ZIP 273 a
-    /// producer must not put that receiver in a Revision 0 address. `false` in every
-    /// other case.
+    /// Outputs: `false` if no ZIP defines `typecode` in a container of type `C` at
+    /// `revision`, as [`ContainerKind::defines_data_typecode`] reports. `false` for the
+    /// post-quantum P2SH typecode in a Revision 0 address if `role` is
+    /// [`Role::Producer`], because under ZIP 273 a producer must not put that receiver
+    /// in a Revision 0 address. `true` in every other case. An unknown typecode is
+    /// always permitted.
     ///
     /// Side effects: None.
-    fn is_undefined_in_r0<C: SealedContainer>(role: Role, typecode: super::DataTypecode) -> bool {
-        match typecode {
-            super::DataTypecode::P2sh => !C::IS_ADDRESS,
-            super::DataTypecode::PqP2sh => !C::IS_ADDRESS || role == Role::Producer,
-            super::DataTypecode::P2pkh
-            | super::DataTypecode::Sapling
-            | super::DataTypecode::Orchard
-            | super::DataTypecode::Unknown(_) => false,
-        }
+    fn is_permitted_data_typecode<C: SealedContainer>(
+        role: Role,
+        revision: Revision,
+        typecode: super::DataTypecode,
+    ) -> bool {
+        let forbidden_to_producer = role == Role::Producer
+            && C::KIND == ContainerKind::Address
+            && revision == Revision::R0
+            && typecode == super::DataTypecode::PqP2sh;
+        C::KIND.defines_data_typecode(revision, typecode) && !forbidden_to_producer
     }
 
     /// Returns whether a container holds a data item of the given typecode.

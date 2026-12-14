@@ -3,7 +3,10 @@ use core::convert::TryInto;
 
 use zcash_protocol::{PoolType, consensus::NetworkType};
 
-use super::{DataTypecode, ParseError, PqP2shReceiver, Uitem, private::SealedItem};
+use super::{
+    DataTypecode, ParseError, PqP2shReceiver, Uitem,
+    private::{ContainerKind, SealedItem},
+};
 use crate::{constants, unified::Revision};
 
 /// The set of known Receivers for Unified Addresses.
@@ -262,7 +265,7 @@ impl super::private::SealedContainer for Address {
     const TESTNET_R2_TI: &'static str = constants::testnet::HRP_UNIFIED_ADDRESS_R2_TI;
     const REGTEST_R2_TI: &'static str = constants::regtest::HRP_UNIFIED_ADDRESS_R2_TI;
 
-    const IS_ADDRESS: bool = true;
+    const KIND: ContainerKind = ContainerKind::Address;
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Receiver>>) -> Self {
         let hrp = match revision {

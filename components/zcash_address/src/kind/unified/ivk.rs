@@ -5,7 +5,7 @@ use zcash_protocol::consensus::NetworkType;
 
 use super::{
     Container, DataTypecode, Encoding, P2shItemKind, ParseError, PqP2shReceivers, Uitem,
-    private::{SealedContainer, SealedItem, validate_p2sh_item},
+    private::{ContainerKind, SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
 
@@ -55,6 +55,10 @@ pub enum Ivk {
 
     /// The post-quantum P2SH receivers that a watch-only wallet watches, as specified in
     /// [ZIP 273]. Only a Revision 2 UIVK can hold this item.
+    ///
+    /// [`Encoding::try_from_items`] rejects this item in a Revision 0 UIVK. In a
+    /// Revision 0 UIVK, [`Encoding::decode`] returns an item with the post-quantum P2SH
+    /// typecode as [`Ivk::Unknown`].
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     PqP2sh(PqP2shReceivers),
@@ -206,7 +210,7 @@ impl SealedContainer for Uivk {
     const TESTNET_R2_TI: &'static str = constants::testnet::HRP_UNIFIED_IVK_R2;
     const REGTEST_R2_TI: &'static str = constants::regtest::HRP_UNIFIED_IVK_R2;
 
-    const IS_ADDRESS: bool = false;
+    const KIND: ContainerKind = ContainerKind::IncomingViewingKey;
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Ivk>>) -> Self {
         Self { revision, items }
@@ -758,40 +762,104 @@ mod tests {
         }
 
         #[test]
-        fn r0_uivk_with_pq_p2sh_item_is_rejected() {
+        fn r0_uivk_with_pq_p2sh_typecode_item_decodes_with_the_item_as_unknown() {
             let receivers = PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
                 PqScheme::BONSAI,
                 [0; 32],
             )])
             .unwrap();
-            let expected = Err(ParseError::NotDefinedInRevision {
-                typecode: Typecode::PQ_P2SH,
-                revision: Revision::R0,
-            });
+            let unknown_item = Ivk::Unknown {
+                typecode: u32::from(DataTypecode::PqP2sh),
+                data: receivers.as_bytes().to_vec(),
+            };
 
-            for pq_item in [
-                Ivk::PqP2sh(receivers.clone()),
-                Ivk::Unknown {
-                    typecode: u32::from(DataTypecode::PqP2sh),
-                    data: receivers.as_bytes().to_vec(),
-                },
-            ] {
-                let items = vec![Uitem::Data(Ivk::Orchard([0; 64])), Uitem::Data(pq_item)];
-                assert_eq!(Uivk::try_from_items(Revision::R0, items), expected);
+            // The typed item and the unknown item have the same encoding.
+            for pq_item in [Ivk::PqP2sh(receivers.clone()), unknown_item.clone()] {
+                let encoded = Uivk {
+                    revision: Revision::R0,
+                    items: vec![Uitem::Data(Ivk::Orchard([0; 64])), Uitem::Data(pq_item)],
+                }
+                .encode(&NetworkType::Main);
+
+                let (network, revision, decoded) = Uivk::decode(&encoded).unwrap();
+                assert_eq!(network, NetworkType::Main);
+                assert_eq!(revision, Revision::R0);
+                assert_eq!(
+                    decoded.items_as_parsed(),
+                    &[
+                        Uitem::Data(Ivk::Orchard([0; 64])),
+                        Uitem::Data(unknown_item.clone()),
+                    ]
+                );
+                assert_eq!(decoded.encode(&NetworkType::Main), encoded);
+                assert_eq!(
+                    Uivk::try_from_items(Revision::R0, decoded.items_as_parsed().to_vec()),
+                    Ok(decoded)
+                );
             }
+        }
 
+        #[test]
+        fn r0_uivk_construction_rejects_typed_pq_p2sh_item() {
+            let receivers = PqP2shReceivers::from_receivers(&[PqP2shReceiver::from_parts(
+                PqScheme::BONSAI,
+                [0; 32],
+            )])
+            .unwrap();
+            let items = vec![
+                Uitem::Data(Ivk::Orchard([0; 64])),
+                Uitem::Data(Ivk::PqP2sh(receivers)),
+            ];
+            assert_eq!(
+                Uivk::try_from_items(Revision::R0, items),
+                Err(ParseError::NotDefinedInRevision {
+                    typecode: Typecode::PQ_P2SH,
+                    revision: Revision::R0,
+                })
+            );
+        }
+
+        #[test]
+        fn r0_uivk_with_pq_p2sh_typecode_item_beside_p2pkh_item_and_partial_data_decodes() {
+            // The data is not a multiple of the 33-byte receiver length.
+            let unknown_item = Ivk::Unknown {
+                typecode: u32::from(DataTypecode::PqP2sh),
+                data: vec![0; 34],
+            };
+            let items = vec![
+                Uitem::Data(Ivk::P2pkh([0; 65])),
+                Uitem::Data(Ivk::Orchard([0; 64])),
+                Uitem::Data(unknown_item),
+            ];
             let encoded = Uivk {
                 revision: Revision::R0,
+                items: items.clone(),
+            }
+            .encode(&NetworkType::Main);
+
+            let (_, revision, decoded) = Uivk::decode(&encoded).unwrap();
+            assert_eq!(revision, Revision::R0);
+            assert_eq!(decoded.items_as_parsed(), &items[..]);
+            assert_eq!(decoded.encode(&NetworkType::Main), encoded);
+            assert_eq!(Uivk::try_from_items(Revision::R0, items), Ok(decoded));
+        }
+
+        #[test]
+        fn r2_uivk_with_pq_p2sh_item_of_partial_data_is_rejected() {
+            // The data is not a multiple of the 33-byte receiver length.
+            let encoded = Uivk {
+                revision: Revision::R2,
                 items: vec![
                     Uitem::Data(Ivk::Orchard([0; 64])),
-                    Uitem::Data(Ivk::PqP2sh(receivers)),
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: u32::from(DataTypecode::PqP2sh),
+                        data: vec![0; 34],
+                    }),
                 ],
             }
-            .to_jumbled_bytes(Uivk::MAINNET);
-            assert_eq!(
-                Uivk::parse_internal(Uivk::MAINNET, &encoded[..], Revision::R0),
-                expected
-            );
+            .encode(&NetworkType::Main);
+
+            assert_matches!(Uivk::decode(&encoded), Err(ParseError::InvalidEncoding(_)));
         }
 
         #[test]
