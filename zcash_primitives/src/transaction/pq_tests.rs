@@ -13,7 +13,7 @@ use transparent::{
     sighash::TransparentSigningContext,
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId},
+    consensus::{BlockHeight, BranchId, NetworkUpgrade},
     local_consensus::LocalNetwork,
     value::{BalanceError, MAX_MONEY, Zatoshis, testing::arb_zatoshis},
 };
@@ -76,22 +76,11 @@ fn pq_coinbase_outputs_are_counted_and_activation_is_contextual() {
         decoded.check_v7_consensus_rules(),
         Err(super::V7ConsensusError::CoinbaseTransparentInputs { .. })
     ));
-    let network = LocalNetwork {
-        overwinter: None,
-        sapling: None,
-        blossom: None,
-        heartwood: None,
-        canopy: None,
-        nu5: None,
-        nu6: None,
-        nu6_1: None,
-        nu6_2: None,
-        nu6_3: None,
-        nu7: Some(BlockHeight::from_u32(1)),
-        nu8: Some(BlockHeight::from_u32(100)),
-        #[cfg(zcash_unstable = "nutachyon")]
-        nu_tachyon: None,
-    };
+    let network = LocalNetwork::new(&[
+        (NetworkUpgrade::Nu7, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu8, BlockHeight::from_u32(100)),
+    ])
+    .expect("the activation heights are in activation order");
     assert!(
         bytes
             .validate_v7_at(&network, BlockHeight::from_u32(99))

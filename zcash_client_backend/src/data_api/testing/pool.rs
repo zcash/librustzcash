@@ -5062,14 +5062,12 @@ const SHIELD_TO_POOL_LOCK_BLOCKS: u32 = 10;
 /// The test network with NU6.3 (Ironwood) active from the Sapling activation height.
 #[cfg(feature = "transparent-inputs")]
 fn ironwood_active_network() -> LocalNetwork {
-    let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling;
-    LocalNetwork {
-        nu6: activation,
-        nu6_1: activation,
-        nu6_2: activation,
-        nu6_3: activation,
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order")
 }
 
 /// Builds a wallet on `network` whose account holds one mined shielded note of
@@ -5370,20 +5368,28 @@ pub fn shield_transparent_to_pool_follows_nu8_activation<Dsf, C>(
     Dsf: DataStoreFactory,
     C: TestCache,
 {
-    let sapling = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap();
-    let network = LocalNetwork {
-        blossom: Some(sapling + 1),
-        heartwood: Some(sapling + 2),
-        canopy: Some(sapling + 3),
-        nu5: Some(sapling + 4),
-        nu6: Some(sapling + 5),
-        nu6_1: Some(sapling + 6),
-        nu6_2: Some(sapling + 7),
-        nu6_3: Some(sapling + 8),
-        nu7: Some(sapling + 9),
-        nu8: Some(sapling + 11),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let overwinter = default_network
+        .activation_height(NetworkUpgrade::Overwinter)
+        .expect("the default test network activates Overwinter");
+    let sapling = default_network
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    let network = LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, overwinter),
+        (NetworkUpgrade::Sapling, sapling),
+        (NetworkUpgrade::Blossom, sapling + 1),
+        (NetworkUpgrade::Heartwood, sapling + 2),
+        (NetworkUpgrade::Canopy, sapling + 3),
+        (NetworkUpgrade::Nu5, sapling + 4),
+        (NetworkUpgrade::Nu6, sapling + 5),
+        (NetworkUpgrade::Nu6_1, sapling + 6),
+        (NetworkUpgrade::Nu6_2, sapling + 7),
+        (NetworkUpgrade::Nu6_3, sapling + 8),
+        (NetworkUpgrade::Nu7, sapling + 9),
+        (NetworkUpgrade::Nu8, sapling + 11),
+    ])
+    .expect("the activation heights are in activation order");
     let nu8 = network.activation_height(NetworkUpgrade::Nu8).unwrap();
     for target in [nu8 - 1, nu8, nu8 + 1] {
         let (mut st, taddr, h) = wallet_with_shieldable_utxo::<
@@ -5453,12 +5459,22 @@ pub fn shield_transparent_to_pool_follows_nu5_activation<Dsf, C>(
     Dsf: DataStoreFactory,
     C: TestCache,
 {
-    let target = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap() + 1;
+    let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let overwinter = default_network
+        .activation_height(NetworkUpgrade::Overwinter)
+        .expect("the default test network activates Overwinter");
+    let sapling = default_network
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    let target = sapling + 1;
     for nu5 in [target + 1, target] {
-        let network = LocalNetwork {
-            nu5: Some(nu5),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        };
+        // Every upgrade from Sapling through Canopy activates at the default Sapling height.
+        let network = LocalNetwork::new(&[
+            (NetworkUpgrade::Overwinter, overwinter),
+            (NetworkUpgrade::Canopy, sapling),
+            (NetworkUpgrade::Nu5, nu5),
+        ])
+        .expect("the activation heights are in activation order");
         // The funding note is Sapling, which is active before NU5.
         let (mut st, taddr, _) = wallet_with_shieldable_utxo::<
             super::sapling::SaplingPoolTester,
@@ -5527,11 +5543,17 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
     // The wallet's single block is mined at the Sapling activation height, so every proposal
     // targets the next height. NU6.3 activating exactly at that target height makes the target
     // the first Ironwood block; activating one block later leaves it the last Orchard block.
-    let sapling_activation = TestBuilder::<(), ()>::DEFAULT_NETWORK.sapling.unwrap();
+    let sapling_activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
     let target = sapling_activation + 1;
-    let nu6_3_at = |height| LocalNetwork {
-        nu6_3: Some(height),
-        ..ironwood_active_network()
+    // Every upgrade from NU6 through NU6.2 activates at the Sapling activation height, as on
+    // `ironwood_active_network`.
+    let nu6_3_at = |height| {
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_2, sapling_activation)
+            .and_then(|network| network.activating_through(NetworkUpgrade::Nu6_3, height))
+            .expect("the activation heights are in activation order")
     };
 
     for (network, to_pool, accepted) in [
@@ -6378,7 +6400,7 @@ where
         .build();
 
     let birthday = AccountBirthday::from_parts(
-        ChainState::empty(st.network().sapling.unwrap() - 1, BlockHash([0; 32])),
+        ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
         None,
     );
     let usk =
@@ -7832,7 +7854,13 @@ pub fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester, Dsf, C>(
     // Every proposal targets the block after the chain tip, which is one block past the
     // wallet's single block at the Sapling activation height.
     let network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
-    let marginal_fee = marginal_fee(&network, network.sapling.unwrap() + 2);
+    let marginal_fee = marginal_fee(
+        &network,
+        network
+            .activation_height(NetworkUpgrade::Sapling)
+            .expect("the default test network activates Sapling")
+            + 2,
+    );
     let fee_for = |inputs: usize| {
         (marginal_fee * zip317::GRACE_ACTIONS.max(inputs + PADDED_CHANGE_ACTIONS)).unwrap()
     };
@@ -8302,13 +8330,9 @@ pub fn anchor_checkpoints_retained_across_deep_scan<
     // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
     // retention is live with its floor at the account birthday.
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -8447,13 +8471,9 @@ pub fn empty_boundary_blocks_are_checkpointed_and_retained<
     // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
     // retention is live with its floor at the account birthday.
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -8675,13 +8695,9 @@ pub fn retained_boundaries_below_window_are_usable_anchors<
     // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
     // retention is live with its floor at the account birthday.
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -13290,13 +13306,9 @@ pub fn shielding_coinbase_to_orchard_receiver_delivers_via_ironwood<Dsf>(
     // A network on which Ironwood (NU6.3) is active from the Sapling activation height.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -13435,13 +13447,9 @@ pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
     // A network on which Ironwood (NU6.3) is active from the Sapling activation height.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -13505,13 +13513,9 @@ where
     // A network on which NU6.3 — the version 6 transaction format — is active from height 100_000.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -14022,13 +14026,9 @@ pub fn orchard_to_ironwood_payment_reports_net_value_delta<Dsf>(
     // A network on which NU6.3, the version 6 transaction format, is active from height 100_000.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -14166,13 +14166,9 @@ pub fn orchard_to_ironwood_self_migration_reports_fee_only_delta<Dsf>(
     // A network on which NU6.3, the version 6 transaction format, is active from height 100_000.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -14383,13 +14379,9 @@ pub fn canonical_crossing_is_bucketed_and_unpadded<Dsf: DataStoreFactory>(
     // A short grid, so the test need not mine 144 blocks to cross a boundary.
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -14608,13 +14600,9 @@ pub fn canonical_crossing_builds_at_empty_boundary_block<Dsf: DataStoreFactory>(
     // A short grid, so the test need not mine 144 blocks to cross a boundary.
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -14734,13 +14722,9 @@ pub fn multi_note_crossing_is_not_bucketed<Dsf: DataStoreFactory>(
 ) {
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -14839,13 +14823,9 @@ pub fn canonical_crossing_prefers_single_note<Dsf: DataStoreFactory>(
 ) {
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -14968,13 +14948,9 @@ pub fn canonical_crossing_abandoned_without_anchor_checkpoint<Dsf, TC>(
 {
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -15093,13 +15069,9 @@ pub fn self_migration_keeps_spending_orchard<Dsf: DataStoreFactory>(
 ) {
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -15469,16 +15441,14 @@ const NU7_ACTIVATION_OFFSET: u32 = 10;
 /// [ZIP 2009]: https://zips.z.cash/zip-2009
 pub(crate) fn nu7_activating_network() -> LocalNetwork {
     let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .sapling
+        .activation_height(NetworkUpgrade::Sapling)
         .expect("the default test network activates Sapling");
-    LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        nu7: Some(activation + NU7_ACTIVATION_OFFSET),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .and_then(|network| {
+            network.activating_through(NetworkUpgrade::Nu7, activation + NU7_ACTIVATION_OFFSET)
+        })
+        .expect("the activation heights are in activation order")
 }
 
 /// Builds a wallet on [`nu7_activating_network`] that holds two spendable notes, with its chain
@@ -15787,16 +15757,13 @@ pub fn canonical_crossing_fee_follows_marginal_fee_at_target_height<Dsf: DataSto
     /// One block per Orchard funding note.
     const FUNDING_BLOCKS: u32 = 2;
     let nu5_activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .nu5
+        .activation_height(NetworkUpgrade::Nu5)
         .expect("the default test network activates NU5");
     let ironwood_activation = nu5_activation + FUNDING_BLOCKS;
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(nu5_activation),
-        nu6_1: Some(nu5_activation),
-        nu6_2: Some(nu5_activation),
-        nu6_3: Some(ironwood_activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_2, nu5_activation)
+        .and_then(|network| network.activating_through(NetworkUpgrade::Nu6_3, ironwood_activation))
+        .expect("the activation heights are in activation order");
 
     // The Orchard funding notes are received from NU5 activation until NU6.2, before NU6.3
     // activates Ironwood, and the tip is then set well past the next grid boundary and deliberately OFF a boundary, as in
@@ -15809,10 +15776,9 @@ pub fn canonical_crossing_fee_follows_marginal_fee_at_target_height<Dsf: DataSto
         .boundary_at_or_above(ironwood_activation)
         + (3 * interval_blocks + 5);
     let reduction_height = pre_reduction_tip + 2;
-    let network = LocalNetwork {
-        nu7: Some(reduction_height),
-        ..ironwood_active_network
-    };
+    let network = ironwood_active_network
+        .activating_through(NetworkUpgrade::Nu7, reduction_height)
+        .expect("NU7 activates above the NU6.3 activation height");
 
     let mut st = TestDsl::from(
         TestBuilder::new()

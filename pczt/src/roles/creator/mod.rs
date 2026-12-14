@@ -560,7 +560,7 @@ mod tests {
         constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
     };
     use zcash_protocol::{
-        consensus::{BlockHeight, NetworkConstants},
+        consensus::{BlockHeight, NetworkConstants, NetworkUpgrade},
         constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
         local_consensus::LocalNetwork,
     };
@@ -735,26 +735,18 @@ mod tests {
     #[test]
     fn v7_creation_uses_target_height_not_expiry() {
         let canopy = BlockHeight::from_u32(1);
-        let nu5 = Some(canopy + 1);
+        let nu5 = canopy + 1;
         let nu8 = BlockHeight::from_u32(100);
         #[cfg(zcash_unstable = "nutachyon")]
         let nu_tachyon = nu8 + 2;
-        let params = LocalNetwork {
-            overwinter: Some(canopy),
-            sapling: Some(canopy),
-            blossom: Some(canopy),
-            heartwood: Some(canopy),
-            canopy: Some(canopy),
-            nu5,
-            nu6: nu5,
-            nu6_1: nu5,
-            nu6_2: nu5,
-            nu6_3: nu5,
-            nu7: nu5,
-            nu8: Some(nu8),
+        let params = LocalNetwork::new(&[
+            (NetworkUpgrade::Canopy, canopy),
+            (NetworkUpgrade::Nu7, nu5),
+            (NetworkUpgrade::Nu8, nu8),
             #[cfg(zcash_unstable = "nutachyon")]
-            nu_tachyon: Some(nu_tachyon),
-        };
+            (NetworkUpgrade::NuTachyon, nu_tachyon),
+        ])
+        .expect("the activation heights are in activation order");
         let supported_heights = [(nu8, BranchId::Nu8), (nu8 + 1, BranchId::Nu8)].into_iter();
         #[cfg(zcash_unstable = "nutachyon")]
         let supported_heights =
@@ -865,22 +857,8 @@ mod tests {
     #[test]
     fn from_parts_preserves_pq_lists_and_rejects_v6() {
         let height = BlockHeight::from_u32(100);
-        let params = LocalNetwork {
-            overwinter: Some(height),
-            sapling: Some(height),
-            blossom: Some(height),
-            heartwood: Some(height),
-            canopy: Some(height),
-            nu5: Some(height),
-            nu6: Some(height),
-            nu6_1: Some(height),
-            nu6_2: Some(height),
-            nu6_3: Some(height),
-            nu7: Some(height),
-            nu8: Some(height),
-            #[cfg(zcash_unstable = "nutachyon")]
-            nu_tachyon: None,
-        };
+        let params = LocalNetwork::new(&[(NetworkUpgrade::Nu8, height)])
+            .expect("the activation heights are in activation order");
         let body = script::Code(vec![0]);
         let coin = pq::Output::new(
             Zatoshis::ZERO,

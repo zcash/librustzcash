@@ -151,7 +151,9 @@ mod tests {
             fees::zip317,
         };
         use zcash_protocol::{
-            consensus::BlockHeight, local_consensus::LocalNetwork, value::Zatoshis,
+            consensus::{BlockHeight, NetworkUpgrade},
+            local_consensus::LocalNetwork,
+            value::Zatoshis,
         };
 
         use crate::{
@@ -171,23 +173,8 @@ mod tests {
         /// later upgrade has an activation height. [`TARGET_HEIGHT`] is therefore in the
         /// NU7 consensus branch.
         fn params() -> LocalNetwork {
-            let height = Some(BlockHeight::from_u32(1));
-            LocalNetwork {
-                overwinter: height,
-                sapling: height,
-                blossom: height,
-                heartwood: height,
-                canopy: height,
-                nu5: height,
-                nu6: height,
-                nu6_1: height,
-                nu6_2: height,
-                nu6_3: height,
-                nu7: height,
-                nu8: None,
-                #[cfg(zcash_unstable = "nutachyon")]
-                nu_tachyon: None,
-            }
+            LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))])
+                .expect("a single step is in activation order")
         }
 
         /// The value of every coin the test transactions spend.

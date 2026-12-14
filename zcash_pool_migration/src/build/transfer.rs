@@ -202,6 +202,7 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
     use zcash_protocol::{
+        consensus::NetworkUpgrade,
         local_consensus::LocalNetwork,
         value::COIN,
         zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
@@ -222,10 +223,9 @@ mod tests {
 
     /// A regtest network with NU6.3 active and the fee reduction at [`FEE_REDUCTION_HEIGHT`].
     fn network() -> LocalNetwork {
-        LocalNetwork {
-            nu7: Some(FEE_REDUCTION_HEIGHT),
-            ..regtest_network(true)
-        }
+        regtest_network(true)
+            .activating_through(NetworkUpgrade::Nu7, FEE_REDUCTION_HEIGHT)
+            .expect("the fee reduction height is above the NU6.3 activation height")
     }
 
     /// Builds a transfer of `crossing_value` from a fresh note of `note_value` at `target_height`,

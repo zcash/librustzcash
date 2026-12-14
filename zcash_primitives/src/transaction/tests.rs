@@ -4903,7 +4903,7 @@ mod zip248_tests {
         use proptest::prelude::*;
         use zcash_encoding::CompactSize;
         use zcash_protocol::{
-            consensus::{BlockHeight, BranchId},
+            consensus::{BlockHeight, BranchId, NetworkUpgrade},
             constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
             local_consensus::LocalNetwork,
             value::{MAX_MONEY, ZatBalance, Zatoshis},
@@ -5962,23 +5962,11 @@ mod zip248_tests {
         }
 
         fn activation_network() -> LocalNetwork {
-            let earlier = Some(BlockHeight::from_u32(1));
-            LocalNetwork {
-                overwinter: earlier,
-                sapling: earlier,
-                blossom: earlier,
-                heartwood: earlier,
-                canopy: earlier,
-                nu5: earlier,
-                nu6: earlier,
-                nu6_1: earlier,
-                nu6_2: earlier,
-                nu6_3: earlier,
-                nu7: earlier,
-                nu8: Some(BlockHeight::from_u32(100)),
-                #[cfg(zcash_unstable = "nutachyon")]
-                nu_tachyon: None,
-            }
+            LocalNetwork::new(&[
+                (NetworkUpgrade::Nu7, BlockHeight::from_u32(1)),
+                (NetworkUpgrade::Nu8, BlockHeight::from_u32(100)),
+            ])
+            .expect("the activation heights are in activation order")
         }
 
         #[test]
@@ -6042,8 +6030,10 @@ mod zip248_tests {
                     wrong_branch_bytes.validate_v7_at(&params, height),
                     Err(V7ValidationError::Consensus(actual)) if actual == mismatch
                 ));
-                let mut undeployed = params;
-                undeployed.nu8 = None;
+                // The network of `activation_network` without its NU8 activation.
+                let undeployed =
+                    LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))])
+                        .expect("a single step is in activation order");
                 assert!(matches!(
                     tx.check_v7_contextual_rules(&undeployed, BlockHeight::from_u32(100)),
                     Err(V7ConsensusError::NotActivatedAtHeight { .. }),

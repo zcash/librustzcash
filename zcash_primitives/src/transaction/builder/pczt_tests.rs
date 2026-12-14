@@ -20,7 +20,7 @@ use zcash_protocol::{
 
 use super::{
     BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, Error, PcztParts,
-    tests::{nu8_test_network, orchard_note_with_version},
+    tests::{nu6_3_test_network, nu8_test_network, orchard_note_with_version},
 };
 use crate::transaction::{TxVersion, V7ConsensusError, fees::fixed};
 
@@ -37,12 +37,18 @@ fn fee_rule() -> fixed::FeeRule {
     fixed::FeeRule::non_standard(Zatoshis::ZERO)
 }
 
+/// A network on which NU7 activates at the NU8 activation height of [`nu8_test_network`], and
+/// NU8 activates [`ZIP212_GRACE_PERIOD`] blocks later, together with its NU8 activation height.
 fn network() -> (LocalNetwork, BlockHeight) {
-    let mut params = nu8_test_network();
-    params.nu7 = params.nu8;
-    params.nu8 = params.nu8.map(|height| height + ZIP212_GRACE_PERIOD);
-    let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
-    (params, height)
+    let nu7 = nu8_test_network()
+        .activation_height(NetworkUpgrade::Nu8)
+        .expect("the NU8 test network activates NU8");
+    let nu8 = nu7 + ZIP212_GRACE_PERIOD;
+    let params = nu6_3_test_network()
+        .activating_through(NetworkUpgrade::Nu7, nu7)
+        .and_then(|network| network.activating_through(NetworkUpgrade::Nu8, nu8))
+        .expect("the activation heights are in activation order");
+    (params, nu8)
 }
 
 fn ordinary(version: TxVersion) -> Builder<LocalNetwork, ()> {
@@ -123,9 +129,11 @@ fn deferred_v7_selection_checks_target_height() {
 #[cfg(zcash_unstable = "nutachyon")]
 #[test]
 fn deferred_v7_selection_accepts_nutachyon() {
-    let (mut params, nu8) = network();
+    let (params, nu8) = network();
     let height = nu8 + 1;
-    params.nu_tachyon = Some(height);
+    let params = params
+        .activating_through(NetworkUpgrade::NuTachyon, height)
+        .expect("NuTachyon activates after NU8");
     let mut builder = DeferredPcztBuilder::new::<Infallible>(
         params,
         height,

@@ -95,7 +95,7 @@ mod tests {
         zip248::{BundleType, SuppliedBundleDigests},
     };
     use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
+        consensus::{BlockHeight, BranchId, NetworkUpgrade},
         value::{ZatBalance, Zatoshis},
     };
 
@@ -122,9 +122,11 @@ mod tests {
     ];
 
     fn fixture(input: Zatoshis, output: Zatoshis) -> Pczt {
-        let mut params = zcash_pool_migration_memory::regtest_network(true);
         let height = BlockHeight::from_u32(zcash_pool_migration_memory::TARGET_HEIGHT);
-        params.nu8 = Some(height);
+        // NU7 and NU8 both activate at the target height.
+        let params = zcash_pool_migration_memory::regtest_network(true)
+            .activating_through(NetworkUpgrade::Nu8, height)
+            .expect("the target height is above the NU6.3 activation height");
         let mut coin_bytes = input.to_i64_le_bytes().to_vec();
         // A standard P2PKH script fits in a single-byte CompactSize length.
         coin_bytes.push(SCRIPT_PUBKEY.len().try_into().unwrap());

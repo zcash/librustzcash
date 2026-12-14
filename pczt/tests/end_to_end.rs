@@ -46,7 +46,7 @@ use zcash_primitives::transaction::{
 };
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
-    consensus::BlockHeight,
+    consensus::{BlockHeight, NetworkUpgrade},
     memo::{Memo, MemoBytes},
     value::Zatoshis,
 };
@@ -2254,52 +2254,46 @@ fn wallet_can_set_sapling_witness_after_signing() {
 /// pre-Ironwood (V5 transaction) flows independently of the mainnet NU6.3 activation
 /// height.
 fn pre_nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-    zcash_protocol::local_consensus::LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(2)),
-        blossom: Some(BlockHeight::from_u32(3)),
-        heartwood: Some(BlockHeight::from_u32(4)),
-        canopy: Some(BlockHeight::from_u32(5)),
-        nu5: Some(BlockHeight::from_u32(6)),
-        nu6: Some(BlockHeight::from_u32(7)),
-        nu6_1: Some(BlockHeight::from_u32(8)),
-        nu6_2: Some(BlockHeight::from_u32(9)),
-        nu6_3: None,
-        nu7: None,
-        nu8: None,
-        #[cfg(zcash_unstable = "nutachyon")]
-        nu_tachyon: None,
-    }
+    zcash_protocol::local_consensus::LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
+        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
+        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
+        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
+        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
+        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
+        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
+    ])
+    .expect("the activation heights are in activation order")
 }
 
 /// A regtest network with NU6.3 activated, for exercising the Ironwood pool.
 fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-    zcash_protocol::local_consensus::LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(2)),
-        blossom: Some(BlockHeight::from_u32(3)),
-        heartwood: Some(BlockHeight::from_u32(4)),
-        canopy: Some(BlockHeight::from_u32(5)),
-        nu5: Some(BlockHeight::from_u32(6)),
-        nu6: Some(BlockHeight::from_u32(7)),
-        nu6_1: Some(BlockHeight::from_u32(8)),
-        nu6_2: Some(BlockHeight::from_u32(9)),
-        nu6_3: Some(BlockHeight::from_u32(10)),
-        nu7: None,
-        nu8: None,
-        #[cfg(zcash_unstable = "nutachyon")]
-        nu_tachyon: None,
-    }
+    zcash_protocol::local_consensus::LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
+        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
+        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
+        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
+        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
+        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
+        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
+        (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
+    ])
+    .expect("the activation heights are in activation order")
 }
 
 /// A regtest network with NU7 activated at height 11 and NU8 at height 12,
 /// for exercising v7 transactions.
 fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-    zcash_protocol::local_consensus::LocalNetwork {
-        nu7: Some(BlockHeight::from_u32(11)),
-        nu8: Some(BlockHeight::from_u32(12)),
-        ..nu6_3_test_network()
-    }
+    nu6_3_test_network()
+        .activating_through(NetworkUpgrade::Nu7, BlockHeight::from_u32(11))
+        .and_then(|network| {
+            network.activating_through(NetworkUpgrade::Nu8, BlockHeight::from_u32(12))
+        })
+        .expect("the activation heights are in activation order")
 }
 
 #[cfg(feature = "unstable-pczt-v3")]
@@ -3555,10 +3549,11 @@ fn builder_can_defer_anchors_until_proving() {
 #[test]
 #[cfg(all(feature = "unstable-pczt-v3", zcash_unstable = "nutachyon"))]
 fn v7_builder_preserves_explicit_fee_with_deferred_anchors() {
-    let tx = check_deferred_anchor_workflow(zcash_protocol::local_consensus::LocalNetwork {
-        nu_tachyon: Some(BlockHeight::from_u32(1)),
-        ..nu8_test_network()
-    });
+    let tx = check_deferred_anchor_workflow(
+        nu8_test_network()
+            .activating_through(NetworkUpgrade::NuTachyon, BlockHeight::from_u32(13))
+            .expect("NuTachyon activates after NU8"),
+    );
     assert_eq!(tx.version(), zcash_primitives::transaction::TxVersion::V7);
     assert_eq!(
         tx.consensus_branch_id(),
