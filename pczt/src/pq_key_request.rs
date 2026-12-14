@@ -4,11 +4,12 @@
 //! specification. Its keys and byte values are an internal contract between
 //! cooperating wallets and signers:
 //! - A request is one field for each requested origin. The name of the field is
-//!   `zcash.pq-keys.request.1.` followed by the lowercase hex encoding of the 54
+//!   `zcash.pq-keys.request.1.` followed by the lowercase hex encoding of the
 //!   origin bytes. The value of the field is empty.
-//! - Each origin is the seed fingerprint (32 bytes), then the ZIP number, coin
-//!   type, account, branch, and index (five little-endian u32s), then scheme and
-//!   mode (one byte each).
+//! - Each origin is the seed fingerprint (32 bytes), the ZIP number (a
+//!   little-endian u32), the number of path elements (one byte), the path elements
+//!   (little-endian u32s), then scheme and mode (one byte each). An origin with `n`
+//!   path elements is `39 + 4n` bytes: 55 bytes for ZIP 333.
 //! - An answer is the field `zcash.pq-keys.response.1.` followed by the same hex
 //!   encoding. Its value is exactly 40 bytes of Bonsai public key.
 //!
@@ -16,7 +17,8 @@
 //! merges two PCZTs that request different origins, and the result requests both.
 //!
 //! Only ZIP 333 external Bonsai origins with the coin type of Testnet and Regtest
-//! are accepted while the derivation context is provisional. A wallet MUST
+//! are accepted while the derivation context is provisional. Such an origin has
+//! the ZIP number 333 and the path `[1, account, 0, key_index]`. A wallet MUST
 //! authenticate the direct
 //! signer-to-wallet channel carrying the answered PCZT before trusting any
 //! returned key. These fields are not signed or MACed by this crate: anyone
@@ -36,7 +38,7 @@
 //! answers only from a signer that it knows to be built with the feature. A wallet
 //! that runs a Signer role of its own reads the answers first.
 
-use alloc::{collections::BTreeSet, string::String, vec::Vec};
+use alloc::{collections::BTreeSet, string::String, vec, vec::Vec};
 use core::fmt::{self, Write};
 
 use transparent::bundle::pq::{PqKeyIndex, Scheme, bonsai};
@@ -51,17 +53,14 @@ const REQUEST_PREFIX: &str = "zcash.pq-keys.request.1.";
 const RESPONSE_PREFIX: &str = "zcash.pq-keys.response.1.";
 /// The size of a ZIP 32 seed fingerprint.
 const FINGERPRINT_BYTES: usize = 32;
-/// The number of `u32` fields of an origin: the ZIP number, the coin type, the account,
-/// the branch and the index.
-const PATH_FIELDS: usize = 5;
+/// The size of the ZIP number in an encoded origin.
+const ZIP_NUMBER_BYTES: usize = size_of::<u32>();
+/// The size of the number of path elements in an encoded origin.
+const PATH_LEN_BYTES: usize = 1;
+/// The size of one path element in an encoded origin.
+const PATH_ELEMENT_BYTES: usize = size_of::<u32>();
 /// The size of the tag of an origin: the scheme byte and the mode byte.
 const TAG_BYTES: usize = 2;
-/// The size of an encoded origin.
-const ORIGIN_BYTES: usize = FINGERPRINT_BYTES + size_of::<u32>() * PATH_FIELDS + TAG_BYTES;
-/// The offset of the tag in an encoded origin.
-const TAG_OFFSET: usize = ORIGIN_BYTES - TAG_BYTES;
-/// The number of hex digits that encode an origin in a field name.
-const ORIGIN_HEX_CHARS: usize = ORIGIN_BYTES * 2;
 /// The most origins that one PCZT can request. The bound limits the work of a party
 /// that reads a request.
 const MAX_REQUESTED_KEYS: usize = 1024;
@@ -103,10 +102,12 @@ impl RequestedPqKey {
             origin: PqKeyOrigin {
                 seed_fingerprint: seed_fingerprint.to_bytes(),
                 zip_number: ZIP333,
-                coin_type: testnet::COIN_TYPE,
-                account: u32::from(account),
-                branch: EXTERNAL_BRANCH,
-                index: index.to_u32(),
+                path: vec![
+                    testnet::COIN_TYPE,
+                    u32::from(account),
+                    EXTERNAL_BRANCH,
+                    index.to_u32(),
+                ],
                 scheme: BONSAI_SCHEME,
                 mode: mode.to_byte(),
             },
@@ -118,17 +119,21 @@ impl RequestedPqKey {
     /// - Preconditions: none.
     /// - Inputs: `origin` is a key origin in the form that a PCZT holds.
     /// - Outputs: the origin, or [`Error::InvalidOrigin`] unless all of these hold:
-    ///   - the ZIP number is 333, the coin type is the coin type of Testnet and
-    ///     Regtest, and the branch is the external scope;
-    ///   - the account and the index are below 2<sup>31</sup>;
+    ///   - the ZIP number is 333, and the path is `[coin_type, account, 0, key_index]`,
+    ///     where `coin_type` is the coin type of Testnet and Regtest, and 0 is the
+    ///     external scope;
+    ///   - the account and the key index are below 2<sup>31</sup>;
     ///   - the scheme is Bonsai, and the mode is a Bonsai key mode.
     /// - Side effects: none.
     pub fn new(origin: PqKeyOrigin) -> Result<Self, Error> {
-        if origin.zip_number == ZIP333
-            && origin.coin_type == testnet::COIN_TYPE
-            && origin.branch == EXTERNAL_BRANCH
-            && origin.account < HARDENED
-            && origin.index < HARDENED
+        let unhardened = |value: &u32| *value < HARDENED;
+        let supported_path = origin.zip_number == ZIP333
+            && matches!(
+                origin.path.as_slice(),
+                [testnet::COIN_TYPE, account, EXTERNAL_BRANCH, index]
+                    if unhardened(account) && unhardened(index)
+            );
+        if supported_path
             && origin.scheme == BONSAI_SCHEME
             && bonsai::KeyMode::from_byte(origin.mode).is_some()
         {
@@ -176,49 +181,52 @@ impl fmt::Display for Error {
 impl core::error::Error for Error {}
 
 /// Returns the encoding of an origin.
-fn origin_bytes(key: &RequestedPqKey) -> [u8; ORIGIN_BYTES] {
+fn origin_bytes(key: &RequestedPqKey) -> Vec<u8> {
     let origin = &key.origin;
-    let mut bytes = [0; ORIGIN_BYTES];
-    bytes[..FINGERPRINT_BYTES].copy_from_slice(&origin.seed_fingerprint);
-    for (chunk, value) in bytes[FINGERPRINT_BYTES..TAG_OFFSET]
-        .as_chunks_mut()
-        .0
-        .iter_mut()
-        .zip([
-            origin.zip_number,
-            origin.coin_type,
-            origin.account,
-            origin.branch,
-            origin.index,
-        ])
-    {
-        *chunk = value.to_le_bytes();
+    let path_len = u8::try_from(origin.path.len())
+        .expect("`RequestedPqKey` holds only paths whose length fits in a byte");
+    let mut bytes = Vec::with_capacity(
+        FINGERPRINT_BYTES
+            + ZIP_NUMBER_BYTES
+            + PATH_LEN_BYTES
+            + PATH_ELEMENT_BYTES * origin.path.len()
+            + TAG_BYTES,
+    );
+    bytes.extend_from_slice(&origin.seed_fingerprint);
+    bytes.extend_from_slice(&origin.zip_number.to_le_bytes());
+    bytes.push(path_len);
+    for element in &origin.path {
+        bytes.extend_from_slice(&element.to_le_bytes());
     }
-    bytes[TAG_OFFSET..].copy_from_slice(&[origin.scheme, origin.mode]);
+    bytes.extend_from_slice(&[origin.scheme, origin.mode]);
     bytes
 }
 
-/// Decodes an origin, and returns [`Error::InvalidOrigin`] if this extension does not
-/// support it.
-fn decode_origin(bytes: &[u8; ORIGIN_BYTES]) -> Result<RequestedPqKey, Error> {
-    let mut seed_fingerprint = [0; FINGERPRINT_BYTES];
-    seed_fingerprint.copy_from_slice(&bytes[..FINGERPRINT_BYTES]);
-    let mut fields = [0; PATH_FIELDS];
-    for (field, chunk) in fields
-        .iter_mut()
-        .zip(bytes[FINGERPRINT_BYTES..TAG_OFFSET].as_chunks().0)
-    {
-        *field = u32::from_le_bytes(*chunk);
+/// Removes the first `N` bytes of `input` and returns them. Returns
+/// [`Error::InvalidOrigin`] if `input` holds fewer bytes.
+fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], Error> {
+    let (taken, rest) = input.split_first_chunk().ok_or(Error::InvalidOrigin)?;
+    *input = rest;
+    Ok(*taken)
+}
+
+/// Decodes an origin, and returns [`Error::InvalidOrigin`] if the encoding is
+/// malformed or this extension does not support the origin.
+fn decode_origin(mut input: &[u8]) -> Result<RequestedPqKey, Error> {
+    let seed_fingerprint = take::<FINGERPRINT_BYTES>(&mut input)?;
+    let zip_number = u32::from_le_bytes(take::<ZIP_NUMBER_BYTES>(&mut input)?);
+    let [path_len] = take::<PATH_LEN_BYTES>(&mut input)?;
+    let path = (0..path_len)
+        .map(|_| take::<PATH_ELEMENT_BYTES>(&mut input).map(u32::from_le_bytes))
+        .collect::<Result<Vec<_>, _>>()?;
+    let [scheme, mode] = take::<TAG_BYTES>(&mut input)?;
+    if !input.is_empty() {
+        return Err(Error::InvalidOrigin);
     }
-    let [zip_number, coin_type, account, branch, index] = fields;
-    let [scheme, mode] = [bytes[TAG_OFFSET], bytes[TAG_OFFSET + 1]];
     RequestedPqKey::new(PqKeyOrigin {
         seed_fingerprint,
         zip_number,
-        coin_type,
-        account,
-        branch,
-        index,
+        path,
         scheme,
         mode,
     })
@@ -226,8 +234,8 @@ fn decode_origin(bytes: &[u8; ORIGIN_BYTES]) -> Result<RequestedPqKey, Error> {
 
 /// Returns the name of the field that has the given prefix and names the given
 /// encoded origin: the prefix, then the lowercase hex encoding of the origin.
-fn field_name(prefix: &str, origin: &[u8; ORIGIN_BYTES]) -> String {
-    let mut name = String::with_capacity(prefix.len() + ORIGIN_HEX_CHARS);
+fn field_name(prefix: &str, origin: &[u8]) -> String {
+    let mut name = String::with_capacity(prefix.len() + 2 * origin.len());
     name.push_str(prefix);
     for byte in origin {
         write!(name, "{byte:02x}").expect("writing into a String cannot fail");
@@ -237,11 +245,10 @@ fn field_name(prefix: &str, origin: &[u8; ORIGIN_BYTES]) -> String {
 
 /// Decodes the part of a field name that follows its prefix. Returns `None` unless that
 /// part is the lowercase hex encoding of a supported origin.
-fn decode_field_suffix(suffix: &str) -> Option<([u8; ORIGIN_BYTES], RequestedPqKey)> {
-    if suffix.len() != ORIGIN_HEX_CHARS
-        || !suffix
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+fn decode_field_suffix(suffix: &str) -> Option<(Vec<u8>, RequestedPqKey)> {
+    if !suffix
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     {
         return None;
     }
@@ -252,19 +259,21 @@ fn decode_field_suffix(suffix: &str) -> Option<([u8; ORIGIN_BYTES], RequestedPqK
             b - b'a' + 10
         }
     };
-    let mut bytes = [0; ORIGIN_BYTES];
-    for (byte, [high, low]) in bytes.iter_mut().zip(suffix.as_bytes().as_chunks().0) {
-        *byte = (digit(*high) << 4) | digit(*low);
+    let (pairs, unpaired) = suffix.as_bytes().as_chunks();
+    if !unpaired.is_empty() {
+        return None;
     }
+    let bytes = pairs
+        .iter()
+        .map(|[high, low]| (digit(*high) << 4) | digit(*low))
+        .collect::<Vec<_>>();
     let origin = decode_origin(&bytes).ok()?;
     Some((bytes, origin))
 }
 
 /// Returns the origins that the PCZT requests, in canonical order, each with its
 /// encoding.
-fn request(
-    global: &crate::common::Global,
-) -> Result<Vec<([u8; ORIGIN_BYTES], RequestedPqKey)>, Error> {
+fn request(global: &crate::common::Global) -> Result<Vec<(Vec<u8>, RequestedPqKey)>, Error> {
     let mut requested = Vec::new();
     for (name, value) in &global.proprietary {
         let Some(suffix) = name.strip_prefix(REQUEST_PREFIX) else {
@@ -329,7 +338,7 @@ pub fn answered_keys(pczt: &Pczt) -> Result<Vec<(RequestedPqKey, bonsai::PublicK
 /// origin `is_requested` rejects.
 fn check_answers(
     global: &crate::common::Global,
-    is_requested: impl Fn(&[u8; ORIGIN_BYTES]) -> bool,
+    is_requested: impl Fn(&[u8]) -> bool,
 ) -> Result<Vec<(RequestedPqKey, bonsai::PublicKey)>, Error> {
     let mut answers = Vec::new();
     for (name, value) in &global.proprietary {
@@ -394,7 +403,7 @@ pub(crate) fn add_requests(
     let mut added = Vec::new();
     for origin in origins {
         let bytes = origin_bytes(&origin);
-        if requested.insert(bytes) {
+        if requested.insert(bytes.clone()) {
             if requested.len() > MAX_REQUESTED_KEYS {
                 return Err(Error::TooManyOrigins);
             }
@@ -450,8 +459,8 @@ mod tests {
     use zip32::{AccountId, fingerprint::SeedFingerprint};
 
     use super::{
-        Error, FINGERPRINT_BYTES, HARDENED, MAX_REQUESTED_KEYS, REQUEST_PREFIX, RESPONSE_PREFIX,
-        RequestedPqKey, answered_keys, answered_keys_for, field_name, origin_bytes, requested_keys,
+        Error, HARDENED, MAX_REQUESTED_KEYS, REQUEST_PREFIX, RESPONSE_PREFIX, RequestedPqKey,
+        TAG_BYTES, answered_keys, answered_keys_for, field_name, origin_bytes, requested_keys,
     };
     use crate::{
         Pczt,
@@ -529,23 +538,23 @@ mod tests {
         // The constructor gives an origin that the check of a PCZT origin accepts.
         let valid = first.origin().clone();
         assert_eq!(RequestedPqKey::new(valid.clone()), Ok(first.clone()));
-        for invalid in [
-            PqKeyOrigin {
-                branch: 1,
-                ..valid.clone()
+        // The path of a supported origin is `[coin_type, account, scope, key_index]`.
+        for change in [
+            (|origin: &mut PqKeyOrigin| origin.path[2] = 1) as fn(&mut PqKeyOrigin),
+            |origin| origin.path[0] = mainnet::COIN_TYPE,
+            |origin| origin.path[3] = HARDENED,
+            |origin| {
+                origin.path.pop();
             },
-            PqKeyOrigin {
-                coin_type: mainnet::COIN_TYPE,
-                ..valid.clone()
-            },
-            PqKeyOrigin {
-                index: HARDENED,
-                ..valid.clone()
-            },
+            |origin| origin.zip_number = 334,
         ] {
+            let mut invalid = valid.clone();
+            change(&mut invalid);
             assert_eq!(RequestedPqKey::new(invalid), Err(Error::InvalidOrigin));
         }
-        assert!(RequestedPqKey::new(PqKeyOrigin { index: 1, ..valid }).is_ok());
+        let mut other_index = valid;
+        other_index.path[3] = 1;
+        assert!(RequestedPqKey::new(other_index).is_ok());
     }
 
     #[test]
@@ -708,8 +717,8 @@ mod tests {
     #[test]
     fn unsupported_origin_in_a_request_fails_before_callback() {
         let mut bytes = origin_bytes(&origin(0));
-        // The key index is the last of the five `u32` fields after the fingerprint.
-        let index_offset = FINGERPRINT_BYTES + 4 * size_of::<u32>();
+        // The key index is the last path element, and the tag follows it.
+        let index_offset = bytes.len() - TAG_BYTES - size_of::<u32>();
         bytes[index_offset..][..size_of::<u32>()].copy_from_slice(&HARDENED.to_le_bytes());
         let mut pczt = pczt(BranchId::Nu5);
         pczt.global

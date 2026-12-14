@@ -134,24 +134,21 @@ impl<V: TryFrom<u64>> PqOutput<V> {
 
 impl PqKeyOrigin {
     /// Parses a PQ key origin without rejecting other registered ZIP 32 paths.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// `path` holds the unhardened path elements after `zip_number`, from the coin type to
+    /// the key index. A caller checks them with `PqKeyOrigin::check`, which the
+    /// `pq-verification` feature enables.
     pub fn parse(
         seed_fingerprint: [u8; 32],
         zip_number: u32,
-        coin_type: u32,
-        account: u32,
-        branch: u32,
-        index: u32,
+        path: Vec<u32>,
         scheme: u8,
         mode: u8,
     ) -> Self {
         Self {
             seed_fingerprint,
             zip_number,
-            coin_type,
-            account,
-            branch,
-            index,
+            path,
             scheme,
             mode,
         }

@@ -2,9 +2,11 @@
 //!
 //! The NU8 transparent, Sapling, Orchard and Ironwood bundle slots are
 //! represented, including post-quantum transparent inputs and outputs.
-//! The wire layout follows the [PCZT v3 draft].
+//! The wire layout follows the [PCZT v3 draft]. The key origin of a post-quantum key
+//! follows a [later revision] of the draft, which holds the path of the origin as a list.
 //!
 //! [PCZT v3 draft]: https://github.com/zcash/zips/blob/4de7e21cd742abd74196a2622a9d6af02a4225c1/zips/zip-0374.md
+//! [later revision]: https://github.com/zcash/zips/blob/d034f6a92fdff15215d1749e8a673e546dad7ce7/zips/zip-0374.md
 
 use ::transparent::{
     bundle::pq::{Format, Scheme},
@@ -416,10 +418,7 @@ mod tests {
         let origin = transparent::PqKeyOrigin {
             seed_fingerprint: [0xa5; 32],
             zip_number: 333,
-            coin_type: mainnet::COIN_TYPE,
-            account: 2,
-            branch: 1,
-            index: 7,
+            path: vec![mainnet::COIN_TYPE, 2, 1, 7],
             scheme: 1,
             mode: 0,
         };
@@ -486,8 +485,10 @@ mod tests {
         expected.extend_from_slice(&[0xa5; 32]); // Seed fingerprint.
         expected.extend_from_slice(&[
             0xcd, 0x02, // ZIP number 333 (unsigned LEB128).
+            4,    // Path length.
             0x85, 0x01, // Mainnet coin type 133.
-            2, 1, 7, 1, 0, // Account, branch, index, scheme, mode.
+            2, 1, 7, // Account, scope and index.
+            1, 0, // Scheme and mode.
             1, 5, b'i', b'n', b'p', b'u', b't', 1, 3, // Input proprietary map.
             1, 12, 0, 1, // PQ output count, value, format, scheme.
         ]);
@@ -498,7 +499,7 @@ mod tests {
         expected.extend_from_slice(&key);
         expected.extend_from_slice(&[0xa5; 32]);
         expected.extend_from_slice(&[
-            0xcd, 0x02, 0x85, 0x01, 2, 1, 7, 1, 0, // Output key origin.
+            0xcd, 0x02, 4, 0x85, 0x01, 2, 1, 7, 1, 0, // Output key origin.
             1, 9, b'r', b'e', b'c', b'i', b'p', b'i', b'e', b'n', b't', 1, 6, b'o', b'u', b't',
             b'p', b'u', b't', 1, 4, // Address and proprietary map.
             0, 0, 0, // Absent Sapling, Orchard and Ironwood.
@@ -558,10 +559,7 @@ mod tests {
         let origin = transparent::PqKeyOrigin {
             seed_fingerprint: [9; 32],
             zip_number: 333,
-            coin_type: mainnet::COIN_TYPE,
-            account: 1,
-            branch: 0,
-            index: 2,
+            path: vec![mainnet::COIN_TYPE, 1, 0, 2],
             scheme: 1,
             mode: 0,
         };
