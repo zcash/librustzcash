@@ -166,35 +166,6 @@ impl fmt::Display for MemoPlaintextError {
     }
 }
 
-/// The result of parsing a logical Orchard-protocol bundle (Orchard or Ironwood) via
-/// [`Bundle::into_parsed_with_version`] or one of its siblings.
-///
-/// Carries the bundle's original wire `anchor` alongside the parsed form, so that
-/// [`Parsed::reserialize`] can restore it after an operation that does not itself
-/// change the anchor, even though parsing may have substituted a placeholder for it
-/// (see [ZIP 374: Anchors and pre-authorization](https://zips.z.cash/zip-0374#anchorsandpre-authorization)).
-#[cfg(feature = "orchard")]
-pub(crate) struct Parsed {
-    pub(crate) bundle: orchard::pczt::Bundle,
-    pub(crate) wire_anchor: Option<[u8; 32]>,
-}
-
-#[cfg(feature = "orchard")]
-impl Parsed {
-    /// Serializes the parsed bundle back into its wire representation, using
-    /// [`Self::wire_anchor`] as the result's `anchor` in place of any placeholder
-    /// substituted while parsing.
-    ///
-    /// Must not be used after an operation that legitimately changes the anchor;
-    /// such operations should set `wire_anchor` to the new value first.
-    pub(crate) fn reserialize(self) -> Bundle {
-        Bundle {
-            anchor: self.wire_anchor,
-            ..Bundle::serialize_from(self.bundle)
-        }
-    }
-}
-
 /// Shared fixtures and proptest strategies for Orchard-protocol PCZT test data.
 #[cfg(test)]
 pub(crate) mod testing {
@@ -2080,8 +2051,7 @@ impl From<orchard::pczt::ParseError> for ParseError {
 /// witnesses are consistent with its anchor.
 #[cfg(feature = "orchard")]
 #[derive(Debug)]
-#[non_exhaustive]
-pub enum AnchorConsistencyError {
+pub(crate) enum AnchorConsistencyError {
     /// A spend has a `witness` but is missing note data required
     /// to compute its Merkle path root.
     IncompleteSpendData,
@@ -2089,18 +2059,29 @@ pub enum AnchorConsistencyError {
     WitnessDoesNotRootToAnchor,
 }
 
-/// Checks that every spend in `bundle` whose `witness` is present has a
-/// Merkle path that roots to `anchor` (\[ZIP 374\] "Anchors and pre-authorization").
+/// Checks that the present spend witnesses of an Orchard-protocol bundle root to the
+/// anchor of the bundle (\[ZIP 374\] "Anchors and pre-authorization").
 ///
-/// Zero-valued spends are skipped, as their Merkle paths are not checked by the Orchard
-/// circuit.
+/// - Preconditions: none.
+/// - Inputs: `bundle` is the parsed bundle to check.
+/// - Outputs: `Ok(())` if the anchor of `bundle` is deferred, or if the witness of each
+///   spend of non-zero value is absent or roots the spent note to the anchor. The Orchard
+///   circuit does not check the Merkle path of a spend of zero value, so the check skips
+///   such spends. Otherwise, one of these errors:
+///   - [`AnchorConsistencyError::IncompleteSpendData`] if a spend has a witness but
+///     lacks the note data that computes the root;
+///   - [`AnchorConsistencyError::WitnessDoesNotRootToAnchor`] if a witness roots the
+///     spent note to a different anchor.
+/// - Side effects: none.
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
 #[cfg(feature = "orchard")]
 pub(crate) fn verify_witnesses_root_to_anchor(
     bundle: &orchard::pczt::Bundle,
-    anchor: orchard::Anchor,
 ) -> Result<(), AnchorConsistencyError> {
+    let Some(anchor) = *bundle.anchor() else {
+        return Ok(());
+    };
     for action in bundle.actions() {
         let spend = action.spend();
 
@@ -2311,7 +2292,7 @@ impl Bundle {
     pub(crate) fn into_ironwood_parsed(
         self,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.into_parsed_with_version(BundleVersion::ironwood_v3(), anchor_requirement)
     }
 
@@ -2322,7 +2303,7 @@ impl Bundle {
     pub(crate) fn into_ironwood_parsed_preverified_for_signing(
         self,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.into_parsed_with_version_preverified_for_signing(
             BundleVersion::ironwood_v3(),
             anchor_requirement,
@@ -2332,6 +2313,11 @@ impl Bundle {
     /// Parses this bundle with the given bundle version, deriving each spend's
     /// `FullViewingKey` from its wire `fvk` bytes.
     ///
+    /// An absent wire anchor yields a bundle whose anchor is deferred
+    /// ([ZIP 374](https://zips.z.cash/zip-0374)).
+    /// Returns [`ParseError::MissingAnchor`] if the anchor is absent and
+    /// `anchor_requirement` does not permit that for this bundle.
+    ///
     /// Callers should prefer [`Bundle::resolve_fields`] before parsing, so
     /// derivations happen once for all uses. This method still resolves
     /// fields defensively for direct callers.
@@ -2340,13 +2326,18 @@ impl Bundle {
         self,
         bundle_version: BundleVersion,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.into_parsed_inner(bundle_version, anchor_requirement, false)
     }
 
     /// Parses this bundle with the given bundle version for a preverified signing
     /// pass, skipping each spend's `FullViewingKey` derivation (an expensive step the
     /// spend authorization signature does not depend on).
+    ///
+    /// An absent wire anchor yields a bundle whose anchor is deferred
+    /// ([ZIP 374](https://zips.z.cash/zip-0374)).
+    /// Returns [`ParseError::MissingAnchor`] if the anchor is absent and
+    /// `anchor_requirement` does not permit that for this bundle.
     ///
     /// Callers should prefer [`Bundle::resolve_fields`] before parsing, so
     /// derivations happen once for all uses. This method still resolves
@@ -2362,7 +2353,7 @@ impl Bundle {
         self,
         bundle_version: BundleVersion,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.into_parsed_inner(bundle_version, anchor_requirement, true)
     }
 
@@ -2374,12 +2365,13 @@ impl Bundle {
         bundle_version: BundleVersion,
         anchor_requirement: crate::common::AnchorRequirement,
         preverified: bool,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.resolve_fields()?;
-        let wire_anchor = self.anchor;
-        let anchor = anchor_requirement
-            .resolve(wire_anchor, self.actions.is_empty())
-            .ok_or(ParseError::MissingAnchor)?;
+        if self.anchor.is_none()
+            && !anchor_requirement.permits_absent_anchor(self.actions.is_empty())
+        {
+            return Err(ParseError::MissingAnchor);
+        }
 
         // We parse actions through a helper that is specifically `#[inline(never)]`.
         // This is because if this gets inlined in a loop (e.g. `.map(..).collect()`),
@@ -2484,20 +2476,15 @@ impl Bundle {
             actions.push(parse_action_inner(action, note_version, preverified)?);
         }
 
-        let bundle = orchard::pczt::Bundle::parse(
+        Ok(orchard::pczt::Bundle::parse(
             actions,
             self.flags,
             bundle_version,
             self.value_sum,
-            anchor,
+            self.anchor,
             self.zkproof,
             self.bsk.as_ref().map(|bsk| *bsk.expose_secret()),
-        )?;
-
-        Ok(Parsed {
-            bundle,
-            wire_anchor,
-        })
+        )?)
     }
 
     #[allow(dead_code)]
@@ -2600,16 +2587,12 @@ impl Bundle {
             let (magnitude, sign) = bundle.value_sum().magnitude_sign();
             (magnitude, matches!(sign, orchard::value::Sign::Negative))
         };
-        // A bundle built with its anchor deferred to proving time (ZIP 374) carries the
-        // empty-tree root purely as a placeholder; emit the anchor as ABSENT, for the
-        // Updater role to install before proving.
-        let anchor = (!bundle.anchor_deferred()).then(|| bundle.anchor().to_bytes());
-
         Self {
             actions,
             flags: bundle.flag_byte(),
             value_sum,
-            anchor,
+            // A deferred anchor (ZIP 374) is absent on the wire.
+            anchor: bundle.anchor().map(|anchor| anchor.to_bytes()),
             note_version,
             zkproof: bundle
                 .zkproof()

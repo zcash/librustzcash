@@ -126,8 +126,8 @@ impl SpendFinalizer {
                 global,
                 transparent: crate::transparent::Bundle::serialize_from(transparent),
                 sapling: sapling.reserialize(),
-                orchard: orchard.reserialize(),
-                ironwood: ironwood.reserialize(),
+                orchard: crate::orchard::Bundle::serialize_from(orchard),
+                ironwood: crate::orchard::Bundle::serialize_from(ironwood),
             });
         }
 

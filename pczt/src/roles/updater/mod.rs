@@ -438,7 +438,7 @@ fn check_orchard_witnesses(
             .into_ironwood_parsed(AnchorRequirement::Required),
     }
     .map_err(|_| WitnessUpdateError::InvalidBundle)?;
-    crate::orchard::verify_witnesses_root_to_anchor(&parsed.bundle, *parsed.bundle.anchor())
+    crate::orchard::verify_witnesses_root_to_anchor(&parsed)
         .map_err(|_| WitnessUpdateError::InconsistentWitness)
 }
 
@@ -833,6 +833,33 @@ mod tests {
         assert!(matches!(
             ensure_anchor_update_supported(&pczt.global),
             Err(AnchorUpdateError::UnsupportedConsensusBranchId),
+        ));
+    }
+
+    /// An `update_orchard_with` closure installs the anchor of an empty Orchard bundle:
+    /// the Updater keeps the anchor in a V6 PCZT, and refuses it in a V5 PCZT.
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn closure_installed_orchard_anchor_is_kept_only_where_anchor_updates_are_supported() {
+        let anchor = ::orchard::Anchor::empty_tree();
+        let install_anchor = |branch: BranchId| {
+            let pczt = Creator::new(branch.into(), 0, 133, None, None)
+                .unwrap()
+                .build()
+                .unwrap();
+            Updater::new(pczt)
+                .unwrap()
+                .update_orchard_with(|mut updater| updater.set_anchor(anchor))
+        };
+
+        let updated = install_anchor(BranchId::Nu6_3).unwrap().finish();
+        assert_eq!(updated.orchard.anchor, Some(anchor.to_bytes()));
+
+        assert!(matches!(
+            install_anchor(BranchId::Nu6_2),
+            Err(super::orchard::OrchardError::AnchorUpdate(
+                AnchorUpdateError::UnsupportedTransactionFormat
+            ))
         ));
     }
 }

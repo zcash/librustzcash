@@ -121,13 +121,11 @@ impl IoFinalizer {
                     .map_err(Error::SaplingFinalize)?;
                 if has_orchard_actions {
                     orchard
-                        .bundle
                         .finalize_io(shielded_sighash, &mut rng)
                         .map_err(Error::OrchardFinalize)?;
                 }
                 if has_ironwood_actions {
                     ironwood
-                        .bundle
                         .finalize_io(shielded_sighash, &mut rng)
                         .map_err(Error::IronwoodFinalize)?;
                 }
@@ -148,7 +146,7 @@ impl IoFinalizer {
                 macro_rules! finalize_orchard_pool {
                     ($bundle:expr, $action:ident, $finalize:ident) => {{
                         let bundle = &mut $bundle;
-                        let action_sighashes = (0..bundle.bundle.actions().len())
+                        let action_sighashes = (0..bundle.actions().len())
                             .map(|index| {
                                 data.signature_hash(&V7SignatureContext::$action { index })
                                     .map(|hash| *hash.as_ref())
@@ -156,7 +154,6 @@ impl IoFinalizer {
                             })
                             .collect::<Result<alloc::vec::Vec<_>, _>>()?;
                         bundle
-                            .bundle
                             .finalize_io_with_sighashes(&action_sighashes, &mut rng)
                             .map_err(Error::$finalize)?;
                     }};
@@ -175,8 +172,8 @@ impl IoFinalizer {
             global,
             transparent: crate::transparent::Bundle::serialize_from(transparent),
             sapling: sapling.reserialize(),
-            orchard: orchard.reserialize(),
-            ironwood: ironwood.reserialize(),
+            orchard: crate::orchard::Bundle::serialize_from(orchard),
+            ironwood: crate::orchard::Bundle::serialize_from(ironwood),
         })
     }
 }

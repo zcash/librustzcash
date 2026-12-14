@@ -171,8 +171,8 @@ user-login = "str4d"
 user-name = "Jack Grigg"
 
 [[publisher.orchard]]
-version = "0.17.0-pre.0"
-when = "2026-12-09"
+version = "0.17.0"
+when = "2026-12-14"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"

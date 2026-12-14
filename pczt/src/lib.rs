@@ -954,8 +954,8 @@ impl Pczt {
 
         let transparent_bundle = extract_transparent(&transparent)?;
         let sapling_bundle = extract_sapling(&sapling.bundle)?;
-        let orchard_bundle = extract_orchard(&orchard.bundle)?;
-        let ironwood_bundle = extract_ironwood(&ironwood.bundle)?;
+        let orchard_bundle = extract_orchard(&orchard)?;
+        let ironwood_bundle = extract_ironwood(&ironwood)?;
         let mut prevouts = transparent
             .inputs()
             .iter()
@@ -1255,8 +1255,8 @@ pub(crate) struct ParsedPczt<A: Authorization> {
     pub(crate) global: Global,
     pub(crate) transparent: ::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
     pub(crate) sapling: crate::sapling::Parsed,
-    pub(crate) orchard: crate::orchard::Parsed,
-    pub(crate) ironwood: crate::orchard::Parsed,
+    pub(crate) orchard: ::orchard::pczt::Bundle,
+    pub(crate) ironwood: ::orchard::pczt::Bundle,
     pub(crate) tx_data: TransactionData<A>,
 }
 
