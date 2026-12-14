@@ -953,7 +953,7 @@ impl Pczt {
             .ok_or(ExtractError::IncompatibleLockTimes)?;
 
         let transparent_bundle = extract_transparent(&transparent)?;
-        let sapling_bundle = extract_sapling(&sapling.bundle)?;
+        let sapling_bundle = extract_sapling(&sapling)?;
         let orchard_bundle = extract_orchard(&orchard)?;
         let ironwood_bundle = extract_ironwood(&ironwood)?;
         let mut prevouts = transparent
@@ -1254,7 +1254,7 @@ impl From<ExtractError> for TransparentSignatureStatusError {
 pub(crate) struct ParsedPczt<A: Authorization> {
     pub(crate) global: Global,
     pub(crate) transparent: ::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
-    pub(crate) sapling: crate::sapling::Parsed,
+    pub(crate) sapling: ::sapling::pczt::Bundle,
     pub(crate) orchard: ::orchard::pczt::Bundle,
     pub(crate) ironwood: ::orchard::pczt::Bundle,
     pub(crate) tx_data: TransactionData<A>,
@@ -2518,6 +2518,7 @@ mod extraction_tests {
                 rseed: None,
                 rcv: None,
                 proof_generation_key: None,
+                position: None,
                 witness: None,
                 alpha: None,
                 zip32_derivation: None,
@@ -2786,7 +2787,7 @@ mod serialize_tests {
 
     use crate::{
         EncodingVersion, VERSIONED_HEADER_LEN,
-        common::{EXPIRY_DISABLED, PLACEHOLDER_ANCHOR, SecretKeyBytes},
+        common::{EXPIRY_DISABLED, SecretKeyBytes},
         roles::{combiner::Combiner, creator::Creator},
     };
 
@@ -2875,8 +2876,8 @@ mod serialize_tests {
             let consensus_branch_id = branch.into();
             let expiry_height = EXPIRY_DISABLED;
             let coin_type = mainnet::COIN_TYPE;
-            let sapling_anchor = Some(PLACEHOLDER_ANCHOR);
-            let orchard_anchor = Some(PLACEHOLDER_ANCHOR);
+            let sapling_anchor = Some([0; 32]);
+            let orchard_anchor = Some([0; 32]);
             let pczt = Creator::new(
                 consensus_branch_id,
                 expiry_height,

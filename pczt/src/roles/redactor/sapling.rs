@@ -62,8 +62,10 @@ impl SaplingRedactor<'_> {
 
     /// Removes the bundle anchor.
     ///
-    /// Parsed roles require the real anchor for Sapling spends, so a receiver
-    /// must restore it before parsing a bundle that contains spends.
+    /// For a V5 transaction, every role that parses a bundle with spends or outputs
+    /// needs the anchor, so a receiver must restore it first. For a V6 or V7
+    /// transaction, only the Prover and the Transaction Extractor need it, and an
+    /// Updater can restore it with `Updater::set_sapling_anchor`.
     pub fn clear_anchor(&mut self) {
         self.0.anchor = None;
     }
@@ -150,7 +152,22 @@ impl SpendRedactor<'_> {
         });
     }
 
+    /// Removes the `position` field, which holds the position of the spent note in the
+    /// note commitment tree.
+    ///
+    /// The spend's witness also holds the position. To withhold the position from the
+    /// receiver of the PCZT, also call [`Self::clear_witness`].
+    pub fn clear_position(&mut self) {
+        self.redact(|spend| {
+            spend.position = None;
+        });
+    }
+
     /// Removes the witness from the note to the bundle's anchor.
+    ///
+    /// The spend's `position` field also holds the position of the spent note. To
+    /// withhold the position from the receiver of the PCZT, also call
+    /// [`Self::clear_position`].
     pub fn clear_witness(&mut self) {
         self.redact(|spend| {
             spend.witness = None;

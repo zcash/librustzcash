@@ -56,3 +56,46 @@ fn fixed_v2_fields_round_trip_without_layout_changes() {
     );
     assert_eq!(pczt.serialize().unwrap(), bytes);
 }
+
+/// One Sapling spend with value 5 and a witness at position 300, in the frozen layout
+/// of the v1 and v2 encodings, which has no `position` field.
+fn legacy_sapling_spend() -> String {
+    let fields = [
+        // cv, nullifier, and rk are mandatory byte arrays.
+        "11".repeat(32),
+        "22".repeat(32),
+        "33".repeat(32),
+        // zkproof, spend_auth_sig, and recipient are absent; value is Some(5).
+        "0000000105".into(),
+        // rcm, rseed, rcv, and proof_generation_key are absent.
+        "00000000".into(),
+        // witness: Some((varint(300), 32 path elements of 32 bytes)).
+        format!("01ac02{}", "44".repeat(32 * 32)),
+        // alpha, zip32_derivation, and dummy_ask are absent; the proprietary map is empty.
+        "00000000".into(),
+    ];
+    fields.concat()
+}
+
+#[test]
+fn fixed_v2_sapling_spend_takes_its_position_from_the_witness() {
+    // Some(bundle), one spend, no outputs, value sum zigzag(5), a present anchor, no bsk.
+    let sapling = format!("0101{}000a01{}00", legacy_sapling_spend(), "55".repeat(32));
+    // Header, tx_version 6, global, absent transparent bundle, Sapling, absent Orchard
+    // and Ironwood.
+    let bytes = hex::decode(format!("50435a540200000006{GLOBAL}00{sapling}0000")).unwrap();
+    let pczt = pczt::Pczt::parse(&bytes).unwrap();
+    let spend = &pczt.sapling().spends()[0];
+    assert_eq!(*spend.cv(), [0x11; 32]);
+    assert_eq!(*spend.nullifier(), [0x22; 32]);
+    assert_eq!(*spend.rk(), [0x33; 32]);
+    assert_eq!(*spend.position(), Some(300));
+    assert_eq!(*spend.witness(), Some((300, [[0x44; 32]; 32])));
+    assert_eq!(*pczt.sapling().value_sum(), 5);
+    assert_eq!(*pczt.sapling().anchor(), Some([0x55; 32]));
+    assert_eq!(
+        pczt::v2::Pczt::try_from(pczt.clone()).unwrap().serialize(),
+        bytes
+    );
+    assert_eq!(pczt.serialize().unwrap(), bytes);
+}

@@ -74,6 +74,9 @@ pub enum ValidationError {
         /// The number of entries.
         count: usize,
     },
+    /// The Sapling spend at this index has a `position` and a `witness` for different
+    /// note positions.
+    MismatchedSaplingWitnessPosition(usize),
 }
 
 impl core::fmt::Display for ValidationError {
@@ -115,6 +118,12 @@ impl core::fmt::Display for ValidationError {
                 write!(
                     f,
                     "PQ transparent has too many V7 signature indices: {count}"
+                )
+            }
+            Self::MismatchedSaplingWitnessPosition(index) => {
+                write!(
+                    f,
+                    "Sapling spend {index} has a position and a witness for different note positions"
                 )
             }
         }
@@ -182,6 +191,14 @@ impl Pczt {
         for input in &self.transparent.pq_inputs {
             if !outpoints.insert((input.prevout_txid, input.prevout_index)) {
                 return Err(ValidationError::RepeatedOutpoint);
+            }
+        }
+        for (index, spend) in self.sapling.spends.iter().enumerate() {
+            if matches!(
+                (spend.position, spend.witness),
+                (Some(position), Some((witness_position, _))) if position != witness_position
+            ) {
+                return Err(ValidationError::MismatchedSaplingWitnessPosition(index));
             }
         }
         #[cfg(feature = "unstable-pczt-v3")]

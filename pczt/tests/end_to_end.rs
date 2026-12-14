@@ -2011,6 +2011,60 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
         .finish();
     check_v2_round_trip(&pczt);
 
+    // A spend whose witness and anchor are absent keeps its `position`, so both signing
+    // APIs can verify its nullifier before the witness exists.
+    let unwitnessed = Redactor::new(pczt.clone())
+        .expect("valid PCZT")
+        .redact_sapling_with(|mut r| {
+            r.clear_anchor();
+            r.redact_spend(index, |mut spend| spend.clear_witness());
+        })
+        .finish();
+    let note_position = Some(0);
+    assert_eq!(
+        *unwitnessed.sapling().spends()[index].position(),
+        note_position
+    );
+
+    let low_level_signed = low_level_signer::Signer::new(unwitnessed.clone())
+        .expect("valid PCZT")
+        .sign_sapling_with::<sapling::pczt::VerifyError, _>(|_, bundle, _| {
+            assert!(bundle.anchor_deferred());
+            bundle.spends()[index].verify_nullifier(Some(sapling_dfvk.fvk()))
+        })
+        .unwrap()
+        .finish();
+    let spend = &low_level_signed.sapling().spends()[index];
+    assert_eq!(*spend.position(), note_position);
+    assert!(spend.witness().is_none());
+    assert!(low_level_signed.sapling().anchor().is_none());
+
+    let mut signer = Signer::new(unwitnessed.clone()).unwrap();
+    signer
+        .sign_sapling(UnwrapErr(SysRng), index, sapling_extsk.expsk().ask())
+        .unwrap();
+    assert!(
+        signer.finish().sapling().spends()[index]
+            .spend_auth_sig()
+            .is_some()
+    );
+
+    // Without a `position` or a witness, the Signer cannot verify the nullifier.
+    let positionless = Redactor::new(unwitnessed)
+        .expect("valid PCZT")
+        .redact_sapling_with(|mut r| r.redact_spend(index, |mut spend| spend.clear_position()))
+        .finish();
+    assert!(matches!(
+        Signer::new(positionless).unwrap().sign_sapling(
+            UnwrapErr(SysRng),
+            index,
+            sapling_extsk.expsk().ask()
+        ),
+        Err(pczt::roles::signer::Error::SaplingVerify(
+            sapling::pczt::VerifyError::MissingWitness
+        ))
+    ));
+
     assert!(matches!(
         Updater::new(pczt.clone())
             .expect("valid PCZT")
@@ -2042,6 +2096,23 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
             )
             .is_err()
     );
+
+    // An anchor that an `update_sapling_with` closure installs is kept, and the present
+    // witness must verify against it.
+    assert!(matches!(
+        Updater::new(redacted.clone())
+            .expect("valid PCZT")
+            .update_sapling_with(|mut u| u.set_anchor(sapling::Anchor::empty_tree())),
+        Err(pczt::roles::updater::SaplingError::Witness(
+            pczt::roles::updater::WitnessUpdateError::InconsistentWitness
+        ))
+    ));
+    let closure_updated = Updater::new(redacted.clone())
+        .expect("valid PCZT")
+        .update_sapling_with(|mut u| u.set_anchor(anchor))
+        .unwrap()
+        .finish();
+    assert_eq!(closure_updated.sapling().anchor(), &Some(anchor.to_bytes()));
 
     let updated = Updater::new(redacted)
         .expect("valid PCZT")

@@ -75,8 +75,10 @@ impl OrchardRedactor<'_> {
 
     /// Removes the bundle anchor.
     ///
-    /// Parsed roles require the real anchor, so a receiver must restore it before
-    /// parsing this bundle.
+    /// For a V5 transaction, every role that parses a bundle with actions needs the
+    /// anchor, so a receiver must restore it first. For a V6 or V7 transaction, only
+    /// the Prover and the Transaction Extractor need it, and an Updater can restore it
+    /// with `Updater::set_orchard_anchor` or `Updater::set_ironwood_anchor`.
     pub fn clear_anchor(&mut self) {
         self.0.anchor = None;
     }

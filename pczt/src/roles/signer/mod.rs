@@ -171,7 +171,7 @@ pub fn extract_orchard_spend_auth_signatures(pczt: &Pczt) -> Vec<SpendAuthSignat
 pub struct Signer {
     global: Global,
     transparent: transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
-    sapling: crate::sapling::Parsed,
+    sapling: ::sapling::pczt::Bundle,
     orchard: ::orchard::pczt::Bundle,
     ironwood: ::orchard::pczt::Bundle,
     empty_ironwood: Option<crate::orchard::Bundle>,
@@ -406,7 +406,7 @@ impl Signer {
     ///
     /// Returns an error if `index` is invalid for this PCZT.
     pub fn sapling_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
-        if index >= self.sapling.bundle.spends().len() {
+        if index >= self.sapling.spends().len() {
             return Err(Error::InvalidIndex);
         }
         if let PcztSighashData::V7(data) = &self.sighash_data {
@@ -639,7 +639,6 @@ impl Signer {
         let sighash = self.sapling_sighash(index)?;
         let spend = self
             .sapling
-            .bundle
             .spends_mut()
             .get_mut(index)
             .ok_or(Error::InvalidIndex)?;
@@ -873,7 +872,7 @@ impl Signer {
         Pczt {
             global,
             transparent: crate::transparent::Bundle::serialize_from(transparent),
-            sapling: sapling.reserialize(),
+            sapling: crate::sapling::Bundle::serialize_from(sapling),
             orchard: crate::orchard::Bundle::serialize_from(orchard),
             ironwood: empty_ironwood
                 .unwrap_or_else(|| crate::orchard::Bundle::serialize_from(ironwood)),
@@ -1081,6 +1080,7 @@ mod tests {
                 sapling_key.expsk().proof_generation_key().ak().to_bytes(),
                 sapling_key.expsk().proof_generation_key().nsk().to_bytes(),
             )),
+            position: None,
             witness: None,
             alpha: None,
             zip32_derivation: None,
