@@ -1,17 +1,13 @@
 
 # cargo-vet imports lock
 
-[[unpublished.zcash_encoding]]
-version = "0.6.0-pre.0"
-audited_as = "0.5.1"
-
-[[unpublished.zcash_encoding]]
-version = "0.6.0"
-audited_as = "0.6.0-pre.0"
-
 [[unpublished.zcash_proofs]]
 version = "0.32.0-pre.0"
 audited_as = "0.31.0"
+
+[[unpublished.zcash_proofs]]
+version = "0.32.0"
+audited_as = "0.32.0-pre.0"
 
 [[publisher.addchain]]
 version = "0.3.0"
@@ -217,8 +213,8 @@ user-login = "conradoplg"
 user-name = "Conrado"
 
 [[publisher.sapling-crypto]]
-version = "0.10.0-pre.0"
-when = "2026-12-09"
+version = "0.10.0"
+when = "2026-12-14"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
@@ -509,8 +505,8 @@ user-login = "str4d"
 user-name = "Jack Grigg"
 
 [[publisher.zcash_encoding]]
-version = "0.5.1"
-when = "2026-11-12"
+version = "0.6.0"
+when = "2026-12-13"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"

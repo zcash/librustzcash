@@ -10,12 +10,15 @@ workspace.
 
 ## [Unreleased]
 
-## [0.32.0-pre.0] - 2026-12-09
+## [0.32.0] - 2026-12-13
 
 ### Changed
-- Migrated to `sapling-crypto 0.10.0-pre.0`.
+- Migrated to `sapling-crypto 0.10.0`.
 - MSRV is now 1.91.
-- `zcash_proofs` no longer depends on `zcash_primitives`.
+- `zcash_proofs` no longer depends on `zcash_primitives`. The `multicore`
+  feature of `zcash_proofs` therefore no longer enables
+  `zcash_primitives/multicore`.
+
 ## [0.31.0] - 2026-10-21
 
 ### Changed
