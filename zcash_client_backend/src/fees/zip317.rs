@@ -6,7 +6,10 @@
 
 use core::marker::PhantomData;
 
-use zcash_primitives::transaction::fees::{FeeRule, transparent, zip317 as prim_zip317};
+use zcash_primitives::transaction::{
+    TxVersion,
+    fees::{FeeRule, transparent, zip317 as prim_zip317},
+};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
@@ -167,42 +170,7 @@ where
         &self,
         params: &P,
         target_height: TargetHeight,
-        anchor_height: BlockHeight,
-        zip318: &PoolMigrationParams,
-        transparent_inputs: &[impl transparent::InputView],
-        transparent_outputs: &[impl transparent::OutputView],
-        sapling: &impl sapling_fees::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
-        ephemeral_balance: Option<EphemeralBalance>,
-        wallet_meta: &Self::AccountMetaT,
-    ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
-        self.compute_balance_with_version(
-            params,
-            target_height,
-            zcash_primitives::transaction::TxVersion::suggested_for_height(
-                params,
-                BlockHeight::from(target_height),
-            ),
-            anchor_height,
-            zip318,
-            transparent_inputs,
-            transparent_outputs,
-            sapling,
-            #[cfg(feature = "orchard")]
-            orchard,
-            #[cfg(feature = "orchard")]
-            ironwood,
-            ephemeral_balance,
-            wallet_meta,
-        )
-    }
-
-    fn compute_balance_with_version<P: consensus::Parameters, NoteRefT: Clone>(
-        &self,
-        params: &P,
-        target_height: TargetHeight,
-        tx_version: zcash_primitives::transaction::TxVersion,
+        tx_version: TxVersion,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
         transparent_inputs: &[impl transparent::InputView],
@@ -364,42 +332,7 @@ where
         &self,
         params: &P,
         target_height: TargetHeight,
-        anchor_height: BlockHeight,
-        zip318: &PoolMigrationParams,
-        transparent_inputs: &[impl transparent::InputView],
-        transparent_outputs: &[impl transparent::OutputView],
-        sapling: &impl sapling_fees::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
-        ephemeral_balance: Option<EphemeralBalance>,
-        wallet_meta: &Self::AccountMetaT,
-    ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
-        self.compute_balance_with_version(
-            params,
-            target_height,
-            zcash_primitives::transaction::TxVersion::suggested_for_height(
-                params,
-                BlockHeight::from(target_height),
-            ),
-            anchor_height,
-            zip318,
-            transparent_inputs,
-            transparent_outputs,
-            sapling,
-            #[cfg(feature = "orchard")]
-            orchard,
-            #[cfg(feature = "orchard")]
-            ironwood,
-            ephemeral_balance,
-            wallet_meta,
-        )
-    }
-
-    fn compute_balance_with_version<P: consensus::Parameters, NoteRefT: Clone>(
-        &self,
-        params: &P,
-        target_height: TargetHeight,
-        tx_version: zcash_primitives::transaction::TxVersion,
+        tx_version: TxVersion,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
         transparent_inputs: &[impl transparent::InputView],
@@ -510,7 +443,6 @@ mod tests {
     };
 
     use ::transparent::{address::Script, bundle::TxOut};
-    #[cfg(feature = "transparent-inputs")]
     use zcash_primitives::transaction::TxVersion;
     use zcash_primitives::transaction::fees::zip317::{
         FeeError as Zip317FeeError, FeeRule as Zip317FeeRule, marginal_fee, minimum_fee,
@@ -553,7 +485,7 @@ mod tests {
         .with_transparent_change_policy(TransparentChangePolicy::TransparentChangeAllowed);
         let fee = |height: BlockHeight, version| {
             strategy
-                .compute_balance_with_version::<_, Infallible>(
+                .compute_balance::<_, Infallible>(
                     &params,
                     height.into(),
                     version,
@@ -619,6 +551,7 @@ mod tests {
             .compute_balance::<_, u32>(
                 &params,
                 height.into(),
+                TxVersion::suggested_for_height(&params, height),
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -655,6 +588,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -708,6 +642,7 @@ mod tests {
                         .activation_height(NetworkUpgrade::Nu5)
                         .unwrap()
                         .into(),
+                    TxVersion::V5,
                     BlockHeight::from_u32(1),
                     &PoolMigrationParams::new(
                         zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -771,6 +706,7 @@ mod tests {
                     .activation_height(NetworkUpgrade::Nu5)
                     .unwrap()
                     .into(),
+                TxVersion::V5,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -821,6 +757,7 @@ mod tests {
                     .activation_height(NetworkUpgrade::Nu5)
                     .unwrap()
                     .into(),
+                TxVersion::V5,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -866,6 +803,7 @@ mod tests {
                     .activation_height(NetworkUpgrade::Nu5)
                     .unwrap()
                     .into(),
+                TxVersion::V5,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -916,6 +854,7 @@ mod tests {
                     .activation_height(NetworkUpgrade::Nu5)
                     .unwrap()
                     .into(),
+                TxVersion::V5,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -974,6 +913,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1027,6 +967,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu6_3)
                 .unwrap()
                 .into(),
+            TxVersion::V6,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1132,6 +1073,7 @@ mod tests {
         let pre_nu6_3_balance = change_strategy.compute_balance::<_, Infallible>(
             &Network::TestNetwork,
             pre_nu6_3_height,
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1162,6 +1104,7 @@ mod tests {
         let post_nu6_3_balance = change_strategy.compute_balance::<_, Infallible>(
             &Network::TestNetwork,
             post_nu6_3_height,
+            TxVersion::V6,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1238,6 +1181,10 @@ mod tests {
                 .compute_balance::<_, u32>(
                     &Network::TestNetwork,
                     height,
+                    TxVersion::suggested_for_height(
+                        &Network::TestNetwork,
+                        BlockHeight::from(height),
+                    ),
                     anchor,
                     &zip318,
                     &[] as &[TestTransparentInput],
@@ -1320,6 +1267,7 @@ mod tests {
                 strategy(dust_output_policy).compute_balance::<_, u32>(
                     &net,
                     target_height.into(),
+                    TxVersion::suggested_for_height(&net, target_height),
                     anchor,
                     &zip318,
                     &[] as &[TestTransparentInput],
@@ -1386,6 +1334,7 @@ mod tests {
             .compute_balance(
                 &Network::TestNetwork,
                 height,
+                TxVersion::suggested_for_height(&Network::TestNetwork, BlockHeight::from(height)),
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1405,6 +1354,7 @@ mod tests {
             .compute_balance(
                 &Network::TestNetwork,
                 height,
+                TxVersion::suggested_for_height(&Network::TestNetwork, BlockHeight::from(height)),
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1466,6 +1416,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1517,6 +1468,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1567,6 +1519,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1623,6 +1576,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1678,6 +1632,7 @@ mod tests {
                     .activation_height(NetworkUpgrade::Nu5)
                     .unwrap()
                     .into(),
+                TxVersion::V5,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1756,6 +1711,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1808,6 +1764,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1860,6 +1817,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1915,6 +1873,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -1974,6 +1933,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2030,6 +1990,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2083,6 +2044,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2147,6 +2109,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2201,6 +2164,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2274,6 +2238,7 @@ mod tests {
         change_strategy.compute_balance(
             network,
             target_height.into(),
+            TxVersion::suggested_for_height(network, target_height),
             ANCHOR_HEIGHT,
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2499,6 +2464,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2553,6 +2519,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2605,6 +2572,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2659,6 +2627,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2704,6 +2673,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2756,6 +2726,7 @@ mod tests {
                     .activation_height(NetworkUpgrade::Nu5)
                     .unwrap()
                     .into(),
+                TxVersion::V5,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -2813,6 +2784,7 @@ mod tests {
                     .activation_height(NetworkUpgrade::Nu5)
                     .unwrap()
                     .into(),
+                TxVersion::V5,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(
                     zcash_protocol::zip318::BlockSpacing::UNIFORM,

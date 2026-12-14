@@ -775,6 +775,8 @@ pub trait ChangeStrategy {
     /// the inputs from most to least preferred to spend within each pool, so that the most
     /// preferred ones are less likely to be indicated to remove.
     ///
+    /// - `tx_version`: the version of the transaction. The size of a transparent input, and
+    ///   therefore the fee, depends on the version.
     /// - `ironwood`: the Ironwood bundle view (behind the `orchard` feature). A V6
     ///   transaction carries a separate Ironwood bundle, distinct from `orchard`,
     ///   with its own action count; pass an empty view when nothing targets the
@@ -790,45 +792,11 @@ pub trait ChangeStrategy {
     ///
     /// [ZIP 320]: https://zips.z.cash/zip-0320
     #[allow(clippy::too_many_arguments)]
-    fn compute_balance_with_version<P: consensus::Parameters, NoteRefT: Clone>(
-        &self,
-        params: &P,
-        target_height: TargetHeight,
-        tx_version: TxVersion,
-        anchor_height: BlockHeight,
-        zip318: &PoolMigrationParams,
-        transparent_inputs: &[impl transparent::InputView],
-        transparent_outputs: &[impl transparent::OutputView],
-        sapling: &impl sapling::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] orchard: &impl orchard::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] ironwood: &impl orchard::BundleView<NoteRefT>,
-        ephemeral_balance: Option<EphemeralBalance>,
-        wallet_meta: &Self::AccountMetaT,
-    ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
-        let _ = tx_version;
-        self.compute_balance(
-            params,
-            target_height,
-            anchor_height,
-            zip318,
-            transparent_inputs,
-            transparent_outputs,
-            sapling,
-            #[cfg(feature = "orchard")]
-            orchard,
-            #[cfg(feature = "orchard")]
-            ironwood,
-            ephemeral_balance,
-            wallet_meta,
-        )
-    }
-
-    /// Computes balance for the transaction version normally selected at this height.
-    #[allow(clippy::too_many_arguments)]
     fn compute_balance<P: consensus::Parameters, NoteRefT: Clone>(
         &self,
         params: &P,
         target_height: TargetHeight,
+        tx_version: TxVersion,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
         transparent_inputs: &[impl transparent::InputView],

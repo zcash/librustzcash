@@ -1284,6 +1284,7 @@ pub(crate) mod tests {
             st.wallet().select_spendable_transparent_outputs(
                 account,
                 target_height,
+                TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height)),
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
                 None,
@@ -1369,7 +1370,7 @@ pub(crate) mod tests {
         let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
         let outputs = st
             .wallet()
-            .select_spendable_transparent_outputs_with_version(
+            .select_spendable_transparent_outputs(
                 account,
                 target_height,
                 TxVersion::V7,

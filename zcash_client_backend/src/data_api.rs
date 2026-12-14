@@ -2194,6 +2194,9 @@ pub trait InputSource {
     /// may be less than `target_value`; the caller's input-selection loop is expected to surface
     /// this as an `InsufficientFunds` error, the same as for any other value shortfall.
     ///
+    /// `tx_version` is the version of the transaction that spends the outputs. The size of a
+    /// transparent input, and therefore the fee of each gathered output, depends on the version.
+    ///
     /// `fee_rule` is fixed to [`StandardFeeRule`] (rather than being generic over the caller's
     /// actual [`ChangeStrategy`]) so that implementations of this method do not need to be
     /// generic over an arbitrary fee rule type. This is a heuristic bound only: the transaction's
@@ -2221,6 +2224,7 @@ pub trait InputSource {
         &self,
         account: Self::AccountId,
         target_height: TargetHeight,
+        tx_version: zcash_primitives::transaction::TxVersion,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
         address_allow_list: Option<&[TransparentAddress]>,
@@ -2232,6 +2236,7 @@ pub trait InputSource {
         let _ = (
             account,
             target_height,
+            tx_version,
             confirmations_policy,
             output_filter,
             address_allow_list,
@@ -2243,39 +2248,6 @@ pub trait InputSource {
         unimplemented!(
             "InputSource::select_spendable_transparent_outputs must be overridden for \
              wallets to use the value-bounded transparent input gather in propose_transaction"
-        )
-    }
-
-    /// Selects outputs with a fee estimate for `tx_version`.
-    ///
-    /// The default delegates to [`InputSource::select_spendable_transparent_outputs`];
-    /// implementations with version-aware input sizes should override this method.
-    #[cfg(feature = "transparent-inputs")]
-    #[allow(clippy::too_many_arguments)]
-    fn select_spendable_transparent_outputs_with_version(
-        &self,
-        account: Self::AccountId,
-        target_height: TargetHeight,
-        tx_version: zcash_primitives::transaction::TxVersion,
-        confirmations_policy: ConfirmationsPolicy,
-        output_filter: CoinbaseFilter,
-        address_allow_list: Option<&[TransparentAddress]>,
-        target_value: TargetValue,
-        max_inputs: usize,
-        fee_rule: &StandardFeeRule,
-        lock_filter: LockFilter<'_>,
-    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
-        let _ = tx_version;
-        self.select_spendable_transparent_outputs(
-            account,
-            target_height,
-            confirmations_policy,
-            output_filter,
-            address_allow_list,
-            target_value,
-            max_inputs,
-            fee_rule,
-            lock_filter,
         )
     }
 }

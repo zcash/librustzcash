@@ -933,7 +933,7 @@ impl<DbT> GreedyInputSelector<DbT> {
         // `PreferUnlocked`/`PreferLocked` overrides let a caller draw through a lock it recognizes
         // (e.g. its own pool-migration PCZTs).
         Ok(wallet_db
-            .select_spendable_transparent_outputs_with_version(
+            .select_spendable_transparent_outputs(
                 account,
                 target_height,
                 tx_version,
@@ -1387,7 +1387,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     // given the provided change strategy. Ignore the change memo in order
                     // to avoid adding a change output.
                     let tr1_required_input_value = match change_strategy
-                        .compute_balance_with_version::<_, DbT::NoteRef>(
+                        .compute_balance::<_, DbT::NoteRef>(
                             params,
                             target_height,
                             tx_version,
@@ -1429,23 +1429,22 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
 
                     // Now recompute to obtain the `TransactionBalance` and verify that it
                     // fully accounts for the required fees.
-                    let tr1_balance = change_strategy
-                        .compute_balance_with_version::<_, DbT::NoteRef>(
-                            params,
-                            target_height,
-                            tx_version,
-                            anchor_height,
-                            zip318,
-                            &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
-                            &tr1_transparent_outputs,
-                            &sapling::EmptyBundleView,
-                            #[cfg(feature = "orchard")]
-                            &empty_orchard_view,
-                            #[cfg(feature = "orchard")]
-                            &empty_ironwood_view,
-                            Some(EphemeralBalance::Input(tr1_required_input_value)),
-                            &wallet_meta,
-                        )?;
+                    let tr1_balance = change_strategy.compute_balance::<_, DbT::NoteRef>(
+                        params,
+                        target_height,
+                        tx_version,
+                        anchor_height,
+                        zip318,
+                        &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
+                        &tr1_transparent_outputs,
+                        &sapling::EmptyBundleView,
+                        #[cfg(feature = "orchard")]
+                        &empty_orchard_view,
+                        #[cfg(feature = "orchard")]
+                        &empty_ironwood_view,
+                        Some(EphemeralBalance::Input(tr1_required_input_value)),
+                        &wallet_meta,
+                    )?;
                     assert_eq!(tr1_balance.total(), tr1_balance.fee_required());
 
                     (Some(tr1_required_input_value), Some(tr1_balance))
@@ -1501,7 +1500,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
 
             // In the ZIP 320 case, this is the balance for transaction 0, taking into account
             // the ephemeral output.
-            let tr0_balance = change_strategy.compute_balance_with_version(
+            let tr0_balance = change_strategy.compute_balance(
                 params,
                 target_height,
                 tx_version,
@@ -1645,7 +1644,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         // Honor the caller's `SpendPolicy::locked_input_policy`, as at the
                         // initial gather above.
                         transparent_inputs = wallet_db
-                            .select_spendable_transparent_outputs_with_version(
+                            .select_spendable_transparent_outputs(
                                 account,
                                 target_height,
                                 tx_version,
@@ -2868,6 +2867,7 @@ where
     change_strategy.compute_balance(
         params,
         target_height,
+        TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
         anchor_height,
         zip318,
         transparent_inputs,
@@ -3303,6 +3303,7 @@ mod greedy_selection_tests {
                 &self,
                 _params: &P,
                 _target_height: TargetHeight,
+                _tx_version: TxVersion,
                 _anchor_height: BlockHeight,
                 _zip318: &PoolMigrationParams,
                 _transparent_inputs: &[impl transparent_fees::InputView],
@@ -3366,6 +3367,7 @@ mod greedy_selection_tests {
                 &self,
                 _params: &P,
                 _target_height: TargetHeight,
+                _tx_version: TxVersion,
                 _anchor_height: BlockHeight,
                 _zip318: &PoolMigrationParams,
                 _transparent_inputs: &[impl transparent_fees::InputView],

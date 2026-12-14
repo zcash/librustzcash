@@ -2,7 +2,10 @@
 
 use core::marker::PhantomData;
 
-use zcash_primitives::transaction::fees::{fixed::FeeRule as FixedFeeRule, transparent};
+use zcash_primitives::transaction::{
+    TxVersion,
+    fees::{fixed::FeeRule as FixedFeeRule, transparent},
+};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
@@ -108,42 +111,7 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
         &self,
         params: &P,
         target_height: TargetHeight,
-        anchor_height: BlockHeight,
-        zip318: &PoolMigrationParams,
-        transparent_inputs: &[impl transparent::InputView],
-        transparent_outputs: &[impl transparent::OutputView],
-        sapling: &impl sapling_fees::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
-        #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
-        ephemeral_balance: Option<EphemeralBalance>,
-        wallet_meta: &Self::AccountMetaT,
-    ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
-        self.compute_balance_with_version(
-            params,
-            target_height,
-            zcash_primitives::transaction::TxVersion::suggested_for_height(
-                params,
-                BlockHeight::from(target_height),
-            ),
-            anchor_height,
-            zip318,
-            transparent_inputs,
-            transparent_outputs,
-            sapling,
-            #[cfg(feature = "orchard")]
-            orchard,
-            #[cfg(feature = "orchard")]
-            ironwood,
-            ephemeral_balance,
-            wallet_meta,
-        )
-    }
-
-    fn compute_balance_with_version<P: consensus::Parameters, NoteRefT: Clone>(
-        &self,
-        params: &P,
-        target_height: TargetHeight,
-        tx_version: zcash_primitives::transaction::TxVersion,
+        tx_version: TxVersion,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
         transparent_inputs: &[impl transparent::InputView],
@@ -200,8 +168,9 @@ mod tests {
     use crate::data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationParams};
     use crate::fees::tests::all_change_receivers;
     use ::transparent::bundle::TxOut;
-    use zcash_primitives::transaction::fees::{
-        fixed::FeeRule as FixedFeeRule, zip317::MINIMUM_FEE,
+    use zcash_primitives::transaction::{
+        TxVersion,
+        fees::{fixed::FeeRule as FixedFeeRule, zip317::MINIMUM_FEE},
     };
     use zcash_protocol::consensus::BlockHeight;
     use zcash_protocol::{
@@ -239,6 +208,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -287,6 +257,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,

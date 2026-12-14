@@ -1349,6 +1349,10 @@ pub fn transparent_dust_threshold_follows_marginal_fee_at_target_height<DSF>(
                     .select_spendable_transparent_outputs(
                         account.id(),
                         target_height,
+                        TxVersion::suggested_for_height(
+                            st.network(),
+                            BlockHeight::from(target_height)
+                        ),
                         policy,
                         CoinbaseFilter::AllTransparentOutputs,
                         None,
@@ -2463,11 +2467,14 @@ where
     assert_eq!(utxos[0].value(), value);
 
     // Account-wide transparent input selection reports the size of an input spending it.
+    let tx_version =
+        TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height));
     let selected = st
         .wallet()
         .select_spendable_transparent_outputs(
             account_id,
             target_height,
+            tx_version,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
             None,
@@ -2477,8 +2484,6 @@ where
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
         .unwrap();
-    let tx_version =
-        TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height));
     let expected_size = p2sh_input_serialized_len(&redeem_script.weaken()).unwrap()
         + legacy_sighash_info_size(tx_version);
     assert_matches!(
@@ -3671,6 +3676,10 @@ where
         .select_spendable_transparent_outputs(
             account.id(),
             TargetHeight::from(height + 1),
+            TxVersion::suggested_for_height(
+                st.network(),
+                BlockHeight::from(TargetHeight::from(height + 1)),
+            ),
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::NonCoinbaseOnly,
             None,
@@ -3996,6 +4005,7 @@ where
         .select_spendable_transparent_outputs(
             account.id(),
             target_height,
+            TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height)),
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
             None,
@@ -4045,6 +4055,7 @@ where
         .select_spendable_transparent_outputs(
             account.id(),
             target_height,
+            TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height)),
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
             None,
