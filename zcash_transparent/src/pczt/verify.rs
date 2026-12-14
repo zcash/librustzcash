@@ -236,7 +236,7 @@ impl<V> super::PqInput<V> {
     pub fn spend_body(&self) -> Result<SpendBody, VerifyError> {
         self.verify_body()?;
         let body = self.body.as_deref().ok_or(VerifyError::MissingPqBody)?;
-        SpendBody::parse(body).map_err(|e| match e {
+        SpendBody::parse_bytes(body).map_err(|e| match e {
             ThresholdBodyError::NotThresholdBody => VerifyError::UnsupportedPqBody,
             ThresholdBodyError::KeyCount(_)
             | ThresholdBodyError::Required { .. }

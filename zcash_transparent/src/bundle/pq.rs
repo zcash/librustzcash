@@ -324,10 +324,16 @@ impl SpendBody {
     /// - The other errors of [`threshold::ThresholdBody::parse`] if `body` is a script of
     ///   the threshold template with an invalid key count, a key that occurs twice or an
     ///   invalid threshold.
-    pub fn parse(body: &[u8]) -> Result<Self, threshold::ThresholdBodyError> {
+    pub fn parse(body: &script::Code) -> Result<Self, threshold::ThresholdBodyError> {
+        Self::parse_bytes(&body.0)
+    }
+
+    /// Parses the script with the bytes `body`, as [`Self::parse`] does. A caller that
+    /// holds the body as bytes uses this to parse it without a copy.
+    pub(crate) fn parse_bytes(body: &[u8]) -> Result<Self, threshold::ThresholdBodyError> {
         match bonsai::parse_single_key_body(body) {
             Some(key) => Ok(Self::SingleKey(bonsai::PublicKey::from_array(*key))),
-            None => threshold::ThresholdBody::parse(body).map(Self::Threshold),
+            None => threshold::ThresholdBody::parse_bytes(body).map(Self::Threshold),
         }
     }
 

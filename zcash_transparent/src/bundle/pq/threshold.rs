@@ -207,7 +207,13 @@ impl ThresholdBody {
     ///   more than [`MAX_KEYS`] keys.
     /// - [`ThresholdBodyError::DuplicateKey`] if a key occurs twice.
     /// - [`ThresholdBodyError::Required`] if the threshold is more than the number of keys.
-    pub fn parse(body: &[u8]) -> Result<Self, ThresholdBodyError> {
+    pub fn parse(body: &script::Code) -> Result<Self, ThresholdBodyError> {
+        Self::parse_bytes(&body.0)
+    }
+
+    /// Parses the script with the bytes `body` as a threshold body, as [`Self::parse`]
+    /// does. A caller that holds the body as bytes uses this to parse it without a copy.
+    pub(crate) fn parse_bytes(body: &[u8]) -> Result<Self, ThresholdBodyError> {
         let not_threshold = ThresholdBodyError::NotThresholdBody;
         let mut unparsed = body;
         let mut opcodes = core::iter::from_fn(move || {
@@ -293,7 +299,7 @@ impl ThresholdBody {
     }
 
     /// Returns the body script.
-    pub fn to_body(&self) -> Vec<u8> {
+    pub fn to_body(&self) -> script::Code {
         let key_entries = self.keys.iter().enumerate().flat_map(|(position, key)| {
             [
                 push_key(key),
@@ -305,12 +311,12 @@ impl ThresholdBody {
             PossiblyBad::from(push_num(i64::from(self.required))),
             PossiblyBad::from(op::NUMEQUAL),
         ];
-        script::Component(key_entries.chain(threshold).collect::<Vec<_>>()).to_bytes()
+        script::Code(script::Component(key_entries.chain(threshold).collect::<Vec<_>>()).to_bytes())
     }
 
     /// Returns the format-0 commitment to the body.
     pub fn commitment(&self) -> Commitment {
-        Commitment::from_body(&self.to_body())
+        Commitment::from_body(&self.to_body().0)
     }
 
     /// Returns the size in bytes of the input script that spends this body with exactly
@@ -318,7 +324,7 @@ impl ThresholdBody {
     /// argument for each other key, then the shortest push of the body.
     pub fn spend_script_size(&self) -> usize {
         let signature = [0; SIGNATURE_BYTES];
-        let body = self.to_body();
+        let body = self.to_body().0;
         let signers = usize::from(self.required);
         signers * Push::shortest(&signature).len(&signature)
             + (self.keys.len() - signers) * Push::shortest(&[]).len(&[])
@@ -368,6 +374,8 @@ impl ThresholdBody {
 mod tests {
     use alloc::{vec, vec::Vec};
 
+    use zcash_script::script;
+
     use super::{MAX_KEYS, NotEnoughSignatures, ThresholdBody, ThresholdBodyError};
     use crate::bundle::pq::bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES};
 
@@ -375,11 +383,16 @@ mod tests {
         PublicKey::from_array([id; PUBLIC_KEY_BYTES])
     }
 
+    /// Parses the script with the bytes `body`.
+    fn parse(body: &[u8]) -> Result<ThresholdBody, ThresholdBodyError> {
+        ThresholdBody::parse(&script::Code(body.to_vec()))
+    }
+
     #[test]
     fn a_two_of_three_matches_the_zip_273_template() {
         let body = ThresholdBody::new(2, vec![key(0xc), key(0xa), key(0xb)]).unwrap();
         assert_eq!(body.keys(), [key(0xa), key(0xb), key(0xc)]);
-        let bytes = body.to_body();
+        let bytes = body.to_body().0;
         // Three 42-byte key entries, `OP_2` and `OP_NUMEQUAL`, as in ZIP 273's 2-of-3.
         assert_eq!(bytes.len(), 128);
         let mut expected = Vec::new();
@@ -390,27 +403,27 @@ mod tests {
         }
         expected.extend_from_slice(&[0x52, 0x9c]);
         assert_eq!(bytes, expected);
-        assert_eq!(ThresholdBody::parse(&bytes), Ok(body));
+        assert_eq!(parse(&bytes), Ok(body));
     }
 
     #[test]
     fn a_threshold_above_sixteen_uses_a_one_byte_push() {
         let keys: Vec<_> = (1..=20).map(key).collect();
         let body = ThresholdBody::new(17, keys).unwrap();
-        let bytes = body.to_body();
+        let bytes = body.to_body().0;
         assert_eq!(&bytes[bytes.len() - 3..], &[0x01, 17, 0x9c]);
-        assert_eq!(ThresholdBody::parse(&bytes), Ok(body));
+        assert_eq!(parse(&bytes), Ok(body));
     }
 
     #[test]
     fn parsing_keeps_the_order_of_the_body() {
         let sorted = ThresholdBody::new(1, vec![key(1), key(2)]).unwrap();
-        let mut bytes = sorted.to_body();
+        let mut bytes = sorted.to_body().0;
         // Swap the two keys, keeping each entry's checking opcode in place.
         bytes[1..=PUBLIC_KEY_BYTES].copy_from_slice(&[2; PUBLIC_KEY_BYTES]);
         bytes[PUBLIC_KEY_BYTES + 3..2 * PUBLIC_KEY_BYTES + 3]
             .copy_from_slice(&[1; PUBLIC_KEY_BYTES]);
-        let parsed = ThresholdBody::parse(&bytes).unwrap();
+        let parsed = parse(&bytes).unwrap();
         assert_eq!(parsed.keys(), [key(2), key(1)]);
         assert!(sorted.has_sorted_keys());
         assert!(!parsed.has_sorted_keys());
@@ -422,10 +435,7 @@ mod tests {
         let mut bytes = vec![0x28];
         bytes.extend_from_slice(&[1; PUBLIC_KEY_BYTES]);
         bytes.extend_from_slice(&[0xba, 0x51, 0x9c]);
-        assert_eq!(
-            ThresholdBody::parse(&bytes),
-            Err(ThresholdBodyError::KeyCount(1))
-        );
+        assert_eq!(parse(&bytes), Err(ThresholdBodyError::KeyCount(1)));
     }
 
     /// A script of the threshold template: an entry for each key, in the given order, then
@@ -448,29 +458,26 @@ mod tests {
         // `OP_1`, `OP_2` and `OP_3`.
         let (one, two, three) = ([0x51], [0x52], [0x53]);
         let valid = template(&[key(1), key(2)], &two);
-        assert_eq!(
-            ThresholdBody::parse(&valid),
-            ThresholdBody::new(2, vec![key(1), key(2)])
-        );
+        assert_eq!(parse(&valid), ThresholdBody::new(2, vec![key(1), key(2)]));
         // One key more than `MAX_KEYS`.
         let too_many: Vec<_> = (0..=20).map(key).collect();
         assert_eq!(
-            ThresholdBody::parse(&template(&too_many, &one)),
+            parse(&template(&too_many, &one)),
             Err(ThresholdBodyError::KeyCount(MAX_KEYS + 1))
         );
         // A script with thousands of entries gives the count of all its entries.
         let far_too_many = vec![key(1); 5_000];
         assert_eq!(
-            ThresholdBody::parse(&template(&far_too_many, &one)),
+            parse(&template(&far_too_many, &one)),
             Err(ThresholdBodyError::KeyCount(5_000))
         );
         assert_eq!(
-            ThresholdBody::parse(&template(&[key(1), key(1)], &one)),
+            parse(&template(&[key(1), key(1)], &one)),
             Err(ThresholdBodyError::DuplicateKey)
         );
         // A threshold of 3 for 2 keys.
         assert_eq!(
-            ThresholdBody::parse(&template(&[key(1), key(2)], &three)),
+            parse(&template(&[key(1), key(2)], &three)),
             Err(ThresholdBodyError::Required {
                 required: 3,
                 keys: 2
@@ -482,34 +489,35 @@ mod tests {
     fn parsing_refuses_other_scripts() {
         let bytes = ThresholdBody::new(2, vec![key(1), key(2), key(3)])
             .unwrap()
-            .to_body();
+            .to_body()
+            .0;
         let not = Err(ThresholdBodyError::NotThresholdBody);
-        assert_eq!(ThresholdBody::parse(&[]), not);
-        assert_eq!(ThresholdBody::parse(&key(1).single_key_body()), not);
+        assert_eq!(parse(&[]), not);
+        assert_eq!(parse(&key(1).single_key_body()), not);
         let mut trailing = bytes.clone();
         trailing.push(0x9c);
-        assert_eq!(ThresholdBody::parse(&trailing), not);
+        assert_eq!(parse(&trailing), not);
         let mut second_check = bytes.clone();
         second_check[2 * (PUBLIC_KEY_BYTES + 2) - 1] = 0xba;
-        assert_eq!(ThresholdBody::parse(&second_check), not);
+        assert_eq!(parse(&second_check), not);
         // `<2>` written as a one-byte push instead of `OP_2`.
         let mut long_push = bytes[..bytes.len() - 2].to_vec();
         long_push.extend_from_slice(&[0x01, 2, 0x9c]);
-        assert_eq!(ThresholdBody::parse(&long_push), not);
+        assert_eq!(parse(&long_push), not);
         let mut zero = bytes[..bytes.len() - 2].to_vec();
         zero.extend_from_slice(&[0x00, 0x9c]);
-        assert_eq!(ThresholdBody::parse(&zero), not);
+        assert_eq!(parse(&zero), not);
         // `OP_1 OP_NUMEQUAL`: a threshold with no key entry.
-        assert_eq!(ThresholdBody::parse(&[0x51, 0x9c]), not);
+        assert_eq!(parse(&[0x51, 0x9c]), not);
         // The first key pushed with `OP_PUSHDATA1` instead of its direct push.
         let mut pushdata_key = vec![0x4c];
         pushdata_key.extend_from_slice(&bytes);
-        assert_eq!(ThresholdBody::parse(&pushdata_key), not);
+        assert_eq!(parse(&pushdata_key), not);
         // A key entry that pushes 39 bytes.
         let mut short_key = bytes.clone();
         short_key[0] = 0x27;
         short_key.remove(1);
-        assert_eq!(ThresholdBody::parse(&short_key), not);
+        assert_eq!(parse(&short_key), not);
     }
 
     #[test]
@@ -563,7 +571,7 @@ mod tests {
         for (required, key_count, exp_body_bytes, exp_input_script_bytes) in ZIP_48_SIZE_TABLE {
             let body = ThresholdBody::new(required, (1..=key_count).map(key).collect()).unwrap();
 
-            let body_bytes = body.to_body().len();
+            let body_bytes = body.to_body().0.len();
             let input_script_bytes = body.spend_script_size();
 
             assert_eq!(body_bytes, exp_body_bytes);
@@ -577,11 +585,7 @@ mod tests {
             let body = ThresholdBody::new(required, (1..=count).map(key).collect()).unwrap();
             let signature = [7; SIGNATURE_BYTES];
             let arguments = body.spend_arguments(|_| Some(&signature)).unwrap();
-            let script = crate::bundle::pq::input_script(
-                &arguments,
-                &zcash_script::script::Code(body.to_body()),
-            )
-            .unwrap();
+            let script = crate::bundle::pq::input_script(&arguments, &body.to_body()).unwrap();
             assert_eq!(body.spend_script_size(), script.0.0.len());
         }
     }

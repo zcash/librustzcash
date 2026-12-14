@@ -232,7 +232,7 @@ impl InputView for PqInputInfo<Zatoshis> {
     fn serialized_size(&self, _version: TxVersion) -> InputSize {
         // A threshold body is spent with exactly its threshold of signatures.
         let script_len = (self.coin().scheme() == pq::Scheme::BONSAI)
-            .then(|| pq::SpendBody::parse(&self.body().0).ok())
+            .then(|| pq::SpendBody::parse(self.body()).ok())
             .flatten()
             .map(|body| body.spend_script_size());
         match script_len {
@@ -460,7 +460,7 @@ pub(crate) mod pq_tests {
                 .map(|id| pq::bonsai::PublicKey::from_array([id; pq::bonsai::PUBLIC_KEY_BYTES]))
                 .collect();
             let threshold = pq::threshold::ThresholdBody::new(required, keys).unwrap();
-            let body = script::Code(threshold.to_body());
+            let body = threshold.to_body();
 
             let input_size = input(body).serialized_size(VERSION);
 

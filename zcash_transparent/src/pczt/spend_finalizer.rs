@@ -709,7 +709,7 @@ mod pq_tests {
         let keys: Vec<_> = (1..=3).map(signing_key).collect();
         let threshold =
             ThresholdBody::new(2, keys.iter().map(SigningKey::public_key).collect()).unwrap();
-        let body = threshold.to_body();
+        let body = threshold.to_body().0;
         let digest = [9; 32];
         let signed_by = |signers: &[SigningKey]| {
             let mut input = input();
@@ -831,7 +831,7 @@ mod pq_tests {
             let threshold =
                 ThresholdBody::new(required, keys.iter().map(SigningKey::public_key).collect())
                     .unwrap();
-            let body = threshold.to_body();
+            let body = threshold.to_body().0;
             let mut input = input();
             input.commitment = Commitment::from_body(&body);
             input.body = Some(body);
@@ -906,10 +906,10 @@ mod pq_tests {
             ThresholdBody::new(1, keys.iter().map(SigningKey::public_key).collect()).unwrap();
         // The same script with its two keys exchanged. A key entry is the push opcode, the
         // key and the checking opcode; the keys are at offsets 1 and 43.
-        let mut body = sorted.to_body();
+        let mut body = sorted.to_body().0;
         let (first, second) = body.split_at_mut(43);
         first[1..41].swap_with_slice(&mut second[..40]);
-        let unsorted = ThresholdBody::parse(&body).unwrap();
+        let unsorted = ThresholdBody::parse(&Code(body.clone())).unwrap();
         assert!(!unsorted.has_sorted_keys());
 
         let digest = [9; 32];

@@ -1198,7 +1198,7 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
     let input = PqInputInfo::from_parts(
         transparent::OutPoint::fake(),
         coin.clone(),
-        script::Code(threshold.to_body()),
+        threshold.to_body(),
     )
     .unwrap();
     let mut builder = Builder::new(
