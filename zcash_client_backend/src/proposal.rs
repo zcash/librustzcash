@@ -1361,6 +1361,10 @@ impl<NoteRef> Step<NoteRef> {
     /// [`TransactionBalance::dummy_outputs`], taking the larger so a nonzero dummy count
     /// is never under-counted.
     ///
+    /// For a v7 transaction, the estimate also counts the [ZIP 248] framing: the value pool
+    /// deltas, the map entry headers of each bundle, the extra fields of the transparent
+    /// bundle, and the sighash information of each shielded signature.
+    ///
     /// The estimate is conservative (it never under-counts), so comparing it against
     /// [`MAX_BLOCK_BYTES`] is a safe size bound: a step whose estimate fits within a
     /// block will fit when built, and a step whose estimate exceeds a block may or may
@@ -1373,6 +1377,7 @@ impl<NoteRef> Step<NoteRef> {
     ///
     /// [`ACTION_SIZE`]: zcash_primitives::transaction::components::orchard::ACTION_SIZE
     /// [`MAX_BLOCK_BYTES`]: zcash_protocol::constants::MAX_BLOCK_BYTES
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub(crate) fn estimated_serialized_size(
         &self,
         version: TxVersion,
@@ -1487,20 +1492,15 @@ impl<NoteRef> Step<NoteRef> {
         // `Proof::expected_proof_size(num_actions)` (a fixed base plus a per-action
         // share), computed via the orchard crate's own `pub const fn`.
         #[cfg(feature = "orchard")]
-        let orchard_bundle_bytes = orchard_style_bundle_bytes(
+        let orchard_actions = orchard_style_action_count(
             orchard_spends,
             self.output_count_in_pool(PoolType::ORCHARD)
                 + self.change_count_in_pool(PoolType::ORCHARD),
             dummy.map_or(0, |d| d.orchard()),
             ORCHARD_PADDING_ACTIONS,
         );
-        #[cfg(not(feature = "orchard"))]
-        let orchard_bundle_bytes: usize = 0;
-        #[cfg(not(feature = "orchard"))]
-        let _ = (orchard_spends, ironwood_spends);
-
         #[cfg(feature = "orchard")]
-        let ironwood_bundle_bytes = orchard_style_bundle_bytes(
+        let ironwood_actions = orchard_style_action_count(
             ironwood_spends,
             self.output_count_in_pool(PoolType::IRONWOOD)
                 + self.change_count_in_pool(PoolType::IRONWOOD),
@@ -1508,7 +1508,37 @@ impl<NoteRef> Step<NoteRef> {
             ORCHARD_PADDING_ACTIONS,
         );
         #[cfg(not(feature = "orchard"))]
-        let ironwood_bundle_bytes: usize = 0;
+        let (orchard_actions, ironwood_actions) = {
+            let _ = (orchard_spends, ironwood_spends);
+            (0usize, 0usize)
+        };
+        #[cfg(feature = "orchard")]
+        let (orchard_bundle_bytes, ironwood_bundle_bytes) = (
+            orchard_style_bundle_bytes(orchard_actions),
+            orchard_style_bundle_bytes(ironwood_actions),
+        );
+        #[cfg(not(feature = "orchard"))]
+        let (orchard_bundle_bytes, ironwood_bundle_bytes) = (0usize, 0usize);
+
+        // Each present bundle signs once for its binding signature, in addition to one
+        // signature per Sapling spend or Orchard-family action.
+        let binding_signature = |count: usize| count + usize::from(count > 0);
+        let v7_framing = v7_framing_bytes(
+            version,
+            V7FramingShape {
+                bundles: usize::from(transparent_present)
+                    + usize::from(sapling_bundle_present)
+                    + usize::from(orchard_actions > 0)
+                    + usize::from(ironwood_actions > 0),
+                transparent: transparent_present,
+                shielded_signatures: binding_signature(if sapling_bundle_present {
+                    sapling_spends + 2
+                } else {
+                    0
+                }) + binding_signature(orchard_actions)
+                    + binding_signature(ironwood_actions),
+            },
+        );
 
         TX_HEADER_SIZE
             + (transparent_present as usize) * TRANSPARENT_BUNDLE_OVERHEAD
@@ -1521,33 +1551,99 @@ impl<NoteRef> Step<NoteRef> {
             + sapling_output_bytes
             + orchard_bundle_bytes
             + ironwood_bundle_bytes
+            + v7_framing
     }
 }
 
-/// Computes the estimated byte size of an Orchard-family bundle (Orchard or Ironwood)
-/// for the given pool, given the number of shielded spends, real outputs, and dummy
-/// outputs the step directs to that pool. The action count is
-/// `max(spends + outputs + padding, outputs + dummy)`, so a nonzero dummy count is
-/// never under-counted.
+/// Returns an upper bound on the number of actions in an Orchard-family bundle (Orchard or
+/// Ironwood), given the number of shielded spends, real outputs, and dummy outputs the step
+/// directs to that pool.
+///
+/// The count is zero when the step directs nothing to the pool, because the transaction then
+/// has no bundle for it. Otherwise it is `max(spends + outputs + padding, outputs + dummy)`, so
+/// a nonzero dummy count is never under-counted.
 #[cfg(feature = "orchard")]
-fn orchard_style_bundle_bytes(
+fn orchard_style_action_count(
     spends: usize,
     outputs: usize,
     dummy_outputs: usize,
     padding_actions: usize,
 ) -> usize {
     if spends == 0 && outputs == 0 && dummy_outputs == 0 {
-        return 0;
+        0
+    } else {
+        (spends + outputs + padding_actions).max(outputs + dummy_outputs)
     }
-    let default_count = spends + outputs + padding_actions;
-    let dummy_count = outputs + dummy_outputs;
-    let num_actions = default_count.max(dummy_count);
+}
+
+/// Returns the estimated byte size of an Orchard-family bundle with `num_actions` actions, or
+/// zero when `num_actions` is zero.
+#[cfg(feature = "orchard")]
+fn orchard_style_bundle_bytes(num_actions: usize) -> usize {
     if num_actions > 0 {
         ORCHARD_BUNDLE_OVERHEAD
             + Proof::expected_proof_size(num_actions)
             + num_actions * (ORCHARD_ACTION_SIZE + ORCHARD_AUTH_SIG_SIZE)
     } else {
         0
+    }
+}
+
+/// The parts of a step's transaction that determine the size of its v7 framing.
+struct V7FramingShape {
+    /// The number of bundles the transaction carries.
+    bundles: usize,
+    /// Whether the transaction carries a transparent bundle.
+    transparent: bool,
+    /// The number of Sapling, Orchard and Ironwood signatures, binding signatures included.
+    shielded_signatures: usize,
+}
+
+/// The size of an `mValuePoolDeltas` entry of a v7 transaction: the one-byte compactSize
+/// encodings of a registered `bundleType` and of `bundleVariant`, and the 8-byte value.
+const V7_VALUE_POOL_DELTA_SIZE: usize = 1 + 1 + 8;
+
+/// The number of bundle types with a value pool in the [ZIP 248] bundle type registry. A v7
+/// transaction carries at most one `mValuePoolDeltas` entry for each.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248
+const V7_VALUE_POOL_BUNDLE_TYPES: usize = 7;
+
+/// An upper bound on the key and length prefix of an `mEffectBundles` or `mAuthBundles` entry
+/// of a v7 transaction: the one-byte compactSize encodings of a registered `bundleType` and of
+/// `bundleVariant`, and the compactSize encoding of a payload length below 2^32.
+const V7_BUNDLE_ENTRY_HEADER_SIZE: usize = 1 + 1 + 5;
+
+/// The fields of a v7 transparent bundle that [`TRANSPARENT_BUNDLE_OVERHEAD`] does not cover:
+/// the compactSize counts of the PQ input and PQ output lists, and the lock time.
+const V7_TRANSPARENT_EXTRA_SIZE: usize = 9 + 9 + 4;
+
+/// Returns an upper bound on the bytes that the [ZIP 248] encoding of a v7 transaction adds to
+/// the per-element and per-bundle sizes that [`Step::estimated_serialized_size`] sums.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `version`: the version of the transaction.
+/// - `shape`: the bundles and signatures of the transaction.
+///
+/// Outputs: zero for a version before v7. For v7, the sum of the `mValuePoolDeltas` entries,
+/// the two map entry headers of each bundle, the extra transparent fields, and the sighash
+/// information of each shielded signature. The v7 header and the three map counts fit in
+/// [`TX_HEADER_SIZE`].
+///
+/// Side effects: None.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248
+fn v7_framing_bytes(version: TxVersion, shape: V7FramingShape) -> usize {
+    match version {
+        TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 | TxVersion::V5 | TxVersion::V6 => 0,
+        TxVersion::V7 => {
+            V7_VALUE_POOL_BUNDLE_TYPES * V7_VALUE_POOL_DELTA_SIZE
+                + shape.bundles * 2 * V7_BUNDLE_ENTRY_HEADER_SIZE
+                + usize::from(shape.transparent) * V7_TRANSPARENT_EXTRA_SIZE
+                + shape.shielded_signatures * transparent_fees::sighash_info_size(version)
+        }
     }
 }
 
@@ -1609,7 +1705,22 @@ mod tests {
     };
     use proptest::prelude::*;
 
-    use super::{Proposal, ProposalError, ShieldedInputs, Step, StepOutput, StepOutputIndex};
+    use super::{
+        Proposal, ProposalError, ShieldedInputs, Step, StepOutput, StepOutputIndex, V7FramingShape,
+        v7_framing_bytes,
+    };
+
+    /// Returns the v7 framing of a transaction whose only bundle is a transparent bundle.
+    fn transparent_only_v7_framing() -> usize {
+        v7_framing_bytes(
+            TxVersion::V7,
+            V7FramingShape {
+                bundles: 1,
+                transparent: true,
+                shielded_signatures: 0,
+            },
+        )
+    }
 
     #[cfg(feature = "transparent-inputs")]
     use {
@@ -2141,6 +2252,7 @@ mod tests {
                 - explicit_v6.estimated_serialized_size(&Network::TestNetwork),
             usize::try_from(INPUT_COUNT).unwrap()
                 * (V7_P2PKH_STANDARD_INPUT_SIZE - P2PKH_STANDARD_INPUT_SIZE)
+                + transparent_only_v7_framing()
         );
     }
 
@@ -2153,7 +2265,12 @@ mod tests {
         ];
         let estimate =
             |version| step.estimated_serialized_size(version, &|_| PoolType::Transparent);
-        assert_eq!(estimate(TxVersion::V7) - estimate(TxVersion::V6), 3);
+        // Each prior transparent input grows in v7, the payment by its sighash information and
+        // the change by the difference of the standard P2PKH sizes.
+        assert_eq!(
+            estimate(TxVersion::V7) - estimate(TxVersion::V6),
+            3 + transparent_only_v7_framing()
+        );
     }
 
     #[test]
@@ -2770,6 +2887,110 @@ mod tests {
             prop_assert_eq!(
                 proposal.input_count_in_pool(PoolType::IRONWOOD),
                 n_ironwood + m_ironwood
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+mod v7_size_tests {
+    use std::collections::BTreeMap;
+
+    use transparent::{
+        address::{Script, TransparentAddress},
+        bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
+    };
+    use zcash_primitives::transaction::{TransactionData, TxVersion};
+    use zcash_protocol::{
+        PoolType,
+        consensus::{BlockHeight, BranchId},
+        value::{ZatBalance, Zatoshis},
+    };
+    use zcash_script::script;
+    use zip321::TransactionRequest;
+
+    use super::Step;
+    use crate::{
+        fees::{ChangeValue, TransactionBalance},
+        wallet::WalletTransparentOutput,
+    };
+
+    /// The length of the largest scriptSig of a P2PKH input with a compressed public key: a
+    /// push of a DER signature of at most 72 bytes followed by its sighash type byte, and a
+    /// push of a 33-byte public key.
+    const MAX_P2PKH_SCRIPT_SIG_LEN: usize = 1 + 72 + 1 + 1 + 33;
+
+    #[test]
+    fn v7_transparent_estimate_covers_the_encoded_transaction() {
+        const INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+        const FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
+        let address = TransparentAddress::PublicKeyHash([7; 20]);
+
+        for input_count in [1u32, 3, 300] {
+            let outpoints = (0..input_count)
+                .map(|index| OutPoint::new([1; 32], index))
+                .collect::<Vec<_>>();
+            let change = ((INPUT_VALUE * u64::from(input_count)).unwrap() - FEE).unwrap();
+
+            let step: Step<u32> = Step {
+                transaction_request: TransactionRequest::empty(),
+                payment_pools: BTreeMap::new(),
+                transparent_inputs: outpoints
+                    .iter()
+                    .map(|outpoint| {
+                        WalletTransparentOutput::from_parts(
+                            outpoint.clone(),
+                            TxOut::new(INPUT_VALUE, address.script().into()),
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+                shielded_inputs: None,
+                anchor_height: None,
+                prior_step_inputs: vec![],
+                balance: TransactionBalance::new(vec![ChangeValue::transparent(change)], FEE)
+                    .unwrap(),
+                is_shielding: false,
+            };
+            let estimate =
+                step.estimated_serialized_size(TxVersion::V7, &|_| PoolType::Transparent);
+
+            let script_sig = Script(script::Code(vec![0; MAX_P2PKH_SCRIPT_SIG_LEN]));
+            let bundle = Bundle::from_legacy_parts(
+                outpoints
+                    .iter()
+                    .map(|outpoint| TxIn::from_parts(outpoint.clone(), script_sig.clone(), 0))
+                    .collect(),
+                vec![TxOut::new(change, address.script().into())],
+                Authorized,
+            );
+            let tx = TransactionData::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(1_000_000),
+                ZatBalance::from(FEE),
+                |_| Some(INPUT_VALUE),
+                Zatoshis::ZERO,
+                FEE,
+                Some(bundle),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
+            let mut encoded = vec![];
+            tx.write(&mut encoded).unwrap();
+
+            assert!(
+                estimate >= encoded.len(),
+                "{input_count} inputs: estimate {estimate} < encoded length {}",
+                encoded.len()
             );
         }
     }

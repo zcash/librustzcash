@@ -684,7 +684,7 @@ impl<AccountId: Debug> transparent_fees::InputView for WalletTransparentOutput<A
             // The recorded size excludes the sighash information of a v7 input. A recorded size
             // near `usize::MAX` saturates, and the fee computation then reports an overflow.
             (_, Some(size)) => transparent_fees::InputSize::Legacy(
-                size.saturating_add(transparent_fees::legacy_sighash_info_size(version)),
+                size.saturating_add(transparent_fees::sighash_info_size(version)),
             ),
             // P2SH input size depends on the redeem script, which the wallet must set via
             // `with_known_input_size` (the SQLite backend does this by reading the redeem

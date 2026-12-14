@@ -52,21 +52,22 @@ impl InputSize {
     pub const STANDARD_P2PKH: InputSize = InputSize::Legacy(P2PKH_STANDARD_INPUT_SIZE);
 }
 
-/// Returns the size of the sighash information that a legacy transparent input carries in a
-/// transaction of the given version.
+/// Returns the size of the sighash information that each signature carries in a transaction
+/// of the given version: the authorization of a legacy transparent input, or a Sapling,
+/// Orchard or Ironwood signature.
 ///
 /// Preconditions: None.
 ///
 /// Inputs:
-/// - `version`: the version of the transaction that contains the input.
+/// - `version`: the version of the transaction that contains the signature.
 ///
-/// Outputs: the size in bytes. A v7 legacy input carries the variant-0 sighash information of
-/// [ZIP 248]; an input in an earlier version carries none.
+/// Outputs: the size in bytes. A v7 signature carries the variant-0 sighash information of
+/// [ZIP 248]; a signature in an earlier version carries none.
 ///
 /// Side effects: None.
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
-pub fn legacy_sighash_info_size(version: TxVersion) -> usize {
+pub fn sighash_info_size(version: TxVersion) -> usize {
     match version {
         TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 | TxVersion::V5 | TxVersion::V6 => 0,
         TxVersion::V7 => SIGHASH_INFO_SIZE,
@@ -105,11 +106,11 @@ pub fn standard_p2pkh_input_size(version: TxVersion) -> usize {
 /// - `version`: the version of the transaction that contains the input.
 ///
 /// Outputs: the size in bytes: [`MAX_TRANSPARENT_INPUT_SIZE`] plus the
-/// [`legacy_sighash_info_size`] of `version`.
+/// [`sighash_info_size`] of `version`.
 ///
 /// Side effects: None.
 pub fn max_legacy_input_size(version: TxVersion) -> usize {
-    MAX_TRANSPARENT_INPUT_SIZE + legacy_sighash_info_size(version)
+    MAX_TRANSPARENT_INPUT_SIZE + sighash_info_size(version)
 }
 
 impl From<&pq::Input<Authorized>> for InputSize {
@@ -223,7 +224,7 @@ impl InputView for TransparentInputInfo<Zatoshis> {
             SpendInfo::P2pkh { .. } => InputSize::Legacy(standard_p2pkh_input_size(version)),
             SpendInfo::P2sh { redeem_script } => p2sh_input_serialized_len(redeem_script)
                 .map_or(InputSize::Unknown(self.outpoint().clone()), |size| {
-                    InputSize::Legacy(size + legacy_sighash_info_size(version))
+                    InputSize::Legacy(size + sighash_info_size(version))
                 }),
         }
     }

@@ -214,9 +214,7 @@ pub(crate) mod tests {
             CoinbaseFilter, InputSource as _, MaxSpendMode, TargetValue,
             locking::LockedInputPolicy, wallet::input_selection::LockFilter,
         },
-        zcash_primitives::transaction::fees::transparent::{
-            InputView as _, legacy_sighash_info_size,
-        },
+        zcash_primitives::transaction::fees::transparent::{InputView as _, sighash_info_size},
     };
 
     #[cfg(feature = "pczt-tests")]
@@ -1393,7 +1391,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 output.serialized_size(TxVersion::V7),
-                InputSize::Legacy(legacy_size + legacy_sighash_info_size(TxVersion::V7))
+                InputSize::Legacy(legacy_size + sighash_info_size(TxVersion::V7))
             );
         }
     }
@@ -1433,7 +1431,7 @@ pub(crate) mod tests {
             usize::try_from(V6_INPUT_ACTIONS).unwrap()
         );
         assert_eq!(
-            actions(legacy_size + legacy_sighash_info_size(TxVersion::V7)),
+            actions(legacy_size + sighash_info_size(TxVersion::V7)),
             usize::try_from(V6_INPUT_ACTIONS).unwrap() + 1
         );
 

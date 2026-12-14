@@ -53,7 +53,7 @@ use {
     secrecy::Secret,
     std::collections::HashMap,
     zcash_primitives::transaction::fees::transparent::{
-        InputSize, InputView as _, legacy_sighash_info_size, p2sh_input_serialized_len,
+        InputSize, InputView as _, p2sh_input_serialized_len, sighash_info_size,
     },
     zcash_script::{descriptor::sh, pattern::check_multisig, script},
 };
@@ -2484,8 +2484,8 @@ where
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
         .unwrap();
-    let expected_size = p2sh_input_serialized_len(&redeem_script.weaken()).unwrap()
-        + legacy_sighash_info_size(tx_version);
+    let expected_size =
+        p2sh_input_serialized_len(&redeem_script.weaken()).unwrap() + sighash_info_size(tx_version);
     assert_matches!(
         &selected[..],
         [utxo] if utxo.serialized_size(tx_version) == InputSize::Legacy(expected_size)
