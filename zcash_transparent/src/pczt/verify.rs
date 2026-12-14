@@ -233,6 +233,32 @@ impl<V> super::PqInput<V> {
         let body = self.body.as_deref().ok_or(VerifyError::MissingPqBody)?;
         SpendBody::parse(body).ok_or(VerifyError::UnsupportedPqBody)
     }
+
+    /// Returns the parsed body of this input, for a party that signs the input.
+    ///
+    /// This is [`Self::spend_body`] with the rule of the draft Revision 1 of [ZIP 48] for
+    /// signers: a signer refuses a threshold body whose keys are not sorted. Every
+    /// operation that gives a signature digest of this input, or that stores a signature
+    /// for it, uses this method. The consensus rules of ZIP 273 accept every key order,
+    /// so a party that does not sign, such as the Spend Finalizer, uses
+    /// [`Self::spend_body`].
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Self::spend_body`].
+    /// - [`VerifyError::UnsortedThresholdKeys`] if the body is a threshold body whose keys
+    ///   are not sorted.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    pub fn signer_body(&self) -> Result<SpendBody, VerifyError> {
+        let body = self.spend_body()?;
+        match &body {
+            SpendBody::Threshold(threshold) if !threshold.has_sorted_keys() => {
+                Err(VerifyError::UnsortedThresholdKeys)
+            }
+            SpendBody::SingleKey(_) | SpendBody::Threshold(_) => Ok(body),
+        }
+    }
 }
 
 #[cfg(feature = "pq-verification")]
@@ -274,4 +300,8 @@ pub enum VerifyError {
     /// an operation that names the key that signs.
     #[cfg(feature = "pq-verification")]
     PqBodyHasSeveralKeys,
+    /// The body is a threshold body whose keys are not sorted. The draft Revision 1 of
+    /// ZIP 48 tells a signer to refuse it.
+    #[cfg(feature = "pq-verification")]
+    UnsortedThresholdKeys,
 }

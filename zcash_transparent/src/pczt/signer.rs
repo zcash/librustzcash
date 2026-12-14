@@ -35,7 +35,8 @@ impl<V> super::PqInput<V> {
     /// # Errors
     ///
     /// - [`SignerError::InvalidInput`] if the body is missing, does not match the spent
-    ///   coin, or is neither a single-key nor a threshold body.
+    ///   coin, is neither a single-key nor a threshold body, or is a threshold body whose
+    ///   keys are not sorted: these are the errors of [`super::PqInput::signer_body`].
     /// - [`SignerError::WrongSpendingKey`] if `key` is not a key of the body.
     /// - [`SignerError::InvalidExternalSignature`] if `signature` is not a valid signature
     ///   of `digest` by `key`.
@@ -45,7 +46,7 @@ impl<V> super::PqInput<V> {
         digest: [u8; 32],
         signature: bonsai::Signature,
     ) -> Result<(), SignerError> {
-        let body = self.spend_body().map_err(SignerError::InvalidInput)?;
+        let body = self.signer_body().map_err(SignerError::InvalidInput)?;
         if !body.contains(key) {
             return Err(SignerError::WrongSpendingKey);
         }

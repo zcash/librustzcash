@@ -722,6 +722,64 @@ mod pq_tests {
         }
     }
 
+    /// A signer refuses a threshold body whose keys are not sorted, as the draft Revision 1
+    /// of ZIP 48 requires. The Spend Finalizer does not sign: it spends the same body,
+    /// because the consensus rules accept every key order.
+    #[cfg(all(feature = "pq-signing", feature = "transparent-inputs"))]
+    #[test]
+    fn a_signer_refuses_unsorted_threshold_keys_and_the_finalizer_does_not() {
+        let signing_key = |id: u8| {
+            SigningKey::from_seed(
+                KeyMode::Regular,
+                &SigningSecret::from_bytes([id; bonsai::SECRET_BYTES]),
+                &[id; bonsai::PUBLIC_SEED_BYTES],
+            )
+        };
+        let keys: Vec<_> = (1..=2).map(signing_key).collect();
+        let sorted =
+            ThresholdBody::new(1, keys.iter().map(SigningKey::public_key).collect()).unwrap();
+        // The same script with its two keys exchanged. A key entry is the push opcode, the
+        // key and the checking opcode; the keys are at offsets 1 and 43.
+        let mut body = sorted.to_body();
+        let (first, second) = body.split_at_mut(43);
+        first[1..41].swap_with_slice(&mut second[..40]);
+        let unsorted = ThresholdBody::parse(&body).unwrap();
+        assert!(!unsorted.has_sorted_keys());
+
+        let digest = [9; 32];
+        let mut input = input();
+        input.commitment = Commitment::from_body(&body);
+        input.body = Some(body.clone());
+        assert!(input.spend_body().is_ok());
+        assert!(matches!(
+            input.signer_body(),
+            Err(VerifyError::UnsortedThresholdKeys)
+        ));
+        let signer = &keys[0];
+        assert!(matches!(
+            input.append_signature_by(&signer.public_key(), digest, signer.sign(&digest)),
+            Err(SignerError::InvalidInput(
+                VerifyError::UnsortedThresholdKeys
+            ))
+        ));
+        assert!(input.partial_signatures.is_empty());
+
+        // A signature that another party stored still spends the coin.
+        input.partial_signatures.insert(
+            *signer.public_key().as_bytes(),
+            *signer.sign(&digest).as_bytes(),
+        );
+        let mut bundle = Bundle::parse_with_pq(vec![], vec![], vec![input], vec![]).unwrap();
+        bundle.finalize_pq_spends(&[digest]).unwrap();
+        let script = bundle.pq_inputs[0].input_script.clone().unwrap();
+        Output::new(1_000u64, Scheme::BONSAI, unsorted.commitment())
+            .verify_spend(
+                &Script(Code(script)),
+                &BonsaiSignatureChecker::new(digest, 0, u32::MAX),
+            )
+            .unwrap();
+    }
+
     #[cfg(feature = "pq-signing")]
     #[test]
     fn pq_finalizer_pushes_verified_signature_then_body_minimally() {

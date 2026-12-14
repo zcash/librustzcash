@@ -73,7 +73,8 @@ use zcash_primitives::transaction::sighash::V7SignatureContext;
 #[cfg(feature = "unstable-pczt-v3")]
 use ::transparent::{
     builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-    bundle::pq::{SpendBody, bonsai},
+    bundle::pq::bonsai,
+    pczt::VerifyError as PqVerifyError,
     sighash::SighashType,
 };
 
@@ -183,7 +184,9 @@ pub struct Signer {
 
 impl Signer {
     /// Computes the variant 0 digest of the PQ input at `index`. The body's
-    /// commitment is checked before exposing a digest that could be signed.
+    /// commitment is checked before exposing a digest that could be signed. A threshold
+    /// body whose keys are not sorted gives no digest: the draft Revision 1 of ZIP 48
+    /// tells a signer to refuse it.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn pq_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
         if !self.transparent_sighash_policy().permits(SighashType::ALL) {
@@ -196,7 +199,7 @@ impl Signer {
             .pq_inputs()
             .get(index)
             .ok_or(Error::InvalidIndex)?;
-        input.spend_body().map_err(Error::PqVerify)?;
+        input.signer_body().map_err(Error::PqVerify)?;
         let PcztSighashData::V7(data) = &self.sighash_data else {
             return Err(Error::UnsupportedPqTransaction);
         };
@@ -234,6 +237,7 @@ impl Signer {
     ///
     /// - [`Error::InvalidIndex`] if there is no PQ input at `index`.
     /// - The errors of [`Self::pq_sighash`].
+    /// - [`Error::PqVerify`] if the body is a threshold body whose keys are not sorted.
     /// - [`Error::TransparentSign`] if `key` is not a key of the body, or if `signature`
     ///   does not verify.
     #[cfg(feature = "unstable-pczt-v3")]
@@ -345,14 +349,17 @@ impl Signer {
                 .pq_inputs()
                 .get(*index)
                 .ok_or(PqSigningError::Pczt(Error::InvalidIndex))?;
-            let body = input.spend_body().map_err(PqSigningError::InvalidBody)?;
+            // The draft Revision 1 of ZIP 48 lets a signer sign only a threshold body with
+            // sorted keys. `signer_body` holds that rule for every signing operation.
+            let body = match input.signer_body() {
+                Ok(body) => body,
+                Err(PqVerifyError::UnsortedThresholdKeys) => {
+                    return Err(PqSigningError::UnsortedKeys(position));
+                }
+                Err(e) => return Err(PqSigningError::InvalidBody(e)),
+            };
             if !body.contains(key) {
                 return Err(PqSigningError::KeyNotInBody(position));
-            }
-            // The draft Revision 1 of ZIP 48 lets a signer sign only a threshold body with
-            // sorted keys. The consensus rules accept any order, so parsing does not check it.
-            if matches!(&body, SpendBody::Threshold(threshold) if !threshold.has_sorted_keys()) {
-                return Err(PqSigningError::UnsortedKeys(position));
             }
             let digest = self.pq_sighash(*index).map_err(PqSigningError::Pczt)?;
             requests.push(PqSigningRequest::new(*key, digest));
@@ -1703,6 +1710,7 @@ mod pq_security_tests {
     use ::transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
         bundle::pq::{Commitment, SIGNING_CONTEXT, bonsai},
+        pczt::VerifyError,
         sighash::{SighashPolicy, SighashType},
     };
     use zcash_protocol::consensus::{BlockHeight, BranchId};
@@ -1908,12 +1916,26 @@ mod pq_security_tests {
             signer.sign_pq_keys(&[(1, key)], &holder),
             Err(super::PqSigningError::UnsortedKeys(0))
         ));
+        // The operations of a signer that signs outside this role refuse the body too: no
+        // digest comes out, and no signature goes in.
+        assert!(matches!(
+            signer.pq_sighash(1),
+            Err(Error::PqVerify(VerifyError::UnsortedThresholdKeys))
+        ));
+        let signature =
+            bonsai::Signature::from_bytes(&holder.0.sign(&[0; 32], SIGNING_CONTEXT).unwrap())
+                .unwrap();
+        assert!(matches!(
+            signer.append_pq_signature_by(1, &key, signature),
+            Err(Error::PqVerify(VerifyError::UnsortedThresholdKeys))
+        ));
         assert_eq!(
             signer.finish().serialize().unwrap(),
             unsorted.serialize().unwrap()
         );
 
         let mut signer = Signer::new(sorted).unwrap();
+        signer.pq_sighash(1).unwrap();
         signer.sign_pq_keys(&[(1, key)], &holder).unwrap();
         assert_eq!(
             signer.finish().transparent.pq_inputs[1]
