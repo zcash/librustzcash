@@ -4174,7 +4174,7 @@ mod tests {
                 AddressGenerationError,
                 ReceiverRequirement::{Allow, Omit, Require},
                 ReceiverRequirementError, ReceiverRequirements, UnifiedAddressRequest,
-                UnifiedIncomingViewingKey,
+                UnifiedFullViewingKey, UnifiedIncomingViewingKey,
             },
         };
 
@@ -4210,6 +4210,67 @@ mod tests {
                 .expect("the derivation path yields a valid key");
             let fvk = orchard::keys::FullViewingKey::from(&sk);
             Ivk::Orchard(fvk.to_ivk(Scope::External).to_bytes())
+        }
+
+        /// The Orchard full viewing key item of a fixed test account.
+        fn orchard_fvk_item() -> unified::Fvk {
+            let sk = orchard::keys::SpendingKey::from_zip32_seed(&[0; 32], 1, AccountId::ZERO)
+                .expect("the derivation path yields a valid key");
+            unified::Fvk::Orchard(orchard::keys::FullViewingKey::from(&sk).to_bytes())
+        }
+
+        #[test]
+        fn ufvk_with_pq_p2sh_typecode_item_decodes_and_encodes_with_the_item_as_unknown() {
+            let unknown_item = (
+                u32::from(unified::DataTypecode::PqP2sh),
+                receivers(&[1]).as_bytes().to_vec(),
+            );
+
+            for revision in [Revision::R0, Revision::R2] {
+                let container = unified::Ufvk::try_from_items(
+                    revision,
+                    vec![
+                        Uitem::Data(orchard_fvk_item()),
+                        Uitem::Data(unified::Fvk::Unknown {
+                            typecode: unknown_item.0,
+                            data: unknown_item.1.clone(),
+                        }),
+                    ],
+                )
+                .expect("a UFVK may hold an unknown item with this typecode");
+                let encoded = container.encode(&NetworkType::Main);
+
+                let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &encoded)
+                    .expect("the decoder keeps the item as an unknown item");
+                assert!(ufvk.unknown.contains(&unknown_item));
+                assert_eq!(ufvk.encode_revision(&MAIN_NETWORK, revision), Ok(encoded));
+            }
+        }
+
+        #[test]
+        fn r0_uivk_with_pq_p2sh_typecode_item_decodes_and_encodes_with_the_item_as_unknown() {
+            let unknown_item = (
+                u32::from(unified::DataTypecode::PqP2sh),
+                receivers(&[1]).as_bytes().to_vec(),
+            );
+            let container = unified::Uivk::try_from_items(
+                Revision::R0,
+                vec![
+                    Uitem::Data(orchard_ivk_item()),
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: unknown_item.0,
+                        data: unknown_item.1.clone(),
+                    }),
+                ],
+            )
+            .expect("a Revision 0 UIVK may hold an unknown item with this typecode");
+            let encoded = container.encode(&NetworkType::Main);
+
+            let uivk = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded)
+                .expect("the decoder keeps the item as an unknown item");
+            assert!(uivk.unknown.contains(&unknown_item));
+            assert_eq!(uivk.pq_p2sh(), None);
+            assert_eq!(uivk.encode(&MAIN_NETWORK), Ok(encoded));
         }
 
         #[test]
