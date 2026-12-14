@@ -22,7 +22,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use zcash_script::{
-    opcode::Operation,
+    Opcode, op,
+    opcode::{Bad, Operation, PossiblyBad, PushValue, push_value::LargeValue},
     pattern::push_num,
     pq::{OP_CHECKPQSIG, OP_CHECKPQSIGADD},
 };
@@ -145,6 +146,16 @@ fn push_required(required: u8) -> Vec<u8> {
     Vec::from(&push_num(i64::from(required)))
 }
 
+/// Returns the check opcode of the key entry at `position` in a threshold body:
+/// `OP_CHECKPQSIG` for the first key, and `OP_CHECKPQSIGADD` for each other key.
+fn check_opcode(position: usize) -> u8 {
+    if position == 0 {
+        OP_CHECKPQSIG
+    } else {
+        OP_CHECKPQSIGADD
+    }
+}
+
 impl ThresholdBody {
     /// Constructs the threshold body that requires `required` signatures from `keys`.
     ///
@@ -200,40 +211,57 @@ impl ThresholdBody {
     /// - [`ThresholdBodyError::Required`] if the threshold is more than the number of keys.
     pub fn parse(body: &[u8]) -> Result<Self, ThresholdBodyError> {
         let not_threshold = ThresholdBodyError::NotThresholdBody;
-        let (last, tail) = body.split_last().ok_or(not_threshold)?;
-        if *last != OP_NUMEQUAL {
-            return Err(not_threshold);
-        }
+        let mut unparsed = body;
+        let mut opcodes = core::iter::from_fn(move || {
+            (!unparsed.is_empty()).then(|| {
+                let (opcode, rest) = PossiblyBad::parse(unparsed);
+                unparsed = rest;
+                opcode
+            })
+        });
         // `body` can hold any number of key entries. The function counts them all, but it
         // keeps at most `MAX_KEYS` keys, so the memory that it uses does not grow with
         // `body`.
         let mut keys = Vec::new();
         let mut key_count = 0usize;
-        let mut rest = tail;
-        while let [PUSH_PUBLIC_KEY, after_push @ ..] = rest {
-            let (key, after_key) = after_push
-                .split_at_checked(PUBLIC_KEY_BYTES)
-                .ok_or(not_threshold)?;
-            let (opcode, after_opcode) = after_key.split_first().ok_or(not_threshold)?;
-            let expected = if key_count == 0 {
-                OP_CHECKPQSIG
-            } else {
-                OP_CHECKPQSIGADD
+        // Each key entry is a push and a check opcode. The threshold is a push followed by
+        // `OP_NUMEQUAL`, which ends the body.
+        let threshold = loop {
+            let push = match opcodes.next() {
+                Some(Ok(PossiblyBad::Good(Opcode::PushValue(push)))) => push,
+                _ => return Err(not_threshold),
             };
-            if *opcode != expected {
-                return Err(not_threshold);
+            match opcodes.next() {
+                Some(Ok(PossiblyBad::Bad(Bad::Unknown(check))))
+                    if check == check_opcode(key_count) =>
+                {
+                    // A key entry pushes the key directly, the shortest push of 40 bytes.
+                    let PushValue::LargeValue(LargeValue::PushdataBytelength(key)) = push else {
+                        return Err(not_threshold);
+                    };
+                    if key_count < MAX_KEYS {
+                        keys.push(
+                            PublicKey::from_bytes(key.as_slice()).map_err(|_| not_threshold)?,
+                        );
+                    }
+                    key_count += 1;
+                }
+                Some(Ok(PossiblyBad::Good(op::NUMEQUAL))) => break push,
+                _ => return Err(not_threshold),
             }
-            if key_count < MAX_KEYS {
-                keys.push(PublicKey::from_bytes(key).map_err(|_| not_threshold)?);
-            }
-            key_count += 1;
-            rest = after_opcode;
+        };
+        if opcodes.next().is_some() {
+            return Err(not_threshold);
         }
-        // What remains is the push of the threshold. The threshold is at most `MAX_KEYS`,
-        // so a valid push is one or two bytes; anything else is not a threshold body.
-        let required = (1..=u8::MAX)
-            .take(MAX_KEYS)
-            .find(|required| push_required(*required) == rest)
+        // The threshold is from 1 to `MAX_KEYS`, with its shortest push.
+        let required = threshold
+            .to_num()
+            .ok()
+            .and_then(|number| u8::try_from(number).ok())
+            .filter(|required| {
+                (1..=MAX_KEYS).contains(&usize::from(*required))
+                    && push_num(i64::from(*required)) == threshold
+            })
             .ok_or(not_threshold)?;
         // The template begins with a key entry.
         if key_count == 0 {
@@ -270,14 +298,10 @@ impl ThresholdBody {
     pub fn to_body(&self) -> Vec<u8> {
         let push = push_required(self.required);
         let mut body = Vec::with_capacity(self.keys.len() * KEY_ENTRY_BYTES + push.len() + 1);
-        for (i, key) in self.keys.iter().enumerate() {
+        for (position, key) in self.keys.iter().enumerate() {
             body.push(PUSH_PUBLIC_KEY);
             body.extend_from_slice(key.as_bytes());
-            body.push(if i == 0 {
-                OP_CHECKPQSIG
-            } else {
-                OP_CHECKPQSIGADD
-            });
+            body.push(check_opcode(position));
         }
         body.extend_from_slice(&push);
         body.push(OP_NUMEQUAL);
@@ -477,6 +501,15 @@ mod tests {
         assert_eq!(ThresholdBody::parse(&zero), not);
         // `OP_1 OP_NUMEQUAL`: a threshold with no key entry.
         assert_eq!(ThresholdBody::parse(&[0x51, 0x9c]), not);
+        // The first key pushed with `OP_PUSHDATA1` instead of its direct push.
+        let mut pushdata_key = vec![0x4c];
+        pushdata_key.extend_from_slice(&bytes);
+        assert_eq!(ThresholdBody::parse(&pushdata_key), not);
+        // A key entry that pushes 39 bytes.
+        let mut short_key = bytes.clone();
+        short_key[0] = 0x27;
+        short_key.remove(1);
+        assert_eq!(ThresholdBody::parse(&short_key), not);
     }
 
     #[test]
