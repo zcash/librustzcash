@@ -47,6 +47,10 @@ impl Signer {
     /// closure leaves the returned PCZT's wire `fvk` bytes unchanged; a violating one
     /// is detected and returns [`OrchardParseError::SigningClosureModifiedActions`],
     /// leaving the PCZT unmodified.
+    ///
+    /// The signing closure must also leave the bundle's anchor and the spend witnesses
+    /// unchanged. This method keeps any change that the closure makes to them, without
+    /// the checks that the Updater role makes; use the Updater to set them.
     #[cfg(feature = "orchard")]
     pub fn sign_ironwood_with<E, F>(self, f: F) -> Result<Self, Error<E>>
     where
@@ -87,6 +91,10 @@ impl Signer {
     /// closure leaves the returned PCZT's wire `fvk` bytes unchanged; a violating one
     /// is detected and returns [`OrchardParseError::SigningClosureModifiedActions`],
     /// leaving the PCZT unmodified.
+    ///
+    /// The signing closure must also leave the bundle's anchor and the spend witnesses
+    /// unchanged. This method keeps any change that the closure makes to them, without
+    /// the checks that the Updater role makes; use the Updater to set them.
     #[cfg(feature = "orchard")]
     pub fn sign_orchard_with<E, F>(self, f: F) -> Result<Self, Error<E>>
     where
@@ -119,6 +127,13 @@ impl Signer {
     }
 
     /// Exposes the capability to sign the Sapling spends.
+    ///
+    /// When the bundle's anchor is absent and the transaction format permits that, the
+    /// closure sees a bundle whose anchor is deferred.
+    ///
+    /// The signing closure must leave the bundle's anchor and the spend witnesses
+    /// unchanged. This method keeps any change that the closure makes to them, without
+    /// the checks that the Updater role makes; use the Updater to set them.
     #[cfg(feature = "sapling")]
     pub fn sign_sapling_with<E, F>(self, f: F) -> Result<Self, Error<E>>
     where

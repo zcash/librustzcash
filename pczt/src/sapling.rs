@@ -187,6 +187,21 @@ pub struct Spend {
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
 }
 
+#[cfg(feature = "sapling")]
+impl Spend {
+    /// Returns the position of the spent note in the Sapling note commitment tree.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: none.
+    /// - Outputs: `position` if it is present, otherwise the position in `witness`, or
+    ///   `None` if both are absent.
+    /// - Side effects: none.
+    pub(crate) fn note_position(&self) -> Option<u32> {
+        self.position
+            .or_else(|| self.witness.map(|(position, _)| position))
+    }
+}
+
 /// Information about a Sapling output within a transaction.
 #[serde_as]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Getters)]

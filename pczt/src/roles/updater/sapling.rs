@@ -34,6 +34,39 @@ fn check_update(
     }
 }
 
+/// Checks that an update closure left each Sapling spend at its note position.
+///
+/// - Preconditions: none.
+/// - Inputs: `positions` holds the note position of each spend before the update, in
+///   spend order. `updated` is the bundle after the update.
+/// - Outputs: `Ok(())` if each spend that had a note position before the update has
+///   the same note position after it. Otherwise
+///   [`SaplingError::Updater`]`(`[`UpdaterError::MismatchedWitnessPosition`]`)`, the
+///   error that `sapling::pczt::SpendUpdater::set_witness` returns for a witness at
+///   another position.
+/// - Side effects: none.
+fn ensure_note_positions_kept(
+    positions: &[Option<u32>],
+    updated: &crate::sapling::Bundle,
+) -> Result<(), SaplingError> {
+    let moved = positions
+        .iter()
+        .zip(&updated.spends)
+        .any(|(before, spend)| {
+            matches!(
+                (before, spend.note_position()),
+                (Some(before), Some(after)) if *before != after
+            )
+        });
+    if moved {
+        Err(SaplingError::Updater(
+            UpdaterError::MismatchedWitnessPosition,
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// The witness of each spend in `bundle`, in spend order.
 fn spend_witnesses(bundle: &crate::sapling::Bundle) -> impl Iterator<Item = super::Witness> + '_ {
     bundle.spends.iter().map(|spend| spend.witness)
@@ -43,7 +76,9 @@ impl super::Updater {
     /// Updates the Sapling bundle with information in the given closure.
     ///
     /// New witnesses must verify against the bundle's anchor when it is set. An anchor
-    /// that `f` installs is kept, and the present witnesses must verify against it.
+    /// that `f` installs is kept, and the present witnesses must verify against it. A
+    /// new witness must be for the note position that the spend's `position` or its
+    /// previous witness holds.
     pub fn update_sapling_with<F>(self, f: F) -> Result<Self, SaplingError>
     where
         F: FnOnce(Updater<'_>) -> Result<(), UpdaterError>,
@@ -58,6 +93,11 @@ impl super::Updater {
         let anchor_requirement = AnchorRequirement::for_pre_authorization(global.tx_version);
         let anchor = sapling.anchor;
         let witnesses: Vec<_> = spend_witnesses(&sapling).collect();
+        let positions: Vec<_> = sapling
+            .spends
+            .iter()
+            .map(crate::sapling::Spend::note_position)
+            .collect();
 
         let mut parsed = sapling
             .into_parsed(anchor_requirement)
@@ -65,6 +105,7 @@ impl super::Updater {
 
         parsed.update_with(f).map_err(SaplingError::Updater)?;
         let sapling = crate::sapling::Bundle::serialize_from(parsed);
+        ensure_note_positions_kept(&positions, &sapling)?;
         check_update(anchor, &witnesses, &sapling, &global)?;
 
         Ok(Self {

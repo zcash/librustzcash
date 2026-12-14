@@ -155,8 +155,9 @@ impl Updater {
     ///
     /// Returns an error if any witness references a spend index that does not
     /// exist, a target spend proof is already present, a witness is for a note
-    /// position other than the spend's `position`, or a present witness cannot be
-    /// verified against the bundle's anchor.
+    /// position other than the one that the spend's `position` or its present
+    /// witness holds, or a present witness cannot be verified against the bundle's
+    /// anchor.
     #[cfg(feature = "sapling")]
     pub fn set_sapling_spend_witnesses(
         mut self,
@@ -340,8 +341,8 @@ fn set_sapling_spend_witnesses(
         let position = u32::try_from(u64::from(merkle_path.position()))
             .map_err(|_| SpendWitnessUpdateError::PositionOutOfRange)?;
         if spend
-            .position
-            .is_some_and(|spend_position| spend_position != position)
+            .note_position()
+            .is_some_and(|note_position| note_position != position)
         {
             return Err(SpendWitnessUpdateError::MismatchedPosition(spend_index));
         }
@@ -505,7 +506,7 @@ pub enum SpendWitnessUpdateError {
     /// The witness position cannot be represented in the PCZT wire format.
     PositionOutOfRange,
     /// The witness for the Sapling spend at this index is for a note position other
-    /// than the spend's `position`.
+    /// than the one that the spend's `position` or its present witness holds.
     MismatchedPosition(usize),
     /// The bundle's note-plaintext version does not match the pool being updated.
     UnexpectedNoteVersion,
@@ -762,6 +763,39 @@ mod witness_tests {
                     .unwrap()
                     .update_sapling_with(|mut updater| updater
                         .update_spend_with(index, |mut spend| spend.set_witness(path))),
+                Err(super::SaplingError::Updater(
+                    ::sapling::pczt::UpdaterError::MismatchedWitnessPosition
+                ))
+            ));
+        }
+
+        /// After `position` is cleared, both update APIs still refuse a witness for a
+        /// note position other than the one in the spend's present witness.
+        #[test]
+        fn witness_updates_keep_the_note_position_of_the_present_witness(
+            spend in arb_sapling_spend()
+        ) {
+            let SaplingSpend { mut pczt, path, index, .. } = spend;
+            pczt.sapling.spends[index].position = None;
+            let other_position = u32::try_from(u64::from(path.position()))
+                .unwrap()
+                .wrapping_add(1);
+            let other_path = ::sapling::MerklePath::from_parts(
+                path.path_elems().to_vec(),
+                u64::from(other_position).into(),
+            )
+            .unwrap();
+            prop_assert!(matches!(
+                Updater::new(pczt.clone())
+                    .unwrap()
+                    .set_sapling_spend_witnesses([(index, other_path.clone())]),
+                Err(SpendWitnessUpdateError::MismatchedPosition(i)) if i == index
+            ));
+            prop_assert!(matches!(
+                Updater::new(pczt)
+                    .unwrap()
+                    .update_sapling_with(|mut updater| updater
+                        .update_spend_with(index, |mut spend| spend.set_witness(other_path))),
                 Err(super::SaplingError::Updater(
                     ::sapling::pczt::UpdaterError::MismatchedWitnessPosition
                 ))
