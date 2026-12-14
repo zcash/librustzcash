@@ -5,6 +5,7 @@ use std::{
 };
 
 use ::transparent::bundle::OutPoint;
+use zcash_primitives::transaction::TxVersion;
 use zcash_primitives::transaction::fees::{
     FeeRule,
     transparent::{self, InputSize},
@@ -774,6 +775,8 @@ pub trait ChangeStrategy {
     /// the inputs from most to least preferred to spend within each pool, so that the most
     /// preferred ones are less likely to be indicated to remove.
     ///
+    /// - `tx_version`: the version of the transaction. The size of a transparent input, and
+    ///   therefore the fee, depends on the version.
     /// - `ironwood`: the Ironwood bundle view (behind the `orchard` feature). A V6
     ///   transaction carries a separate Ironwood bundle, distinct from `orchard`,
     ///   with its own action count; pass an empty view when nothing targets the
@@ -793,6 +796,7 @@ pub trait ChangeStrategy {
         &self,
         params: &P,
         target_height: TargetHeight,
+        tx_version: TxVersion,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
         transparent_inputs: &[impl transparent::InputView],
@@ -814,10 +818,13 @@ pub(crate) mod tests {
         bundle::{OutPoint, TxOut},
     };
     use zcash_keys::keys::UnifiedSpendingKey;
-    use zcash_primitives::transaction::fees::{
-        FeeRule as _,
-        transparent::{self, InputSize},
-        zip317::{GRACE_ACTIONS, minimum_fee},
+    use zcash_primitives::transaction::{
+        TxVersion,
+        fees::{
+            FeeRule as _,
+            transparent::{self, InputSize},
+            zip317::{GRACE_ACTIONS, minimum_fee},
+        },
     };
     use zcash_protocol::{
         consensus::{Network, NetworkUpgrade, Parameters},
@@ -946,9 +953,11 @@ pub(crate) mod tests {
         fn value(&self) -> Zatoshis {
             self.coin.value()
         }
-        fn serialized_size(&self) -> InputSize {
+        fn serialized_size(&self, version: TxVersion) -> InputSize {
             match self.coin.recipient_address() {
-                Some(TransparentAddress::PublicKeyHash(_)) => InputSize::STANDARD_P2PKH,
+                Some(TransparentAddress::PublicKeyHash(_)) => {
+                    InputSize::Legacy(transparent::standard_p2pkh_input_size(version))
+                }
                 _ => InputSize::Unknown(self.outpoint.clone()),
             }
         }

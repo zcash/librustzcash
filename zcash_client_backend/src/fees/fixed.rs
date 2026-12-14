@@ -2,7 +2,10 @@
 
 use core::marker::PhantomData;
 
-use zcash_primitives::transaction::fees::{fixed::FeeRule as FixedFeeRule, transparent};
+use zcash_primitives::transaction::{
+    TxVersion,
+    fees::{fixed::FeeRule as FixedFeeRule, transparent},
+};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
@@ -108,6 +111,7 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
         &self,
         params: &P,
         target_height: TargetHeight,
+        tx_version: TxVersion,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
         transparent_inputs: &[impl transparent::InputView],
@@ -137,6 +141,7 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
             None,
             wallet_meta,
             target_height,
+            tx_version,
             transparent_inputs,
             transparent_outputs,
             sapling,
@@ -163,8 +168,9 @@ mod tests {
     use crate::data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationParams};
     use crate::fees::tests::all_change_receivers;
     use ::transparent::bundle::TxOut;
-    use zcash_primitives::transaction::fees::{
-        fixed::FeeRule as FixedFeeRule, zip317::MINIMUM_FEE,
+    use zcash_primitives::transaction::{
+        TxVersion,
+        fees::{fixed::FeeRule as FixedFeeRule, zip317::MINIMUM_FEE},
     };
     use zcash_protocol::consensus::BlockHeight;
     use zcash_protocol::{
@@ -202,6 +208,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
@@ -250,6 +257,7 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,

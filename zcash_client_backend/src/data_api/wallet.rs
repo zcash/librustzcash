@@ -979,17 +979,19 @@ where
             proposed_version,
         )?,
     };
-    proposal.check_transaction_size()?;
+    // Record the requested version on the proposal so that it is carried through to transaction
+    // building, keeping a version that input selection chose when none was requested. When the
+    // proposal has none, building falls back to the version implied by the target height. The
+    // size check uses the recorded version.
+    let version = proposed_version.or(proposal.proposed_version());
+    let proposal = proposal.with_proposed_version(version);
+    proposal.check_transaction_size(params)?;
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
         lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
     }
 
-    // Record the requested version on the proposal so that it is carried through to transaction
-    // building, keeping a version that input selection chose when none was requested. When the
-    // proposal has none, building falls back to the version implied by the target height.
-    let version = proposed_version.or(proposal.proposed_version());
-    Ok(proposal.with_proposed_version(version))
+    Ok(proposal)
 }
 
 /// Returns whether `request` is worth attempting as a canonical ZIP 318 crossing: a single
@@ -1293,7 +1295,7 @@ where
         )
         .map_err(Error::from)?;
 
-    proposal.check_transaction_size()?;
+    proposal.check_transaction_size(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -1450,6 +1452,7 @@ where
                 wallet_db,
                 from_addrs,
                 target_height,
+                TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
                 confirmations_policy,
                 output_filter,
             )
@@ -1533,7 +1536,7 @@ where
         check_shielding_complete(&candidate_utxos, &spent, marginal_fee)?;
     }
 
-    proposal.check_transaction_size()?;
+    proposal.check_transaction_size(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -1835,7 +1838,7 @@ where
     // Defense-in-depth: reject oversized proposals at the build entry point, so a
     // proposal from a third-party input selector or a deserialized proposal that
     // bypassed the `propose_*` wrappers cannot reach the expensive proving path.
-    proposal.check_transaction_size()?;
+    proposal.check_transaction_size(params)?;
 
     if let Some(expiry_height) = expiry_height {
         let min_target_height = BlockHeight::from(proposal.min_target_height());
@@ -3499,7 +3502,7 @@ where
     }
 
     // Defense-in-depth: reject oversized proposals at the build entry point.
-    proposal.check_transaction_size()?;
+    proposal.check_transaction_size(params)?;
 
     let fee_rule = proposal.fee_rule();
     let min_target_height = proposal.min_target_height();

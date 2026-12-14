@@ -90,7 +90,7 @@ use zcash_protocol::PoolType;
 use {
     super::orchard::OrchardPoolTester,
     crate::data_api::{ORCHARD_SHARD_HEIGHT, wallet::propose_transfer},
-    zcash_primitives::transaction::{TxVersion, builder::BundlePadding},
+    zcash_primitives::transaction::builder::BundlePadding,
     zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
 };
 
@@ -105,9 +105,13 @@ use zcash_address::{
 #[cfg(all(feature = "orchard", not(feature = "transparent-inputs")))]
 use crate::proposal::ProposalError;
 
-// `SpendPolicy` and `BTreeMap` are used only by scenarios behind one of these two features.
+// `SpendPolicy`, `BTreeMap` and `TxVersion` are used only by scenarios behind one of these two
+// features.
 #[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
-use {crate::data_api::wallet::input_selection::SpendPolicy, std::collections::BTreeMap};
+use {
+    crate::data_api::wallet::input_selection::SpendPolicy, std::collections::BTreeMap,
+    zcash_primitives::transaction::TxVersion,
+};
 
 #[cfg(feature = "transparent-inputs")]
 use {
@@ -5852,16 +5856,21 @@ pub fn shield_transparent_to_pool_input_cap<T: ShieldedPoolTester, Dsf>(
     Dsf: DataStoreFactory,
 {
     const BLOCK_SPACE_PERCENT: u32 = 1;
-    let max_inputs = u32::try_from(
-        crate::data_api::wallet::input_selection::shielding_max_inputs(BLOCK_SPACE_PERCENT),
-    )
-    .unwrap();
 
     let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
         ds_factory,
         cache,
         TestBuilder::<(), ()>::DEFAULT_NETWORK,
     );
+
+    // The cap for the version of the shielding transaction, which sets no proposed version.
+    let max_inputs = u32::try_from(
+        crate::data_api::wallet::input_selection::shielding_max_inputs(
+            BLOCK_SPACE_PERCENT,
+            TxVersion::suggested_for_height(st.network(), h),
+        ),
+    )
+    .unwrap();
     let account_id = st.test_account().unwrap().id();
 
     // `max_inputs` further UTXOs, so that one more than the cap is available. The least
@@ -7249,16 +7258,21 @@ pub fn shield_transparent_to_pool_drains_input_cap_across_addresses<T: ShieldedP
     Dsf: DataStoreFactory,
 {
     const BLOCK_SPACE_PERCENT: u32 = 1;
-    let max_inputs = u32::try_from(
-        crate::data_api::wallet::input_selection::shielding_max_inputs(BLOCK_SPACE_PERCENT),
-    )
-    .unwrap();
 
     let (mut st, taddr1, h) = wallet_with_shieldable_utxo::<T, _, _>(
         ds_factory,
         cache,
         TestBuilder::<(), ()>::DEFAULT_NETWORK,
     );
+
+    // The cap for the version of the shielding transaction, which sets no proposed version.
+    let max_inputs = u32::try_from(
+        crate::data_api::wallet::input_selection::shielding_max_inputs(
+            BLOCK_SPACE_PERCENT,
+            TxVersion::suggested_for_height(st.network(), h),
+        ),
+    )
+    .unwrap();
     let account = st.test_account().cloned().unwrap();
     let taddr2 = next_external_taddr(st.wallet_mut(), account.id());
 

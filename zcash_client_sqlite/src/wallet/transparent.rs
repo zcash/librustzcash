@@ -46,7 +46,7 @@ use zcash_keys::{
 };
 use zcash_primitives::transaction::fees::{
     FeeRule,
-    transparent::{InputSize, InputView, p2sh_input_serialized_len},
+    transparent::{InputSize, InputView, p2sh_input_serialized_len, standard_p2pkh_input_size},
     zip317,
 };
 use zcash_protocol::{
@@ -2613,6 +2613,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     params: &P,
     account: AccountUuid,
     target_height: TargetHeight,
+    tx_version: zcash_primitives::transaction::TxVersion,
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
     address_allow_list: Option<&[TransparentAddress]>,
@@ -2693,10 +2694,12 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     let mut p2sh_items = P2shItemCache::new();
     let mut utxos = Vec::<WalletTransparentOutput<_>>::new();
     let mut accumulated_value: u64 = 0;
-    // Running total of the serialized size of the transparent inputs gathered so far.
-    // Maintained incrementally so that the fee re-computation below is O(1) per candidate
-    // UTXO rather than O(prefix length), keeping the overall gather linear.
-    let mut cumulative_input_size: usize = 0;
+    // Running totals of the serialized sizes of the legacy and post-quantum transparent inputs
+    // gathered so far. They are kept apart because the fee rule weights the two kinds
+    // differently. They are maintained incrementally so that the fee re-computation below is
+    // O(1) per candidate UTXO rather than O(prefix length), keeping the overall gather linear.
+    let mut cumulative_legacy_size: usize = 0;
+    let mut cumulative_pq_size: usize = 0;
     while let Some(row) = rows.next()? {
         // Stop once the cap on the number of transparent inputs is reached, regardless of
         // whether the value target has been met. This bounds the size of the resulting
@@ -2722,7 +2725,10 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
                 .fee_required(
                     params,
                     BlockHeight::from(target_height),
-                    [InputSize::Known(cumulative_input_size)],
+                    [
+                        InputSize::Legacy(cumulative_legacy_size),
+                        InputSize::Pq(cumulative_pq_size),
+                    ],
                     std::iter::empty::<usize>(),
                     0,
                     0,
@@ -2735,15 +2741,17 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
             }
         }
 
-        let input_size = match output.serialized_size() {
-            InputSize::Known(size) => size,
+        match output.serialized_size(tx_version) {
+            InputSize::Legacy(size) => cumulative_legacy_size += size,
+            InputSize::Pq(size) => cumulative_pq_size += size,
             // Fall back to the standard P2PKH size for inputs whose exact serialized size is
             // not known (e.g. a P2SH output with an unrecognized redeem script). This is an
             // estimate for the purposes of this gather only; the real fee is computed by the
             // caller's actual change strategy once the transaction is built.
-            InputSize::Unknown(_) => zip317::P2PKH_STANDARD_INPUT_SIZE,
-        };
-        cumulative_input_size += input_size;
+            InputSize::Unknown(_) => {
+                cumulative_legacy_size += standard_p2pkh_input_size(tx_version);
+            }
+        }
         accumulated_value = accumulated_value.saturating_add(u64::from(output.value()));
         utxos.push(output);
     }

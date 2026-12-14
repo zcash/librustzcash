@@ -10,7 +10,7 @@ use {
     transparent::bundle::OutPoint,
     zcash_keys::keys::transparent::TransparentKeyScope,
     zcash_primitives::transaction::fees::{
-        transparent as transparent_fees, transparent::InputSize, zip317::P2PKH_STANDARD_INPUT_SIZE,
+        transparent as transparent_fees, transparent::InputSize,
     },
     zcash_protocol::constants::MAX_BLOCK_BYTES,
     zip321::Payment,
@@ -876,6 +876,7 @@ impl<DbT> GreedyInputSelector<DbT> {
         &self,
         wallet_db: &DbT,
         target_height: TargetHeight,
+        tx_version: TxVersion,
         confirmations_policy: ConfirmationsPolicy,
         account: <DbT as InputSource>::AccountId,
         // The list used to filter addresses.
@@ -935,11 +936,12 @@ impl<DbT> GreedyInputSelector<DbT> {
             .select_spendable_transparent_outputs(
                 account,
                 target_height,
+                tx_version,
                 confirmations_policy,
                 coinbase,
                 address_allow_list,
                 target_value,
-                shielding_max_inputs(self.shielding_block_space_percent),
+                shielding_max_inputs(self.shielding_block_space_percent, tx_version),
                 &StandardFeeRule::Zip317,
                 LockFilter::Policy(locked_input_policy),
             )
@@ -954,9 +956,12 @@ impl<DbT> GreedyInputSelector<DbT> {
 /// given the configured fraction of a block's space (as an integer percentage) that its
 /// inputs may occupy. Used to bound both shielding transactions and the transparent gather
 /// for general (non-shielding) transfers.
+///
+/// The bound counts each input at the standard P2PKH input size for `tx_version`.
 #[cfg(feature = "transparent-inputs")]
-pub(crate) fn shielding_max_inputs(block_space_percent: u32) -> usize {
-    (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100) / P2PKH_STANDARD_INPUT_SIZE
+pub(crate) fn shielding_max_inputs(block_space_percent: u32, tx_version: TxVersion) -> usize {
+    (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100)
+        / transparent_fees::standard_p2pkh_input_size(tx_version)
 }
 
 impl<DbT> Default for GreedyInputSelector<DbT> {
@@ -1153,6 +1158,12 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             }
         }
 
+        let tx_version = proposed_version
+            .or(pays_pq_receiver.then_some(TxVersion::V7))
+            .unwrap_or_else(|| {
+                TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
+            });
+
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent_inputs = vec![];
         #[cfg(feature = "transparent-inputs")]
@@ -1168,6 +1179,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 self.gather_transparent::<ChangeT>(
                     wallet_db,
                     target_height,
+                    tx_version,
                     confirmations_policy,
                     account,
                     address_allow_list.as_deref(),
@@ -1378,6 +1390,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         .compute_balance::<_, DbT::NoteRef>(
                             params,
                             target_height,
+                            tx_version,
                             anchor_height,
                             zip318,
                             &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
@@ -1419,6 +1432,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     let tr1_balance = change_strategy.compute_balance::<_, DbT::NoteRef>(
                         params,
                         target_height,
+                        tx_version,
                         anchor_height,
                         zip318,
                         &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
@@ -1489,6 +1503,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             let tr0_balance = change_strategy.compute_balance(
                 params,
                 target_height,
+                tx_version,
                 anchor_height,
                 zip318,
                 &transparent_inputs,
@@ -1632,11 +1647,15 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             .select_spendable_transparent_outputs(
                                 account,
                                 target_height,
+                                tx_version,
                                 confirmations_policy,
                                 transparent.coinbase().into(),
                                 address_allow_list.as_deref(),
                                 TargetValue::AtLeast(required),
-                                shielding_max_inputs(self.shielding_block_space_percent),
+                                shielding_max_inputs(
+                                    self.shielding_block_space_percent,
+                                    tx_version,
+                                ),
                                 &StandardFeeRule::Zip317,
                                 LockFilter::Policy(spend_policy.locked_input_policy()),
                             )
@@ -2078,7 +2097,16 @@ where
                 let tr1_fee = fee_rule.fee_required(
                     params,
                     BlockHeight::from(target_height),
-                    [InputSize::Known(P2PKH_STANDARD_INPUT_SIZE)],
+                    // A TEX payment does not set a proposed version, so the second
+                    // transaction uses the version suggested at the target height.
+                    [InputSize::Legacy(
+                        transparent_fees::standard_p2pkh_input_size(
+                            TxVersion::suggested_for_height(
+                                params,
+                                BlockHeight::from(target_height),
+                            ),
+                        ),
+                    )],
                     [P2PKH_STANDARD_OUTPUT_SIZE],
                     0,
                     0,
@@ -2325,6 +2353,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
         wallet_db: &DbT,
         source_addrs: &[TransparentAddress],
         target_height: TargetHeight,
+        tx_version: TxVersion,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
     ) -> Result<
@@ -2337,7 +2366,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
             target_height,
             confirmations_policy,
             output_filter,
-            shielding_max_inputs(self.shielding_block_space_percent),
+            shielding_max_inputs(self.shielding_block_space_percent, tx_version),
             &self.locked_input_policy,
         )
     }
@@ -2374,6 +2403,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             wallet_db,
             source_addrs,
             target_height,
+            TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
             confirmations_policy,
             output_filter,
         )?;
@@ -2446,6 +2476,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         // of transparent inputs; `gather_shielding_inputs` applies the more restrictive of the two,
         // keeping the highest-value UTXOs first. When `limit` is `Some(0)` this empties the set, and
         // the subsequent `InsufficientFunds` check fires; this is the documented behavior.
+        let tx_version = TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
         let transparent_inputs = gather_shielding_inputs::<DbT, FeeRuleT::Error>(
             wallet_db,
             source_addrs,
@@ -2454,9 +2485,10 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             // as coinbase txs require 100, which will be enforced by note selection.
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::CoinbaseOnly,
-            limit
-                .unwrap_or(usize::MAX)
-                .min(shielding_max_inputs(self.shielding_block_space_percent)),
+            limit.unwrap_or(usize::MAX).min(shielding_max_inputs(
+                self.shielding_block_space_percent,
+                tx_version,
+            )),
             &self.locked_input_policy,
         )?;
 
@@ -2515,7 +2547,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
                 BlockHeight::from(target_height),
                 transparent_inputs
                     .iter()
-                    .map(transparent_fees::InputView::serialized_size),
+                    .map(|input| transparent_fees::InputView::serialized_size(input, tx_version)),
                 std::iter::empty::<usize>(),
                 0,
                 sapling_output_count,
@@ -2835,6 +2867,7 @@ where
     change_strategy.compute_balance(
         params,
         target_height,
+        TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
         anchor_height,
         zip318,
         transparent_inputs,
@@ -2851,16 +2884,22 @@ where
 
 #[cfg(all(test, feature = "transparent-inputs"))]
 mod tests {
+    use zcash_primitives::transaction::TxVersion;
+
     use super::shielding_max_inputs;
 
     #[test]
     fn shielding_max_inputs_from_block_space_percent() {
-        // max_inputs = (MAX_BLOCK_BYTES * percent / 100) / P2PKH_STANDARD_INPUT_SIZE
-        //            = (2_000_000 * percent / 100) / 150
-        assert_eq!(shielding_max_inputs(0), 0);
-        assert_eq!(shielding_max_inputs(1), 133); // 20_000 / 150
-        assert_eq!(shielding_max_inputs(10), 1333); // 200_000 / 150
-        assert_eq!(shielding_max_inputs(100), 13333); // 2_000_000 / 150
+        // max_inputs = (MAX_BLOCK_BYTES * percent / 100) / the standard P2PKH input size
+        for version in [TxVersion::V5, TxVersion::V6] {
+            assert_eq!(shielding_max_inputs(0, version), 0);
+            assert_eq!(shielding_max_inputs(1, version), 133); // 20_000 / 150
+            assert_eq!(shielding_max_inputs(10, version), 1333); // 200_000 / 150
+            assert_eq!(shielding_max_inputs(100, version), 13333); // 2_000_000 / 150
+        }
+        assert_eq!(shielding_max_inputs(1, TxVersion::V7), 132); // 20_000 / 151
+        assert_eq!(shielding_max_inputs(10, TxVersion::V7), 1324); // 200_000 / 151
+        assert_eq!(shielding_max_inputs(100, TxVersion::V7), 13245); // 2_000_000 / 151
     }
 }
 
@@ -3264,6 +3303,7 @@ mod greedy_selection_tests {
                 &self,
                 _params: &P,
                 _target_height: TargetHeight,
+                _tx_version: TxVersion,
                 _anchor_height: BlockHeight,
                 _zip318: &PoolMigrationParams,
                 _transparent_inputs: &[impl transparent_fees::InputView],
@@ -3327,6 +3367,7 @@ mod greedy_selection_tests {
                 &self,
                 _params: &P,
                 _target_height: TargetHeight,
+                _tx_version: TxVersion,
                 _anchor_height: BlockHeight,
                 _zip318: &PoolMigrationParams,
                 _transparent_inputs: &[impl transparent_fees::InputView],

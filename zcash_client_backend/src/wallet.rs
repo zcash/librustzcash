@@ -385,7 +385,12 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
     /// Sets the known serialized input size for this output.
     ///
     /// This should be used for P2SH outputs where the wallet knows the redeem script
-    /// and can compute the expected input size for fee calculation.
+    /// and can compute the expected input size for fee calculation. `size` is the size of an
+    /// input that spends this output in a transaction of version 6 or earlier; the fee
+    /// computation adds the sighash information of a v7 input. The fee computation ignores
+    /// `size` for a P2PKH output, and uses the [ZIP 317] standard P2PKH input size instead.
+    ///
+    /// [ZIP 317]: https://zips.z.cash/zip-0317
     pub fn with_known_input_size(mut self, size: usize) -> Self {
         self.known_input_size = Some(size);
         self
@@ -660,32 +665,33 @@ impl<AccountId: Debug> transparent_fees::InputView for WalletTransparentOutput<A
     fn value(&self) -> Zatoshis {
         self.txout.value()
     }
-    fn serialized_size(&self) -> transparent_fees::InputSize {
-        match self.known_input_size {
-            Some(size) => transparent_fees::InputSize::Known(size),
-            None => {
-                match zcash_script::script::PubKey::parse(&self.txout.script_pubkey().0)
-                    .ok()
-                    .as_ref()
-                    .and_then(zcash_script::solver::standard)
-                {
-                    Some(zcash_script::solver::ScriptKind::PubKeyHash { .. }) => {
-                        transparent_fees::InputSize::STANDARD_P2PKH
-                    }
-                    Some(zcash_script::solver::ScriptKind::ScriptHash { .. }) => {
-                        // P2SH input size depends on the redeem script, which the
-                        // wallet must set via `with_known_input_size` (the SQLite
-                        // backend does this by reading the redeem script from the DB
-                        // and computing the exact size via
-                        // `p2sh_input_serialized_len`). Without it we cannot
-                        // determine the exact input size; return `Unknown` so the
-                        // estimator falls back to the consensus-maximum input size
-                        // rather than guessing.
-                        transparent_fees::InputSize::Unknown(self.outpoint.clone())
-                    }
-                    _ => transparent_fees::InputSize::Unknown(self.outpoint.clone()),
-                }
+    fn serialized_size(
+        &self,
+        version: zcash_primitives::transaction::TxVersion,
+    ) -> transparent_fees::InputSize {
+        let script_kind = zcash_script::script::PubKey::parse(&self.txout.script_pubkey().0)
+            .ok()
+            .as_ref()
+            .and_then(zcash_script::solver::standard);
+        match (script_kind, self.known_input_size) {
+            // The standard P2PKH size applies whatever size the wallet recorded, so that this
+            // size agrees with the size the transaction builder uses.
+            (Some(zcash_script::solver::ScriptKind::PubKeyHash { .. }), _) => {
+                transparent_fees::InputSize::Legacy(transparent_fees::standard_p2pkh_input_size(
+                    version,
+                ))
             }
+            // The recorded size excludes the sighash information of a v7 input. A recorded size
+            // near `usize::MAX` saturates, and the fee computation then reports an overflow.
+            (_, Some(size)) => transparent_fees::InputSize::Legacy(
+                size.saturating_add(transparent_fees::sighash_info_size(version)),
+            ),
+            // P2SH input size depends on the redeem script, which the wallet must set via
+            // `with_known_input_size` (the SQLite backend does this by reading the redeem
+            // script from the DB and computing the exact size via `p2sh_input_serialized_len`).
+            // Without it we cannot determine the exact input size; return `Unknown` so the
+            // estimator falls back to the consensus-maximum input size rather than guessing.
+            (_, None) => transparent_fees::InputSize::Unknown(self.outpoint.clone()),
         }
     }
 }
