@@ -369,7 +369,7 @@ pub(crate) fn issue_address<P: consensus::Parameters>(
         });
     };
     let key_index = decode_key_index::<PqKeyIndex>(key_index)?;
-    let receiver = decode_receiver(&receiver_bytes, key_index)?;
+    let receiver = decode_receiver(&receiver_bytes)?;
     let uivk = account.uivk();
     let listed_receiver = uivk.pq_p2sh().and_then(|list| {
         let index = usize::try_from(key_index.to_u32()).ok()?;
@@ -399,14 +399,13 @@ pub(crate) fn issue_address<P: consensus::Parameters>(
     Ok((ua, key_index))
 }
 
-fn decode_receiver(
-    bytes: &[u8],
-    key_index: PqKeyIndex,
-) -> Result<PqP2shReceiver, SqliteClientError> {
+/// Decodes a stored post-quantum P2SH receiver, or returns [`SqliteClientError::CorruptedData`]
+/// if `bytes` does not have the length of one.
+pub(super) fn decode_receiver(bytes: &[u8]) -> Result<PqP2shReceiver, SqliteClientError> {
+    let len = bytes.len();
     let bytes = bytes.try_into().map_err(|_| {
         SqliteClientError::CorruptedData(format!(
-            "Invalid post-quantum receiver at key index {}",
-            key_index.to_u32()
+            "Invalid post-quantum P2SH receiver length: {len}"
         ))
     })?;
     Ok(PqP2shReceiver::from_bytes(bytes))
@@ -415,27 +414,36 @@ fn decode_receiver(
 #[cfg(test)]
 mod tests {
     use assert_matches::assert_matches;
+    use proptest::prelude::*;
     use rusqlite::{OptionalExtension as _, named_params};
     use zcash_address::unified::{
         Encoding as _, Ivk, MetadataItem, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision,
         Typecode, Uitem, Uivk,
     };
-    use zcash_client_backend::data_api::{
-        Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletRead, WalletWrite,
-        testing::{TestBuilder, TestState},
+    use zcash_client_backend::{
+        data_api::{
+            Account as _, AccountBirthday, AccountPurpose, AccountSource, Balance, CoinbaseFilter,
+            InputSource as _, TargetValue, TransactionDataRequest, TransparentKeyOrigin,
+            WalletRead, WalletWrite,
+            testing::{TestBuilder, TestState},
+            wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+        },
+        fees::StandardFeeRule,
+        wallet::{WalletTransparentCoin, WalletTransparentOutput, testing::arb_pq_wallet_output},
     };
     use zcash_keys::{
-        address::UnifiedAddress,
+        address::{Address, TransparentReceiver, UnifiedAddress},
         keys::{
             AddressGenerationError, ReceiverRequirement, ReceiverRequirements,
             UnifiedAddressRequest, UnifiedIncomingViewingKey, UnifiedSpendingKey,
             transparent::{pq::PqKeyIndex, window::SETTLEMENT_DEPTH},
         },
     };
-    use zcash_primitives::block::BlockHash;
+    use zcash_primitives::{block::BlockHash, transaction::TxVersion};
     use zcash_protocol::{
         consensus::{BlockHeight, Parameters as _},
         local_consensus::LocalNetwork,
+        value::{Zatoshis, testing::arb_zatoshis},
     };
     use zip32::DiversifierIndex;
 
@@ -446,11 +454,14 @@ mod tests {
             BlockCache,
             db::{TestDb, TestDbFactory},
         },
-        wallet::{KeyScope, ViewingKey, add_account, encoding::encode_diversifier_index_be},
+        wallet::{
+            KeyScope, ViewingKey, add_account,
+            encoding::{TransparentCoinKind, encode_diversifier_index_be},
+        },
     };
 
-    #[cfg(feature = "orchard")]
-    use zcash_keys::address::Address;
+    #[cfg(not(feature = "spend-index"))]
+    use zcash_client_backend::data_api::OutputStatusFilter;
 
     #[cfg(feature = "pq-transparent-tests")]
     use {
@@ -581,9 +592,9 @@ mod tests {
         mined: bool,
     ) {
         let conn = &st.wallet().db().conn;
-        let (row_id, account_ref): (i64, i64) = conn
+        let (row_id, account_ref, receiver): (i64, i64, Vec<u8>) = conn
             .query_row(
-                "SELECT a.id, a.account_id
+                "SELECT a.id, a.account_id, a.cached_pq_p2sh_receiver
                  FROM addresses a
                  JOIN accounts ON accounts.id = a.account_id
                  WHERE accounts.uuid = :account_uuid AND a.key_scope = :key_scope
@@ -593,7 +604,7 @@ mod tests {
                     ":key_scope": KeyScope::PqExternal.encode(),
                     ":key_index": key_index.to_u32(),
                 ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
         let observed_at = u32::from(st.wallet().chain_height().unwrap().unwrap());
@@ -609,11 +620,16 @@ mod tests {
             .unwrap();
         conn.execute(
             "INSERT INTO transparent_received_outputs (
-                transaction_id, output_index, account_id, address, script, value_zat, address_id
-             ) VALUES (:tx_id, 0, :account_id, 'unused', x'', 10000, :address_id)",
+                transaction_id, output_index, account_id, address, coin_kind, script, value_zat,
+                address_id
+             ) VALUES (
+                :tx_id, 0, :account_id, 'unused', :coin_kind, :receiver, 10000, :address_id
+             )",
             named_params![
                 ":tx_id": tx_id,
                 ":account_id": account_ref,
+                ":coin_kind": TransparentCoinKind::PqP2sh.encode(),
+                ":receiver": receiver,
                 ":address_id": row_id,
             ],
         )
@@ -1469,6 +1485,248 @@ mod tests {
             Err(SqliteClientError::PqWindowFull(range)) if range == (index(0)..=index(0))
         );
         assert_eq!(exposure_height(&st, account, KeyScope::PqExternal, 1), None);
+    }
+
+    /// The post-quantum P2SH receiver that `output` pays.
+    fn paid_receiver<A>(output: &WalletTransparentOutput<A>) -> PqP2shReceiver {
+        match output.recipient() {
+            TransparentReceiver::PqP2sh(receiver) => receiver,
+            TransparentReceiver::Legacy(_) => panic!("the output pays a legacy receiver"),
+        }
+    }
+
+    /// The coin of `output` at the same outpoint, mined at the chain tip, without the account
+    /// data that only the wallet knows.
+    fn received_at_tip(
+        st: &TestStateT,
+        output: &WalletTransparentOutput<u32>,
+    ) -> WalletTransparentOutput<AccountUuid> {
+        let WalletTransparentCoin::Pq(coin) = output.coin() else {
+            panic!("the output holds a legacy coin");
+        };
+        let outpoint = output.outpoint().clone();
+        let receiver = paid_receiver(output);
+        let mined_height = st.wallet().chain_height().unwrap();
+        WalletTransparentOutput::from_pq_parts(
+            outpoint,
+            coin.clone(),
+            receiver,
+            mined_height,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    /// The height of the block after the chain tip.
+    fn next_height(st: &TestStateT) -> TargetHeight {
+        TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1)
+    }
+
+    /// The balance of `receiver`, with the origin of its key, counting coins with one
+    /// confirmation as spendable.
+    fn receiver_balance(
+        st: &TestStateT,
+        account: AccountUuid,
+        receiver: PqP2shReceiver,
+    ) -> Option<(TransparentKeyOrigin, Balance)> {
+        let target_height = next_height(st);
+        st.wallet()
+            .get_transparent_balances(account, target_height, ConfirmationsPolicy::MIN)
+            .unwrap()
+            .remove(&TransparentReceiver::from(receiver))
+    }
+
+    fn coin_count(st: &TestStateT) -> i64 {
+        st.wallet()
+            .db()
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM transparent_received_outputs",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    proptest! {
+        // Each case builds a wallet database.
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        #[test]
+        fn received_pq_coin_is_returned_and_counted(
+            generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+        ) {
+            let mut st = setup();
+            let exp_account = st.test_account().unwrap().id();
+            let receiver = paid_receiver(&generated);
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(exp_account, PqKeyIndex::ZERO, &[receiver])
+                .unwrap();
+            let exp_receiver = TransparentReceiver::from(receiver);
+            let exp_value = generated.value();
+
+            let output = received_at_tip(&st, &generated);
+            let outpoint = output.outpoint();
+            st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+
+            // The coin.
+            let target_height = next_height(&st);
+            let stored = st
+                .wallet()
+                .get_unspent_transparent_output(output.outpoint(), target_height)
+                .unwrap()
+                .unwrap();
+            prop_assert_eq!(stored.coin(), generated.coin());
+            prop_assert_eq!(stored.recipient(), exp_receiver);
+            prop_assert_eq!(stored.recipient_account(), Some(&exp_account));
+            prop_assert_eq!(stored.mined_height(), output.mined_height());
+
+            // The balances of the receiver and of the account.
+            let balance = receiver_balance(&st, exp_account, receiver);
+            if exp_value == Zatoshis::ZERO {
+                prop_assert_eq!(balance, None);
+            } else {
+                let (origin, balance) = balance.unwrap();
+                prop_assert_eq!(origin, TransparentKeyOrigin::PqExternal);
+                prop_assert_eq!((balance.total() + balance.uneconomic_value()).unwrap(), exp_value);
+            }
+            let summary = st
+                .wallet()
+                .get_wallet_summary(ConfirmationsPolicy::MIN)
+                .unwrap()
+                .unwrap();
+            let unshielded = summary.account_balances()[&exp_account].unshielded_balance();
+            let counted = (unshielded.total() + unshielded.uneconomic_value()).unwrap();
+            prop_assert_eq!(counted, exp_value);
+
+            // The transaction history.
+            let exp_address = Address::from(exp_receiver).encode(st.network());
+            let (address, value): (String, u64) = st
+                .wallet()
+                .db()
+                .conn
+                .query_row(
+                    "SELECT to_address, value FROM v_tx_outputs
+                     WHERE txid = :txid AND output_index = :output_index",
+                    named_params![":txid": outpoint.hash(), ":output_index": outpoint.n()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            prop_assert_eq!(address, exp_address);
+            prop_assert_eq!(value, u64::from(exp_value));
+
+            // Input selection does not cover the coin.
+            let selected = st
+                .wallet()
+                .select_spendable_transparent_outputs(
+                    exp_account,
+                    target_height,
+                    TxVersion::V7,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    None,
+                    TargetValue::AtLeast(Zatoshis::const_from_u64(zcash_protocol::value::MAX_MONEY)),
+                    usize::MAX,
+                    &StandardFeeRule::Zip317,
+                    LockFilter::Unfiltered,
+                )
+                .unwrap();
+            prop_assert_eq!(selected, vec![]);
+        }
+
+        #[test]
+        fn spent_pq_coin_is_not_counted(
+            generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+            spent_before_receipt in any::<bool>(),
+        ) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            let receiver = paid_receiver(&generated);
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+                .unwrap();
+            let output = received_at_tip(&st, &generated);
+            let (spend_height, _, _) =
+                st.generate_next_block_transparent(std::slice::from_ref(output.outpoint()), &[]);
+
+            if spent_before_receipt {
+                st.scan_cached_blocks(spend_height, 1);
+                st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+            } else {
+                st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+                st.scan_cached_blocks(spend_height, 1);
+            }
+
+            let target_height = next_height(&st);
+            let unspent = st
+                .wallet()
+                .get_unspent_transparent_output(output.outpoint(), target_height)
+                .unwrap();
+            prop_assert_eq!(unspent, None);
+            prop_assert_eq!(receiver_balance(&st, account, receiver), None);
+        }
+
+        #[test]
+        fn transaction_data_requests_admit_a_pq_coin(
+            generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+        ) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            let receiver = paid_receiver(&generated);
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+                .unwrap();
+            let output = received_at_tip(&st, &generated);
+            st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+
+            // The coin was observed unspent at the chain tip, so the search for its spend
+            // starts with the next block.
+            let (next_height, _) = st.generate_empty_block();
+            st.scan_cached_blocks(next_height, 1);
+            let requests = st.wallet().transaction_data_requests().unwrap();
+
+            #[cfg(feature = "spend-index")]
+            {
+                let outpoint = output.outpoint().clone();
+                prop_assert!(requests.contains(&TransactionDataRequest::GetSpendingTx(outpoint)));
+            }
+            // An address-based request cannot name a post-quantum receiver, so the wallet makes
+            // no request for the spend. The remaining requests check its ephemeral addresses.
+            #[cfg(not(feature = "spend-index"))]
+            for request in requests {
+                if let TransactionDataRequest::TransactionsInvolvingAddress(request) = request {
+                    prop_assert_eq!(request.output_status_filter(), &OutputStatusFilter::Unspent);
+                }
+            }
+        }
+
+        #[test]
+        fn put_received_pq_coin_rolls_back_on_error(
+            generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+        ) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            let receiver = paid_receiver(&generated);
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+                .unwrap();
+            let output = received_at_tip(&st, &generated);
+            let exp_requests = st.wallet().transaction_data_requests().unwrap();
+
+            let result = st.wallet_mut().db_mut().transactionally(|wdb| {
+                wdb.put_received_transparent_utxo(&output)?;
+                Err::<(), _>(SqliteClientError::CorruptedData("forced rollback".to_owned()))
+            });
+
+            prop_assert!(matches!(result, Err(SqliteClientError::CorruptedData(_))));
+            prop_assert_eq!(coin_count(&st), 0);
+            let exposure = exposure_height(&st, account, KeyScope::PqExternal, 0);
+            prop_assert_eq!(exposure, None);
+            let requests = st.wallet().transaction_data_requests().unwrap();
+            prop_assert_eq!(requests, exp_requests);
+        }
     }
 
     #[cfg(feature = "pq-transparent-tests")]

@@ -27,7 +27,7 @@ use zcash_client_backend::wallet::{
     TransparentAddressObservation, TransparentInvolvement, WalletTransparentOutput,
 };
 use zcash_keys::{
-    address::Address,
+    address::{Address, TransparentReceiver},
     encoding::AddressCodec,
     keys::transparent::{
         NonHardenedChildIndex,
@@ -42,7 +42,7 @@ use zcash_protocol::{
 };
 
 use super::{
-    GapAdvance, get_wallet_transparent_output, lower_account_birthday, mark_transparent_utxo_spent,
+    GapAdvance, get_received_output_value, lower_account_birthday, mark_transparent_utxo_spent,
     put_transparent_output, queue_transparent_spend_detection,
 };
 use crate::{
@@ -423,7 +423,7 @@ fn reconcile_output<P: consensus::Parameters>(
     queue_transparent_spend_detection(
         conn,
         params,
-        involvement.address,
+        TransparentReceiver::from(involvement.address),
         involvement.tx_ref,
         involvement.item_index,
     )?;
@@ -434,7 +434,7 @@ fn reconcile_output<P: consensus::Parameters>(
     // data first.
     if involvement.tx_has_raw {
         queue_prevout_retrieval(conn, involvement.tx_ref)?;
-        recompute_dependent_fees(conn, params, involvement.tx_ref)?;
+        recompute_dependent_fees(conn, involvement.tx_ref)?;
     } else {
         queue_tx_retrieval(conn, std::iter::once(involvement.txid), None)?;
     }
@@ -611,9 +611,8 @@ fn queue_prevout_retrieval(
 ///
 /// Recognizing an output supplies the value of an input to every transaction that spends it,
 /// which may be the last value such a transaction's fee computation was missing.
-fn recompute_dependent_fees<P: consensus::Parameters>(
+fn recompute_dependent_fees(
     conn: &rusqlite::Transaction<'_>,
-    params: &P,
     tx_ref: TxRef,
 ) -> Result<(), SqliteClientError> {
     // This deliberately does not reuse `get_txs_spending_transparent_outputs_of`, which resolves
@@ -643,12 +642,9 @@ fn recompute_dependent_fees<P: consensus::Parameters>(
             continue;
         };
 
-        let fee = match spending_tx.fee_paid(|outpoint| {
-            Ok::<_, SqliteClientError>(
-                get_wallet_transparent_output(conn, params, outpoint, None)?
-                    .map(|out| out.txout().value()),
-            )
-        }) {
+        // A migration runs this function before `transparent_received_outputs` has a `coin_kind`
+        // column, so it reads only the value of each spent output.
+        let fee = match spending_tx.fee_paid(|outpoint| get_received_output_value(conn, outpoint)) {
             Ok(fee) => fee,
             // A stored transaction whose value balances do not sum within range has no fee to
             // compute. That is bad data of the same kind as bytes that do not parse, and is

@@ -885,19 +885,25 @@ CREATE UNIQUE INDEX idx_orchard_ironwood_migrations_account ON orchard_ironwood_
 /// ### Columns:
 /// - `id`: Primary key
 /// - `transaction_id`: Reference to the transaction in which this TXO was created
-/// - `output_index`: The output index of this TXO in the transaction referred to by `transaction_id`
+/// - `output_index`: The output index of this TXO in the transaction referred to by `transaction_id`.
+///   The outpoint numbering of a transaction counts its legacy transparent outputs first, and then
+///   its post-quantum outputs.
 /// - `account_id`: The account that controls spend authority for this TXO
 /// - `address`: The address to which this TXO was sent. We store this address to make querying
 ///   for UTXOs for a single address easier, because when shielding we always select UTXOs
 ///   for only a single address at a time to prevent linking addresses in the shielding
 ///   transaction.
-/// - `script`: The full txout script
+/// - `script`: For a legacy output (`coin_kind = 0`), the full txout script. For a post-quantum
+///   output (`coin_kind = 1`), the post-quantum P2SH receiver that the output pays: the scheme
+///   byte followed by the 32-byte commitment.
 /// - `value_zat`: The value of the TXO in zatoshis
 /// - `max_observed_unspent_height`: The maximum block height at which this TXO was observed to be
 ///   a member of the UTXO set as of the end of the block.
 /// - `address_id`: a foreign key to the address that this note was sent to; non-null because
 ///   we can only find transparent outputs for known addresses (and therefore we must record
-///   both internal and external addresses in the `addresses` table).
+///   both internal and external addresses in the `addresses` table). For a post-quantum output, the
+///   address is the row with `key_scope = -2` that holds the receiver of the output.
+/// - `coin_kind`: `0` for a legacy transparent output, and `1` for a post-quantum output.
 pub(super) const TABLE_TRANSPARENT_RECEIVED_OUTPUTS: &str = r#"
 CREATE TABLE "transparent_received_outputs" (
     id INTEGER PRIMARY KEY,
@@ -914,6 +920,10 @@ CREATE TABLE "transparent_received_outputs" (
         REFERENCES addresses(id) ON DELETE CASCADE,
     lock_expiry_height INTEGER,
     lock_owner BLOB,
+    coin_kind INTEGER NOT NULL DEFAULT 0 CHECK (
+        coin_kind = 0
+        OR (coin_kind = 1 AND typeof(script) = 'blob' AND length(script) = 33)
+    ),
     UNIQUE (transaction_id, output_index)
 )"#;
 pub(super) const INDEX_TRANSPARENT_RECEIVED_OUTPUTS_ACCOUNT: &str = r#"
@@ -1906,9 +1916,10 @@ WITH unioned AS (
            from_account.uuid            AS from_account_uuid,
            to_account.uuid              AS to_account_uuid,
            -- for a transparent output, the address at which it was received is
-           -- the transparent receiver itself, not a unified address containing it
+           -- the transparent receiver itself, not a unified address containing it;
+           -- a post-quantum receiver has no encoding other than a unified address
            CASE ro.pool
-                WHEN 0 THEN a.cached_transparent_receiver_address
+                WHEN 0 THEN COALESCE(a.cached_transparent_receiver_address, a.address)
                 ELSE a.address
            END                          AS to_address,
            0                            AS is_sent_row,

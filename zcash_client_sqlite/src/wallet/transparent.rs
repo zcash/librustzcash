@@ -16,7 +16,7 @@ use tracing::{debug, warn};
 
 use transparent::{
     address::{Script, TransparentAddress},
-    bundle::{OutPoint, TxOut},
+    bundle::{OutPoint, TxOut, pq as pq_bundle},
 };
 use zcash_address::unified::{Ivk, Uivk};
 use zcash_client_backend::{
@@ -68,7 +68,7 @@ use {
 use super::{
     KeyScope, account_birthday_internal, chain_tip_height,
     encoding::{
-        ReceiverFlags, decode_diversifier_index_be, decode_epoch_seconds,
+        ReceiverFlags, TransparentCoinKind, decode_diversifier_index_be, decode_epoch_seconds,
         encode_diversifier_index_be, epoch_seconds,
     },
     get_account_ids, get_account_internal,
@@ -2011,7 +2011,8 @@ fn to_unspent_transparent_output(
     txid_bytes.copy_from_slice(&txid);
 
     let index: u32 = row.get("output_index")?;
-    let script_pubkey = Script(script::Code(row.get("script")?));
+    let script: Vec<u8> = row.get("script")?;
+    let coin_kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
     let raw_value: i64 = row.get("value_zat")?;
     let value = Zatoshis::from_nonnegative_i64(raw_value).map_err(|_| {
         SqliteClientError::CorruptedData(format!("Invalid UTXO value: {raw_value}"))
@@ -2030,19 +2031,64 @@ fn to_unspent_transparent_output(
         .map(|(account, _)| account);
 
     let outpoint = OutPoint::new(txid_bytes, index);
-    WalletTransparentOutput::from_parts(
-        outpoint,
-        TxOut::new(value, script_pubkey),
-        height.map(BlockHeight::from),
-        Some(account_id),
-        key_scope,
-        funding_account,
-    )
-    .ok_or_else(|| {
-        SqliteClientError::CorruptedData(
-            "Txout script_pubkey value did not correspond to a P2PKH or P2SH address".to_string(),
-        )
-    })
+    let mined_height = height.map(BlockHeight::from);
+    match coin_kind {
+        TransparentCoinKind::Legacy => {
+            let txout = TxOut::new(value, Script(script::Code(script)));
+            WalletTransparentOutput::from_parts(
+                outpoint,
+                txout,
+                mined_height,
+                Some(account_id),
+                key_scope,
+                funding_account,
+            )
+            .ok_or_else(|| {
+                SqliteClientError::CorruptedData(
+                    "Txout script_pubkey value did not correspond to a P2PKH or P2SH address"
+                        .to_string(),
+                )
+            })
+        }
+        TransparentCoinKind::PqP2sh => {
+            let receiver = pq::decode_receiver(&script)?;
+            let scheme = pq_bundle::Scheme::from_byte(receiver.scheme().to_u8());
+            let commitment = pq_bundle::Commitment::from_bytes(*receiver.commitment());
+            let coin = pq_bundle::Output::new(value, scheme, commitment);
+            WalletTransparentOutput::from_pq_parts(
+                outpoint,
+                coin,
+                receiver,
+                mined_height,
+                Some(account_id),
+                key_scope,
+                funding_account,
+            )
+            .ok_or_else(|| {
+                SqliteClientError::CorruptedData(
+                    "Post-quantum coin did not match its receiver".to_string(),
+                )
+            })
+        }
+    }
+}
+
+/// Returns the receiver of the coin in `row`, from its columns `address`, `script` and
+/// `coin_kind`.
+fn decode_coin_receiver<P: consensus::Parameters>(
+    params: &P,
+    row: &Row,
+) -> Result<TransparentReceiver, SqliteClientError> {
+    match TransparentCoinKind::decode(row.get("coin_kind")?)? {
+        TransparentCoinKind::Legacy => {
+            let address = TransparentAddress::decode(params, &row.get::<_, String>("address")?)?;
+            Ok(TransparentReceiver::Legacy(address))
+        }
+        TransparentCoinKind::PqP2sh => {
+            let receiver = pq::decode_receiver(&row.get::<_, Vec<u8>>("script")?)?;
+            Ok(TransparentReceiver::PqP2sh(receiver))
+        }
+    }
 }
 
 // Generates a SQL expression that returns the identifiers of all spent UTXOS in the wallet.
@@ -2164,6 +2210,34 @@ pub(crate) fn excluding_immature_coinbase_outputs(tx: &str) -> String {
         "#
     )
 }
+
+/// Returns the value of the transparent output that the wallet received at `outpoint`, if any.
+pub(crate) fn get_received_output_value(
+    conn: &rusqlite::Connection,
+    outpoint: &OutPoint,
+) -> Result<Option<Zatoshis>, SqliteClientError> {
+    let value: Option<i64> = conn
+        .prepare_cached(
+            "SELECT u.value_zat
+             FROM transparent_received_outputs u
+             JOIN transactions t ON t.id_tx = u.transaction_id
+             WHERE t.txid = :txid
+             AND u.output_index = :output_index",
+        )?
+        .query_row(
+            named_params![":txid": outpoint.hash(), ":output_index": outpoint.n()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    value
+        .map(|value| {
+            Zatoshis::from_nonnegative_i64(value).map_err(|_| {
+                SqliteClientError::CorruptedData(format!("Invalid UTXO value: {value}"))
+            })
+        })
+        .transpose()
+}
+
 /// Get information about a transparent output controlled by the wallet.
 ///
 /// This is a direct lookup by `outpoint`, not a selection query, so it does not filter on lock
@@ -2185,7 +2259,7 @@ pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
     // way to detect the circumstance related to anchor invalidation at present, but it should be
     // vanishingly rare as the vast majority of rewinds are of a single block.
     let mut stmt_select_utxo = conn.prepare_cached(&format!(
-        "SELECT t.txid, u.output_index, u.script,
+        "SELECT t.txid, u.output_index, u.script, u.coin_kind,
                 u.value_zat, addresses.key_scope,
                 accounts.uuid AS account_uuid,
                 u.transaction_id AS creating_tx_id,
@@ -2247,7 +2321,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
     order_by_sql: &str,
 ) -> String {
     format!(
-        "SELECT t.txid, u.output_index, u.script,
+        "SELECT t.txid, u.output_index, u.script, u.coin_kind,
                 u.value_zat, addresses.key_scope,
                 accounts.uuid AS account_uuid,
                 u.transaction_id AS creating_tx_id,
@@ -2262,6 +2336,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
          JOIN accounts ON accounts.id = u.account_id
          JOIN addresses ON addresses.id = u.address_id
          WHERE {address_predicate_sql}
+         AND u.coin_kind = {legacy_coin_kind} -- input selection covers legacy coins only
          AND u.value_zat > :min_value
          AND ({}) -- the transaction is mined or unexpired with minconf 0
          AND u.id NOT IN ({}) -- and the output is unspent
@@ -2286,6 +2361,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
         foreign_scope = KeyScope::Foreign.encode(),
+        legacy_coin_kind = TransparentCoinKind::Legacy.encode(),
     )
 }
 
@@ -2783,7 +2859,8 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     let mut result = HashMap::new();
 
     let mut stmt_address_balances = conn.prepare(&format!(
-        "SELECT u.address, u.value_zat, u.lock_expiry_height, addresses.key_scope
+        "SELECT u.address, u.script, u.coin_kind, u.value_zat, u.lock_expiry_height,
+                addresses.key_scope
          FROM transparent_received_outputs u
          JOIN accounts ON accounts.id = u.account_id
          JOIN transactions t ON t.id_tx = u.transaction_id
@@ -2805,23 +2882,13 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     ])?;
 
     while let Some(row) = rows.next()? {
-        let taddr_str: String = row.get("address")?;
-        let taddr = TransparentAddress::decode(params, &taddr_str)?;
+        let receiver = decode_coin_receiver(params, row)?;
         let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
         let lock_expiry_height: Option<u32> = row.get("lock_expiry_height")?;
-        let key_scope_code: i64 = row.get("key_scope")?;
-        // TODO(#3536): Once the wallet stores post-quantum coins, handle the key origin of the
-        // external post-quantum scope here and below instead of reporting `CorruptedData`.
-        let key_origin = KeyScope::decode(key_scope_code)?
-            .as_key_origin()
-            .ok_or_else(|| {
-                SqliteClientError::CorruptedData(format!(
-                    "key scope {key_scope_code} has no transparent key origin"
-                ))
-            })?;
+        let key_origin = KeyScope::decode(row.get("key_scope")?)?.as_key_origin();
 
         let entry = result
-            .entry(taddr.into())
+            .entry(receiver)
             .or_insert((key_origin, Balance::ZERO));
         if value <= uneconomic_threshold {
             entry.1.add_uneconomic_value(value)?;
@@ -2842,7 +2909,7 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     // pending, so we don't check locking here.
     if min_confirmations > 0 {
         let mut stmt_address_balances = conn.prepare(&format!(
-            "SELECT u.address, u.value_zat, addresses.key_scope
+            "SELECT u.address, u.script, u.coin_kind, u.value_zat, addresses.key_scope
              FROM transparent_received_outputs u
              JOIN accounts ON accounts.id = u.account_id
              JOIN transactions t ON t.id_tx = u.transaction_id
@@ -2875,20 +2942,12 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
         ])?;
 
         while let Some(row) = rows.next()? {
-            let taddr_str: String = row.get("address")?;
-            let taddr = TransparentAddress::decode(params, &taddr_str)?;
+            let receiver = decode_coin_receiver(params, row)?;
             let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
-            let key_scope_code: i64 = row.get("key_scope")?;
-            let key_origin = KeyScope::decode(key_scope_code)?
-                .as_key_origin()
-                .ok_or_else(|| {
-                    SqliteClientError::CorruptedData(format!(
-                        "key scope {key_scope_code} has no transparent key origin"
-                    ))
-                })?;
+            let key_origin = KeyScope::decode(row.get("key_scope")?)?.as_key_origin();
 
             let entry = result
-                .entry(taddr.into())
+                .entry(receiver)
                 .or_insert((key_origin, Balance::ZERO));
             if value <= uneconomic_threshold {
                 entry.1.add_uneconomic_value(value)?;
@@ -3241,7 +3300,7 @@ pub(crate) fn put_received_transparent_utxo<P: consensus::Parameters>(
     queue_transparent_spend_detection(
         conn,
         params,
-        *output.recipient_address(),
+        output.recipient(),
         tx_ref,
         output.outpoint().n(),
     )?;
@@ -3473,6 +3532,8 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
                 ON tros.transparent_received_output_id = tro.id
              WHERE tros.transaction_id IS NULL
              AND addresses.key_scope != :ephemeral_key_scope
+             -- an address-based request cannot name a post-quantum receiver
+             AND tro.coin_kind = :legacy_coin_kind
              AND (
                  tro.max_observed_unspent_height IS NULL
                  OR tro.max_observed_unspent_height < :chain_tip_height
@@ -3487,6 +3548,7 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
             .query_and_then(
                 named_params! {
                     ":ephemeral_key_scope": KeyScope::Ephemeral.encode(),
+                    ":legacy_coin_kind": TransparentCoinKind::Legacy.encode(),
                     ":chain_tip_height": u32::from(chain_tip_height)
                 },
                 |row| {
@@ -4124,6 +4186,9 @@ pub(crate) enum GapAdvance {
 ///
 /// `output_height` may be None if this is an ephemeral output from a
 /// transaction we created, that we do not yet know to have been mined.
+///
+/// Returns [`SqliteClientError::AddressNotRecognized`] if the wallet does not store the receiver
+/// of the output, which may be a legacy transparent or a post-quantum P2SH receiver.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_transparent_output<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
@@ -4134,22 +4199,36 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
     known_unspent: bool,
     gap_advance: GapAdvance,
 ) -> Result<(AccountRef, AccountUuid, KeyScope, UtxoId), SqliteClientError> {
-    let address = output
-        .recipient()
-        .legacy()
-        .copied()
-        .ok_or(SqliteClientError::AddressNotRecognized(output.recipient()))?;
-    let addr_str = address.encode(params);
+    let receiver = output.recipient();
+    let addr_str = Address::from(receiver).encode(params);
+    let (coin_kind, script) = match receiver {
+        TransparentReceiver::Legacy(_) => (
+            TransparentCoinKind::Legacy,
+            output.txout().script_pubkey().0.0.clone(),
+        ),
+        TransparentReceiver::PqP2sh(receiver) => {
+            (TransparentCoinKind::PqP2sh, receiver.to_bytes().to_vec())
+        }
+    };
 
     // Unlike the shielded pools, we only can receive transparent outputs on addresses for which we
     // have an `addresses` table entry, so we can just query for that here.
+    let (receiver_column, receiver_value) = match coin_kind {
+        TransparentCoinKind::Legacy => (
+            "cached_transparent_receiver_address",
+            Value::Text(addr_str.clone()),
+        ),
+        TransparentCoinKind::PqP2sh => ("cached_pq_p2sh_receiver", Value::Blob(script.clone())),
+    };
     let (address_id, account_id, account_uuid, key_scope_code) = conn
         .query_row(
-            "SELECT addresses.id, account_id, accounts.uuid, key_scope
-             FROM addresses
-             JOIN accounts ON accounts.id = addresses.account_id
-             WHERE cached_transparent_receiver_address = :transparent_address",
-            named_params! {":transparent_address": addr_str},
+            &format!(
+                "SELECT addresses.id, account_id, accounts.uuid, key_scope
+                 FROM addresses
+                 JOIN accounts ON accounts.id = addresses.account_id
+                 WHERE {receiver_column} = :receiver"
+            ),
+            named_params! {":receiver": receiver_value},
             |row| {
                 Ok((
                     row.get("id").map(AddressRef)?,
@@ -4160,7 +4239,7 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
             },
         )
         .optional()?
-        .ok_or(SqliteClientError::AddressNotRecognized(output.recipient()))?;
+        .ok_or(SqliteClientError::AddressNotRecognized(receiver))?;
 
     let key_scope = KeyScope::decode(key_scope_code)?;
 
@@ -4242,16 +4321,23 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
         }
     };
 
-    let mut stmt_upsert_transparent_output = conn.prepare_cached(
+    // Migrations that precede the `coin_kind` column store legacy outputs through this function,
+    // so the statement names that column only for a post-quantum output. The outpoint determines
+    // the kind, so a conflicting row already has the same kind.
+    let (kind_column, kind_value) = match coin_kind {
+        TransparentCoinKind::Legacy => ("", String::new()),
+        TransparentCoinKind::PqP2sh => (", coin_kind", format!(", {}", coin_kind.encode())),
+    };
+    let mut stmt_upsert_transparent_output = conn.prepare_cached(&format!(
         "INSERT INTO transparent_received_outputs (
             transaction_id, output_index,
             account_id, address_id, address, script,
-            value_zat, max_observed_unspent_height
+            value_zat, max_observed_unspent_height{kind_column}
         )
         VALUES (
             :transaction_id, :output_index,
             :account_id, :address_id, :address, :script,
-            :value_zat, :max_observed_unspent_height
+            :value_zat, :max_observed_unspent_height{kind_value}
         )
         ON CONFLICT (transaction_id, output_index) DO UPDATE
         SET account_id = :account_id,
@@ -4261,17 +4347,17 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
             value_zat = :value_zat,
             max_observed_unspent_height = IFNULL(:max_observed_unspent_height, max_observed_unspent_height)
         RETURNING id",
-    )?;
+    ))?;
 
-    let addr_str = output.recipient_address().encode(params);
+    let value = ZatBalance::from(output.value());
     let sql_args = named_params![
         ":transaction_id": id_tx,
         ":output_index": output.outpoint().n(),
         ":account_id": account_id.0,
         ":address_id": address_id.0,
         ":address": &addr_str,
-        ":script": &output.txout().script_pubkey().0.0,
-        ":value_zat": &i64::from(ZatBalance::from(output.txout().value())),
+        ":script": &script,
+        ":value_zat": i64::from(value),
         ":max_observed_unspent_height": max_observed_unspent.map(u32::from),
     ];
 
@@ -4353,13 +4439,14 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
 /// a request to find where the UTXO with the outpoint `(tx_ref, output_index)` is spent.
 ///
 /// ### Parameters
-/// - `receiving_address`: The address that received the UTXO.
+/// - `receiver`: The receiver that received the UTXO.
 /// - `tx_ref`: The transaction in which the UTXO was received.
-/// - `output_index`: The index of the output within `vout` of the specified transaction.
+/// - `output_index`: The index of the output in the outpoint numbering of the specified
+///   transaction.
 pub(crate) fn queue_transparent_spend_detection<P: consensus::Parameters>(
     conn: &rusqlite::Transaction<'_>,
     params: &P,
-    receiving_address: TransparentAddress,
+    receiver: TransparentReceiver,
     tx_ref: TxRef,
     output_index: u32,
 ) -> Result<(), SqliteClientError> {
@@ -4371,7 +4458,7 @@ pub(crate) fn queue_transparent_spend_detection<P: consensus::Parameters>(
          ON CONFLICT (transaction_id, output_index) DO NOTHING",
     )?;
 
-    let addr_str = receiving_address.encode(params);
+    let addr_str = Address::from(receiver).encode(params);
     stmt.execute(named_params! {
         ":address": addr_str,
         ":transaction_id": tx_ref.0,
@@ -4881,8 +4968,14 @@ mod tests {
                     |row| row.get(0).map(TxRef),
                 )
                 .unwrap();
-            super::queue_transparent_spend_detection(&tx, &params, address, tx_ref, output_index)
-                .unwrap();
+            super::queue_transparent_spend_detection(
+                &tx,
+                &params,
+                TransparentReceiver::from(address),
+                tx_ref,
+                output_index,
+            )
+            .unwrap();
         }
         tx.commit().unwrap();
 

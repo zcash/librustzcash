@@ -2748,10 +2748,6 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
     ) -> Result<Self::UtxoRef, <Self as WalletRead>::Error> {
         #[cfg(feature = "transparent-inputs")]
         return {
-            let receiver = _output.recipient();
-            if !receiver.is_legacy() {
-                return Err(SqliteClientError::AddressNotRecognized(receiver));
-            }
             if let Some(mined_height) = _output.mined_height() {
                 wallet::scanning::extend_chain_tip_to(self.conn.0, &self.params, mined_height)?;
             }
@@ -3634,7 +3630,7 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
         wallet::transparent::queue_transparent_spend_detection(
             self.conn.borrow(),
             &self.params,
-            receiving_address,
+            TransparentReceiver::from(receiving_address),
             tx_ref,
             output_index,
         )
@@ -6067,7 +6063,7 @@ mod tests {
         }
 
         #[test]
-        fn unsupported_pq_coin_does_not_advance_the_chain_tip(
+        fn untracked_pq_coin_does_not_advance_the_chain_tip(
             prev_hash in arb_block_hash(),
             pq in arb_pq_p2sh_receiver(),
             value in arb_zatoshis(),
@@ -6077,8 +6073,10 @@ mod tests {
                 .with_block_cache(BlockCache::new())
                 .with_account_from_sapling_activation(prev_hash)
                 .build();
+            let (scanned_height, _) = st.generate_empty_block();
+            st.scan_cached_blocks(scanned_height, 1);
             let exp_tip = st.wallet().chain_height().unwrap();
-            let mined_height = st.sapling_activation_height() + 1;
+            let mined_height = scanned_height + 1;
             let coin = pq::Output::new(
                 value,
                 pq::Scheme::from_byte(pq.scheme().to_u8()),

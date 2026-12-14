@@ -270,7 +270,7 @@ fn utxo_queue_backfill_preserves_requests_and_skips_known_data_and_spends() {
         queue_transparent_spend_detection(
             &conn,
             &params,
-            *output.recipient_address(),
+            output.recipient(),
             creating_tx_ref,
             output.outpoint().n(),
         )
