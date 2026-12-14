@@ -515,13 +515,17 @@ mod tests {
     #[test]
     #[cfg(feature = "transparent-inputs")]
     fn change_with_pq_inputs_and_outputs() {
-        /// The count of ZIP 317 logical actions for one single-key PQ input, from ZIP 273.
-        const SINGLE_KEY_PQ_INPUT_ACTIONS: usize = 53;
+        /// The count of ZIP 317 logical actions for one single-key PQ input before NU8, from
+        /// ZIP 273: ceiling(7903 / 150).
+        const PRE_NU8_SINGLE_KEY_PQ_INPUT_ACTIONS: usize = 53;
+        /// The count of ZIP 317 Revision 3 logical actions for one single-key PQ input from
+        /// NU8: ceiling(7903 / 800).
+        const NU8_SINGLE_KEY_PQ_INPUT_ACTIONS: usize = 10;
 
         let params = Network::TestNetwork;
-        let height = params.activation_height(NetworkUpgrade::Nu5).unwrap();
+        let nu5 = params.activation_height(NetworkUpgrade::Nu5).unwrap();
+        let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
         let fee_rule = Zip317FeeRule::standard();
-        let expected_fee = (marginal_fee(&params, height) * SINGLE_KEY_PQ_INPUT_ACTIONS).unwrap();
         let value = Zatoshis::const_from_u64(1_000_000);
         let body = zcash_script::script::Code(
             hex::decode(
@@ -536,40 +540,46 @@ mod tests {
             body,
         )
         .unwrap();
-        let output = pq::Output::new(
-            (value - expected_fee).unwrap(),
-            pq::Scheme::BONSAI,
-            commitment,
-        );
         let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
             fee_rule,
             None,
             ShieldedPool::Sapling,
             DustOutputPolicy::default(),
         );
-        let result = change_strategy
-            .compute_balance::<_, u32>(
-                &params,
-                height.into(),
-                TxVersion::suggested_for_height(&params, height),
-                BlockHeight::from_u32(1),
-                &PoolMigrationParams::new(
-                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
-                    AnchorRetentionInterval::ZIP_318,
-                ),
-                &[input],
-                &[output],
-                &sapling_fees::EmptyBundleView,
-                #[cfg(feature = "orchard")]
-                &orchard_fees::EmptyBundleView,
-                #[cfg(feature = "orchard")]
-                &orchard_fees::EmptyBundleView,
-                None,
-                &all_change_receivers(),
-            )
-            .unwrap();
-        assert!(result.proposed_change().is_empty());
-        assert_eq!(result.fee_required(), expected_fee);
+        for (height, actions) in [
+            (nu5, PRE_NU8_SINGLE_KEY_PQ_INPUT_ACTIONS),
+            (nu8, NU8_SINGLE_KEY_PQ_INPUT_ACTIONS),
+        ] {
+            let expected_fee = (marginal_fee(&params, height) * actions).unwrap();
+            let output = pq::Output::new(
+                (value - expected_fee).unwrap(),
+                pq::Scheme::BONSAI,
+                commitment,
+            );
+            let result = change_strategy
+                .compute_balance::<_, u32>(
+                    &params,
+                    height.into(),
+                    TxVersion::V7,
+                    BlockHeight::from_u32(1),
+                    &PoolMigrationParams::new(
+                        zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                        AnchorRetentionInterval::ZIP_318,
+                    ),
+                    std::slice::from_ref(&input),
+                    &[output],
+                    &sapling_fees::EmptyBundleView,
+                    #[cfg(feature = "orchard")]
+                    &orchard_fees::EmptyBundleView,
+                    #[cfg(feature = "orchard")]
+                    &orchard_fees::EmptyBundleView,
+                    None,
+                    &all_change_receivers(),
+                )
+                .unwrap();
+            assert!(result.proposed_change().is_empty());
+            assert_eq!(result.fee_required(), expected_fee);
+        }
     }
 
     #[test]

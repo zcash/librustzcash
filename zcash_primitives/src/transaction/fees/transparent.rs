@@ -309,7 +309,7 @@ pub(crate) mod pq_tests {
         util::hash160,
     };
     use zcash_protocol::{
-        consensus::{BlockHeight, MAIN_NETWORK},
+        consensus::{BlockHeight, MAIN_NETWORK, NetworkUpgrade, Parameters as _, TEST_NETWORK},
         value::Zatoshis,
     };
     use zcash_script::{
@@ -327,9 +327,13 @@ pub(crate) mod pq_tests {
 
     /// ZIP 273's single-key input byte count.
     const SINGLE_KEY_INPUT_BYTES: usize = 7_903;
-    /// ZIP 273's count of ZIP 317 logical actions for one single-key input.
-    pub(crate) const SINGLE_KEY_INPUT_ACTIONS: usize = 53;
-    /// The height used by fee fixtures, before the ZIP 2009 fee reduction.
+    /// ZIP 273's count of ZIP 317 logical actions for one single-key input before NU8, when
+    /// a PQ input byte counts as much as a legacy input byte: ceiling(7903 / 150).
+    pub(crate) const PRE_NU8_SINGLE_KEY_INPUT_ACTIONS: usize = 53;
+    /// The count of ZIP 317 Revision 3 logical actions for one single-key input from NU8, when
+    /// a PQ input byte counts one fifth as much: ceiling(7903 / 800).
+    pub(crate) const NU8_SINGLE_KEY_INPUT_ACTIONS: usize = 10;
+    /// The height used by fee fixtures, before the ZIP 2009 fee reduction and before NU8.
     const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
     /// The version of the transactions that spend fixture inputs; PQ inputs require v7.
     const VERSION: TxVersion = TxVersion::V7;
@@ -371,7 +375,7 @@ pub(crate) mod pq_tests {
     }
 
     #[test]
-    fn pq_single_key_zip273_worked_example() {
+    fn pq_single_key_input_costs_zip273_actions_before_nu8() {
         let input = input(single_key_body());
         assert_eq!(input.value(), VALUE);
         assert_eq!(InputView::outpoint(&input), input.outpoint());
@@ -381,7 +385,36 @@ pub(crate) mod pq_tests {
         );
         assert_eq!(
             fee([input.serialized_size(VERSION)], []),
-            (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * SINGLE_KEY_INPUT_ACTIONS)
+            (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * PRE_NU8_SINGLE_KEY_INPUT_ACTIONS)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn pq_single_key_input_costs_revision_3_actions_from_nu8() {
+        let input = input(single_key_body());
+        let nu8 = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let fee_at = |height| {
+            zip317::FeeRule::standard()
+                .fee_required(
+                    &TEST_NETWORK,
+                    height,
+                    [input.serialized_size(VERSION)],
+                    [],
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            fee_at(nu8),
+            (zip317::marginal_fee(&TEST_NETWORK, nu8) * NU8_SINGLE_KEY_INPUT_ACTIONS).unwrap()
+        );
+        assert_eq!(
+            fee_at(nu8 - 1),
+            (zip317::marginal_fee(&TEST_NETWORK, nu8 - 1) * PRE_NU8_SINGLE_KEY_INPUT_ACTIONS)
                 .unwrap()
         );
     }

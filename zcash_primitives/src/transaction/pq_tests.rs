@@ -13,7 +13,7 @@ use transparent::{
     sighash::TransparentSigningContext,
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId},
+    consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters as _, TEST_NETWORK},
     local_consensus::LocalNetwork,
     value::{BalanceError, MAX_MONEY, Zatoshis, testing::arb_zatoshis},
 };
@@ -1003,9 +1003,28 @@ fn pq_value_balance_and_fees_count_both_kinds() {
             0,
         )
         .unwrap();
+    // Before NU8, the 7904 PQ input bytes count at full weight: ceiling(7904 / 150) = 53.
     assert_eq!(
         fee,
         (zip317::marginal_fee(&params, height) * 53usize).unwrap()
+    );
+    // From NU8, they count at one fifth weight: ceiling(7904 / 800) = 10.
+    let nu8 = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+    let fee = zip317::FeeRule::standard()
+        .fee_required(
+            &TEST_NETWORK,
+            nu8,
+            [InputSize::from(&input)],
+            [pq::OUTPUT_BYTES],
+            0,
+            0,
+            0,
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        fee,
+        (zip317::marginal_fee(&TEST_NETWORK, nu8) * 10usize).unwrap()
     );
 }
 
