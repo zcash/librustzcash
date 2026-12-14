@@ -115,7 +115,7 @@ use {
     },
     core::convert::Infallible,
     input_selection::{LockFilter, ShieldingSelector},
-    std::collections::{BTreeSet, HashMap},
+    std::collections::{BTreeSet, HashMap, hash_map::Entry},
     transparent::bundle::TxOut,
 };
 
@@ -2142,6 +2142,175 @@ fn check_recipient_expiry(
     Ok(())
 }
 
+/// The transparent inputs that were added to a transaction under construction.
+#[cfg(feature = "transparent-inputs")]
+struct TransparentInputs {
+    addresses: HashMap<TransparentAddress, TransparentAddressMetadata>,
+    outpoints: Vec<OutPoint>,
+}
+
+/// Adds to `builder` the wallet outputs and the outputs of prior steps that `proposal_step`
+/// spends, in this order.
+///
+/// Removes each output of a prior step that it spends from `unused_transparent_outputs`, which
+/// maps each transparent step output that no step has spent yet to its address and outpoint.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+fn add_transparent_inputs<DbT, ParamsT, InputsErrT, FeeRuleT, ChangeErrT, N>(
+    wallet_db: &DbT,
+    builder: &mut Builder<ParamsT, ()>,
+    ufvk: &UnifiedFullViewingKey,
+    account_id: <DbT as WalletRead>::AccountId,
+    prior_step_results: &[(&Step<N>, StepResult<<DbT as WalletRead>::AccountId>)],
+    proposal_step: &Step<N>,
+    unused_transparent_outputs: &mut HashMap<StepOutput, (TransparentAddress, OutPoint)>,
+) -> Result<TransparentInputs, CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>>
+where
+    DbT: WalletRead + WalletCommitmentTrees,
+    ParamsT: consensus::Parameters,
+    FeeRuleT: FeeRule,
+{
+    let mut addresses = HashMap::<TransparentAddress, TransparentAddressMetadata>::new();
+    let mut outpoints = vec![];
+    let mut add_input = |address: TransparentAddress,
+                         outpoint: OutPoint,
+                         txout: TxOut<Zatoshis>|
+     -> Result<(), CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>> {
+        let metadata = match addresses.entry(address) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                // `wallet_db.get_transparent_address_metadata` includes reserved ephemeral
+                // addresses in its lookup. We don't need to include these in order to be
+                // able to construct ZIP 320 transactions, because in that case the ephemeral
+                // output is represented via a "change" reference to a previous step. However,
+                // we do need them in order to create a transaction from a proposal that
+                // explicitly spends an output from an ephemeral address (only for outputs
+                // already detected by this wallet instance).
+                let receiver = TransparentReceiver::from(address);
+                let metadata = wallet_db
+                    .get_transparent_address_metadata(account_id, &receiver)
+                    .map_err(InputSelectorError::DataSource)?
+                    .ok_or(Error::AddressNotRecognized(address))?;
+                entry.insert(metadata)
+            }
+        };
+        let source = metadata.source();
+        add_transparent_input(builder, ufvk, source, outpoint.clone(), txout)?;
+        outpoints.push(outpoint);
+        Ok(())
+    };
+
+    for utxo in proposal_step.transparent_inputs() {
+        let (address, txout) = legacy_coin(utxo)?;
+        let outpoint = utxo.outpoint().clone();
+        add_input(address, outpoint, txout.clone())?;
+    }
+    for input_ref in proposal_step.prior_step_inputs() {
+        // A referenced transparent step output must exist and be referenced *at most* once.
+        // (Exactly once in the case of ephemeral outputs.)
+        let (address, outpoint) = unused_transparent_outputs
+            .remove(input_ref)
+            .ok_or(Error::Proposal(ProposalError::ReferenceError(*input_ref)))?;
+
+        // A later step can spend only a legacy output of an earlier step.
+        let txout = prior_step_results[input_ref.step_index()]
+            .1
+            .build_result
+            .transaction()
+            .transparent_bundle()
+            .and_then(|bundle| bundle.output(outpoint.n()))
+            .and_then(|output| output.legacy())
+            .ok_or(ProposalError::ReferenceError(*input_ref))?;
+
+        add_input(address, outpoint, txout.clone())?;
+    }
+
+    Ok(TransparentInputs {
+        addresses,
+        outpoints,
+    })
+}
+
+/// Returns the address and the transaction output of a legacy coin, or
+/// [`Error::KeyNotAvailable`] for a post-quantum coin, which the wallet cannot spend.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+fn legacy_coin<AccountId, DE, TE, SE, FE, CE, N>(
+    output: &WalletTransparentOutput<AccountId>,
+) -> Result<(TransparentAddress, &TxOut<Zatoshis>), Error<DE, TE, SE, FE, CE, N>> {
+    match (output.recipient(), output.coin()) {
+        (TransparentReceiver::Legacy(address), WalletTransparentCoin::Legacy(txout)) => {
+            Ok((address, txout))
+        }
+        (TransparentReceiver::PqP2sh(_), _) | (_, WalletTransparentCoin::Pq(_)) => {
+            Err(Error::KeyNotAvailable(PoolType::Transparent))
+        }
+    }
+}
+
+/// Adds to `builder` an input that spends `txout`, an output at an address of the given source.
+///
+/// Returns [`Error::KeyNotAvailable`], and leaves `builder` unchanged, if the wallet cannot
+/// spend from the address.
+#[cfg(feature = "transparent-inputs")]
+fn add_transparent_input<ParamsT, DE, TE, SE, FE, CE, N>(
+    builder: &mut Builder<ParamsT, ()>,
+    ufvk: &UnifiedFullViewingKey,
+    source: &TransparentAddressSource,
+    outpoint: OutPoint,
+    txout: TxOut<Zatoshis>,
+) -> Result<(), Error<DE, TE, SE, FE, CE, N>>
+where
+    ParamsT: consensus::Parameters,
+{
+    match source {
+        TransparentAddressSource::PqP2sh { .. } => {
+            return Err(Error::KeyNotAvailable(PoolType::Transparent));
+        }
+        TransparentAddressSource::Derived {
+            scope,
+            address_index,
+        } => {
+            let pubkey = ufvk
+                .p2pkh()
+                .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                .derive_address_pubkey(*scope, *address_index)
+                .expect("spending key derivation should not fail");
+            builder.add_transparent_p2pkh_input(pubkey, outpoint, txout)?;
+        }
+        #[cfg(feature = "transparent-key-import")]
+        TransparentAddressSource::StandalonePubkey(pubkey) => {
+            builder.add_transparent_p2pkh_input(*pubkey, outpoint, txout)?;
+        }
+        #[cfg(feature = "transparent-key-import")]
+        TransparentAddressSource::StandaloneScript(redeem_script) => {
+            let script_code = zs_script::Code(redeem_script.to_bytes());
+            let from_chain = zs_script::FromChain::parse(&script_code)
+                .map_err(|_| ::transparent::builder::Error::UnsupportedScript)?;
+            builder.add_transparent_p2sh_input(from_chain, outpoint, txout)?;
+        }
+        // An address imported without key material cannot construct a spend: the
+        // wallet holds neither the pubkey nor the redeem script for the input.
+        #[cfg(feature = "transparent-key-import")]
+        TransparentAddressSource::StandaloneAddress => {
+            return Err(Error::KeyNotAvailable(PoolType::Transparent));
+        }
+        TransparentAddressSource::Zip48 {
+            scope,
+            address_index,
+        } => {
+            let redeem_script = ufvk
+                .p2sh()
+                .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                .derive_address(*scope, *address_index)
+                .1
+                .weaken();
+            builder.add_transparent_p2sh_input(redeem_script, outpoint, txout)?;
+        }
+    }
+    Ok(())
+}
+
 // `unused_transparent_outputs` maps `StepOutput`s for transparent outputs
 // that have not been consumed so far, to the corresponding pair of
 // `TransparentAddress` and `Outpoint`.
@@ -2497,144 +2666,18 @@ where
     }
 
     #[cfg(feature = "transparent-inputs")]
-    let mut transparent_input_addresses =
-        HashMap::<TransparentAddress, TransparentAddressMetadata>::new();
-
-    #[cfg(feature = "transparent-inputs")]
-    let mut metadata_from_address = |addr: &TransparentAddress| -> Result<
-        TransparentAddressMetadata,
-        CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>,
-    > {
-        match transparent_input_addresses.get(addr) {
-            Some(result) => Ok(result.clone()),
-            None => {
-                // `wallet_db.get_transparent_address_metadata` includes reserved ephemeral
-                // addresses in its lookup. We don't need to include these in order to be
-                // able to construct ZIP 320 transactions, because in that case the ephemeral
-                // output is represented via a "change" reference to a previous step. However,
-                // we do need them in order to create a transaction from a proposal that
-                // explicitly spends an output from an ephemeral address (only for outputs
-                // already detected by this wallet instance).
-
-                let receiver = TransparentReceiver::from(*addr);
-                let result = wallet_db
-                    .get_transparent_address_metadata(account_id, &receiver)
-                    .map_err(InputSelectorError::DataSource)?
-                    .ok_or(Error::AddressNotRecognized(*addr))?;
-
-                transparent_input_addresses.insert(*addr, result.clone());
-                Ok(result)
-            }
-        }
-    };
-
-    #[cfg(feature = "transparent-inputs")]
-    let utxos_spent = {
-        let mut utxos_spent: Vec<OutPoint> = vec![];
-        let mut add_transparent_input =
-            |builder: &mut Builder<_, _>,
-             utxos_spent: &mut Vec<_>,
-             recipient_address: &TransparentAddress,
-             outpoint: OutPoint,
-             txout: TxOut<Zatoshis>|
-             -> Result<(), CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>> {
-                let metadata = metadata_from_address(recipient_address)?;
-                match metadata.source() {
-                    TransparentAddressSource::PqP2sh { .. } => {
-                        return Err(Error::KeyNotAvailable(PoolType::Transparent));
-                    }
-                    TransparentAddressSource::Derived {
-                        scope,
-                        address_index,
-                    } => {
-                        let pubkey = ufvk
-                            .p2pkh()
-                            .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
-                            .derive_address_pubkey(*scope, *address_index)
-                            .expect("spending key derivation should not fail");
-                        utxos_spent.push(outpoint.clone());
-                        builder.add_transparent_p2pkh_input(pubkey, outpoint, txout)?;
-                    }
-                    #[cfg(feature = "transparent-key-import")]
-                    TransparentAddressSource::StandalonePubkey(pubkey) => {
-                        utxos_spent.push(outpoint.clone());
-                        builder.add_transparent_p2pkh_input(*pubkey, outpoint, txout)?;
-                    }
-                    #[cfg(feature = "transparent-key-import")]
-                    TransparentAddressSource::StandaloneScript(redeem_script) => {
-                        let from_chain =
-                            zs_script::FromChain::parse(&zs_script::Code(redeem_script.to_bytes()))
-                                .map_err(|_| ::transparent::builder::Error::UnsupportedScript)?;
-                        utxos_spent.push(outpoint.clone());
-                        builder.add_transparent_p2sh_input(from_chain, outpoint, txout)?;
-                    }
-                    // An address imported without key material cannot construct a spend: the
-                    // wallet holds neither the pubkey nor the redeem script for the input.
-                    #[cfg(feature = "transparent-key-import")]
-                    TransparentAddressSource::StandaloneAddress => {
-                        return Err(Error::KeyNotAvailable(PoolType::Transparent));
-                    }
-                    TransparentAddressSource::Zip48 {
-                        scope,
-                        address_index,
-                    } => {
-                        let redeem_script = ufvk
-                            .p2sh()
-                            .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
-                            .derive_address(*scope, *address_index)
-                            .1
-                            .weaken();
-                        utxos_spent.push(outpoint.clone());
-                        builder.add_transparent_p2sh_input(redeem_script, outpoint, txout)?;
-                    }
-                }
-
-                Ok(())
-            };
-
-        for utxo in proposal_step.transparent_inputs() {
-            let (
-                TransparentReceiver::Legacy(recipient_address),
-                WalletTransparentCoin::Legacy(txout),
-            ) = (utxo.recipient(), utxo.coin())
-            else {
-                return Err(Error::KeyNotAvailable(PoolType::Transparent));
-            };
-            add_transparent_input(
-                &mut builder,
-                &mut utxos_spent,
-                &recipient_address,
-                utxo.outpoint().clone(),
-                txout.clone(),
-            )?;
-        }
-        for input_ref in proposal_step.prior_step_inputs() {
-            // A referenced transparent step output must exist and be referenced *at most* once.
-            // (Exactly once in the case of ephemeral outputs.)
-            let (address, outpoint) = unused_transparent_outputs
-                .remove(input_ref)
-                .ok_or(Error::Proposal(ProposalError::ReferenceError(*input_ref)))?;
-
-            // A later step can spend only a legacy output of an earlier step.
-            let txout = prior_step_results[input_ref.step_index()]
-                .1
-                .build_result
-                .transaction()
-                .transparent_bundle()
-                .and_then(|bundle| bundle.output(outpoint.n()))
-                .and_then(|output| output.legacy())
-                .ok_or(ProposalError::ReferenceError(*input_ref))?;
-
-            add_transparent_input(
-                &mut builder,
-                &mut utxos_spent,
-                &address,
-                outpoint,
-                txout.clone(),
-            )?;
-        }
-        utxos_spent
-    };
+    let TransparentInputs {
+        addresses: transparent_input_addresses,
+        outpoints: utxos_spent,
+    } = add_transparent_inputs::<_, _, _, FeeRuleT, _, _>(
+        wallet_db,
+        &mut builder,
+        ufvk,
+        account_id,
+        prior_step_results,
+        proposal_step,
+        unused_transparent_outputs,
+    )?;
 
     // Only shielded outputs are encrypted to an outgoing viewing key.
     let has_shielded_outputs = proposal_step
@@ -3122,6 +3165,63 @@ where
     })
 }
 
+/// Returns the keys that sign the transparent inputs at the given addresses.
+///
+/// Returns [`Error::KeyNotAvailable`] or [`Error::AddressNotRecognized`] if `spending_keys` has
+/// no key for one of the addresses. It never has one for a post-quantum receiver.
+#[cfg(feature = "transparent-inputs")]
+fn transparent_signing_set<DE, TE, SE, FE, CE, N>(
+    spending_keys: &SpendingKeys,
+    input_addresses: &HashMap<TransparentAddress, TransparentAddressMetadata>,
+) -> Result<TransparentSigningSet, Error<DE, TE, SE, FE, CE, N>> {
+    let mut signing_set = TransparentSigningSet::new();
+    let input_sources = input_addresses
+        .iter()
+        .map(|(address, metadata)| (address, metadata.source()));
+    for (_address, source) in input_sources {
+        match source {
+            TransparentAddressSource::PqP2sh { .. } => {
+                return Err(Error::KeyNotAvailable(PoolType::Transparent));
+            }
+            TransparentAddressSource::Derived {
+                scope,
+                address_index,
+            } => {
+                let secret_key = spending_keys
+                    .usk
+                    .transparent()
+                    .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                    .derive_secret_key(*scope, *address_index)
+                    .expect("spending key derivation should not fail");
+                signing_set.add_key(secret_key);
+            }
+            #[cfg(feature = "transparent-key-import")]
+            TransparentAddressSource::StandalonePubkey(_)
+            | TransparentAddressSource::StandaloneScript(_) => {
+                let keys = spending_keys
+                    .standalone_transparent_keys
+                    .get(_address)
+                    .ok_or(Error::AddressNotRecognized(*_address))?;
+                for key in keys {
+                    signing_set.add_key(*key);
+                }
+            }
+            // Unreachable in practice: inputs from an address imported without key material
+            // are rejected when the proposed transaction is constructed.
+            #[cfg(feature = "transparent-key-import")]
+            TransparentAddressSource::StandaloneAddress => {
+                return Err(Error::AddressNotRecognized(*_address));
+            }
+            // Unreachable in practice: a unified spending key has no P2SH item, so building a
+            // transaction that spends from a ZIP 48 multisig address fails before this point.
+            TransparentAddressSource::Zip48 { .. } => {
+                return Err(Error::KeyNotAvailable(PoolType::Transparent));
+            }
+        }
+    }
+    Ok(signing_set)
+}
+
 // `unused_transparent_outputs` maps `StepOutput`s for transparent outputs
 // that have not been consumed so far, to the corresponding pair of
 // `TransparentAddress` and `Outpoint`.
@@ -3177,51 +3277,11 @@ where
     )?;
 
     // Build the transaction with the specified fee rule
-    #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_mut))]
-    let mut transparent_signing_set = TransparentSigningSet::new();
+    #[cfg(not(feature = "transparent-inputs"))]
+    let transparent_signing_set = TransparentSigningSet::new();
     #[cfg(feature = "transparent-inputs")]
-    for (_address, address_metadata) in build_state.transparent_input_addresses {
-        match address_metadata.source() {
-            TransparentAddressSource::PqP2sh { .. } => {
-                return Err(Error::KeyNotAvailable(PoolType::Transparent));
-            }
-            TransparentAddressSource::Derived {
-                scope,
-                address_index,
-            } => {
-                transparent_signing_set.add_key(
-                    spending_keys
-                        .usk
-                        .transparent()
-                        .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
-                        .derive_secret_key(*scope, *address_index)
-                        .expect("spending key derivation should not fail"),
-                );
-            }
-            #[cfg(feature = "transparent-key-import")]
-            TransparentAddressSource::StandalonePubkey(_)
-            | TransparentAddressSource::StandaloneScript(_) => {
-                let keys = spending_keys
-                    .standalone_transparent_keys
-                    .get(&_address)
-                    .ok_or(Error::AddressNotRecognized(_address))?;
-                for key in keys {
-                    transparent_signing_set.add_key(*key);
-                }
-            }
-            // Unreachable in practice: inputs from an address imported without key material
-            // are rejected when the proposed transaction is constructed.
-            #[cfg(feature = "transparent-key-import")]
-            TransparentAddressSource::StandaloneAddress => {
-                return Err(Error::AddressNotRecognized(_address));
-            }
-            // Unreachable in practice: a unified spending key has no P2SH item, so building a
-            // transaction that spends from a ZIP 48 multisig address fails before this point.
-            TransparentAddressSource::Zip48 { .. } => {
-                return Err(Error::KeyNotAvailable(PoolType::Transparent));
-            }
-        }
-    }
+    let transparent_signing_set =
+        transparent_signing_set(spending_keys, &build_state.transparent_input_addresses)?;
     let sapling_extsks = match spending_keys.usk.sapling() {
         Some(extsk) => vec![
             extsk.clone(),
@@ -5126,6 +5186,110 @@ where
         &proposal,
         None,
     )
+}
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+mod pq_input_tests {
+    use std::collections::HashMap;
+
+    use assert_matches::assert_matches;
+    use proptest::prelude::*;
+    use transparent::{address::testing::arb_transparent_addr, bundle::testing::arb_outpoint};
+    use zcash_keys::keys::{
+        testing::arb_unified_spending_key, transparent::pq::testing::arb_pq_key_index,
+    };
+    use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
+    use zcash_protocol::{
+        PoolType,
+        consensus::{Network, testing::arb_block_height},
+        value::testing::arb_zatoshis,
+    };
+
+    use super::{SpendingKeys, add_transparent_input, legacy_coin, transparent_signing_set};
+    use crate::{
+        data_api::error::Error,
+        wallet::{
+            TransparentAddressMetadata, TransparentAddressSource,
+            testing::{arb_exposure, arb_p2pkh_wallet_output, arb_pq_wallet_output},
+        },
+    };
+
+    /// The error type of the functions under test, for which they do not need a data source.
+    type TestError = Error<(), (), (), (), (), ()>;
+
+    /// The number of cases of each property that derives a unified spending key in every case.
+    const KEY_CASES: u32 = 16;
+
+    proptest! {
+        #[test]
+        fn a_legacy_coin_can_be_spent(output in arb_p2pkh_wallet_output::<u32>(arb_zatoshis())) {
+            let exp_value = output.value();
+            let exp_address = output.recipient().legacy().copied();
+
+            let result: Result<_, TestError> = legacy_coin(&output);
+            let (address, txout) = result.unwrap();
+
+            prop_assert_eq!(Some(address), exp_address);
+            prop_assert_eq!(txout.value(), exp_value);
+        }
+
+        #[test]
+        fn a_pq_coin_cannot_be_spent(output in arb_pq_wallet_output::<u32>(arb_zatoshis())) {
+            let result: Result<_, TestError> = legacy_coin(&output);
+
+            assert_matches!(result, Err(Error::KeyNotAvailable(PoolType::Transparent)));
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(KEY_CASES))]
+
+        #[test]
+        fn an_input_at_a_pq_address_is_not_added(
+            usk in arb_unified_spending_key(Network::TestNetwork),
+            target_height in arb_block_height(),
+            key_index in arb_pq_key_index(u32::MAX),
+            outpoint in arb_outpoint(),
+            output in arb_p2pkh_wallet_output::<u32>(arb_zatoshis()),
+        ) {
+            let ufvk = usk.to_unified_full_viewing_key();
+            let source = TransparentAddressSource::PqP2sh { key_index };
+            let txout = output.txout().clone();
+            let build_config = BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            };
+            let mut builder = Builder::new(Network::TestNetwork, target_height, build_config);
+
+            let result: Result<_, TestError> =
+                add_transparent_input(&mut builder, &ufvk, &source, outpoint, txout);
+
+            assert_matches!(result, Err(Error::KeyNotAvailable(PoolType::Transparent)));
+            prop_assert!(builder.transparent_inputs().is_empty());
+        }
+
+        /// Until the wallet can sign for a PQ receiver, it has to report that it has no key.
+        #[test]
+        fn an_input_at_a_pq_address_has_no_signing_key(
+            usk in arb_unified_spending_key(Network::TestNetwork),
+            address in arb_transparent_addr(),
+            key_index in arb_pq_key_index(u32::MAX),
+            exposure in arb_exposure(),
+        ) {
+            let spending_keys = SpendingKeys::from_unified_spending_key(usk);
+            let metadata = TransparentAddressMetadata::pq_p2sh(key_index, exposure, None);
+            let input_addresses = HashMap::from([(address, metadata)]);
+
+            let result: Result<_, TestError> =
+                transparent_signing_set(&spending_keys, &input_addresses);
+            let error = result.err();
+
+            assert_matches!(error, Some(Error::KeyNotAvailable(PoolType::Transparent)));
+        }
+    }
 }
 
 #[cfg(test)]

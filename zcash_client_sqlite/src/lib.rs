@@ -2749,7 +2749,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         #[cfg(feature = "transparent-inputs")]
         return {
             let receiver = _output.recipient();
-            if matches!(receiver, TransparentReceiver::PqP2sh(_)) {
+            if !receiver.is_legacy() {
                 return Err(SqliteClientError::AddressNotRecognized(receiver));
             }
             if let Some(mined_height) = _output.mined_height() {

@@ -781,6 +781,162 @@ impl<AccountId: Debug> transparent_fees::InputView for WalletTransparentOutput<A
     }
 }
 
+/// Strategies for wallet coins.
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing {
+    use std::fmt::Debug;
+
+    use ::transparent::{
+        address::{TransparentAddress, testing::arb_transparent_addr},
+        bundle::{
+            TxOut,
+            pq::{self, testing::arb_output},
+            testing::arb_outpoint,
+        },
+    };
+    use proptest::{option, prelude::*, sample::select};
+    use zcash_address::unified::{PqP2shReceiver, PqScheme};
+    use zcash_keys::keys::transparent::TransparentKeyScope;
+    use zcash_protocol::{consensus::testing::arb_block_height, value::Zatoshis};
+
+    use super::WalletTransparentOutput;
+
+    #[cfg(feature = "transparent-inputs")]
+    use super::{Exposure, GapMetadata};
+
+    /// Returns the receiver that a post-quantum coin pays.
+    pub(crate) fn pq_coin_receiver(coin: &pq::Output<Zatoshis>) -> PqP2shReceiver {
+        let scheme = PqScheme::from_u8(coin.scheme().to_byte());
+        let commitment = *coin.commitment().as_bytes();
+        PqP2shReceiver::from_parts(scheme, commitment)
+    }
+
+    fn arb_key_scope() -> impl Strategy<Value = TransparentKeyScope> {
+        select(vec![
+            TransparentKeyScope::EXTERNAL,
+            TransparentKeyScope::INTERNAL,
+            TransparentKeyScope::EPHEMERAL,
+        ])
+    }
+
+    /// Generates a wallet output that pays `value` to a P2PKH address.
+    pub fn arb_p2pkh_wallet_output<AccountId>(
+        value: impl Strategy<Value = Zatoshis>,
+    ) -> impl Strategy<Value = WalletTransparentOutput<AccountId>>
+    where
+        AccountId: Arbitrary + Debug,
+    {
+        arb_legacy_wallet_output(value, arb_transparent_addr())
+    }
+
+    /// Generates a wallet output that pays `value` to a P2SH address, with no known input size.
+    pub fn arb_p2sh_wallet_output<AccountId>(
+        value: impl Strategy<Value = Zatoshis>,
+    ) -> impl Strategy<Value = WalletTransparentOutput<AccountId>>
+    where
+        AccountId: Arbitrary + Debug,
+    {
+        let address = any::<[u8; 20]>().prop_map(TransparentAddress::ScriptHash);
+        arb_legacy_wallet_output(value, address)
+    }
+
+    fn arb_legacy_wallet_output<AccountId>(
+        value: impl Strategy<Value = Zatoshis>,
+        address: impl Strategy<Value = TransparentAddress>,
+    ) -> impl Strategy<Value = WalletTransparentOutput<AccountId>>
+    where
+        AccountId: Arbitrary + Debug,
+    {
+        (
+            arb_outpoint(),
+            value,
+            address,
+            option::of(arb_block_height()),
+            option::of(any::<AccountId>()),
+            option::of(arb_key_scope()),
+            option::of(any::<AccountId>()),
+        )
+            .prop_map(
+                |(outpoint, value, address, mined_height, recipient, key_scope, funder)| {
+                    let script_pubkey = address.script().into();
+                    let coin = TxOut::new(value, script_pubkey);
+                    WalletTransparentOutput::from_parts(
+                        outpoint,
+                        coin,
+                        mined_height,
+                        recipient,
+                        key_scope,
+                        funder,
+                    )
+                    .expect("the script of an address has that address")
+                },
+            )
+    }
+
+    /// Generates a wallet output that holds a post-quantum coin of `value`, with any scheme
+    /// byte and commitment, and with no known input size.
+    pub fn arb_pq_wallet_output<AccountId>(
+        value: impl Strategy<Value = Zatoshis>,
+    ) -> impl Strategy<Value = WalletTransparentOutput<AccountId>>
+    where
+        AccountId: Arbitrary + Debug,
+    {
+        (
+            arb_outpoint(),
+            arb_output(value),
+            option::of(arb_block_height()),
+            option::of(any::<AccountId>()),
+            option::of(arb_key_scope()),
+            option::of(any::<AccountId>()),
+        )
+            .prop_map(
+                |(outpoint, coin, mined_height, recipient, key_scope, funder)| {
+                    let receiver = pq_coin_receiver(&coin);
+                    WalletTransparentOutput::from_pq_parts(
+                        outpoint,
+                        coin,
+                        receiver,
+                        mined_height,
+                        recipient,
+                        key_scope,
+                        funder,
+                    )
+                    .expect("the receiver is the one that the coin pays")
+                },
+            )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn arb_gap_metadata() -> impl Strategy<Value = GapMetadata> {
+        prop_oneof![
+            any::<u32>().prop_map(|gap_limit| GapMetadata::GapRecoverable { gap_limit }),
+            (1..=u32::MAX)
+                .prop_flat_map(|gap_limit| (0..gap_limit, Just(gap_limit)))
+                .prop_map(|(gap_position, gap_limit)| GapMetadata::InGap {
+                    gap_position,
+                    gap_limit,
+                }),
+            any::<u32>().prop_map(|gap_limit| GapMetadata::BeyondGap { gap_limit }),
+            Just(GapMetadata::DerivationUnknown),
+        ]
+    }
+
+    /// Generates the exposure of a transparent address, including each kind of gap metadata.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn arb_exposure() -> impl Strategy<Value = Exposure> {
+        prop_oneof![
+            (arb_block_height(), arb_gap_metadata()).prop_map(|(at_height, gap_metadata)| {
+                Exposure::Exposed {
+                    at_height,
+                    gap_metadata,
+                }
+            }),
+            Just(Exposure::Unknown),
+            Just(Exposure::CannotKnow),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod transparent_coin_tests {
     use ::transparent::{
