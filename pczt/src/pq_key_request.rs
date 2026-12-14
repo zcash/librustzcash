@@ -28,15 +28,17 @@
 //!
 //! An encoder and a decoder refuse every other ZIP number and every other path.
 //!
-//! A wallet MUST
-//! authenticate the direct
-//! signer-to-wallet channel carrying the answered PCZT before trusting any
-//! returned key. These fields are not signed or MACed by this crate: anyone
-//! able to modify the PCZT can substitute a well-formed answer.
-//! [`answered_keys_for`] checks the encoding of each answer, and that each answer
-//! names an origin in the wallet's own copy of the request. It does **not** check
-//! which party wrote an answer. Do not
-//! accept answers through an unauthenticated Combiner or third-party relay.
+//! A wallet MUST authenticate the direct signer-to-wallet channel carrying the answered
+//! PCZT before trusting any returned key. These fields are not signed or MACed by this
+//! crate: anyone able to modify the PCZT can substitute a well-formed answer.
+//! [`answered_keys_for`] checks the encoding of each answer, and that each answer names
+//! an origin in the wallet's own copy of the request. It does **not** check which party
+//! wrote an answer. Do not accept answers through an unauthenticated Combiner or
+//! third-party relay.
+//!
+//! A signer MUST answer only an origin whose seed fingerprint is the fingerprint of its
+//! own seed. The Signer roles give every requested origin to the signer's callback, and
+//! the callback makes this check.
 //!
 //! Each response field names its own origin, so the answers stay readable after
 //! a Redactor removes the request.
@@ -51,7 +53,10 @@
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use core::fmt::{self, Write};
 
-use transparent::bundle::pq::{PqKeyIndex, Scheme, bonsai};
+use transparent::{
+    bundle::pq::{PqKeyIndex, Scheme, bonsai},
+    pczt::{MAX_PQ_KEY_PATH_ELEMENTS, MIN_PQ_KEY_PATH_ELEMENTS},
+};
 use zcash_keys::keys::transparent::pq::{self, PqKeyTree};
 use zcash_protocol::{
     consensus::NetworkType,
@@ -75,6 +80,8 @@ const PATH_LEN_BYTES: usize = 1;
 const PATH_ELEMENT_BYTES: usize = size_of::<u32>();
 /// The size of the tag of an origin: the scheme byte and the mode byte.
 const TAG_BYTES: usize = 2;
+/// The size of an encoded origin without its path elements.
+const ORIGIN_FIXED_BYTES: usize = FINGERPRINT_BYTES + ZIP_NUMBER_BYTES + PATH_LEN_BYTES + TAG_BYTES;
 /// The most origins that one PCZT can request. The bound limits the work of a party
 /// that reads a request.
 const MAX_REQUESTED_KEYS: usize = 1024;
@@ -218,13 +225,7 @@ fn origin_bytes(key: &RequestedPqKey) -> Vec<u8> {
     let origin = &key.origin;
     let path_len = u8::try_from(origin.path.len())
         .expect("`RequestedPqKey` holds only paths whose length fits in a byte");
-    let mut bytes = Vec::with_capacity(
-        FINGERPRINT_BYTES
-            + ZIP_NUMBER_BYTES
-            + PATH_LEN_BYTES
-            + PATH_ELEMENT_BYTES * origin.path.len()
-            + TAG_BYTES,
-    );
+    let mut bytes = Vec::with_capacity(ORIGIN_FIXED_BYTES + PATH_ELEMENT_BYTES * origin.path.len());
     bytes.extend_from_slice(&origin.seed_fingerprint);
     bytes.extend_from_slice(&origin.zip_number.to_le_bytes());
     bytes.push(path_len);
@@ -276,9 +277,24 @@ fn field_name(prefix: &str, origin: &[u8]) -> String {
     name
 }
 
+/// Returns the length of the hex encoding of an origin that has `path_elements` path
+/// elements.
+const fn origin_hex_len(path_elements: usize) -> usize {
+    2 * (ORIGIN_FIXED_BYTES + PATH_ELEMENT_BYTES * path_elements)
+}
+
 /// Decodes the part of a field name that follows its prefix. Returns `None` unless that
 /// part is the lowercase hex encoding of a supported origin.
 fn decode_field_suffix(suffix: &str) -> Option<(Vec<u8>, RequestedPqKey)> {
+    // A key origin of a PCZT has from `MIN_PQ_KEY_PATH_ELEMENTS` to
+    // `MAX_PQ_KEY_PATH_ELEMENTS` path elements, so the length of its encoding has bounds.
+    // A suffix outside the bounds is refused before the function reads it or allocates
+    // for it.
+    let supported_len =
+        origin_hex_len(MIN_PQ_KEY_PATH_ELEMENTS)..=origin_hex_len(MAX_PQ_KEY_PATH_ELEMENTS);
+    if !supported_len.contains(&suffix.len()) {
+        return None;
+    }
     if !suffix
         .bytes()
         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -998,6 +1014,44 @@ mod tests {
             .proprietary
             .insert(format!("{RESPONSE_PREFIX}aa"), vec![2; 40]);
         assert_eq!(answered_keys(&pczt), Err(Error::MalformedResponse));
+    }
+
+    #[test]
+    fn a_field_name_of_an_impossible_length_is_malformed() {
+        let hex_len = |path_elements: usize| 2 * (39 + 4 * path_elements);
+        // One hex digit pair more than the longest origin, one pair less than the
+        // shortest origin, and a name that is far longer than every origin.
+        for len in [hex_len(8) + 2, hex_len(2) - 2, 1 << 20] {
+            let suffix = "0".repeat(len);
+            assert_eq!(super::decode_field_suffix(&suffix), None);
+            let mut pczt = pczt(BranchId::Nu5);
+            pczt.global
+                .proprietary
+                .insert(format!("{REQUEST_PREFIX}{suffix}"), vec![]);
+            assert_eq!(requested_keys(&pczt), Err(Error::MalformedRequest));
+            pczt.global.proprietary.clear();
+            pczt.global
+                .proprietary
+                .insert(format!("{RESPONSE_PREFIX}{suffix}"), vec![2; 40]);
+            assert_eq!(answered_keys(&pczt), Err(Error::MalformedResponse));
+        }
+        // The lengths of the two supported origins are inside the bounds.
+        let threshold = RequestedPqKey::external_key(
+            PqKeyTree::Zip48Threshold,
+            NetworkType::Test,
+            SeedFingerprint::from_bytes([9; 32]),
+            AccountId::ZERO,
+            PqKeyIndex::from_u32(0).unwrap(),
+            KeyMode::Regular,
+        );
+        for origin in [origin(0), threshold] {
+            let suffix = &request_field(&origin)[REQUEST_PREFIX.len()..];
+            assert!([hex_len(4), hex_len(5)].contains(&suffix.len()));
+            assert_eq!(
+                super::decode_field_suffix(suffix).map(|(_, decoded)| decoded),
+                Some(origin)
+            );
+        }
     }
 
     #[test]

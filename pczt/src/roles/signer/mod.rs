@@ -829,7 +829,14 @@ impl Signer {
     ///
     /// - Preconditions: none.
     /// - Inputs: `answer` returns the public key of a requested origin, or `None` if the
-    ///   signer does not hold the key or does not disclose it.
+    ///   signer does not hold the key or does not disclose it. This method gives every
+    ///   requested origin to `answer`, with any seed fingerprint. `answer` MUST return
+    ///   `None` unless the seed fingerprint of the origin is the fingerprint of the
+    ///   signer's own seed: a signer that derives a key from its seed for another
+    ///   fingerprint tells the wallet that the key belongs to a seed that does not
+    ///   derive it. `answer` also decides how many keys the signer derives for one
+    ///   request: the limit of the [`pq_key_request`](crate::pq_key_request) module
+    ///   bounds only the work of a party that reads a request.
     /// - Outputs: `Ok(())`, or an error if the request is malformed, or if the coin type
     ///   of a requested origin is not the coin type of the PCZT. On an error, the PCZT is
     ///   unchanged.
