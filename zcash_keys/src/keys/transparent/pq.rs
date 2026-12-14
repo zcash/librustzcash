@@ -432,23 +432,12 @@ impl fmt::Display for PqDerivationError {
 #[cfg(feature = "pq-transparent")]
 impl core::error::Error for PqDerivationError {}
 
-/// Derives the Bonsai signing key of `origin` from `seed`, as the ZIP of the key tree of
-/// `origin` specifies.
-///
-/// Preconditions: none.
-///
-/// Inputs: `seed` is a wallet seed. `origin` names the key.
-///
-/// Outputs: the key that Bonsai key generation gives in the mode of `origin` from the
-/// cryptovalue `C` of the path of `origin`. The secret `K` is bytes 0 to 39 of `C`, the
-/// public seed `S` is bytes 40 to 59, and the rest is discarded. The errors are:
-/// - [`PqDerivationError::InternalScope`] if the scope of `origin` is internal;
-/// - [`PqDerivationError::UnsupportedScheme`] if the scheme of `origin` is not Bonsai;
-/// - [`PqDerivationError::InvalidSeed`] if `seed` is not a ZIP 32 wallet seed.
-///
-/// Side effects: none.
+/// Derives the secret ZIP 32 cryptovalue for either key tree.
 #[cfg(feature = "pq-transparent")]
-fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, PqDerivationError> {
+fn derive_cryptovalue(
+    seed: &[u8],
+    origin: &PqKeyOrigin,
+) -> Result<Zeroizing<[u8; CRYPTOVALUE_BYTES]>, PqDerivationError> {
     if origin.scope != Scope::External {
         Err(PqDerivationError::InternalScope)
     } else if origin.scheme != Scheme::BONSAI {
@@ -466,27 +455,46 @@ fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, P
                 PathElement::new(ChildIndex::hardened(*child), element_tag)
             })
             .collect::<Vec<_>>();
-        let cryptovalue: Zeroizing<[u8; CRYPTOVALUE_BYTES]> = Zeroizing::new(
-            cryptovalue_from_subpath(CONTEXT_STRING, seed, origin.tree.zip_number(), &elements)
-                .map_err(|e| match e {
-                    DerivationError::SeedInvalid => PqDerivationError::InvalidSeed,
-                    // The context string is a valid constant, and the subpath is not empty.
-                    DerivationError::ContextStringInvalid | DerivationError::SubpathEmpty => {
-                        unreachable!("the context string and the subpath are valid")
-                    }
-                })?,
-        );
-        // `K` is the first `SECRET_BYTES` bytes of the cryptovalue and `S` the next
-        // `PUBLIC_SEED_BYTES`; the rest is discarded.
-        let (secret, rest) = cryptovalue
-            .split_first_chunk::<SECRET_BYTES>()
-            .expect("the cryptovalue has at least `SECRET_BYTES + PUBLIC_SEED_BYTES` bytes");
-        let (public_seed, _) = rest
-            .split_first_chunk::<PUBLIC_SEED_BYTES>()
-            .expect("the cryptovalue has at least `SECRET_BYTES + PUBLIC_SEED_BYTES` bytes");
-        let secret = SigningSecret::from_bytes(*secret);
-        Ok(SigningKey::from_seed(origin.mode, &secret, public_seed))
+        cryptovalue_from_subpath(CONTEXT_STRING, seed, origin.tree.zip_number(), &elements)
+            .map(Zeroizing::new)
+            .map_err(|e| match e {
+                DerivationError::SeedInvalid => PqDerivationError::InvalidSeed,
+                // The context string is a valid constant, and the subpath is not empty.
+                DerivationError::ContextStringInvalid | DerivationError::SubpathEmpty => {
+                    unreachable!("the context string and the subpath are valid")
+                }
+            })
     }
+}
+
+/// Derives the Bonsai signing key of `origin` from `seed`, as the ZIP of the key tree of
+/// `origin` specifies.
+///
+/// Preconditions: none.
+///
+/// Inputs: `seed` is a wallet seed. `origin` names the key.
+///
+/// Outputs: the key that Bonsai key generation gives in the mode of `origin` from the
+/// cryptovalue `C` of the path of `origin`. The secret `K` is bytes 0 to 39 of `C`, the
+/// public seed `S` is bytes 40 to 59, and the rest is discarded. The errors are:
+/// - [`PqDerivationError::InternalScope`] if the scope of `origin` is internal;
+/// - [`PqDerivationError::UnsupportedScheme`] if the scheme of `origin` is not Bonsai;
+/// - [`PqDerivationError::InvalidSeed`] if `seed` is not a ZIP 32 wallet seed.
+///
+/// Side effects: none.
+#[cfg(feature = "pq-transparent")]
+fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, PqDerivationError> {
+    let cryptovalue = derive_cryptovalue(seed, origin)?;
+    // `K` is the first `SECRET_BYTES` bytes of the cryptovalue and `S` the next
+    // `PUBLIC_SEED_BYTES`; the rest is discarded.
+    let (secret, rest) = cryptovalue
+        .split_first_chunk::<SECRET_BYTES>()
+        .expect("the cryptovalue has at least `SECRET_BYTES + PUBLIC_SEED_BYTES` bytes");
+    let (public_seed, _) = rest
+        .split_first_chunk::<PUBLIC_SEED_BYTES>()
+        .expect("the cryptovalue has at least `SECRET_BYTES + PUBLIC_SEED_BYTES` bytes");
+    let secret = SigningSecret::from_bytes(*secret);
+    Ok(SigningKey::from_seed(origin.mode, &secret, public_seed))
 }
 
 /// Returns the post-quantum P2SH receiver of `public_key`, as specified in [ZIP 333]: the
@@ -1034,6 +1042,10 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "pq-transparent"))]
+#[rustfmt::skip]
+mod zip_0333;
+
+#[cfg(all(test, feature = "pq-transparent"))]
 mod derivation_tests {
     use alloc::{vec, vec::Vec};
 
@@ -1058,9 +1070,11 @@ mod derivation_tests {
     use zip32::{AccountId, ChildIndex, Scope, registered::SecretKey};
 
     use super::{
-        MAX_SEED_BYTES, MIN_SEED_BYTES, PqDerivationError, PqKeyIndex, PqKeyOrigin, PqKeyTree,
-        PqSignError, SeedPqSigner, derive_distinct_keys, derive_signing_key, pq_receiver,
+        EXTERNAL_SCOPE_INDEX, INTERNAL_SCOPE_INDEX, MAX_SEED_BYTES, MIN_SEED_BYTES,
+        PqDerivationError, PqKeyIndex, PqKeyOrigin, PqKeyTree, PqSignError, SeedPqSigner,
+        derive_cryptovalue, derive_distinct_keys, derive_signing_key, pq_receiver,
         tests::{external_origin, origin, origin_in, threshold_origin},
+        zip_0333::{TEST_VECTORS, TestVector},
     };
 
     /// A seed of the shortest length ZIP 32 allows.
@@ -1072,8 +1086,62 @@ mod derivation_tests {
         derive_signing_key(&SEED, origin).unwrap().public_key()
     }
 
-    // TODO(#3574): test key derivation and receiver derivation against the ZIP 333 test
-    // vectors.
+    #[test]
+    fn derivation_matches_the_zip_333_vectors() {
+        for &TestVector {
+            seed,
+            network,
+            account,
+            scope,
+            index,
+            scheme,
+            mode,
+            k: exp_k,
+            s: exp_s,
+            public_key: exp_public_key,
+            body: exp_body,
+            receiver: exp_receiver,
+        } in TEST_VECTORS
+        {
+            let network = match network {
+                "mainnet" => NetworkType::Main,
+                "testnet" => NetworkType::Test,
+                "regtest" => NetworkType::Regtest,
+                _ => panic!("unknown network in ZIP 333 vector: {network}"),
+            };
+            let scope = match u32::from(scope) {
+                EXTERNAL_SCOPE_INDEX => Scope::External,
+                INTERNAL_SCOPE_INDEX => Scope::Internal,
+                _ => panic!("unknown scope in ZIP 333 vector: {scope}"),
+            };
+            let origin = PqKeyOrigin::zip333(
+                network,
+                AccountId::try_from(account).unwrap(),
+                scope,
+                PqKeyIndex::from_u32(index).unwrap(),
+                Scheme::from_byte(scheme),
+                KeyMode::from_byte(mode).unwrap(),
+            );
+            let signer = SeedPqSigner::new(SecretVec::new(seed.to_vec())).unwrap();
+
+            let cryptovalue = derive_cryptovalue(seed, &origin).unwrap();
+            let public_key = signer.public_key(&origin).unwrap();
+            let body = public_key.single_key_body();
+            let receiver = pq_receiver(&public_key);
+
+            let (k, rest) = cryptovalue.split_at(exp_k.len());
+            let s = &rest[..exp_s.len()];
+            assert_eq!(k, &exp_k, "{origin:?}: secret K");
+            assert_eq!(s, &exp_s, "{origin:?}: public seed S");
+            assert_eq!(
+                public_key.as_bytes(),
+                &exp_public_key,
+                "{origin:?}: public key"
+            );
+            assert_eq!(body, exp_body, "{origin:?}: single-key body");
+            assert_eq!(receiver.to_bytes(), exp_receiver, "{origin:?}: receiver");
+        }
+    }
 
     #[test]
     fn derivation_follows_the_zip_333_path() {
@@ -1123,16 +1191,6 @@ mod derivation_tests {
         assert_ne!(threshold, public_key(&origin(0, 0, KeyMode::Regular)));
         assert_ne!(threshold, public_key(&threshold_origin(0, 1)));
         assert_ne!(threshold, public_key(&threshold_origin(1, 0)));
-    }
-
-    /// A known answer computed by this implementation, so that a change to the derivation
-    /// cannot go unnoticed. It is not a ZIP 333 test vector.
-    #[test]
-    fn derivation_keeps_its_known_answer() {
-        assert_eq!(
-            hex::encode(public_key(&origin(0, 0, KeyMode::Regular)).as_bytes()),
-            "ef3e3559baaf7d7f467a4d469b909641e26581520fd3c34698adb77e588eead54f7ebba53fcbe063"
-        );
     }
 
     #[test]
@@ -1255,8 +1313,11 @@ mod derivation_tests {
     }
 
     #[test]
-    fn a_derived_key_spends_its_receiver() {
-        let origin = origin(0, 0, KeyMode::Regular);
+    fn a_derived_mainnet_key_spends_its_receiver() {
+        let origin = PqKeyOrigin {
+            network: NetworkType::Main,
+            ..origin(0, 0, KeyMode::Regular)
+        };
         let mut signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
         let public_key = signer.public_key(&origin).unwrap();
         signer.register(origin, public_key);
