@@ -36,9 +36,9 @@
 //! wrote an answer. Do not accept answers through an unauthenticated Combiner or
 //! third-party relay.
 //!
-//! A signer MUST answer only an origin whose seed fingerprint is the fingerprint of its
-//! own seed. The Signer roles give every requested origin to the signer's callback, and
-//! the callback makes this check.
+//! A signer answers only an origin whose seed fingerprint is the fingerprint of its own
+//! seed. The Signer roles take that fingerprint, and they give the signer's callback only
+//! the requested origins that name it. An origin that names another seed gets no answer.
 //!
 //! Each response field names its own origin, so the answers stay readable after
 //! a Redactor removes the request.
@@ -469,12 +469,20 @@ pub(crate) fn add_requests(
 
 pub(crate) fn answer_requests(
     global: &mut crate::common::Global,
+    seed_fingerprint: &SeedFingerprint,
     mut answer: impl FnMut(&RequestedPqKey) -> Option<bonsai::PublicKey>,
 ) -> Result<(), Error> {
     let requested = request(global)?;
     // An answer that the PCZT already holds did not come from this signer.
     redact_responses(global);
+    let own_seed = seed_fingerprint.to_bytes();
     for (bytes, origin) in requested {
+        // An origin that names another seed belongs to another signer. This signer must
+        // not answer it: its key for that path is not a key of the seed that the origin
+        // names.
+        if origin.origin.seed_fingerprint != own_seed {
+            continue;
+        }
         if let Some(key) = answer(&origin) {
             global
                 .proprietary
@@ -531,6 +539,12 @@ mod tests {
     /// The first hardened ZIP 32 child number. An account and a key index are below it.
     const HARDENED: u32 = 1 << 31;
 
+    /// The fingerprint of the seed of the signer in these tests. The origins of the tests
+    /// name this seed, unless a test says otherwise.
+    fn fingerprint() -> SeedFingerprint {
+        SeedFingerprint::from_bytes([9; 32])
+    }
+
     /// The origin of the Testnet ZIP 333 key at `index` of account 0. A lower index sorts
     /// first in the canonical order.
     fn origin(index: u32) -> RequestedPqKey {
@@ -573,7 +587,9 @@ mod tests {
 
     fn signed(pczt: Pczt, key: PublicKey) -> Pczt {
         let mut signer = Signer::new(pczt).unwrap();
-        signer.answer_pq_key_requests(|_| Some(key)).unwrap();
+        signer
+            .answer_pq_key_requests(&fingerprint(), |_| Some(key))
+            .unwrap();
         signer.finish()
     }
 
@@ -702,7 +718,9 @@ mod tests {
         let key = PublicKey::from_array([4; 40]);
         let mut signer = Signer::new(pczt).unwrap();
         signer
-            .answer_pq_key_requests(|requested| (*requested == threshold).then_some(key))
+            .answer_pq_key_requests(&fingerprint(), |requested| {
+                (*requested == threshold).then_some(key)
+            })
             .unwrap();
         let pczt = signer.finish();
         assert_eq!(answered_keys(&pczt).unwrap(), vec![(threshold, key)]);
@@ -823,7 +841,9 @@ mod tests {
         assert!(answered_keys(&mainnet).unwrap().is_empty());
         let mut signer = Signer::new(mainnet).unwrap();
         signer
-            .answer_pq_key_requests(|_| panic!("no request reached signer callback"))
+            .answer_pq_key_requests(&fingerprint(), |_| {
+                panic!("no request reached signer callback")
+            })
             .unwrap();
         assert!(answered_keys(&signer.finish()).unwrap().is_empty());
     }
@@ -866,7 +886,9 @@ mod tests {
         assert_eq!(requested_keys(&mainnet), Err(Error::InvalidOrigin));
         let mut signer = Signer::new(mainnet).unwrap();
         assert_eq!(
-            signer.answer_pq_key_requests(|_| panic!("a refused request reached the callback")),
+            signer.answer_pq_key_requests(&fingerprint(), |_| panic!(
+                "a refused request reached the callback"
+            )),
             Err(Error::InvalidOrigin)
         );
         let mut answered = pczt_with_coin_type(BranchId::Nu5, mainnet::COIN_TYPE);
@@ -900,7 +922,7 @@ mod tests {
         let key = PublicKey::from_array([3; 40]);
         let mut signer = Signer::new(pczt).unwrap();
         signer
-            .answer_pq_key_requests(|origin| (*origin == first).then_some(key))
+            .answer_pq_key_requests(&fingerprint(), |origin| (*origin == first).then_some(key))
             .unwrap();
         let pczt = signer.finish();
         assert_eq!(
@@ -956,7 +978,9 @@ mod tests {
         // answers that it did not write.
         let mut signer = Signer::new(redacted).unwrap();
         signer
-            .answer_pq_key_requests(|_| panic!("no request reached signer callback"))
+            .answer_pq_key_requests(&fingerprint(), |_| {
+                panic!("no request reached signer callback")
+            })
             .unwrap();
         assert!(answered_keys(&signer.finish()).unwrap().is_empty());
     }
@@ -982,7 +1006,9 @@ mod tests {
             assert_eq!(answered_keys(&malformed), Err(Error::MalformedRequest));
             let mut signer = Signer::new(malformed).unwrap();
             assert_eq!(
-                signer.answer_pq_key_requests(|_| panic!("malformed input reached signer")),
+                signer.answer_pq_key_requests(&fingerprint(), |_| panic!(
+                    "malformed input reached signer"
+                )),
                 Err(Error::MalformedRequest)
             );
         }
@@ -1000,7 +1026,9 @@ mod tests {
         );
         // A Signer removes the answer that it did not write.
         let mut signer = Signer::new(pczt.clone()).unwrap();
-        signer.answer_pq_key_requests(|_| None).unwrap();
+        signer
+            .answer_pq_key_requests(&fingerprint(), |_| None)
+            .unwrap();
         assert!(answered_keys(&signer.finish()).unwrap().is_empty());
 
         pczt.global.proprietary.clear();
@@ -1055,6 +1083,61 @@ mod tests {
     }
 
     #[test]
+    fn a_signer_answers_only_the_origins_of_its_own_seed() {
+        let own = origin(0);
+        // The same key path in the wallet of another seed.
+        let other_seed = RequestedPqKey::external_key(
+            PqKeyTree::Zip333,
+            NetworkType::Test,
+            SeedFingerprint::from_bytes([8; 32]),
+            AccountId::ZERO,
+            PqKeyIndex::from_u32(0).unwrap(),
+            KeyMode::Regular,
+        );
+        let key = PublicKey::from_array([2; 40]);
+        let request = requested(pczt(BranchId::Nu5), [own.clone(), other_seed.clone()]);
+        assert_eq!(requested_keys(&request).unwrap().len(), 2);
+
+        // The callback gets the origin of the signer's seed, and no other origin.
+        let mut seen = vec![];
+        let mut signer = Signer::new(request.clone()).unwrap();
+        signer
+            .answer_pq_key_requests(&fingerprint(), |origin| {
+                seen.push(origin.clone());
+                Some(key)
+            })
+            .unwrap();
+        assert_eq!(seen.as_slice(), core::slice::from_ref(&own));
+        // The origin of the other seed has no answer, and its request stays.
+        let answered = signer.finish();
+        assert_eq!(
+            answered_keys_for(&answered, &[own.clone(), other_seed.clone()]).unwrap(),
+            [(own.clone(), key)]
+        );
+        assert_eq!(requested_keys(&answered).unwrap().len(), 2);
+
+        // The low-level Signer makes the same selection.
+        let answered = LowLevelSigner::new(request.clone())
+            .unwrap()
+            .answer_pq_key_requests(&fingerprint(), |origin| {
+                assert_eq!(*origin, own);
+                Some(key)
+            })
+            .unwrap()
+            .finish();
+        assert_eq!(answered_keys(&answered).unwrap(), [(own, key)]);
+
+        // A signer whose seed no origin names answers nothing.
+        let mut signer = Signer::new(request).unwrap();
+        signer
+            .answer_pq_key_requests(&SeedFingerprint::from_bytes([7; 32]), |_| {
+                panic!("an origin of another seed reached the callback")
+            })
+            .unwrap();
+        assert!(answered_keys(&signer.finish()).unwrap().is_empty());
+    }
+
+    #[test]
     fn unsupported_origin_in_a_request_fails_before_callback() {
         let mut bytes = origin_bytes(&origin(0));
         // The key index is the last path element, and the tag follows it.
@@ -1067,7 +1150,9 @@ mod tests {
         assert_eq!(requested_keys(&pczt), Err(Error::MalformedRequest));
         let mut signer = Signer::new(pczt).unwrap();
         assert_eq!(
-            signer.answer_pq_key_requests(|_| panic!("invalid origin reached callback")),
+            signer.answer_pq_key_requests(&fingerprint(), |_| panic!(
+                "invalid origin reached callback"
+            )),
             Err(Error::MalformedRequest)
         );
     }
@@ -1112,7 +1197,9 @@ mod tests {
         pczt.global.proprietary.insert(field.clone(), vec![1; 39]);
         assert_eq!(answered_keys(&pczt), Err(Error::MalformedResponse));
         let mut signer = Signer::new(pczt).unwrap();
-        signer.answer_pq_key_requests(|_| None).unwrap();
+        signer
+            .answer_pq_key_requests(&fingerprint(), |_| None)
+            .unwrap();
         let mut pczt = signer.finish();
         assert!(answered_keys(&pczt).unwrap().is_empty());
 
@@ -1120,7 +1207,9 @@ mod tests {
         pczt.global.proprietary.insert(field, vec![1; 40]);
         let own = PublicKey::from_array([2; 40]);
         let mut signer = Signer::new(pczt).unwrap();
-        signer.answer_pq_key_requests(|_| Some(own)).unwrap();
+        signer
+            .answer_pq_key_requests(&fingerprint(), |_| Some(own))
+            .unwrap();
         assert_eq!(answered_keys(&signer.finish()).unwrap(), vec![(key, own)]);
     }
 
@@ -1152,7 +1241,7 @@ mod tests {
         let pczt = requested(pczt(BranchId::Nu5), [first.clone(), second.clone()]);
         let answered = LowLevelSigner::new(pczt.clone())
             .unwrap()
-            .answer_pq_key_requests(|origin| (*origin == second).then_some(key))
+            .answer_pq_key_requests(&fingerprint(), |origin| (*origin == second).then_some(key))
             .unwrap()
             .finish();
         assert_eq!(
@@ -1169,7 +1258,9 @@ mod tests {
         assert_eq!(
             LowLevelSigner::new(malformed)
                 .unwrap()
-                .answer_pq_key_requests(|_| panic!("malformed input reached signer"))
+                .answer_pq_key_requests(&fingerprint(), |_| panic!(
+                    "malformed input reached signer"
+                ))
                 .err(),
             Some(Error::MalformedRequest)
         );
@@ -1196,7 +1287,9 @@ mod tests {
             PublicKey::from_array([8; 40]),
         );
         let mut signer = Signer::new(pczt).unwrap();
-        signer.answer_pq_key_requests(|_| None).unwrap();
+        signer
+            .answer_pq_key_requests(&fingerprint(), |_| None)
+            .unwrap();
         assert!(answered_keys(&signer.finish()).unwrap().is_empty());
     }
 
@@ -1220,14 +1313,14 @@ mod tests {
 
         let mut first_signer = Signer::new(base.clone()).unwrap();
         first_signer
-            .answer_pq_key_requests(|origin| {
+            .answer_pq_key_requests(&fingerprint(), |origin| {
                 (*origin == first).then_some(PublicKey::from_array([1; 40]))
             })
             .unwrap();
         let first_answer = first_signer.finish();
         let mut second_signer = Signer::new(base.clone()).unwrap();
         second_signer
-            .answer_pq_key_requests(|origin| {
+            .answer_pq_key_requests(&fingerprint(), |origin| {
                 (*origin == second).then_some(PublicKey::from_array([2; 40]))
             })
             .unwrap();
