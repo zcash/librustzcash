@@ -30,29 +30,65 @@ use crate::{Pczt, common::Global};
 /// What a PQ output of a verified PCZT is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PqPolicyOutput {
-    /// The output pays the address of the policy at this key index, which a PQ input of
-    /// the transaction spends from.
+    /// The output pays the address of the policy at this key index, whose coin a PQ input of
+    /// the transaction spends.
     Change(PqKeyIndex),
     /// The output is a payment, also when it pays another address of the policy.
     Payment,
+}
+
+/// A PQ input that spends the coin of an address of the policy, with the key and the key
+/// origin with which the wallet signs it.
+#[derive(Clone, Debug, PartialEq, Eq, Getters)]
+#[getset(get = "pub")]
+pub struct PolicySpend {
+    /// The key index of the address.
+    index: PqKeyIndex,
+    /// The wallet's key at that key index, which the input's own key-origin entry names.
+    own_key: PublicKey,
+    /// The origin of `own_key`, as a signer registers it with `SeedPqSigner::register`.
+    own_origin: PqKeyOrigin,
+}
+
+/// What a PQ input of a verified PCZT is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PqPolicyInput {
+    /// The input spends the coin of an address of the policy, and the wallet signs it.
+    Policy(PolicySpend),
+    /// The input has no key-origin entry of the wallet's cosigner. The wallet does not sign
+    /// it.
+    Other,
 }
 
 /// What [`verify_pq_policy`] established about a PCZT.
 #[derive(Clone, Debug, PartialEq, Eq, Getters)]
 #[getset(get = "pub")]
 pub struct PqPolicyVerification {
-    /// The key index of the address of the policy whose coin each PQ input spends, in the
-    /// order of the PQ inputs.
-    input_indices: Vec<PqKeyIndex>,
-
-    /// For each PQ input, the pair of its position in the PQ inputs and the own cosigner's
-    /// key at its key index, in the order of the PQ inputs. These are the pairs that
-    /// `Signer::sign_pq_keys` takes.
-    selections: Vec<(usize, PublicKey)>,
+    /// What each PQ input is, in the order of the PQ inputs.
+    inputs: Vec<PqPolicyInput>,
 
     /// What each PQ output is, in the order of the PQ outputs. Every legacy transparent
     /// output is a payment.
     pq_outputs: Vec<PqPolicyOutput>,
+
+    /// The fee that the PCZT states for its V7 transaction, or `None` if it states no fee.
+    fee: Option<Zatoshis>,
+}
+
+impl PqPolicyVerification {
+    /// Returns the pair of the position and the wallet's key of each PQ input that spends a
+    /// coin of the policy, in the order of the PQ inputs. These are the pairs that
+    /// `Signer::sign_pq_keys` takes.
+    pub fn selections(&self) -> Vec<(usize, PublicKey)> {
+        self.inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(input, kind)| match kind {
+                PqPolicyInput::Policy(spend) => Some((input, spend.own_key)),
+                PqPolicyInput::Other => None,
+            })
+            .collect()
+    }
 }
 
 /// Checks the PQ inputs and outputs of `pczt` against `policy`, for the cosigner `own`.
@@ -63,8 +99,8 @@ pub struct PqPolicyVerification {
 ///
 /// - Preconditions: the wallet accepted `policy` after
 ///   `PqWalletPolicy::check_own_keys`.
-/// - Inputs: `pczt` is the PCZT to sign. `network` is its network. `policy` is the policy
-///   that the wallet holds, and `own` is the wallet's cosigner in it.
+/// - Inputs: `pczt` is the PCZT to sign. `network` is the network of the wallet. `policy`
+///   is the policy that the wallet holds, and `own` is the wallet's cosigner in it.
 /// - Outputs: the result of [`verify_pq_policy_bundle`] on the parsed bundle, or
 ///   [`PqPolicyError::Parser`] if the transparent bundle cannot be parsed.
 /// - Side effects: none.
@@ -90,37 +126,44 @@ pub fn verify_pq_policy(
 /// - Inputs: `global` and `bundle` are the global fields and the transparent bundle of a
 ///   PCZT. `network` is the network of the wallet. `policy` is the policy that the wallet
 ///   holds, and `own` is the wallet's cosigner in it.
-/// - Outputs: on success, every PQ input spends the coin of an address of `policy`, and
-///   the signer may sign it with the returned selection. A PQ input passes if:
-///   - its key-origin map has exactly one entry for `own`: an origin in the key tree of
-///     ZIP 48 with the seed fingerprint, the account and the mode of `own`;
-///   - the policy defines an address at the key index of that origin, and the entry's key
-///     is the policy's key of `own` at that index;
+/// - Outputs: on success, what each PQ input and each PQ output is, and the fee.
+///
+///   An own entry of a PQ input is an entry of its key-origin map with an origin in the key
+///   tree of ZIP 48, with the seed fingerprint, the account and the key mode of `own`. A PQ
+///   input without an own entry is [`PqPolicyInput::Other`], and the check reads none of its
+///   other fields. A PQ input with an own entry is [`PqPolicyInput::Policy`] if:
+///   - it has exactly one own entry;
+///   - the policy defines an address at the key index of that entry, and the entry's key is
+///     the policy's key of `own` at that index;
 ///   - its coin has the commitment of that address, and its body is the threshold body of
 ///     that address, byte for byte.
 ///
-///   A PQ output is [`PqPolicyOutput::Change`] only if its format, scheme and commitment
-///   are those of a PQ coin that the transaction spends, which is then an address of the
-///   policy. Every other PQ output is [`PqPolicyOutput::Payment`].
+///   Two of these conditions add to the draft of ZIP 48 in zcash/zips#1542, which asks for
+///   an entry with the signer's seed fingerprint: the check requires exactly one own entry,
+///   and it compares the account and the key mode of the entry with those of `own`. Both
+///   can only make the check fail.
+///
+///   A PQ output is [`PqPolicyOutput::Change`] only if its commitment is that of a coin of
+///   the policy that a PQ input spends. Every other PQ output is
+///   [`PqPolicyOutput::Payment`].
 ///
 ///   The errors are:
 ///   - [`PqPolicyError::WrongCoinType`] if the coin type of the PCZT is not that of
 ///     `network`;
 ///   - [`PqPolicyError::NotACosigner`] if `own` is not a cosigner of `policy`;
-///   - [`PqPolicyError::NoPqInputs`] if `bundle` has no PQ input;
-///   - [`PqPolicyError::MissingOwnOrigin`] or [`PqPolicyError::AmbiguousOwnOrigin`] if a
-///     PQ input has no entry for `own`, or more than one;
+///   - [`PqPolicyError::AmbiguousOwnOrigin`] if a PQ input has more than one own entry;
 ///   - [`PqPolicyError::IndexNotDefined`] if the policy defines no address at the key
-///     index of the entry;
-///   - [`PqPolicyError::OwnKeyMismatch`] if the entry's key is not the policy's key;
-///   - [`PqPolicyError::CoinNotPolicyAddress`] if the coin is not the address at that
-///     index;
-///   - [`PqPolicyError::MissingBody`] if the input has no body;
-///   - [`PqPolicyError::BodyNotPolicyBody`] if the body is not the threshold body of the
-///     address.
+///     index of an own entry;
+///   - [`PqPolicyError::OwnKeyMismatch`] if the key of an own entry is not the policy's key;
+///   - [`PqPolicyError::CoinNotPolicyAddress`] if the coin of an input with an own entry is
+///     not the address at the entry's key index;
+///   - [`PqPolicyError::MissingBody`] if such an input has no body;
+///   - [`PqPolicyError::BodyNotPolicyBody`] if the body of such an input is not the
+///     threshold body of the address;
+///   - [`PqPolicyError::NoPolicyInputs`] if no PQ input spends a coin of the policy.
 /// - Side effects: none.
 ///
-/// This check does not cover the inputs and outputs of the other pools, or the fee.
+/// The check reads no legacy transparent input, and no input or output of the other pools.
 pub fn verify_pq_policy_bundle(
     global: &Global,
     bundle: &Bundle<Zatoshis>,
@@ -135,15 +178,20 @@ pub fn verify_pq_policy_bundle(
         });
     }
     let own_cosigner = policy.cosigner(own).ok_or(PqPolicyError::NotACosigner)?;
-    if bundle.pq_inputs().is_empty() {
-        return Err(PqPolicyError::NoPqInputs);
-    }
-    let inputs = bundle
+    let checked = bundle
         .pq_inputs()
         .iter()
         .enumerate()
         .map(|(input, pq_input)| verify_input(input, pq_input, network, policy, own_cosigner))
         .collect::<Result<Vec<_>, _>>()?;
+    let spent_commitments = checked
+        .iter()
+        .flatten()
+        .map(|(spend, commitment)| (spend.index, *commitment))
+        .collect::<Vec<_>>();
+    if spent_commitments.is_empty() {
+        return Err(PqPolicyError::NoPolicyInputs);
+    }
     // A parsed bundle holds only PQ coins and outputs of format 0 and the Bonsai scheme, so
     // an output has the format, the scheme and the commitment of a spent coin if it has its
     // commitment.
@@ -151,43 +199,36 @@ pub fn verify_pq_policy_bundle(
         .pq_outputs()
         .iter()
         .map(|output| {
-            let spent = inputs
+            let spent = spent_commitments
                 .iter()
-                .find(|spent| *output.commitment() == spent.commitment);
+                .find(|(_, commitment)| output.commitment() == commitment);
             match spent {
-                Some(spent) => PqPolicyOutput::Change(spent.index),
+                Some((index, _)) => PqPolicyOutput::Change(*index),
                 None => PqPolicyOutput::Payment,
             }
         })
         .collect();
+    let inputs = checked
+        .into_iter()
+        .map(|checked| match checked {
+            Some((spend, _)) => PqPolicyInput::Policy(spend),
+            None => PqPolicyInput::Other,
+        })
+        .collect();
     Ok(PqPolicyVerification {
-        input_indices: inputs.iter().map(|spent| spent.index).collect(),
-        selections: inputs
-            .iter()
-            .enumerate()
-            .map(|(input, spent)| (input, spent.own_key))
-            .collect(),
+        inputs,
         pq_outputs,
+        fee: global.fee(),
     })
-}
-
-/// A PQ input that spends the coin of an address of the policy.
-struct PolicyInput {
-    /// The key index of the address.
-    index: PqKeyIndex,
-    /// The own cosigner's key at that index.
-    own_key: PublicKey,
-    /// The commitment of the coin, which is the commitment of the address.
-    commitment: Commitment,
 }
 
 /// Checks one PQ input against `policy`, for the wallet's cosigner `own_cosigner`.
 ///
 /// - Preconditions: `own_cosigner` is a cosigner of `policy`.
 /// - Inputs: `input` is the position of `pq_input` in the PQ inputs. `network` is the
-///   network of the PCZT.
-/// - Outputs: the key index of the spent address, the own key at that index, and the
-///   commitment of the coin. The errors are the input errors of [`verify_pq_policy_bundle`].
+///   network of the wallet.
+/// - Outputs: `None` if the input has no own entry. Otherwise the spend of the input and the
+///   commitment of its coin, or one of the input errors of [`verify_pq_policy_bundle`].
 /// - Side effects: none.
 fn verify_input(
     input: usize,
@@ -195,7 +236,7 @@ fn verify_input(
     network: NetworkType,
     policy: &PqWalletPolicy,
     own_cosigner: &Cosigner,
-) -> Result<PolicyInput, PqPolicyError> {
+) -> Result<Option<(PolicySpend, Commitment)>, PqPolicyError> {
     let own = own_cosigner.id();
     let own_entries = pq_input
         .key_origins()
@@ -207,14 +248,15 @@ fn verify_input(
                         && origin.account() == own.account()
                         && origin.mode() == own.mode()
                 })
-                .map(|origin| (PublicKey::from_array(*key), origin.index()))
+                .map(|origin| (PublicKey::from_array(*key), origin))
         })
         .collect::<Vec<_>>();
-    let (key, index) = match own_entries.as_slice() {
+    let (key, origin) = match own_entries.as_slice() {
         [entry] => *entry,
-        [] => return Err(PqPolicyError::MissingOwnOrigin { input }),
+        [] => return Ok(None),
         _ => return Err(PqPolicyError::AmbiguousOwnOrigin { input }),
     };
+    let index = origin.index();
     let body = policy
         .threshold_body(index)
         .ok_or(PqPolicyError::IndexNotDefined { input, index })?;
@@ -232,11 +274,12 @@ fn verify_input(
         }
         Some(_) => {}
     }
-    Ok(PolicyInput {
+    let spend = PolicySpend {
         index,
         own_key: key,
-        commitment,
-    })
+        own_origin: origin,
+    };
+    Ok(Some((spend, commitment)))
 }
 
 /// An error of [`verify_pq_policy`] and [`verify_pq_policy_bundle`].
@@ -256,13 +299,8 @@ pub enum PqPolicyError {
     },
     /// The wallet's cosigner is not a cosigner of the policy.
     NotACosigner,
-    /// The bundle has no PQ input.
-    NoPqInputs,
-    /// The key-origin map of the input has no entry for the wallet's cosigner.
-    MissingOwnOrigin {
-        /// The position of the input.
-        input: usize,
-    },
+    /// No PQ input of the bundle spends a coin of the policy.
+    NoPolicyInputs,
     /// The key-origin map of the input has more than one entry for the wallet's cosigner.
     AmbiguousOwnOrigin {
         /// The position of the input.
@@ -311,11 +349,9 @@ impl fmt::Display for PqPolicyError {
                 "the PCZT has coin type {global}, but the wallet's network has coin type {network}"
             ),
             Self::NotACosigner => f.write_str("the wallet is not a cosigner of the policy"),
-            Self::NoPqInputs => f.write_str("the PCZT has no post-quantum input"),
-            Self::MissingOwnOrigin { input } => write!(
-                f,
-                "post-quantum input {input} has no key origin of the wallet's cosigner"
-            ),
+            Self::NoPolicyInputs => {
+                f.write_str("no post-quantum input of the PCZT spends a coin of the policy")
+            }
             Self::AmbiguousOwnOrigin { input } => write!(
                 f,
                 "post-quantum input {input} has several key origins of the wallet's cosigner"
@@ -360,9 +396,12 @@ mod tests {
             },
         },
     };
-    use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkConstants, NetworkType};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId, NetworkConstants, NetworkType},
+        value::testing::arb_zatoshis,
+    };
 
-    use super::{PqPolicyError, PqPolicyOutput, verify_pq_policy};
+    use super::{PolicySpend, PqPolicyError, PqPolicyInput, PqPolicyOutput, verify_pq_policy};
     use crate::{
         Pczt,
         roles::creator::Creator,
@@ -418,6 +457,27 @@ mod tests {
             body: Some(body),
             partial_signatures: BTreeMap::new(),
             key_origins,
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    /// The PQ input at position `position` that spends a single-key coin of another wallet,
+    /// with the commitment `commitment` and no key-origin entry.
+    fn foreign_input(position: usize, commitment: [u8; 32]) -> PqInput {
+        PqInput {
+            prevout_txid: [u8::try_from(position).unwrap() + 1; 32],
+            prevout_index: u32::try_from(position).unwrap(),
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: VALUE,
+            format: 0,
+            scheme: Scheme::BONSAI.to_byte(),
+            commitment,
+            body: None,
+            partial_signatures: BTreeMap::new(),
+            key_origins: BTreeMap::new(),
             proprietary: BTreeMap::new(),
         }
     }
@@ -500,14 +560,32 @@ mod tests {
         fn a_pczt_that_spends_coins_of_the_policy_passes(
             (policy, own, indices) in arb_spend(),
             payment in any::<[u8; 32]>(),
+            exp_fee in arb_zatoshis(),
         ) {
             let id = *policy.cosigners()[own].id();
             let change = *policy.commitment(indices[0]).unwrap().as_bytes();
             prop_assume!(payment != change);
-            let pczt = pczt(
+            let mut pczt = pczt(
                 inputs(&policy, &indices),
                 vec![output(0, change), output(0, payment)],
             );
+            pczt.global.fee = Some(exp_fee);
+            let exp_inputs = indices
+                .iter()
+                .map(|index| {
+                    PqPolicyInput::Policy(PolicySpend {
+                        index: *index,
+                        own_key: own_key(&policy, own, *index),
+                        own_origin: PqKeyOrigin::zip48_threshold(
+                            NETWORK,
+                            id.account(),
+                            *index,
+                            Scheme::BONSAI,
+                            id.mode(),
+                        ),
+                    })
+                })
+                .collect::<Vec<_>>();
             let exp_selections = indices
                 .iter()
                 .enumerate()
@@ -516,12 +594,13 @@ mod tests {
 
             let verification = verify_pq_policy(&pczt, NETWORK, &policy, &id).unwrap();
 
-            prop_assert_eq!(verification.input_indices(), &indices);
-            prop_assert_eq!(verification.selections(), &exp_selections);
+            prop_assert_eq!(verification.inputs(), &exp_inputs);
+            prop_assert_eq!(verification.selections(), exp_selections);
             prop_assert_eq!(
                 verification.pq_outputs(),
                 &vec![PqPolicyOutput::Change(indices[0]), PqPolicyOutput::Payment]
             );
+            prop_assert_eq!(verification.fee(), &Some(exp_fee));
         }
 
         #[test]
@@ -539,15 +618,21 @@ mod tests {
         }
 
         #[test]
-        fn an_input_without_an_own_origin_fails((policy, own, indices) in arb_spend()) {
+        fn an_input_of_another_wallet_is_another_input(
+            (policy, own, indices) in arb_spend(),
+            foreign in any::<[u8; 32]>(),
+        ) {
             let id = *policy.cosigners()[own].id();
             let mut inputs = inputs(&policy, &indices);
-            let key = *own_key(&policy, own, indices[0]).as_bytes();
-            inputs[0].key_origins.remove(&key);
+            inputs.push(foreign_input(indices.len(), foreign));
+            // An output to the commitment of the other wallet's coin is not change.
+            let pczt = pczt(inputs, vec![output(0, foreign)]);
 
-            let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
+            let verification = verify_pq_policy(&pczt, NETWORK, &policy, &id).unwrap();
 
-            assert!(matches!(result, Err(PqPolicyError::MissingOwnOrigin { input: 0 })));
+            prop_assert_eq!(verification.inputs().last(), Some(&PqPolicyInput::Other));
+            prop_assert_eq!(verification.selections().len(), indices.len());
+            prop_assert_eq!(verification.pq_outputs(), &vec![PqPolicyOutput::Payment]);
         }
 
         #[test]
@@ -678,12 +763,20 @@ mod tests {
         }
 
         #[test]
-        fn a_pczt_without_pq_inputs_fails((policy, own, _) in arb_spend()) {
+        fn a_pczt_without_inputs_of_the_policy_fails(
+            (policy, own, _) in arb_spend(),
+            foreign in collection::vec(any::<[u8; 32]>(), 0..=2),
+        ) {
             let id = *policy.cosigners()[own].id();
+            let inputs = foreign
+                .iter()
+                .enumerate()
+                .map(|(position, commitment)| foreign_input(position, *commitment))
+                .collect();
 
-            let result = verify_pq_policy(&pczt(vec![], vec![]), NETWORK, &policy, &id);
+            let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(result, Err(PqPolicyError::NoPqInputs)));
+            assert!(matches!(result, Err(PqPolicyError::NoPolicyInputs)));
         }
     }
 }
