@@ -1363,6 +1363,17 @@ pub struct TransactionsInvolvingAddress {
     output_status_filter: OutputStatusFilter,
 }
 
+#[cfg(feature = "transparent-inputs")]
+impl TransactionsInvolvingAddress {
+    /// Encodes the lookup address for this request on the given network.
+    ///
+    /// For a legacy receiver, this is a t-address. For a post-quantum receiver, this is a
+    /// Revision 2 Unified Address containing only that receiver, without metadata.
+    pub fn lookup_address<P: consensus::Parameters>(&self, params: &P) -> String {
+        Address::from(self.address).encode(params)
+    }
+}
+
 /// A request for transaction data enhancement, spentness check, or discovery
 /// of spends from a given transparent address within a specific block range.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1400,20 +1411,33 @@ pub enum TransactionDataRequest {
     /// enabling the `spend-index` feature.
     ///
     /// The caller evaluating this request on behalf of the wallet backend should respond to this
-    /// request by detecting transactions involving the specified address within the provided block
-    /// range; if using `lightwalletd` for access to chain data, this may be performed using the
-    /// `GetTaddressTxids` RPC method. It should then call [`wallet::decrypt_and_store_transaction`]
-    /// for each transaction so detected. If no transactions are detected within the given range,
-    /// the caller should instead invoke [`WalletWrite::notify_address_checked`] with
-    /// `block_end_height - 1` as the `as_of_height` argument.
+    /// request by detecting transactions within the block range that match the request's
+    /// filters, and calling [`wallet::decrypt_and_store_transaction`] on those transactions.
+    ///
+    /// A PQ request asks for the receiver's complete mined history in that range, including
+    /// spends of outputs created before the range. With lightwalletd, use
+    /// [light wallet protocol bindings] that expose `LightdInfo.pqTransparentSupport` to
+    /// check `GetLightdInfo`, then send [`TransactionsInvolvingAddress::lookup_address`] to
+    /// `GetTaddressTransactions`. The deprecated `GetTaddressTxids` alias also returns full
+    /// transactions. For an exclusive request end height, use `end - 1` for the RPC's inclusive
+    /// end. The server learns each receiver sent to it.
+    ///
+    /// For PQ history, store the returned transactions in increasing block height, using their
+    /// prevouts to order funding transactions before their spends in the same block. Then call
+    /// [`WalletWrite::notify_address_checked`] with `end - 1`, even when the response was
+    /// nonempty. Do not notify after an unsupported request, a partial response, a failed wallet
+    /// write, or a chain change that invalidates the response. For legacy requests, notify when
+    /// no transactions are found.
+    ///
+    /// [light wallet protocol bindings]: https://github.com/zcash/lightwallet-protocol/blob/main/walletrpc/service.proto
     #[cfg(feature = "transparent-inputs")]
     TransactionsInvolvingAddress(TransactionsInvolvingAddress),
     /// The main-chain transaction that spends of a specific transparent output, or confirmation
     /// that the output remains unspent, is requested.
     ///
     /// When the `spend-index` feature is enabled, `GetSpendingTx` requests will be emitted by the
-    /// backend instead of [`TransactionDataRequest::TransactionsInvolvingAddress`], in
-    /// circumstances when spentness determination is needed. This feature should only be enabled
+    /// backend instead of issuing address queries solely to determine spentness. PQ address
+    /// history requests can still be issued to discover receipts. This feature should only be enabled
     /// for wallets whose chain-data source can resolve the spend of an individual outpoint
     /// directly — for example a full node that maintains a spent-outpoint index. It avoids needing
     /// to retrieve potentially large amounts of transaction history (in the cas of a
@@ -2900,6 +2924,13 @@ pub trait WalletRead {
     /// responding to a set of transaction data requests may result in the creation of new
     /// transaction data requests, such as when it is necessary to fill in purely-transparent
     /// transaction history by walking the chain backwards via transparent inputs.
+    #[cfg_attr(
+        feature = "transparent-inputs",
+        doc = "
+For post-quantum transparent discovery, poll [`Self::pq_p2sh_receiver_request`] as history
+is received, and provision the requested receivers. Each newly tracked receiver needs history
+from its account's birthday; no compact-block rescan is needed to check it."
+    )]
     fn transaction_data_requests(&self) -> Result<Vec<TransactionDataRequest>, Self::Error>;
 
     /// Returns a vector of [`ReceivedTransactionOutput`] values describing the outputs of the
@@ -4819,8 +4850,8 @@ pub trait WalletWrite:
         _status: TransactionStatus,
     ) -> Result<(), <Self as WalletRead>::Error>;
 
-    /// Schedules a UTXO check for the given address at a random time that has an expected value of
-    /// `offset_seconds` from the current system time.
+    /// Schedules a UTXO or address history check for the given receiver at a random time that has
+    /// an expected value of `offset_seconds` from the current system time.
     ///
     /// Returns the time at which the check has been scheduled, or `None` if the address is not
     /// being tracked by the wallet.
@@ -4863,6 +4894,10 @@ pub trait WalletWrite:
 
     /// Notifies the wallet backend that the given query for transactions involving a particular
     /// address has completed evaluation.
+    ///
+    /// For a PQ receiver, notify only after the complete response has been stored successfully,
+    /// including when there were no transactions. See
+    /// [`TransactionDataRequest::TransactionsInvolvingAddress`] for ordering requirements.
     ///
     /// # Arguments
     /// - `request`: the [`TransactionsInvolvingAddress`] request that was executed.
