@@ -3055,34 +3055,12 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         request: TransactionsInvolvingAddress,
         as_of_height: BlockHeight,
     ) -> Result<(), <Self as WalletRead>::Error> {
-        if let Some(requested_end) = request.block_range_end() {
-            // block_end_height is end-exclusive
-            if as_of_height != requested_end - 1 {
-                return Err(SqliteClientError::NotificationMismatch {
-                    expected: requested_end - 1,
-                    actual: as_of_height,
-                });
-            }
-        }
-
-        match request.address() {
-            TransparentReceiver::Legacy(address) => {
-                wallet::transparent::update_observed_unspent_heights(
-                    self.conn.0,
-                    &self.params,
-                    address,
-                    as_of_height,
-                )
-            }
-            TransparentReceiver::PqP2sh(receiver) => {
-                wallet::transparent::pq::complete_history_request(
-                    self.conn.0,
-                    receiver,
-                    request,
-                    as_of_height,
-                )
-            }
-        }
+        wallet::transparent::notify_address_checked(
+            self.conn.0,
+            &self.params,
+            request,
+            as_of_height,
+        )
     }
 
     #[cfg(feature = "spend-index")]

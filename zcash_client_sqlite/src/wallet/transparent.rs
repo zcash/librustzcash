@@ -22,7 +22,8 @@ use zcash_address::unified::{Ivk, PqP2shReceiver, Uivk};
 use zcash_client_backend::{
     data_api::{
         Account, AccountBalance, Balance, CoinbaseFilter, OutputStatusFilter, TargetValue,
-        TransactionDataRequest, TransactionExpiry, TransactionStatusFilter, TransparentBalances,
+        TransactionDataRequest, TransactionExpiry, TransactionStatusFilter,
+        TransactionsInvolvingAddress, TransparentBalances,
         scanning::ScanPriority,
         wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
     },
@@ -3213,6 +3214,45 @@ pub(crate) fn mark_transparent_utxo_spent(
     }
 
     Ok(affected_rows > 0)
+}
+
+/// Records that the caller checked the transactions involving the receiver of `request` over the
+/// requested block range, which ends at `as_of_height`.
+///
+/// For a legacy address, this raises the observed unspent height of its outputs. For a
+/// post-quantum receiver, this records the progress of its history.
+///
+/// # Errors
+///
+/// - [`SqliteClientError::NotificationMismatch`] if `as_of_height` is not the last height of the
+///   requested range.
+/// - [`SqliteClientError::PqHistoryFilterMismatch`] for a post-quantum receiver, if the request
+///   is not for mined transactions and all outputs.
+pub(crate) fn notify_address_checked<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    request: TransactionsInvolvingAddress,
+    as_of_height: BlockHeight,
+) -> Result<(), SqliteClientError> {
+    if let Some(requested_end) = request.block_range_end() {
+        // The end of the requested range is exclusive.
+        let expected = requested_end - 1;
+        if as_of_height != expected {
+            return Err(SqliteClientError::NotificationMismatch {
+                expected,
+                actual: as_of_height,
+            });
+        }
+    }
+
+    match request.address() {
+        TransparentReceiver::Legacy(address) => {
+            update_observed_unspent_heights(conn, params, address, as_of_height)
+        }
+        TransparentReceiver::PqP2sh(receiver) => {
+            pq::complete_history_request(conn, receiver, request, as_of_height)
+        }
+    }
 }
 
 /// Sets the max observed unspent height for all unspent transparent outputs received at the given
