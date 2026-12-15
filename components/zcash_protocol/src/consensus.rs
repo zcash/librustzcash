@@ -1055,7 +1055,16 @@ pub mod testing {
     use proptest::sample::select;
     use proptest::strategy::{Just, Strategy};
 
-    use super::{BlockHeight, BranchId, Parameters};
+    use super::{BlockHeight, BranchId, NetworkType, Parameters};
+
+    /// An arbitrary [`NetworkType`].
+    pub fn arb_network_type() -> impl Strategy<Value = NetworkType> {
+        select(vec![
+            NetworkType::Main,
+            NetworkType::Test,
+            NetworkType::Regtest,
+        ])
+    }
 
     pub fn arb_branch_id() -> impl Strategy<Value = BranchId> {
         select(vec![
