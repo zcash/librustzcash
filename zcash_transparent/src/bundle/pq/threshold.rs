@@ -378,7 +378,9 @@ pub mod testing {
 
     use proptest::{collection, prelude::*};
 
-    use super::{MAX_KEYS, MIN_KEYS, PUBLIC_KEY_BYTES, PublicKey, ThresholdBody};
+    use super::{
+        MAX_KEYS, MIN_KEYS, PUBLIC_KEY_BYTES, PublicKey, ThresholdBody, ThresholdBodyError,
+    };
 
     /// Generates a threshold body with from [`MIN_KEYS`] to [`MAX_KEYS`] distinct keys and
     /// a threshold from 1 to the number of keys.
@@ -399,6 +401,17 @@ pub mod testing {
                 ThresholdBody::new(required, keys)
                     .expect("the keys are distinct, and their count and the threshold are valid")
             })
+    }
+
+    /// Generates a [`ThresholdBodyError`] of any variant, with arbitrary fields.
+    pub fn arb_threshold_body_error() -> impl Strategy<Value = ThresholdBodyError> {
+        prop_oneof![
+            Just(ThresholdBodyError::NotThresholdBody),
+            any::<usize>().prop_map(ThresholdBodyError::KeyCount),
+            (any::<u8>(), any::<usize>())
+                .prop_map(|(required, keys)| ThresholdBodyError::Required { required, keys }),
+            Just(ThresholdBodyError::DuplicateKey),
+        ]
     }
 }
 

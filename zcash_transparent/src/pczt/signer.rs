@@ -517,15 +517,23 @@ impl core::fmt::Display for SignatureStatusError {
                 f,
                 "the partial signature by pubkey {pubkey:?} that the Spend Finalizer would use is not valid"
             ),
-            SignatureStatusError::Unsignable(e) => write!(f, "the input cannot be signed: {e:?}"),
+            SignatureStatusError::Unsignable(e) => write!(f, "the input cannot be signed: {e}"),
             SignatureStatusError::Unfinalizable(e) => {
-                write!(f, "the Spend Finalizer cannot finalize the input: {e:?}")
+                write!(f, "the Spend Finalizer cannot finalize the input: {e}")
             }
         }
     }
 }
 
-impl core::error::Error for SignatureStatusError {}
+impl core::error::Error for SignatureStatusError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            SignatureStatusError::Unsignable(e) => Some(e),
+            SignatureStatusError::Unfinalizable(e) => Some(e),
+            SignatureStatusError::InvalidSignature(_) => None,
+        }
+    }
+}
 
 /// Errors that can occur while signing a transparent input in a PCZT.
 #[derive(Debug)]
@@ -546,9 +554,51 @@ pub enum SignerError {
     WrongSpendingKey,
 }
 
+impl core::fmt::Display for SignerError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            SignerError::DisallowedSighashType(sighash_type) => write!(
+                f,
+                "the sighash policy does not permit sighash type {:#04x}",
+                sighash_type.encode()
+            ),
+            SignerError::InvalidExternalSignature => f.write_str(
+                "the external signature is not valid for any pubkey that controls the spent coin",
+            ),
+            SignerError::InvalidInput(e) => write!(f, "the input is invalid: {e}"),
+            SignerError::MissingPreimage => {
+                f.write_str("a required entry of a preimage map is missing")
+            }
+            SignerError::UnsupportedPubkey => {
+                f.write_str("a pubkey of the input uses an unsupported format")
+            }
+            SignerError::WrongSpendingKey => {
+                f.write_str("the spending key matches no pubkey that controls the spent coin")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SignerError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            SignerError::InvalidInput(e) => Some(e),
+            SignerError::DisallowedSighashType(_)
+            | SignerError::InvalidExternalSignature
+            | SignerError::MissingPreimage
+            | SignerError::UnsupportedPubkey
+            | SignerError::WrongSpendingKey => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use alloc::{
+        string::{String, ToString},
+        vec::Vec,
+    };
+    use core::{error::Error, iter};
 
     use secp256k1::{constants::CURVE_ORDER, ecdsa::Signature};
 
@@ -563,6 +613,14 @@ mod tests {
             testing::{input, p2ms, p2pk, p2pkh, p2sh},
         },
         util::hash160,
+    };
+
+    #[cfg(feature = "pq-verification")]
+    use {
+        crate::bundle::pq::{
+            testing::arb_input_script_error, threshold::testing::arb_threshold_body_error,
+        },
+        proptest::prelude::*,
     };
 
     /// Every sighash type other than `SighashType::ALL`.
@@ -1037,6 +1095,107 @@ mod tests {
             assert_unfinalizable(input, |e| {
                 matches!(e, SpendFinalizerError::UnsupportedScriptPubkey)
             });
+        }
+    }
+
+    /// The constructors of the variants of `VerifyError` that hold no other error.
+    const LEAF_VERIFY_ERRORS: [fn() -> VerifyError; 3] = [
+        || VerifyError::NotP2sh,
+        || VerifyError::UnsupportedScriptPubkey,
+        || VerifyError::WrongRedeemScript,
+    ];
+
+    /// The constructors of the variants of `SpendFinalizerError` that hold no other error,
+    /// and no other value.
+    const LEAF_SPEND_FINALIZER_ERRORS: [fn() -> SpendFinalizerError; 9] = [
+        || SpendFinalizerError::MismatchedSighashType,
+        || SpendFinalizerError::MissingRedeemScript,
+        || SpendFinalizerError::RedeemScriptTooLong,
+        || SpendFinalizerError::MissingSignature,
+        || SpendFinalizerError::InvalidSignature,
+        || SpendFinalizerError::UncompressedPubkeyInScript,
+        || SpendFinalizerError::UnexpectedSignatures,
+        || SpendFinalizerError::UnsupportedScriptPubkey,
+        || SpendFinalizerError::UnsupportedRedeemScript,
+    ];
+
+    /// Returns the `Display` text of `error` and of each error in its `source` chain.
+    fn error_chain(error: &(dyn Error + 'static)) -> Vec<String> {
+        iter::successors(Some(error), |&error| error.source())
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// Checks that `wrapper` prints `exp_cause`, and that the `source` chain of `wrapper`
+    /// is `wrapper` followed by the chain of `exp_cause`.
+    fn assert_chains(wrapper: &(dyn Error + 'static), exp_cause: &(dyn Error + 'static)) {
+        let chain = error_chain(wrapper);
+
+        let exp_cause_chain = error_chain(exp_cause);
+        let exp_text = wrapper.to_string();
+        let exp_chain = iter::once(exp_text)
+            .chain(exp_cause_chain)
+            .collect::<Vec<_>>();
+        assert_eq!(chain, exp_chain);
+        assert!(chain[0].ends_with(&exp_chain[1]));
+    }
+
+    #[test]
+    fn leaf_errors_have_no_source() {
+        for verify_error in LEAF_VERIFY_ERRORS {
+            let error = verify_error();
+            assert!(error.source().is_none());
+        }
+        for spend_finalizer_error in LEAF_SPEND_FINALIZER_ERRORS {
+            let error = spend_finalizer_error();
+            assert!(error.source().is_none());
+        }
+    }
+
+    #[test]
+    fn errors_chain_their_cause() {
+        for verify_error in LEAF_VERIFY_ERRORS {
+            let signer_error = SignerError::InvalidInput(verify_error());
+            let exp_cause = verify_error();
+            assert_chains(&signer_error, &exp_cause);
+
+            let status_error =
+                SignatureStatusError::Unsignable(SignerError::InvalidInput(verify_error()));
+            let exp_cause = SignerError::InvalidInput(verify_error());
+            assert_chains(&status_error, &exp_cause);
+        }
+        for spend_finalizer_error in LEAF_SPEND_FINALIZER_ERRORS {
+            let status_error = SignatureStatusError::Unfinalizable(spend_finalizer_error());
+            let exp_cause = spend_finalizer_error();
+            assert_chains(&status_error, &exp_cause);
+        }
+    }
+
+    #[cfg(feature = "pq-verification")]
+    proptest! {
+        #[test]
+        fn pq_errors_chain_their_cause(
+            threshold_error in arb_threshold_body_error(),
+            input_script_error in arb_input_script_error(),
+        ) {
+            let invalid_threshold_body = || VerifyError::InvalidThresholdBody(threshold_error);
+
+            let verify_error = invalid_threshold_body();
+            assert_chains(&verify_error, &threshold_error);
+
+            let spend_finalizer_error = SpendFinalizerError::InvalidPqBody(invalid_threshold_body());
+            let exp_cause = invalid_threshold_body();
+            assert_chains(&spend_finalizer_error, &exp_cause);
+
+            let status_error = SignatureStatusError::Unfinalizable(
+                SpendFinalizerError::InvalidPqBody(invalid_threshold_body()),
+            );
+            let exp_cause = SpendFinalizerError::InvalidPqBody(invalid_threshold_body());
+            assert_chains(&status_error, &exp_cause);
+
+            let spend_finalizer_error =
+                SpendFinalizerError::InvalidPqInputScript(input_script_error);
+            assert_chains(&spend_finalizer_error, &input_script_error);
         }
     }
 }

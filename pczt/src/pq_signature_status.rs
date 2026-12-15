@@ -1,22 +1,21 @@
 use alloc::vec::Vec;
 use core::{error::Error, fmt};
 
-use transparent::{
-    pczt::SpendFinalizerError,
-    sighash::{SighashPolicy, SighashType},
-};
-use zcash_primitives::transaction::sighash::{SighashError, V7SignatureContext};
+use transparent::pczt::{PqSignatureStatus, SpendFinalizerError};
+use zcash_primitives::transaction::sighash::SighashError;
 
-use crate::{ExtractError, Pczt, PcztSighashData, precompute_sighash_data};
-
-pub use transparent::pczt::PqSignatureStatus;
+use crate::{ExtractError, Pczt, PqDigestError, PqInputDigest, pq_signature_digests};
 
 impl Pczt {
     /// Returns the [`PqSignatureStatus`] of each PQ transparent input, in PQ input order.
     ///
     /// A single-key body requires one signature. An input with fewer valid signatures
     /// than its body requires has an incomplete status. A PCZT with extractable effects
-    /// and no PQ inputs returns an empty list, regardless of `sighash_policy`.
+    /// and no PQ inputs returns an empty list.
+    ///
+    /// A PQ signature always signs with `SIGHASH_ALL`, so no sighash policy affects the
+    /// status. The Spend Finalizer and the Signer apply their sighash policies when they
+    /// run.
     ///
     /// Call this before spend finalization. Finalization clears the body, so querying a
     /// finalized PQ input reports a missing body.
@@ -25,49 +24,48 @@ impl Pczt {
     ///
     /// Returns [`PqSignatureStatusError::Extract`] if the signature context cannot be
     /// prepared, including when a body does not match its coin's commitment or a PCZT
-    /// with PQ inputs has an invalid V7 shielded delta;
-    /// [`PqSignatureStatusError::DisallowedSighashAll`] if there are PQ inputs and the
-    /// policy does not permit their fixed `SIGHASH_ALL` type; or
+    /// with PQ inputs has an invalid V7 shielded delta; or
     /// [`PqSignatureStatusError::Sighash`] if an input's digest cannot be computed.
     ///
     /// Returns [`PqSignatureStatusError::Input`] if an input's body is missing or
     /// unsupported, or if any stored signature for a key of the body fails verification,
     /// even after enough other keys have signed. Signatures by keys outside the body
     /// are ignored.
-    pub fn pq_signature_status(
-        &self,
-        sighash_policy: SighashPolicy,
-    ) -> Result<Vec<PqSignatureStatus>, PqSignatureStatusError> {
+    pub fn pq_signature_status(&self) -> Result<Vec<PqSignatureStatus>, PqSignatureStatusError> {
         if !self.transparent.pq_inputs.is_empty() {
             self.validate_v7_shielded_deltas()
                 .map_err(ExtractError::InvalidPczt)?;
         }
         let parsed = self.clone().into_parsed_effects()?;
-        let inputs = parsed.transparent.pq_inputs();
-        if inputs.is_empty() {
+        if parsed.transparent.pq_inputs().is_empty() {
             return Ok(Vec::new());
         }
-        if !sighash_policy.permits(SighashType::ALL) {
-            return Err(PqSignatureStatusError::DisallowedSighashAll);
-        }
-        let data = precompute_sighash_data(&parsed.global, parsed.tx_data, &parsed.transparent)?;
-        let PcztSighashData::V7(data) = data else {
-            return Err(ExtractError::UnsupportedTxVersion {
-                version: parsed.global.tx_version,
-                version_group_id: parsed.global.version_group_id,
-            }
-            .into());
-        };
+        // The digests cannot fail here: extraction has checked that a PCZT with PQ inputs is a
+        // version 7 transaction with at most `MAX_V7_SIGNATURE_COUNT` of them, so every PQ
+        // index has a version 7 encoding, and effects-only data has no unrecognized sighash
+        // variant.
+        let inputs_with_digests =
+            pq_signature_digests(&parsed.global, parsed.tx_data, &parsed.transparent).map_err(
+                |error| match error {
+                    PqDigestError::Extract(error) => PqSignatureStatusError::Extract(error),
+                    PqDigestError::NotV7 => {
+                        PqSignatureStatusError::Extract(ExtractError::UnsupportedTxVersion {
+                            version: parsed.global.tx_version,
+                            version_group_id: parsed.global.version_group_id,
+                        })
+                    }
+                    PqDigestError::Sighash { index, error } => {
+                        PqSignatureStatusError::Sighash { index, error }
+                    }
+                },
+            )?;
 
-        inputs
+        inputs_with_digests
             .iter()
             .enumerate()
-            .map(|(index, input)| {
-                let digest = data
-                    .signature_hash(&V7SignatureContext::Pq { index })
-                    .map_err(|error| PqSignatureStatusError::Sighash { index, error })?;
+            .map(|(index, PqInputDigest { input, digest })| {
                 input
-                    .signature_status(index, digest.as_ref())
+                    .signature_status(index, digest)
                     .map_err(|error| PqSignatureStatusError::Input { index, error })
             })
             .collect()
@@ -80,8 +78,6 @@ impl Pczt {
 pub enum PqSignatureStatusError {
     /// The transaction's effects cannot be extracted or its digests cannot be prepared.
     Extract(ExtractError),
-    /// The policy does not permit the fixed `SIGHASH_ALL` type of PQ inputs.
-    DisallowedSighashAll,
     /// An input's signature hash cannot be computed.
     Sighash {
         /// The index of the input among the PQ inputs.
@@ -104,7 +100,6 @@ impl fmt::Display for PqSignatureStatusError {
             Self::Extract(error) => {
                 write!(f, "the PQ signature context cannot be prepared: {error}")
             }
-            Self::DisallowedSighashAll => f.write_str("PQ signatures require SIGHASH_ALL"),
             Self::Sighash { index, error } => {
                 write!(
                     f,
@@ -114,7 +109,7 @@ impl fmt::Display for PqSignatureStatusError {
             Self::Input { index, error } => {
                 write!(
                     f,
-                    "the signature status of PQ input {index} cannot be determined: {error:?}"
+                    "the signature status of PQ input {index} cannot be determined: {error}"
                 )
             }
         }
@@ -126,7 +121,7 @@ impl Error for PqSignatureStatusError {
         match self {
             Self::Extract(error) => Some(error),
             Self::Sighash { error, .. } => Some(error),
-            Self::DisallowedSighashAll | Self::Input { .. } => None,
+            Self::Input { error, .. } => Some(error),
         }
     }
 }

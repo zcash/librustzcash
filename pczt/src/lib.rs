@@ -111,7 +111,7 @@ use {
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 use {
     ::transparent::{
-        pczt::{SignatureStatus, SignatureStatusError},
+        pczt::{Bundle as TransparentBundle, SignatureStatus, SignatureStatusError},
         sighash::{SighashPolicy, SighashType, SignableInput as TransparentInput},
     },
     alloc::boxed::Box,
@@ -121,8 +121,14 @@ use {
         },
         txid::to_txid,
     },
-    zcash_protocol::TxId,
+    zcash_protocol::{TxId, value::Zatoshis},
 };
+
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+use ::transparent::pczt::PqInput as TransparentPqInput;
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub use zcash_primitives::transaction::EffectsOnly;
@@ -145,7 +151,7 @@ pub mod transparent;
     feature = "unstable-pczt-v3",
     any(feature = "io-finalizer", feature = "signer")
 ))]
-pub use pq_signature_status::{PqSignatureStatus, PqSignatureStatusError};
+pub use pq_signature_status::PqSignatureStatusError;
 
 mod validation;
 pub use validation::ValidationError;
@@ -1330,7 +1336,7 @@ impl PcztSighashData {
 pub(crate) fn precompute_sighash_data(
     global: &Global,
     tx_data: TransactionData<EffectsOnly>,
-    transparent: &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
+    transparent: &TransparentBundle<Zatoshis>,
 ) -> Result<PcztSighashData, ExtractError> {
     let context = transparent.signing_context();
     if tx_data.version() == TxVersion::V7 {
@@ -1347,6 +1353,76 @@ pub(crate) fn precompute_sighash_data(
                 version_group_id: global.version_group_id,
             },
         })
+}
+
+/// An error that prevents the computation of the signature digests of the PQ inputs of a
+/// PCZT.
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+pub(crate) enum PqDigestError {
+    /// The signature digest data of the transaction cannot be prepared.
+    Extract(ExtractError),
+    /// The transaction is not a version 7 transaction, so its inputs have no PQ signature
+    /// digests.
+    NotV7,
+    /// The signature digest of a PQ input cannot be computed.
+    Sighash {
+        /// The position of the input among the PQ inputs.
+        index: usize,
+        /// The reason why the digest cannot be computed.
+        error: SighashError,
+    },
+}
+
+/// A PQ input of a PCZT, with the version 7 signature digest that it signs.
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+pub(crate) struct PqInputDigest<'a> {
+    pub(crate) input: &'a TransparentPqInput<Zatoshis>,
+    pub(crate) digest: [u8; 32],
+}
+
+/// Returns each PQ input with the version 7 signature digest that it signs, in PQ input
+/// order.
+///
+/// `global`, `tx_data` and `transparent` must come from the same parsed PCZT.
+///
+/// Returns [`PqDigestError::Extract`] if the digest data cannot be prepared,
+/// [`PqDigestError::NotV7`] if the transaction is not a version 7 transaction, or
+/// [`PqDigestError::Sighash`] if the digest of a PQ input cannot be computed.
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+pub(crate) fn pq_signature_digests<'a>(
+    global: &Global,
+    tx_data: TransactionData<EffectsOnly>,
+    transparent: &'a TransparentBundle<Zatoshis>,
+) -> Result<Vec<PqInputDigest<'a>>, PqDigestError> {
+    let sighash_data =
+        precompute_sighash_data(global, tx_data, transparent).map_err(PqDigestError::Extract)?;
+    let PcztSighashData::V7(sighash_data) = sighash_data else {
+        return Err(PqDigestError::NotV7);
+    };
+    transparent
+        .pq_inputs()
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let context = V7SignatureContext::Pq { index };
+            sighash_data
+                .signature_hash(&context)
+                .map(|digest| PqInputDigest {
+                    input,
+                    digest: *digest.as_ref(),
+                })
+                .map_err(|error| PqDigestError::Sighash { index, error })
+        })
+        .collect()
 }
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
