@@ -2872,11 +2872,6 @@ mod tests {
         // Two non-dust payments funded by outputs outside the wallet.
         const PAYMENT: Zatoshis = Zatoshis::const_from_u64(100_000);
         const EXTERNAL_TXID: [u8; 32] = [1; 32];
-        let coin = |receiver: PqP2shReceiver| {
-            let scheme = Scheme::from_byte(receiver.scheme().to_u8());
-            let commitment = pq::Commitment::from_bytes(*receiver.commitment());
-            pq::Output::new(PAYMENT, scheme, commitment)
-        };
 
         let mut original = setup();
         let account = original.test_account().unwrap();
@@ -2894,7 +2889,11 @@ mod tests {
         assert_eq!(issued.pq_p2sh(), Some(&first));
 
         let first_prevout = OutPoint::new(EXTERNAL_TXID, 0);
-        let receipt0 = pq_payment(first_prevout, coin(first), first_height);
+        let receipt0 = pq_payment(
+            first_prevout,
+            receiver_output(&first, PAYMENT),
+            first_height,
+        );
         original.wallet_mut().update_chain_tip(settled_at).unwrap();
         serve_pq_history(&mut original, &[(first, first_height, &receipt0)]);
 
@@ -2908,14 +2907,18 @@ mod tests {
         assert_eq!(stored_receivers(&original, account_id), vec![first, second]);
 
         let second_prevout = OutPoint::new(EXTERNAL_TXID, 1);
-        let receipt1 = pq_payment(second_prevout, coin(second), second_height);
+        let receipt1 = pq_payment(
+            second_prevout,
+            receiver_output(&second, PAYMENT),
+            second_height,
+        );
         let exp_first_outpoint = OutPoint::new(receipt0.txid().into(), 0);
         let exp_second_outpoint = OutPoint::new(receipt1.txid().into(), 0);
         // The second payment and its spend are in the same block, in dependency order.
         let outside_receiver = receiver(255);
         let spend = pq_payment(
             exp_second_outpoint.clone(),
-            coin(outside_receiver),
+            receiver_output(&outside_receiver, PAYMENT),
             second_height,
         );
         let history = [

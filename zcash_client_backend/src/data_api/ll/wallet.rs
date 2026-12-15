@@ -54,13 +54,13 @@ use crate::data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationPa
 use {
     crate::data_api::Account,
     std::collections::HashSet,
-    zcash_address::unified::{PqP2shReceiver, PqScheme},
     zcash_keys::keys::{
         ReceiverRequirement::*,
         UnifiedAddressRequest,
         transparent::{
             TransparentKeyScope,
             gap_limits::{AddressStore, GapAddressesError, GapLimits, generate_gap_addresses},
+            pq::output_receiver,
         },
     },
 };
@@ -1024,6 +1024,7 @@ where
     let wallet_transparent_outputs = {
         let mut outputs = wallet_transparent_outputs;
         let tx = d_tx.tx();
+        let txid = <[u8; 32]>::from(tx.txid());
         for (index, output) in tx
             .transparent_bundle()
             .iter()
@@ -1033,22 +1034,17 @@ where
             let Some(coin) = output.pq() else {
                 continue;
             };
-            let receiver = PqP2shReceiver::from_parts(
-                PqScheme::from_u8(coin.scheme().to_byte()),
-                *coin.commitment().as_bytes(),
-            );
+            let receiver = output_receiver(coin);
             if let Some(account) = wallet_db.find_account_for_pq_p2sh_receiver(&receiver)? {
-                let outpoint = OutPoint::new(tx.txid().into(), index);
-                let output = WalletTransparentOutput::from_pq_parts(
+                let outpoint = OutPoint::new(txid, index);
+                let output = WalletTransparentOutput::from_pq_coin(
                     outpoint,
                     coin.clone(),
-                    receiver,
                     d_tx.mined_height(),
                     Some(account),
                     None,
                     funding_account,
-                )
-                .expect("receiver reconstructed from the output");
+                );
                 outputs.push(output);
             }
         }
