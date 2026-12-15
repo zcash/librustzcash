@@ -11,7 +11,10 @@ use ::transparent::{
 use zcash_address::{ZcashAddress, unified::PqP2shReceiver};
 use zcash_keys::{
     address::{Receiver, TransparentReceiver},
-    keys::{OutgoingViewingKey, transparent::TransparentKeyScope},
+    keys::{
+        OutgoingViewingKey,
+        transparent::{TransparentKeyScope, pq::output_receiver},
+    },
 };
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_primitives::transaction::{TxId, fees::transparent as transparent_fees};
@@ -409,6 +412,29 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
         })
     }
 
+    /// Constructs a wallet output for a PQ coin, paid to the receiver with the coin's scheme
+    /// and commitment.
+    pub fn from_pq_coin(
+        outpoint: OutPoint,
+        coin: pq::Output<Zatoshis>,
+        mined_height: Option<BlockHeight>,
+        recipient_account: Option<AccountId>,
+        recipient_key_scope: Option<TransparentKeyScope>,
+        funding_account: Option<AccountId>,
+    ) -> Self {
+        let receiver = output_receiver(&coin);
+        Self {
+            outpoint,
+            coin: WalletTransparentCoin::Pq(coin),
+            mined_height,
+            recipient_account,
+            recipient_key_scope,
+            recipient: TransparentReceiver::PqP2sh(receiver),
+            funding_account,
+            known_input_size: None,
+        }
+    }
+
     /// Returns a copy of this output with account-identifying data redacted,
     /// for inclusion in a [`Proposal`].
     ///
@@ -794,14 +820,9 @@ pub mod testing {
 
     use ::transparent::{
         address::{TransparentAddress, testing::arb_transparent_addr},
-        bundle::{
-            TxOut,
-            pq::{self, testing::arb_output},
-            testing::arb_outpoint,
-        },
+        bundle::{TxOut, pq::testing::arb_output, testing::arb_outpoint},
     };
     use proptest::{option, prelude::*, sample::select};
-    use zcash_address::unified::{PqP2shReceiver, PqScheme};
     use zcash_keys::keys::transparent::TransparentKeyScope;
     use zcash_protocol::{consensus::testing::arb_block_height, value::Zatoshis};
 
@@ -809,13 +830,6 @@ pub mod testing {
 
     #[cfg(feature = "transparent-inputs")]
     use super::{Exposure, GapMetadata};
-
-    /// Returns the receiver that a post-quantum coin pays.
-    pub(crate) fn pq_coin_receiver(coin: &pq::Output<Zatoshis>) -> PqP2shReceiver {
-        let scheme = PqScheme::from_u8(coin.scheme().to_byte());
-        let commitment = *coin.commitment().as_bytes();
-        PqP2shReceiver::from_parts(scheme, commitment)
-    }
 
     fn arb_key_scope() -> impl Strategy<Value = TransparentKeyScope> {
         select(vec![
@@ -897,17 +911,14 @@ pub mod testing {
         )
             .prop_map(
                 |(outpoint, coin, mined_height, recipient, key_scope, funder)| {
-                    let receiver = pq_coin_receiver(&coin);
-                    WalletTransparentOutput::from_pq_parts(
+                    WalletTransparentOutput::from_pq_coin(
                         outpoint,
                         coin,
-                        receiver,
                         mined_height,
                         recipient,
                         key_scope,
                         funder,
                     )
-                    .expect("the receiver is the one that the coin pays")
                 },
             )
     }

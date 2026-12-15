@@ -65,15 +65,11 @@ use sapling::{
     note_encryption::{PreparedIncomingViewingKey, try_sapling_note_decryption},
     prover::{OutputProver, SpendProver},
 };
-use transparent::{
-    address::TransparentAddress,
-    builder::TransparentSigningSet,
-    bundle::{OutPoint, pq},
-};
-use zcash_address::{ZcashAddress, unified::PqP2shReceiver};
+use transparent::{address::TransparentAddress, builder::TransparentSigningSet, bundle::OutPoint};
+use zcash_address::ZcashAddress;
 use zcash_keys::{
     address::{Address, TransparentReceiver, UnifiedAddress},
-    keys::{UnifiedFullViewingKey, UnifiedSpendingKey},
+    keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::pq::receiver_output},
 };
 use zcash_primitives::transaction::{
     Transaction, TxId, TxVersion,
@@ -156,18 +152,6 @@ pub mod input_selection;
 use input_selection::{
     GreedyInputSelector, GreedyInputSelectorError, InputSelector, InputSelectorError,
 };
-
-/// Returns the PQ output that pays `value` to `receiver`.
-///
-/// The output copies the receiver's scheme and commitment unchanged, whether or not the
-/// scheme is one that this crate knows.
-fn pq_output(receiver: &PqP2shReceiver, value: Zatoshis) -> pq::Output<Zatoshis> {
-    pq::Output::new(
-        value,
-        pq::Scheme::from_byte(receiver.scheme().to_u8()),
-        pq::Commitment::from_bytes(*receiver.commitment()),
-    )
-}
 
 #[cfg(feature = "pczt")]
 const PROPRIETARY_PROPOSAL_INFO: &str = "zcash_client_backend:proposal_info";
@@ -2891,7 +2875,10 @@ where
                             if payment.memo().is_some() {
                                 return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
                             }
-                            builder.add_transparent_pq_output(pq_output(receiver, payment_amount));
+                            builder.add_transparent_pq_output(receiver_output(
+                                receiver,
+                                payment_amount,
+                            ));
                             pq_output_meta.push((recipient_address.clone(), payment_amount));
                         }
                     }
@@ -5310,7 +5297,8 @@ mod tests {
         rand_chacha::ChaChaRng,
         sapling::prover::mock::{MockOutputProver, MockSpendProver},
         std::collections::BTreeMap,
-        zcash_address::unified::PqScheme,
+        transparent::bundle::pq,
+        zcash_address::unified::{PqP2shReceiver, PqScheme},
         zcash_primitives::transaction::fees::transparent::testing::SINGLE_KEY_INPUT_BYTES,
         zcash_protocol::consensus::{Network, Parameters as _},
         zip321::TransactionRequest,
@@ -5350,7 +5338,7 @@ mod tests {
         wallet.add_transparent_metadata(account_id, legacy_input.recipient(), metadata);
         let commitment = [3; pq::COMMITMENT_BYTES];
         let pq_receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
-        let pq_coin = pq_output(&pq_receiver, value);
+        let pq_coin = receiver_output(&pq_receiver, value);
         let pq_input = WalletTransparentOutput::from_pq_parts(
             OutPoint::new([4; 32], 0),
             pq_coin,
