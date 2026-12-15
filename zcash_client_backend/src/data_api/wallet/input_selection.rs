@@ -10,7 +10,8 @@ use {
     transparent::bundle::OutPoint,
     zcash_keys::keys::transparent::TransparentKeyScope,
     zcash_primitives::transaction::fees::{
-        transparent as transparent_fees, transparent::InputSize,
+        transparent as transparent_fees,
+        transparent::{InputSize, InputView, max_legacy_input_size},
     },
     zcash_protocol::constants::MAX_BLOCK_BYTES,
     zip321::Payment,
@@ -737,12 +738,29 @@ pub struct TransparentSpendPolicy {
 
 #[cfg(feature = "transparent-inputs")]
 impl TransparentSpendPolicy {
-    /// Spends non-coinbase UTXOs from arbitrary transparent receivers belonging to the account,
+    /// Spends non-coinbase legacy UTXOs from arbitrary addresses belonging to the account,
     /// as needed to satisfy the request. The proposer chooses the addresses, potentially linking
     /// them. (The legacy `ANY_TADDR` behavior.)
     pub fn any_account_addr() -> Self {
         Self {
             source: TransparentSource::AnyAccountAddr,
+            coinbase: CoinbasePolicy::NonCoinbase,
+        }
+    }
+
+    /// Spends non-coinbase ZIP 333 outputs from any receiver of the account, after shielded funds.
+    pub fn any_account_pq_receiver() -> Self {
+        Self {
+            source: TransparentSource::AnyAccountPqReceiver,
+            coinbase: CoinbasePolicy::NonCoinbase,
+        }
+    }
+
+    /// Spends non-coinbase legacy or ZIP 333 outputs from any receiver of the account.
+    /// ZIP 333 outputs are used only after exhausting eligible shielded and legacy funds.
+    pub fn any_account_receiver() -> Self {
+        Self {
+            source: TransparentSource::AnyAccountReceiver,
             coinbase: CoinbasePolicy::NonCoinbase,
         }
     }
@@ -784,11 +802,20 @@ impl TransparentSpendPolicy {
         self.coinbase
     }
 
-    /// Returns the explicit list of receivers, or `None` if any account receiver is permitted.
-    fn address_allow_list(&self) -> Option<Vec<TransparentReceiver>> {
+    // The outer option indicates whether this kind is allowed at all.
+    fn receivers(&self, pq: bool) -> Option<Option<Vec<TransparentReceiver>>> {
         match &self.source {
-            TransparentSource::FromAddresses(addrs) => Some(addrs.iter().copied().collect()),
-            TransparentSource::AnyAccountAddr => None,
+            TransparentSource::FromAddresses(addrs) => {
+                let receivers: Vec<_> = addrs
+                    .iter()
+                    .copied()
+                    .filter(|addr| matches!(addr, TransparentReceiver::PqP2sh(_)) == pq)
+                    .collect();
+                (!receivers.is_empty()).then_some(Some(receivers))
+            }
+            TransparentSource::AnyAccountAddr => (!pq).then_some(None),
+            TransparentSource::AnyAccountPqReceiver => pq.then_some(None),
+            TransparentSource::AnyAccountReceiver => Some(None),
         }
     }
 }
@@ -797,9 +824,13 @@ impl TransparentSpendPolicy {
 #[cfg(feature = "transparent-inputs")]
 #[derive(Clone, Debug)]
 pub enum TransparentSource {
-    /// Any transparent receiver belonging to the account. The proposer chooses which, potentially
+    /// Any legacy address belonging to the account. The proposer chooses which, potentially
     /// linking them.
     AnyAccountAddr,
+    /// Any ZIP 333 receiver belonging to the account.
+    AnyAccountPqReceiver,
+    /// Any legacy address or ZIP 333 receiver belonging to the account.
+    AnyAccountReceiver,
     /// Only the specified legacy or post-quantum receivers.
     FromAddresses(NonEmptyBTreeSet<TransparentReceiver>),
 }
@@ -1165,37 +1196,42 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             }
         }
 
-        let tx_version = proposed_version
+        let base_tx_version = proposed_version
             .or(pays_pq_receiver.then_some(TxVersion::V7))
             .unwrap_or_else(|| {
                 TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
             });
 
         #[cfg(not(feature = "transparent-inputs"))]
-        let transparent_inputs = vec![];
+        let transparent_inputs: Vec<WalletTransparentOutput<()>> = vec![];
         #[cfg(feature = "transparent-inputs")]
         let mut amount_at_transparent_gather = Zatoshis::ZERO;
         #[cfg(feature = "transparent-inputs")]
-        let address_allow_list = spend_policy
+        let legacy_source = spend_policy
             .transparent()
-            .and_then(TransparentSpendPolicy::address_allow_list);
+            .and_then(|policy| policy.receivers(false).map(|receivers| (policy, receivers)));
         #[cfg(feature = "transparent-inputs")]
-        let address_allow_list = address_allow_list.as_deref();
+        let pq_source = spend_policy
+            .transparent()
+            .filter(|_| pq_supported && proposed_version.is_none_or(|v| v == TxVersion::V7))
+            .and_then(|policy| policy.receivers(true).map(|receivers| (policy, receivers)));
         #[cfg(feature = "transparent-inputs")]
-        let mut transparent_inputs = match spend_policy.transparent() {
+        let mut pq_gather = None;
+        #[cfg(feature = "transparent-inputs")]
+        let mut transparent_inputs = match &legacy_source {
             None => {
                 // No transparent spending is permitted; skip the gather entirely.
                 Vec::new()
             }
-            Some(transparent) => {
+            Some((transparent, receivers)) => {
                 let coinbase = CoinbaseFilter::from(transparent.coinbase());
                 self.gather_transparent::<ChangeT>(
                     wallet_db,
                     target_height,
-                    tx_version,
+                    base_tx_version,
                     confirmations_policy,
                     account,
-                    address_allow_list,
+                    receivers.as_deref(),
                     coinbase,
                     &transaction_request,
                     &mut amount_at_transparent_gather,
@@ -1255,6 +1291,15 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         // and the check at the bottom returns `InsufficientFunds` when the data source offers
         // no more value toward the requirement.
         loop {
+            let uses_pq = pays_pq_receiver
+                || transparent_inputs
+                    .iter()
+                    .any(|input| matches!(input.recipient(), TransparentReceiver::PqP2sh(_)));
+            let tx_version = if uses_pq {
+                TxVersion::V7
+            } else {
+                base_tx_version
+            };
             // `balance_input_value` is the value of the selected notes in the pools in use: the
             // value the balance below is computed over, and the one the check at the bottom
             // measures the next selection against.
@@ -1570,11 +1615,9 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             },
                         ),
                     )
-                    // A payment to a PQ receiver needs a version 7 transaction, which no
-                    // network upgrade suggests by default.
                     .map(|proposal| {
                         proposal.with_proposed_version(
-                            proposed_version.or(pays_pq_receiver.then_some(TxVersion::V7)),
+                            proposed_version.or(uses_pq.then_some(TxVersion::V7)),
                         )
                     })
                     .map_err(InputSelectorError::Proposal);
@@ -1650,7 +1693,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     // defensive fallback. The common case (fee estimate was close) is
                     // a no-op.
                     #[cfg(feature = "transparent-inputs")]
-                    if let Some(transparent) = spend_policy.transparent()
+                    if let Some((transparent, receivers)) = &legacy_source
                         && required > amount_at_transparent_gather
                     {
                         let coinbase = CoinbaseFilter::from(transparent.coinbase());
@@ -1660,14 +1703,14 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         let lock_filter = LockFilter::Policy(spend_policy.locked_input_policy());
                         // Honor the caller's `SpendPolicy::locked_input_policy`, as at the
                         // initial gather above.
-                        transparent_inputs = wallet_db
+                        let legacy_inputs = wallet_db
                             .select_spendable_transparent_outputs(
                                 account,
                                 target_height,
                                 tx_version,
                                 confirmations_policy,
                                 coinbase,
-                                address_allow_list,
+                                receivers.as_deref(),
                                 target_value,
                                 max_inputs,
                                 &StandardFeeRule::Zip317,
@@ -1682,6 +1725,10 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             .filter(|utxo| !transparent_dust.contains(utxo.outpoint()))
                             .map(|utxo| utxo.redact_account_data())
                             .collect::<Vec<_>>();
+                        transparent_inputs.retain(|input| {
+                            matches!(input.recipient(), TransparentReceiver::PqP2sh(_))
+                        });
+                        transparent_inputs.extend(legacy_inputs);
                         amount_at_transparent_gather = required;
                         transparent_inputs_changed = true;
                     }
@@ -1750,6 +1797,55 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 && !transparent_inputs_changed
                 && !shielded_dust_excluded
             {
+                #[cfg(feature = "transparent-inputs")]
+                if let Some((policy, receivers)) = &pq_source {
+                    let legacy_inputs = transparent_inputs.iter().filter(|input| {
+                        matches!(input.recipient(), TransparentReceiver::Legacy(_))
+                    });
+                    let legacy_bytes = legacy_inputs.clone().fold(0usize, |total, input| {
+                        let size = match input.serialized_size(TxVersion::V7) {
+                            InputSize::Legacy(size) | InputSize::Pq(size) => size,
+                            InputSize::Unknown(_) => max_legacy_input_size(TxVersion::V7),
+                        };
+                        total.saturating_add(size)
+                    });
+                    let budget = (MAX_BLOCK_BYTES * self.shielding_block_space_percent as usize
+                        / 100)
+                        .saturating_sub(legacy_bytes);
+                    let covered = legacy_inputs
+                        .map(WalletTransparentOutput::value)
+                        .chain([balance_input_value])
+                        .sum::<Option<_>>()
+                        .ok_or(BalanceError::Overflow)?;
+                    let shortfall = (amount_required - covered).unwrap_or(Zatoshis::ZERO);
+                    let bound = (shortfall, budget, transparent_dust.len());
+                    if pq_gather != Some(bound) && budget > 0 && shortfall.is_positive() {
+                        pq_gather = Some(bound);
+                        let pq_inputs = wallet_db
+                            .select_spendable_pq_outputs(
+                                account,
+                                target_height,
+                                confirmations_policy,
+                                CoinbaseFilter::from(policy.coinbase()),
+                                receivers.as_deref(),
+                                &transparent_dust,
+                                TargetValue::AtLeast(shortfall),
+                                budget,
+                                LockFilter::Policy(spend_policy.locked_input_policy()),
+                            )
+                            .map_err(InputSelectorError::DataSource)?
+                            .into_iter()
+                            .map(WalletTransparentOutput::redact_account_data)
+                            .collect::<Vec<_>>();
+                        if !pq_inputs.is_empty() {
+                            transparent_inputs.retain(|input| {
+                                matches!(input.recipient(), TransparentReceiver::Legacy(_))
+                            });
+                            transparent_inputs.extend(pq_inputs);
+                            continue;
+                        }
+                    }
+                }
                 return Err(InputSelectorError::InsufficientFunds {
                     required: amount_required,
                     available: available_value(balance_input_value, &transparent_inputs)?,
@@ -3663,7 +3759,12 @@ mod greedy_selection_tests {
                 .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
             };
             let fee = (marginal_fee(&params, nu8) * (2 * NU8_SINGLE_KEY_INPUT_ACTIONS)).unwrap();
-            let first = make_pq_input(0, payment_value);
+            let first = make_pq_input(
+                0,
+                (payment_value
+                    + zcash_primitives::transaction::fees::zip317::minimum_fee(&params, nu8))
+                .unwrap(),
+            );
             let second = make_pq_input(1, fee);
 
             let legacy_outpoint = OutPoint::new([2; 32], 0);
@@ -3717,6 +3818,144 @@ mod greedy_selection_tests {
                 selected,
                 &[first.redact_account_data(), second.redact_account_data()]
             );
+        }
+
+        #[cfg(feature = "transparent-inputs")]
+        #[test]
+        fn zip333_fallback_respects_spend_policy_and_shielded_fee_coverage() {
+            use crate::fees::TransparentChangePolicy;
+
+            let params = Network::TestNetwork;
+            let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let target_height = TargetHeight::from(nu8);
+            let zip318 = PoolMigrationParams::new(
+                zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                AnchorRetentionInterval::ZIP_318,
+            );
+            let change_strategy = strategy(DustAction::Reject)
+                .with_transparent_change_policy(TransparentChangePolicy::TransparentChangeAllowed);
+            let legacy = TransparentAddress::PublicKeyHash([1; 20]);
+            let legacy_receiver = TransparentReceiver::from(legacy);
+            let pq_receiver =
+                PqP2shReceiver::from_parts(PqScheme::BONSAI, [2; pq::COMMITMENT_BYTES]);
+            let pq_source = TransparentReceiver::from(pq_receiver);
+            let other_receiver =
+                PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; pq::COMMITMENT_BYTES]);
+            let exp_legacy = OutPoint::new([4; 32], 0);
+            let exp_pq = OutPoint::new([5; 32], 0);
+            let other_pq = OutPoint::new([6; 32], 0);
+            let payment_value = Zatoshis::const_from_u64(1_000_000);
+            let funded_value = (payment_value * 2u64).unwrap();
+            let short_legacy = payment_value / std::num::NonZeroU64::new(2).unwrap();
+            let legacy_output = WalletTransparentOutput::from_parts(
+                exp_legacy.clone(),
+                TxOut::new(short_legacy, legacy.script().into()),
+                None,
+                Some(ACCOUNT),
+                None,
+                None,
+            )
+            .unwrap();
+            let make_pq = |outpoint, receiver: PqP2shReceiver| {
+                let commitment = pq::Commitment::from_bytes(*receiver.commitment());
+                let coin = pq::Output::new(funded_value, pq::Scheme::BONSAI, commitment);
+                WalletTransparentOutput::from_pq_parts(
+                    outpoint,
+                    coin,
+                    receiver,
+                    None,
+                    Some(ACCOUNT),
+                    None,
+                    None,
+                )
+                .unwrap()
+                .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
+            };
+            let pq_output = make_pq(exp_pq.clone(), pq_receiver);
+            let other_output = make_pq(other_pq, other_receiver);
+
+            let propose = |notes: &[(ShieldedPool, u32, Zatoshis)], policy: SpendPolicy| {
+                let request = TransactionRequest::new(vec![Payment::without_memo(
+                    Address::Transparent(legacy).to_zcash_address(&params),
+                    payment_value,
+                )])
+                .unwrap();
+                let wallet = FixedNotes::new(notes).with_transparent_outputs(vec![
+                    legacy_output.clone(),
+                    pq_output.clone(),
+                    other_output.clone(),
+                ]);
+                GreedyInputSelector::new().propose_transaction(
+                    &params,
+                    &wallet,
+                    target_height,
+                    nu8 - 1,
+                    &zip318,
+                    ConfirmationsPolicy::MIN,
+                    ACCOUNT,
+                    request,
+                    &change_strategy,
+                    &policy,
+                    None,
+                )
+            };
+            let permission = TransparentSpendPolicy::any_account_pq_receiver();
+            let with_shielded = SpendPolicy::shielded_pools([ShieldedPool::Sapling]);
+            let funded_note = [(ShieldedPool::Sapling, SAPLING_NOTE_ID, funded_value)];
+            let fee_shortfall_note = [(ShieldedPool::Sapling, SAPLING_NOTE_ID, payment_value)];
+            let shielded_only = propose(
+                &funded_note,
+                with_shielded.clone().with_transparent(permission.clone()),
+            )
+            .unwrap();
+            assert!(shielded_only.steps().head.transparent_inputs().is_empty());
+            assert_ne!(shielded_only.proposed_version(), Some(TxVersion::V7));
+            assert_matches!(
+                propose(&fee_shortfall_note, with_shielded.clone()),
+                Err(InputSelectorError::InsufficientFunds { .. })
+            );
+
+            let fallback = propose(
+                &fee_shortfall_note,
+                with_shielded.with_transparent(permission.clone()),
+            )
+            .unwrap();
+            assert!(fallback.steps().head.shielded_inputs().is_some());
+            let selected = |proposal: &Proposal<_, _>| {
+                proposal
+                    .steps()
+                    .head
+                    .transparent_inputs()
+                    .iter()
+                    .map(|input| input.outpoint().clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(selected(&fallback), std::slice::from_ref(&exp_pq));
+
+            let no_shielded = SpendPolicy::shielded_pools([]);
+            let pq_only = propose(
+                &funded_note,
+                no_shielded.clone().with_transparent(permission),
+            )
+            .unwrap();
+            assert!(pq_only.steps().head.shielded_inputs().is_none());
+            assert_eq!(selected(&pq_only), std::slice::from_ref(&exp_pq));
+            assert_matches!(
+                propose(
+                    &funded_note,
+                    no_shielded
+                        .clone()
+                        .with_transparent(TransparentSpendPolicy::any_account_addr()),
+                ),
+                Err(InputSelectorError::InsufficientFunds { .. })
+            );
+
+            let mixed = TransparentSpendPolicy::from_receivers(NonEmpty {
+                head: legacy_receiver,
+                tail: vec![pq_source],
+            });
+            let proposal = propose(&funded_note, no_shielded.with_transparent(mixed)).unwrap();
+            assert_eq!(selected(&proposal), [exp_legacy, exp_pq]);
         }
 
         #[test]
