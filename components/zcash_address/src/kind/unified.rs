@@ -464,7 +464,8 @@ pub enum ParseError {
     InvalidEncoding(String),
     /// The items in the unified container are not in typecode order.
     InvalidTypecodeOrder,
-    /// The unified container only contains transparent items.
+    /// The Revision 0 unified container contains no Sapling or Orchard item. Items of
+    /// unrecognised types do not satisfy this requirement.
     OnlyTransparent,
     /// The string is not Bech32m encoded, and so cannot be a unified address.
     NotUnified,
@@ -507,7 +508,9 @@ impl fmt::Display for ParseError {
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
             ParseError::InvalidEncoding(msg) => write!(f, "Invalid encoding: {msg}"),
             ParseError::InvalidTypecodeOrder => write!(f, "Items are out of order."),
-            ParseError::OnlyTransparent => write!(f, "UA only contains transparent items"),
+            ParseError::OnlyTransparent => {
+                write!(f, "Revision 0 UA/UVK contains no Sapling or Orchard item")
+            }
             ParseError::NotUnified => write!(f, "Address is not Bech32m encoded"),
             ParseError::UnknownPrefix(s) => {
                 write!(f, "Unrecognized Bech32m human-readable prefix: {s}")
@@ -981,7 +984,7 @@ pub(crate) mod private {
             assert!(u32::from(Typecode::P2SH) == u32::from(Typecode::P2PKH) + 1);
 
             let mut has_data_item = false;
-            let mut only_transparent = true;
+            let mut has_shielded_item = false;
             let mut prev_code: Option<u32> = None;
             for item in &items {
                 let t = match item {
@@ -1034,9 +1037,10 @@ pub(crate) mod private {
                         return Err(ParseError::BothP2phkAndP2sh);
                     }
 
-                    if !dt.is_transparent() {
-                        only_transparent = false;
-                    }
+                    has_shielded_item |= matches!(
+                        dt,
+                        super::DataTypecode::Sapling | super::DataTypecode::Orchard
+                    );
                 }
 
                 prev_code = t_code;
@@ -1052,25 +1056,13 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A Revision 0 container must also contain at least one shielded item.
+            // A Revision 0 container must also contain at least one Sapling or Orchard item.
+            // ZIP 273's companion check above rules out Sapling beside a post-quantum
+            // P2SH item, so such a Revision 0 address must contain Orchard.
             // Revision 2 does not have this requirement. For an address, the `zu`/`tu`
             // HRP rules apply instead: `with_decoded_hrp` checks them when decoding, and
             // `from_inner` chooses an HRP that satisfies them.
-            if revision == Revision::R0 && only_transparent {
-                return Err(ParseError::OnlyTransparent);
-            }
-
-            // Under ZIP 316, only Sapling and Orchard items are shielded items. The check
-            // above also counts an unknown item as shielded. That wider reading is kept on
-            // purpose: a stricter check would reject a Revision 0 address that holds a P2PKH
-            // or P2SH receiver and an unknown receiver, which this crate accepts. Under
-            // ZIP 273, the only shielded item permitted beside a post-quantum P2SH item is
-            // an Orchard item. A Revision 0 container that holds a post-quantum P2SH item
-            // must therefore hold an Orchard item.
-            if revision == Revision::R0
-                && holds_data_item(&items, super::DataTypecode::PqP2sh)
-                && !holds_data_item(&items, super::DataTypecode::Orchard)
-            {
+            if revision == Revision::R0 && !has_shielded_item {
                 return Err(ParseError::OnlyTransparent);
             }
 
@@ -1491,10 +1483,74 @@ impl<T: SealedItem> Item for T {}
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+    use core::fmt::Debug;
+
+    use assert_matches::assert_matches;
+    use zcash_protocol::consensus::NetworkType;
+
     use super::{
-        METADATA_TYPECODE_MAX, METADATA_TYPECODE_MIN, MUST_UNDERSTAND_METADATA_MIN,
-        MetadataTypecode, Typecode,
+        Address, Encoding, Fvk, Ivk, METADATA_TYPECODE_MAX, METADATA_TYPECODE_MIN,
+        MUST_UNDERSTAND_METADATA_MIN, MetadataTypecode, ParseError, Receiver, Revision, SealedItem,
+        Typecode, Ufvk, Uitem, Uivk,
     };
+
+    fn check_shielded_alias<C: Encoding + Debug + PartialEq>(
+        canonical: C::Item,
+        unknown: impl Fn(u32, Vec<u8>) -> C::Item,
+    ) where
+        C::Item: Debug + PartialEq,
+    {
+        let typecode = u32::from(canonical.typecode());
+        let data = canonical.data();
+        let truncated = &data[..data.len() - 1];
+        for revision in [Revision::R0, Revision::R2] {
+            let alias = unknown(typecode, data.to_vec());
+            let container = C::try_from_items(revision, vec![Uitem::Data(alias)]).unwrap();
+            assert_eq!(container.items(), vec![canonical.clone()]);
+            let encoded = container.encode(&NetworkType::Main);
+            assert_eq!(
+                C::decode(&encoded),
+                Ok((NetworkType::Main, revision, container))
+            );
+
+            let alias = unknown(typecode, truncated.to_vec());
+            assert_matches!(
+                C::try_from_items(revision, vec![Uitem::Data(alias)]),
+                Err(ParseError::InvalidEncoding(_))
+            );
+        }
+    }
+
+    #[test]
+    fn shielded_receiver_aliases() {
+        for canonical in [Receiver::Sapling([1; 43]), Receiver::Orchard([2; 43])] {
+            check_shielded_alias::<Address>(canonical, |typecode, data| Receiver::Unknown {
+                typecode,
+                data,
+            });
+        }
+    }
+
+    #[test]
+    fn shielded_fvk_aliases() {
+        for canonical in [Fvk::Sapling([1; 128]), Fvk::Orchard([2; 96])] {
+            check_shielded_alias::<Ufvk>(canonical, |typecode, data| Fvk::Unknown {
+                typecode,
+                data,
+            });
+        }
+    }
+
+    #[test]
+    fn shielded_ivk_aliases() {
+        for canonical in [Ivk::Sapling([1; 64]), Ivk::Orchard([2; 64])] {
+            check_shielded_alias::<Uivk>(canonical, |typecode, data| Ivk::Unknown {
+                typecode,
+                data,
+            });
+        }
+    }
 
     #[test]
     fn expiry_metadata_is_must_understand() {
