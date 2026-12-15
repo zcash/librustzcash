@@ -205,7 +205,7 @@ pub(crate) fn complete_history_request(
     if request.tx_status_filter() != &TransactionStatusFilter::Mined
         || request.output_status_filter() != &OutputStatusFilter::All
     {
-        return Ok(());
+        return Err(SqliteClientError::PqHistoryFilterMismatch);
     }
     let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
     let end = checked_at.min(chain_tip) + 1;
@@ -2000,6 +2000,29 @@ mod tests {
             .collect()
     }
 
+    /// The request for the history of `receiver` over `start..end`, with the given filters.
+    fn history_request(
+        receiver: TransparentReceiver,
+        start: BlockHeight,
+        end: BlockHeight,
+        tx_status_filter: TransactionStatusFilter,
+        output_status_filter: OutputStatusFilter,
+    ) -> TransactionsInvolvingAddress {
+        let TransactionDataRequest::TransactionsInvolvingAddress(request) =
+            TransactionDataRequest::transactions_involving_address(
+                receiver,
+                start,
+                Some(end),
+                None,
+                tx_status_filter,
+                output_status_filter,
+            )
+        else {
+            unreachable!("the constructor returns a `TransactionsInvolvingAddress` request");
+        };
+        request
+    }
+
     fn complete_request(st: &mut TestStateT, request: TransactionsInvolvingAddress) {
         let last_height = request.block_range_end().unwrap() - 1;
         st.wallet_mut()
@@ -2452,25 +2475,24 @@ mod tests {
             assert_matches!(result, Err(SqliteClientError::NotificationMismatch { .. }));
             prop_assert_eq!(pq_history(&st), vec![first.clone()]);
 
-            // Neither a later complete range nor a filtered response establishes the missing
-            // history from the birthday.
-            for (start, output_filter) in [
-                (exp_birthday + 1, OutputStatusFilter::All),
-                (exp_birthday, OutputStatusFilter::Unspent),
+            // A complete range that starts after the first unchecked block does not establish
+            // the missing history from the birthday.
+            let later = history_request(receiver, exp_birthday + 1, exp_first_end, TransactionStatusFilter::Mined, OutputStatusFilter::All);
+            complete_request(&mut st, later);
+            prop_assert_eq!(pq_history(&st), vec![first.clone()]);
+
+            // The wallet requests PQ history only for mined transactions and all their outputs,
+            // and refuses a notification with other filters.
+            for (tx_filter, output_filter) in [
+                (TransactionStatusFilter::Mined, OutputStatusFilter::Unspent),
+                (TransactionStatusFilter::Mempool, OutputStatusFilter::All),
+                (TransactionStatusFilter::Mempool, OutputStatusFilter::Unspent),
+                (TransactionStatusFilter::All, OutputStatusFilter::All),
+                (TransactionStatusFilter::All, OutputStatusFilter::Unspent),
             ] {
-                let TransactionDataRequest::TransactionsInvolvingAddress(incomplete) =
-                    TransactionDataRequest::transactions_involving_address(
-                        receiver,
-                        start,
-                        Some(exp_first_end),
-                        None,
-                        TransactionStatusFilter::Mined,
-                        output_filter,
-                    )
-                else {
-                    unreachable!();
-                };
-                complete_request(&mut st, incomplete);
+                let filtered = history_request(receiver, exp_birthday, exp_first_end, tx_filter, output_filter);
+                let result = st.wallet_mut().notify_address_checked(filtered, exp_first_end - 1);
+                prop_assert!(matches!(result, Err(SqliteClientError::PqHistoryFilterMismatch)));
                 prop_assert_eq!(pq_history(&st), vec![first.clone()]);
             }
 
