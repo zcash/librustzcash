@@ -457,7 +457,7 @@ mod tests {
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, Balance, CoinbaseFilter,
             InputSource as _, SentTransaction, SentTransactionOutput, TargetValue,
-            TransactionDataRequest, TransparentKeyOrigin, WalletRead, WalletWrite,
+            TransactionDataRequest, TransparentKeyOrigin, WalletRead, WalletTest as _, WalletWrite,
             testing::{TestBuilder, TestState},
             wallet::{
                 ConfirmationsPolicy, TargetHeight, decrypt_and_store_transaction,
@@ -2066,6 +2066,27 @@ mod tests {
                     (3, sender.expose_uuid(), None, value),
                 ],
             );
+
+            let history = st.wallet().get_tx_history().unwrap();
+            let legacy_txid = TxId::from_bytes(*prevout.hash());
+            let legacy_receipt = history.iter().find(|row| row.txid() == legacy_txid).unwrap();
+            prop_assert_eq!(legacy_receipt.total_received(), input_value);
+            prop_assert_eq!(legacy_receipt.pq_spent(), Zatoshis::ZERO);
+            prop_assert_eq!(legacy_receipt.pq_received(), Zatoshis::ZERO);
+            let sent_rows = history.iter().filter(|row| row.txid() == txid).collect::<Vec<_>>();
+            prop_assert_eq!(sent_rows.len(), 2);
+            for (account, exp_spent, exp_received) in [
+                (sender, input_value, (output_value + output_value).unwrap()),
+                (other_account, Zatoshis::ZERO, output_value),
+            ] {
+                let row = sent_rows.iter().find(|row| row.account_id() == &account).unwrap();
+                prop_assert_eq!(row.pq_spent(), Zatoshis::ZERO);
+                prop_assert_eq!(row.pq_received(), output_value);
+                prop_assert_eq!(row.total_spent(), exp_spent);
+                prop_assert_eq!(row.total_received(), exp_received);
+                let exp_delta = (ZatBalance::from(exp_received) - ZatBalance::from(exp_spent)).unwrap();
+                prop_assert_eq!(row.account_value_delta(), exp_delta);
+            }
         }
 
         #[test]
@@ -2125,7 +2146,7 @@ mod tests {
                 .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
                 .unwrap();
             let output = received_at_tip(&st, &generated);
-            let (spend_height, _, _) =
+            let (spend_height, _, spend_txid) =
                 st.generate_next_block_transparent(std::slice::from_ref(output.outpoint()), &[]);
 
             if spent_before_receipt {
@@ -2143,6 +2164,11 @@ mod tests {
                 .unwrap();
             prop_assert_eq!(unspent, None);
             prop_assert_eq!(receiver_balance(&st, account, receiver), None);
+            let history = st.get_tx_from_history(spend_txid).unwrap().unwrap();
+            prop_assert_eq!(history.pq_spent(), output.value());
+            prop_assert_eq!(history.total_spent(), output.value());
+            prop_assert_eq!(history.pq_received(), Zatoshis::ZERO);
+            prop_assert_eq!(*history.account_id(), account);
         }
 
         #[test]

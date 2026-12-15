@@ -20,6 +20,10 @@
 //! - `account_balance_delta`: the net effect of the transaction on the associated account's
 //!   balance. This value is positive when funds are received by the account, and negative when the
 //!   balance of the account decreases due to a spend.
+//! - `pq_spent` and `pq_received`: the gross values, in zatoshis, of the account's recorded
+//!   post-quantum transparent coins spent and received by the transaction, respectively. Each
+//!   value is nonnegative and is zero when no corresponding coins are known. These amounts are
+//!   included in `total_spent` and `total_received`.
 //! - `fee_paid`: the total fee paid to send the transaction, as a positive value. This fee is
 //!   associated with the transaction (similar to e.g. `txid` or `mined_height`), and not with any
 //!   specific account involved with that transaction. ` If multiple rows exist for a single
@@ -41,6 +45,9 @@
 //!   to one of the wallet's own addresses is classified once the wallet has observed the returned
 //!   output (which the scanner marks as change); while such a transaction is unmined it is
 //!   treated as an ordinary payment.
+//!
+//! `v_transactions_with_pending_migrations` also exposes these columns, with zeros for scheduled
+//! migration transactions that have not been broadcast.
 //!
 //! ### Seed Phrase with Single Account
 //!
@@ -6591,7 +6598,7 @@ pub mod testing {
 
         let results = stmt
             .query_and_then::<_, SqliteClientError, _, _>([], |row| {
-                Ok(TransactionSummary::from_parts(
+                let summary = TransactionSummary::from_parts(
                     AccountUuid(row.get("account_uuid")?),
                     TxId::from_bytes(row.get("txid")?),
                     row.get::<_, Option<u32>>("expiry_height")?
@@ -6614,7 +6621,10 @@ pub mod testing {
                     row.get::<_, Option<i64>>("pool_crossing_value")?
                         .map(Zatoshis::from_nonnegative_i64)
                         .transpose()?,
-                ))
+                );
+                let pq_spent = Zatoshis::from_nonnegative_i64(row.get("pq_spent")?)?;
+                let pq_received = Zatoshis::from_nonnegative_i64(row.get("pq_received")?)?;
+                Ok(summary.with_pq_amounts(pq_spent, pq_received))
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
