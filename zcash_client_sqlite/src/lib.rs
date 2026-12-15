@@ -2701,7 +2701,6 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                     Some(requirements) => wallet::expose_stored_pq_address(
                         self.conn.0,
                         &self.params,
-                        &self.gap_limits,
                         &account,
                         diversifier_index,
                         requirements,

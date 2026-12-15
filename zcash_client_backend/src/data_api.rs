@@ -4414,12 +4414,12 @@ pub trait WalletWrite:
     /// With the `transparent-inputs` feature, a request that requires a post-quantum P2SH
     /// receiver, which the account's UIVK lacks at `diversifier_index`, gives out the receiver
     /// stored with [`WalletWrite::store_pq_p2sh_receivers`] at the key index equal to
-    /// `diversifier_index`, in a post-quantum-only address. The implementation admits key index
-    /// 0 at any time, also after it has issued that receiver or after a payment has moved the
-    /// issue window. An application can therefore keep an account on key index 0, as the
-    /// initial restrictions of [ZIP 333] require. The implementation admits any other key index
-    /// only within the issue window of [`WalletWrite::get_next_available_address`], and records
-    /// the receiver as issued.
+    /// `diversifier_index`, in a post-quantum-only address, and records the receiver as issued.
+    /// The implementation gives out a stored receiver at any key index, also after it has
+    /// issued that receiver or after a payment has moved the issue window of
+    /// [`WalletWrite::get_next_available_address`]. An application can therefore keep an
+    /// account on key index 0, as the initial restrictions of [ZIP 333] require, and is
+    /// responsible for the key indices that it asks for.
     ///
     /// # WARNINGS
     /// If an address generated using this method has a transparent receiver and the

@@ -1302,9 +1302,9 @@ pub(crate) fn pq_requirements(
 ///
 /// Preconditions: `requirements` require a post-quantum P2SH receiver.
 ///
-/// Inputs: `params`: the network parameters used to encode the address. `gap_limits`: the gap
-/// limits of the wallet. `account`, `diversifier_index`: the account and the diversifier index.
-/// `requirements`: the receiver requirements of the request.
+/// Inputs: `params`: the network parameters used to encode the address. `account`,
+/// `diversifier_index`: the account and the diversifier index. `requirements`: the receiver
+/// requirements of the request.
 ///
 /// Outputs: `Ok(None)` if `diversifier_index` is not a post-quantum key index. Otherwise the
 /// result of [`transparent::pq::expose_stored_address`] at the key index equal to
@@ -1319,7 +1319,6 @@ pub(crate) fn pq_requirements(
 pub(crate) fn expose_stored_pq_address<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
-    gap_limits: &GapLimits,
     account: &Account,
     diversifier_index: DiversifierIndex,
     requirements: ReceiverRequirements,
@@ -1336,8 +1335,7 @@ pub(crate) fn expose_stored_pq_address<P: consensus::Parameters>(
         .and_then(PqKeyIndex::from_u32)
     {
         Some(key_index) => {
-            transparent::pq::expose_stored_address(conn, params, gap_limits, account, key_index)
-                .map(Some)
+            transparent::pq::expose_stored_address(conn, params, account, key_index).map(Some)
         }
         None => Ok(None),
     }

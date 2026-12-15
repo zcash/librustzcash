@@ -584,14 +584,13 @@ fn pq_only_address(
 }
 
 /// Gives out the post-quantum-only Unified Address of the receiver that the wallet stores for
-/// an account at a key index, if the wallet may give that receiver out, and records the
-/// receiver as issued.
+/// an account at a key index, and records the receiver as issued.
 ///
-/// The wallet may give out the receiver of key index 0 at any time, also after it has issued
-/// that receiver or after a payment to it has moved the issue window. A wallet application can
-/// therefore keep an account on key index 0, as the initial restrictions of [ZIP 333] require.
-/// The wallet gives out the receiver of any other key index only if the key index lies in the
-/// account's issue window.
+/// The wallet gives out the stored receiver of any key index, also after it has issued that
+/// receiver or after a payment to it has moved the issue window. The issue window bounds only
+/// [`issue_address`]. A wallet application can therefore keep an account on key index 0, as
+/// the initial restrictions of [ZIP 333] require, and is responsible for the key indices that
+/// it asks for.
 ///
 /// Preconditions: None.
 ///
@@ -599,19 +598,14 @@ fn pq_only_address(
 /// - `conn`: the transaction that holds the write, so that a caller can make this operation
 ///   atomic with others.
 /// - `params`: the network parameters used to encode the address.
-/// - `gap_limits`: the gap limits of the wallet.
 /// - `account`, `key_index`: the account and the key index.
 ///
 /// Outputs: the address, as [`issue_address`] builds it, or one of these errors:
-/// - [`SqliteClientError::PqKeyIndexNotAdmissible`], if `key_index` is neither 0 nor in the
-///   account's issue window.
 /// - [`SqliteClientError::PqReceiversNotProvisioned`], if the wallet stores no receiver at
 ///   `key_index`; the error holds the key indices from the first one without a stored receiver
 ///   through `key_index`.
-/// - [`SqliteClientError::ChainHeightUnknown`], if `key_index` is not 0 and the wallet knows no
-///   chain tip.
-/// - The errors of [`issue_window`] for a key index other than 0, of [`provisioned_len`], and of
-///   [`decode_receiver`], and [`SqliteClientError::DbError`] if a statement fails.
+/// - The errors of [`provisioned_len`] and [`decode_receiver`], and
+///   [`SqliteClientError::DbError`] if a statement fails.
 ///
 /// Side effects: stores the address encoding in the receiver's row, and sets its exposure
 /// height to the chain tip, or to the account's birthday height if the wallet knows no chain
@@ -622,26 +616,11 @@ fn pq_only_address(
 pub(crate) fn expose_stored_address<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
-    gap_limits: &GapLimits,
     account: &Account,
     key_index: PqKeyIndex,
 ) -> Result<UnifiedAddress, SqliteClientError> {
     let account_id = account.internal_id();
     let chain_tip = chain_tip_height(conn)?;
-    if key_index != PqKeyIndex::ZERO {
-        let window = issue_window(
-            conn,
-            gap_limits,
-            account_id,
-            chain_tip.ok_or(SqliteClientError::ChainHeightUnknown)?,
-        )?;
-        if !window.indices().contains(&key_index) {
-            return Err(SqliteClientError::PqKeyIndexNotAdmissible {
-                key_index,
-                window: window.indices(),
-            });
-        }
-    }
     let stored: Option<(i64, Vec<u8>)> = conn
         .query_row(
             "SELECT id, cached_pq_p2sh_receiver FROM addresses
@@ -1964,24 +1943,29 @@ mod tests {
     }
 
     #[test]
-    fn a_key_index_outside_the_issue_window_is_refused() {
+    fn a_stored_key_index_outside_the_issue_window_is_given_out() {
         let mut st = setup();
         let account = st.test_account().unwrap().id();
         st.wallet_mut()
             .store_pq_p2sh_receivers(account, index(0), &[receiver(0), receiver(1)])
             .unwrap();
 
-        let result = address_at(&mut st, account, 1);
+        let address = address_at(&mut st, account, 1).unwrap().unwrap();
 
-        assert_matches!(
-            result,
-            Err(SqliteClientError::PqKeyIndexNotAdmissible { key_index, window })
-                if key_index == index(1) && window == (index(0)..=index(0))
-        );
+        assert_eq!(address.pq_p2sh(), Some(&receiver(1)));
+        // The issue window still lies at key index 0, so `get_next_available_address` issues
+        // the receiver of key index 0 next.
+        let (next, j) = st
+            .wallet_mut()
+            .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.pq_p2sh(), Some(&receiver(0)));
+        assert_eq!(j, DiversifierIndex::from(index(0).to_u32()));
     }
 
     #[test]
-    fn key_index_zero_without_a_stored_receiver_is_not_provisioned() {
+    fn a_key_index_without_a_stored_receiver_is_not_provisioned() {
         let mut st = setup();
         let account = st.test_account().unwrap().id();
 

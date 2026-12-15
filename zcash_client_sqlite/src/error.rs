@@ -368,16 +368,6 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     PqWindowFull(RangeInclusive<PqKeyIndex>),
 
-    /// The wallet does not give out the post-quantum P2SH receiver of a key index that is
-    /// neither 0 nor in the account's issue window.
-    #[cfg(feature = "transparent-inputs")]
-    PqKeyIndexNotAdmissible {
-        /// The requested key index.
-        key_index: PqKeyIndex,
-        /// The key indices of the account's issue window.
-        window: RangeInclusive<PqKeyIndex>,
-    },
-
     /// A `zcash_client_backend` error value carried a variant that this crate has no
     /// translation for; the wrapped value carries the error itself.
     ///
@@ -810,15 +800,6 @@ impl fmt::Display for SqliteClientError {
                  receiver is settled (has {SETTLEMENT_DEPTH} confirmations).",
                 indices.start().to_u32(),
                 indices.end().to_u32()
-            ),
-            #[cfg(feature = "transparent-inputs")]
-            SqliteClientError::PqKeyIndexNotAdmissible { key_index, window } => write!(
-                f,
-                "The post-quantum P2SH receiver of key index {} cannot be given out: the key \
-                 index is neither 0 nor in the issue window, key indices {} through {}",
-                key_index.to_u32(),
-                window.start().to_u32(),
-                window.end().to_u32()
             ),
             SqliteClientError::BackendError(e) => write!(
                 f,
