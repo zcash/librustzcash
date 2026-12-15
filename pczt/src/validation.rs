@@ -355,6 +355,8 @@ impl Pczt {
 
 #[cfg(test)]
 mod tests {
+    use alloc::collections::BTreeMap;
+
     use zcash_protocol::{
         PoolType,
         consensus::{BlockHeight, BranchId},
@@ -362,13 +364,14 @@ mod tests {
     };
 
     use super::{V7HeaderError, check_v7_pq_signature_count};
-    use crate::{Pczt, ValidationError, common::MAX_V7_SIGNATURE_COUNT, roles::creator::Creator};
-
-    #[cfg(feature = "transparent")]
-    use {
-        crate::transparent::{PqInput, PqKeyOrigin, PqOutput},
-        alloc::{collections::BTreeMap, vec},
+    use crate::{
+        Pczt, ValidationError,
+        common::MAX_V7_SIGNATURE_COUNT,
+        roles::creator::Creator,
+        transparent::{PqInput, PqOutput},
     };
+
+    use {crate::transparent::PqKeyOrigin, alloc::vec};
 
     #[cfg(feature = "transparent")]
     use ::transparent::bundle::pq::{Commitment, bonsai};
@@ -380,7 +383,6 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(feature = "transparent")]
     fn pq_input() -> PqInput {
         PqInput {
             prevout_txid: [1; 32],
@@ -400,7 +402,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "transparent")]
     fn pq_output() -> PqOutput {
         PqOutput {
             value: 0,
@@ -415,7 +416,6 @@ mod tests {
     }
 
     /// A key origin whose path names the coin type `coin_type`.
-    #[cfg(feature = "transparent")]
     fn key_origin(coin_type: u32) -> PqKeyOrigin {
         PqKeyOrigin {
             seed_fingerprint: [3; 32],
@@ -429,7 +429,6 @@ mod tests {
     /// A V7 PCZT with one PQ input and one PQ output, whose fields no protocol crate
     /// accepts: an unsupported format, a body that is not committed to, a key origin for
     /// another coin type, and a key origin whose key is not in the body.
-    #[cfg(feature = "transparent")]
     fn pczt_with_uninterpreted_pq_fields() -> Pczt {
         /// A coin type that differs from the coin type of the PCZT.
         const OTHER_COIN_TYPE: u32 = 1;
@@ -452,7 +451,6 @@ mod tests {
         pczt
     }
 
-    #[cfg(feature = "transparent")]
     #[test]
     fn encoding_round_trips_pq_fields_without_interpreting_them() {
         let exp_pczt = pczt_with_uninterpreted_pq_fields();

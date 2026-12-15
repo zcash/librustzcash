@@ -1,7 +1,5 @@
 //! Fixed PCZT v3 Orchard-protocol fields, encoded independently from ZIP 374.
 
-#![cfg(feature = "transparent")]
-
 /// An NU8 V7 global with fee 7 and ZIP 233 amount 11.
 const GLOBAL: &str = "07a0c69ebc0892e18497040000070b85018300";
 

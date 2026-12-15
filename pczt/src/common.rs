@@ -28,7 +28,7 @@ pub(crate) const DEFINED_FLAGS: u8 = MODIFIABLE_FLAGS | FLAG_HAS_SIGHASH_SINGLE;
 pub(crate) const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
 
 /// ZIP 248 expiry heights are below the timestamp interpretation threshold.
-#[cfg(all(test, any(feature = "sapling", feature = "transparent")))]
+#[cfg(test)]
 pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = LOCK_TIME_THRESHOLD - 1;
 
 /// An expiry height of zero, which disables expiry.
@@ -625,7 +625,7 @@ impl<'de> Deserialize<'de> for SecretKeyBytes {
 }
 
 /// Proptest strategies for the fields shared by every bundle.
-#[cfg(all(test, feature = "transparent"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use alloc::{collections::BTreeMap, string::String, vec::Vec};
 

@@ -1158,7 +1158,7 @@ mod tests {
 }
 
 /// Proptest strategies for Sapling PCZT data.
-#[cfg(all(test, feature = "transparent"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use proptest::{option, prelude::*};
 

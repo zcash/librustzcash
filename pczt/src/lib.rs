@@ -283,7 +283,6 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(feature = "transparent")]
 pub mod v3;
 
 #[cfg(feature = "zip-48")]
@@ -292,7 +291,6 @@ pub mod zip48;
 pub(crate) const MAGIC_BYTES: &[u8; 4] = b"PCZT";
 pub(crate) const PCZT_VERSION_1: u32 = 1;
 pub(crate) const PCZT_VERSION_2: u32 = 2;
-#[cfg(feature = "transparent")]
 pub(crate) const PCZT_VERSION_3: u32 = 3;
 
 const VERSIONED_HEADER_LEN: usize = 8;
@@ -705,11 +703,6 @@ pub enum EncodingVersion {
     /// The version 2 encoding, produced by [`v2::Pczt::serialize`].
     V2,
     /// The version 3 encoding, produced by [`v3::Pczt::serialize`].
-    #[cfg_attr(
-        not(feature = "transparent"),
-        doc = "",
-        doc = "[`v3::Pczt::serialize`]: Pczt::serialize"
-    )]
     V3,
 }
 
@@ -747,7 +740,6 @@ impl Pczt {
             PCZT_VERSION_2 => postcard::from_bytes::<v2::Pczt>(body)
                 .map_err(ParseError::Invalid)
                 .and_then(v2::Pczt::into_logical),
-            #[cfg(feature = "transparent")]
             PCZT_VERSION_3 => v3::parse_body(body),
             _ => Err(ParseError::UnknownVersion(version)),
         }
@@ -757,7 +749,7 @@ impl Pczt {
     /// representing its content: the v1 encoding whenever the PCZT is
     /// representable in it (maximizing compatibility with receivers that
     /// predate the v2 encoding), and the v2 encoding otherwise for V5/V6.
-    /// V7 requires the `transparent` feature and always uses v3.
+    /// V7 always uses v3.
     ///
     /// To force a specific PCZT version, use [`v1::Pczt`] or [`v2::Pczt`]
     /// directly. To learn the encoding version that was used, use
@@ -778,7 +770,6 @@ impl Pczt {
     /// represented in any encoding version.
     pub fn serialize_with_version(self) -> Result<(EncodingVersion, Vec<u8>), EncodingError> {
         // Each encoding's conversion validates the PCZT.
-        #[cfg(feature = "transparent")]
         if self.global.is_v7() {
             return Ok((EncodingVersion::V3, v3::Pczt::try_from(self)?.serialize()));
         }

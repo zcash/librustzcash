@@ -988,7 +988,7 @@ impl From<transparent::pczt::PqKeyOrigin> for PqKeyOrigin {
 }
 
 /// Proptest strategies for transparent PCZT data.
-#[cfg(all(test, feature = "transparent"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use alloc::{collections::BTreeSet, vec::Vec};
 

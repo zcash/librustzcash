@@ -168,7 +168,6 @@ impl fmt::Display for MemoPlaintextError {
 /// Shared fixtures and proptest strategies for Orchard-protocol PCZT test data.
 #[cfg(test)]
 pub(crate) mod testing {
-    #[cfg(feature = "transparent")]
     use {
         super::Bundle,
         crate::common::{SecretKeyBytes, testing::arb_bytes},
@@ -259,7 +258,6 @@ pub(crate) mod testing {
 
     /// A bundle with no actions whose remaining fields vary around `empty`, the canonical
     /// empty bundle for its slot. The flags keep only bits that `empty` sets.
-    #[cfg(feature = "transparent")]
     pub(crate) fn arb_actionless_bundle(empty: Bundle) -> impl Strategy<Value = Bundle> {
         (
             any::<u8>(),
