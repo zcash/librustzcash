@@ -186,17 +186,31 @@ pub struct Signer {
 }
 
 impl Signer {
+    /// Checks that the sighash policy of this Signer permits `SIGHASH_ALL`, the only
+    /// sighash type of a PQ input signature.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TransparentSign`] with `SignerError::DisallowedSighashType` if the policy
+    /// does not permit it.
+    #[cfg(feature = "unstable-pczt-v3")]
+    fn check_pq_sighash_policy(&self) -> Result<(), Error> {
+        if self.transparent_sighash_policy().permits(SighashType::ALL) {
+            Ok(())
+        } else {
+            Err(Error::TransparentSign(
+                transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL),
+            ))
+        }
+    }
+
     /// Computes the variant 0 digest of the PQ input at `index`. The body's
     /// commitment is checked before exposing a digest that could be signed. A threshold
     /// body whose keys are not sorted gives no digest: the draft Revision 1 of ZIP 48
     /// tells a signer to refuse it.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn pq_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
-        if !self.transparent_sighash_policy().permits(SighashType::ALL) {
-            return Err(Error::TransparentSign(
-                transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL),
-            ));
-        }
+        self.check_pq_sighash_policy()?;
         let input = self
             .transparent
             .pq_inputs()
@@ -339,6 +353,10 @@ impl Signer {
             })
             .copied()
             .collect::<Vec<_>>();
+        // A PQ input is signed only under `SIGHASH_ALL`. When the policy refuses it, the
+        // signer is not asked which keys it holds.
+        self.check_pq_sighash_policy()
+            .map_err(PqSigningError::Pczt)?;
         let held = if candidates.is_empty() {
             Vec::new()
         } else {
@@ -1931,9 +1949,28 @@ mod pq_security_tests {
             fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
                 panic!("disallowed sighash must not reach the external signer")
             }
+
+            fn held_keys(
+                &self,
+                _: &[bonsai::PublicKey],
+            ) -> Result<Vec<bonsai::PublicKey>, Self::Error> {
+                panic!("disallowed sighash must not reach the external signer")
+            }
         }
 
-        let (pczt, _, second) = pczt();
+        // A threshold input: the signer is not asked which keys it holds either.
+        let (pczt, first, second) = pczt();
+        let threshold = with_threshold_input(pczt.clone(), &first, &second, true);
+        let mut signer = Signer::new(threshold)
+            .unwrap()
+            .with_transparent_sighash_policy(SighashPolicy::EMPTY);
+        assert!(matches!(
+            signer.sign_pq_indices(&[1], &NeverSign),
+            Err(super::PqSigningError::Pczt(Error::TransparentSign(
+                ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
+            )))
+        ));
+
         for policy in [
             SighashPolicy::EMPTY,
             SighashPolicy::EMPTY.permitting(SighashType::NONE),
