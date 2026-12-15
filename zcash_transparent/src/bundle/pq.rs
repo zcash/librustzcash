@@ -1,13 +1,8 @@
 //! Post-quantum transparent transaction components.
 
-use alloc::vec::Vec;
 use core::fmt;
 
-use zcash_script::{
-    opcode::push_value::SmallValue,
-    pq::{MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES},
-    script,
-};
+use zcash_script::{pq::InputScript, script};
 
 use super::{Authorization, OutPoint, TxIn};
 use crate::address::Script;
@@ -163,146 +158,13 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-/// The most pushes that a PQ input script may hold, as specified in [ZIP 273].
+/// The most pushes that a PQ input script may hold, the body's included, as specified in
+/// [ZIP 273].
 ///
 /// [ZIP 273]: https://zips.z.cash/zip-0273#input-script
-pub const MAX_INPUT_PUSHES: usize = 1_000;
+pub const MAX_INPUT_PUSHES: usize = zcash_script::pq::MAX_INPUT_PUSHES;
 
-/// `OP_0`, which pushes an empty item.
-const OP_0: u8 = SmallValue::OP_0 as u8;
-// `zcash_script` does not export the bare length opcodes, so these three are defined here.
-/// The largest item that a single opcode byte pushes directly; the opcode is its length.
-const MAX_DIRECT_PUSH: usize = 0x4b;
-/// `OP_PUSHDATA1`, followed by a one-byte length.
-const OP_PUSHDATA1: u8 = 0x4c;
-/// `OP_PUSHDATA2`, followed by a two-byte little-endian length.
-pub(crate) const OP_PUSHDATA2: u8 = 0x4d;
-/// `OP_1NEGATE`, which pushes [`NEGATIVE_ONE`].
-const OP_1NEGATE: u8 = SmallValue::OP_1NEGATE as u8;
-/// The one-byte item that `OP_1NEGATE` pushes, the script encoding of -1.
-const NEGATIVE_ONE: u8 = 0x81;
-/// `OP_1`. `OP_1` through `OP_16` push the one-byte items 1 through
-/// [`MAX_SMALL_VALUE`].
-const OP_1: u8 = SmallValue::OP_1 as u8;
-/// The largest one-byte item that an `OP_1` through `OP_16` opcode pushes.
-const MAX_SMALL_VALUE: u8 = SmallValue::OP_16 as u8 - OP_1 + 1;
-
-// Every item that `input_script` accepts fits an `OP_PUSHDATA2` length.
-const _: () = assert!(MAX_ARGUMENT_BYTES <= u16::MAX as usize);
-const _: () = assert!(MAX_BODY_BYTES <= u16::MAX as usize);
-
-/// An error encoding a PQ input script.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum InputScriptError {
-    /// The script would hold more than [`MAX_INPUT_PUSHES`] pushes, the body's included.
-    TooManyPushes {
-        /// The number of pushes, the body's included.
-        count: usize,
-    },
-    /// An argument is longer than [`MAX_ARGUMENT_BYTES`].
-    ArgumentTooLong {
-        /// The argument's position in the argument list.
-        index: usize,
-        /// The argument's length.
-        len: usize,
-    },
-    /// The body is longer than [`MAX_BODY_BYTES`].
-    BodyTooLong {
-        /// The body's length.
-        len: usize,
-    },
-    /// The encoded script is longer than [`MAX_INPUT_SCRIPT_BYTES`].
-    TooLong {
-        /// The encoded script's length.
-        len: usize,
-    },
-}
-
-impl fmt::Display for InputScriptError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TooManyPushes { count } => write!(
-                f,
-                "PQ input script would hold {count} pushes, more than {MAX_INPUT_PUSHES}"
-            ),
-            Self::ArgumentTooLong { index, len } => write!(
-                f,
-                "PQ argument {index} is {len} bytes, more than {MAX_ARGUMENT_BYTES}"
-            ),
-            Self::BodyTooLong { len } => {
-                write!(f, "PQ body is {len} bytes, more than {MAX_BODY_BYTES}")
-            }
-            Self::TooLong { len } => write!(
-                f,
-                "PQ input script is {len} bytes, more than {MAX_INPUT_SCRIPT_BYTES}"
-            ),
-        }
-    }
-}
-
-impl core::error::Error for InputScriptError {}
-
-/// The shortest push of an item, as the legacy minimal-push rule defines it.
-enum Push {
-    /// A single opcode that pushes the item itself: `OP_0`, `OP_1NEGATE`, or `OP_1`
-    /// through `OP_16`.
-    Opcode(u8),
-    /// An opcode that gives the item's length, then the item.
-    Direct(u8),
-    /// `OP_PUSHDATA1` and a one-byte length, then the item.
-    OneByteLength(u8),
-    /// `OP_PUSHDATA2` and a two-byte length, then the item.
-    TwoByteLength(u16),
-}
-
-impl Push {
-    /// Returns the shortest push of `item`, which must be at most [`u16::MAX`] bytes.
-    fn shortest(item: &[u8]) -> Self {
-        match item {
-            [] => Self::Opcode(OP_0),
-            [NEGATIVE_ONE] => Self::Opcode(OP_1NEGATE),
-            [value @ 1..=MAX_SMALL_VALUE] => Self::Opcode(OP_1 + value - 1),
-            _ => match u8::try_from(item.len()) {
-                Ok(len) if usize::from(len) <= MAX_DIRECT_PUSH => Self::Direct(len),
-                Ok(len) => Self::OneByteLength(len),
-                Err(_) => Self::TwoByteLength(
-                    u16::try_from(item.len()).expect("the caller bounds the item's length"),
-                ),
-            },
-        }
-    }
-
-    /// Returns the length of this push of `item`, `item` included.
-    fn len(&self, item: &[u8]) -> usize {
-        match self {
-            Self::Opcode(_) => 1,
-            Self::Direct(_) => 1 + item.len(),
-            Self::OneByteLength(_) => 2 + item.len(),
-            Self::TwoByteLength(_) => 3 + item.len(),
-        }
-    }
-
-    /// Appends this push of `item` to `script`.
-    fn write(&self, item: &[u8], script: &mut Vec<u8>) {
-        match self {
-            Self::Opcode(opcode) => script.push(*opcode),
-            Self::Direct(len) => {
-                script.push(*len);
-                script.extend_from_slice(item);
-            }
-            Self::OneByteLength(len) => {
-                script.extend_from_slice(&[OP_PUSHDATA1, *len]);
-                script.extend_from_slice(item);
-            }
-            Self::TwoByteLength(len) => {
-                script.push(OP_PUSHDATA2);
-                script.extend_from_slice(&len.to_le_bytes());
-                script.extend_from_slice(item);
-            }
-        }
-    }
-}
+pub use zcash_script::pq::InputScriptError;
 
 /// A body that a spend can satisfy with Bonsai signatures alone: a single-key body or a
 /// threshold body.
@@ -374,11 +236,7 @@ impl SpendBody {
     /// signatures that it requires.
     pub fn spend_script_size(&self) -> usize {
         match self {
-            Self::SingleKey(key) => {
-                let signature = [0; bonsai::SIGNATURE_BYTES];
-                let body = key.single_key_body();
-                Push::shortest(&signature).len(&signature) + Push::shortest(&body).len(&body)
-            }
+            Self::SingleKey(_) => bonsai::SIGNATURE_PUSH_BYTES + bonsai::SINGLE_KEY_BODY_PUSH_BYTES,
             Self::Threshold(threshold) => threshold.spend_script_size(),
         }
     }
@@ -403,37 +261,11 @@ impl SpendBody {
 ///   [`MAX_INPUT_SCRIPT_BYTES`].
 ///
 /// [ZIP 273]: https://zips.z.cash/zip-0273#input-script
+/// [`MAX_ARGUMENT_BYTES`]: zcash_script::pq::MAX_ARGUMENT_BYTES
+/// [`MAX_BODY_BYTES`]: zcash_script::pq::MAX_BODY_BYTES
+/// [`MAX_INPUT_SCRIPT_BYTES`]: zcash_script::pq::MAX_INPUT_SCRIPT_BYTES
 pub fn input_script(arguments: &[&[u8]], body: &script::Code) -> Result<Script, InputScriptError> {
-    let body = &body.0[..];
-    let items = || arguments.iter().copied().chain(core::iter::once(body));
-    let count = arguments.len() + 1;
-    if count > MAX_INPUT_PUSHES {
-        Err(InputScriptError::TooManyPushes { count })
-    } else if let Some((index, argument)) = arguments
-        .iter()
-        .enumerate()
-        .find(|(_, argument)| argument.len() > MAX_ARGUMENT_BYTES)
-    {
-        Err(InputScriptError::ArgumentTooLong {
-            index,
-            len: argument.len(),
-        })
-    } else if body.len() > MAX_BODY_BYTES {
-        Err(InputScriptError::BodyTooLong { len: body.len() })
-    } else {
-        let len = items()
-            .map(|item| Push::shortest(item).len(item))
-            .sum::<usize>();
-        if len > MAX_INPUT_SCRIPT_BYTES {
-            Err(InputScriptError::TooLong { len })
-        } else {
-            let mut script = Vec::with_capacity(len);
-            for item in items() {
-                Push::shortest(item).write(item, &mut script);
-            }
-            Ok(Script(script::Code(script)))
-        }
-    }
+    InputScript::encode(arguments, body).map(|script| Script(script::Code(script)))
 }
 
 /// A format-0 PQ output. `V` is the amount type used by the consuming protocol.
@@ -562,13 +394,8 @@ mod tests {
 
     use proptest::{collection, prelude::*};
     use zcash_script::{
-        Opcode, op,
-        opcode::{Bad, PossiblyBad},
-        pattern::push_num,
-        pq::{
-            MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES, OP_CHECKPQSIG,
-            OP_CHECKPQSIGADD, SpendingInput,
-        },
+        Opcode,
+        pq::{MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES, SpendingInput},
         pv,
         script::{self, Evaluable as _},
     };
@@ -601,27 +428,6 @@ mod tests {
             .map(|value| script::Component(vec![Opcode::PushValue(value)]).to_bytes())
     }
 
-    /// Returns the script of the threshold template with the threshold `required` and the
-    /// keys `keys`, in the order given.
-    fn threshold_template(required: u8, keys: &[[u8; bonsai::PUBLIC_KEY_BYTES]]) -> script::Code {
-        let key_entries = keys.iter().enumerate().flat_map(|(position, key)| {
-            let check = if position == 0 {
-                OP_CHECKPQSIG
-            } else {
-                OP_CHECKPQSIGADD
-            };
-            [
-                PossiblyBad::from(pv::push_value(key).unwrap()),
-                PossiblyBad::from(Bad::Unknown(check)),
-            ]
-        });
-        let threshold = [
-            PossiblyBad::from(push_num(i64::from(required))),
-            PossiblyBad::from(op::NUMEQUAL),
-        ];
-        script::Code(script::Component(key_entries.chain(threshold).collect::<Vec<_>>()).to_bytes())
-    }
-
     /// A script that `SpendBody::parse` accepts: a single-key body, or a threshold body
     /// with its keys in any order.
     fn arb_spend_body_script() -> impl Strategy<Value = script::Code> {
@@ -632,13 +438,18 @@ mod tests {
                 any::<[u8; bonsai::PUBLIC_KEY_BYTES]>(),
                 threshold::MIN_KEYS..=threshold::MAX_KEYS,
             )
-            .prop_map(|keys| keys.into_iter().collect::<Vec<_>>())
+            .prop_map(|keys| keys
+                .into_iter()
+                .map(bonsai::PublicKey::from_array)
+                .collect::<Vec<_>>())
             .prop_shuffle()
             .prop_flat_map(|keys| {
                 let key_count = u8::try_from(keys.len()).unwrap();
                 (1..=key_count, Just(keys))
             })
-            .prop_map(|(required, keys)| threshold_template(required, &keys)),
+            .prop_map(
+                |(required, keys)| threshold::testing::threshold_body_in_order(required, &keys)
+            ),
         ]
     }
 
@@ -723,6 +534,22 @@ mod tests {
                 reference_push(&[byte]).unwrap(),
                 "{byte:#04x}"
             );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_single_key_spend_size_is_the_size_of_its_input_script(
+            key in bonsai::testing::arb_public_key(),
+            signature_byte in any::<u8>(),
+        ) {
+            let body = SpendBody::SingleKey(key);
+            let signature = vec![signature_byte; bonsai::SIGNATURE_BYTES];
+            let exp_size = input_script(&[&signature], &body.to_body()).unwrap().0.0.len();
+
+            let size = body.spend_script_size();
+
+            prop_assert_eq!(size, exp_size);
         }
     }
 
