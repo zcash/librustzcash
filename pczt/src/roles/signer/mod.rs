@@ -373,11 +373,14 @@ impl Signer {
         self.check_pq_sighash_policy()
             .map_err(PqSigningError::Pczt)?;
         let held = if candidates.is_empty() {
-            Vec::new()
+            BTreeSet::new()
         } else {
             signer
                 .held_keys(&candidates)
                 .map_err(PqSigningError::Signer)?
+                .iter()
+                .map(|key| *key.as_bytes())
+                .collect::<BTreeSet<_>>()
         };
 
         // Each selection is a pair of an input and a key. `selection_positions` holds, for
@@ -390,7 +393,7 @@ impl Signer {
                 SpendBody::Threshold(threshold) => threshold
                     .keys()
                     .iter()
-                    .filter(|key| held.contains(key))
+                    .filter(|key| held.contains(key.as_bytes()))
                     .copied()
                     .collect(),
             };
