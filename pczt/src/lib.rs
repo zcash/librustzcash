@@ -1370,22 +1370,13 @@ pub(crate) enum PqDigestError {
     },
 }
 
-/// Computes the version 7 signature digest of each PQ input of a parsed PCZT.
+/// Returns the version 7 signature digest of each PQ input, in PQ input order.
 ///
-/// Preconditions: `tx_data` holds the effects of the PCZT whose global fields are `global`
-/// and whose transparent bundle is `transparent`.
+/// `global`, `tx_data` and `transparent` must come from the same parsed PCZT.
 ///
-/// Inputs:
-/// - `global`: the global fields of the PCZT.
-/// - `tx_data`: the effects of the transaction.
-/// - `transparent`: the parsed transparent bundle of the PCZT.
-///
-/// Outputs: the digest that each PQ input signs, in PQ input order, or:
-/// - [`PqDigestError::Extract`] if the digest data cannot be prepared;
-/// - [`PqDigestError::NotV7`] if the transaction is not a version 7 transaction;
-/// - [`PqDigestError::Sighash`] if the digest of a PQ input cannot be computed.
-///
-/// Side effects: None.
+/// Returns [`PqDigestError::Extract`] if the digest data cannot be prepared,
+/// [`PqDigestError::NotV7`] if the transaction is not a version 7 transaction, or
+/// [`PqDigestError::Sighash`] if the digest of a PQ input cannot be computed.
 #[cfg(all(
     feature = "unstable-pczt-v3",
     any(feature = "io-finalizer", feature = "signer")
