@@ -1679,9 +1679,11 @@ where
     // a problem in wallet recovery, where transactions can be processed out of
     // order: queuing here ensures the spend is detected even when the receive
     // side is processed first.
-    if let Some(address) = output.recipient().legacy() {
-        wallet_db.queue_transparent_spend_detection(*address, tx_ref, output.outpoint().n())?;
-    }
+    wallet_db.queue_transparent_spend_detection(
+        output.recipient(),
+        tx_ref,
+        output.outpoint().n(),
+    )?;
 
     Ok(())
 }

@@ -3327,21 +3327,18 @@ pub(crate) fn put_received_transparent_utxo<P: consensus::Parameters>(
         None,
     )?;
 
-    // The PQ path queues spend detection as part of storing the output itself.
-    if output.recipient().is_legacy() {
-        let tx_ref = conn.query_row(
-            "SELECT transaction_id FROM transparent_received_outputs WHERE id = :utxo_id",
-            named_params! { ":utxo_id": stored.3.0 },
-            |row| row.get(0).map(TxRef),
-        )?;
-        queue_transparent_spend_detection(
-            conn,
-            params,
-            output.recipient(),
-            tx_ref,
-            output.outpoint().n(),
-        )?;
-    }
+    let tx_ref = conn.query_row(
+        "SELECT transaction_id FROM transparent_received_outputs WHERE id = :utxo_id",
+        named_params! { ":utxo_id": stored.3.0 },
+        |row| row.get(0).map(TxRef),
+    )?;
+    queue_transparent_spend_detection(
+        conn,
+        params,
+        output.recipient(),
+        tx_ref,
+        output.outpoint().n(),
+    )?;
 
     Ok(stored)
 }
@@ -4517,19 +4514,6 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
                 )?;
             }
         }
-    }
-
-    // The shared wallet code queues only legacy outputs. Queue PQ outputs here so the
-    // outpoint remains available to spend-index, even if this wallet is reopened with
-    // another feature configuration.
-    if coin_kind == TransparentCoinKind::PqP2sh {
-        queue_transparent_spend_detection(
-            conn,
-            params,
-            receiver,
-            TxRef(id_tx),
-            output.outpoint().n(),
-        )?;
     }
 
     Ok(Some((account_id, account_uuid, key_scope, utxo_id)))

@@ -3645,14 +3645,14 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     #[cfg(feature = "transparent-inputs")]
     fn queue_transparent_spend_detection(
         &mut self,
-        receiving_address: TransparentAddress,
+        receiver: TransparentReceiver,
         tx_ref: Self::TxRef,
         output_index: u32,
     ) -> Result<(), Self::Error> {
         wallet::transparent::queue_transparent_spend_detection(
             self.conn.borrow(),
             &self.params,
-            TransparentReceiver::from(receiving_address),
+            receiver,
             tx_ref,
             output_index,
         )

@@ -39,9 +39,12 @@ use {
     crate::wallet::WalletTransparentOutput,
     transparent::address::TransparentAddress,
     zcash_address::unified::PqP2shReceiver,
-    zcash_keys::keys::{
-        UnifiedAddressRequest,
-        transparent::{TransparentKeyScope, gap_limits::GapLimits},
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::{
+            UnifiedAddressRequest,
+            transparent::{TransparentKeyScope, gap_limits::GapLimits},
+        },
     },
 };
 
@@ -762,7 +765,7 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
 
     /// Adds a [`TransactionDataRequest::TransactionsInvolvingAddress`] request to the transaction
     /// data request queue. When the transparent output of `tx_ref` at output index `output_index`
-    /// (which must have been received at `receiving_address`) is detected as having been spent,
+    /// (which must have been received at `receiver`) is detected as having been spent,
     /// this request will be considered fulfilled.
     ///
     /// NOTE: The somewhat awkward API of this method is a historical artifact; if the light wallet
@@ -774,7 +777,7 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     #[cfg(feature = "transparent-inputs")]
     fn queue_transparent_spend_detection(
         &mut self,
-        receiving_address: TransparentAddress,
+        receiver: TransparentReceiver,
         tx_ref: Self::TxRef,
         output_index: u32,
     ) -> Result<(), Self::Error>;
