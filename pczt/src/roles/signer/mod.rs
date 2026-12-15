@@ -1061,32 +1061,34 @@ impl Signer {
     /// Answers the request for post-quantum public keys that the PCZT holds.
     ///
     /// - Preconditions: none.
-    /// - Inputs: `answer` returns the public key of a requested origin, or `None` if the
-    ///   signer does not hold the key or does not disclose it. This method gives every
-    ///   requested origin to `answer`, with any seed fingerprint. `answer` MUST return
-    ///   `None` unless the seed fingerprint of the origin is the fingerprint of the
-    ///   signer's own seed: a signer that derives a key from its seed for another
-    ///   fingerprint tells the wallet that the key belongs to a seed that does not
-    ///   derive it. `answer` also decides how many keys the signer derives for one
+    /// - Inputs: `seed_fingerprint` is the ZIP 32 fingerprint of the seed of the signer.
+    ///   The method answers only the requested origins that name this seed. A requested
+    ///   origin that names another seed belongs to another signer: the method does not
+    ///   give it to `answer`, and it gets no answer. `answer` returns the public key of a
+    ///   requested origin, or `None` if the signer does not hold the key or does not
+    ///   disclose it. `answer` also decides how many keys the signer derives for one
     ///   request: the limit of the [`pq_key_request`](crate::pq_key_request) module
     ///   bounds only the work of a party that reads a request.
     /// - Outputs: `Ok(())`, or an error if the request is malformed, or if the coin type
     ///   of a requested origin is not the coin type of the PCZT. On an error, the PCZT is
     ///   unchanged.
     /// - Side effects: removes the answers of an earlier call. Then calls `answer` once
-    ///   for each requested origin, in canonical order, and stores each returned key.
-    ///   [`Signer::new`] has already removed the answers that the PCZT held before.
+    ///   for each requested origin that names the seed of the signer, in canonical order,
+    ///   and stores each returned key. [`Signer::new`] has already removed the answers
+    ///   that the PCZT held before. Because a call removes the answers of an earlier call,
+    ///   one PCZT holds the answers for one seed.
     ///
     /// Deliver the result directly to the wallet over an authenticated channel:
     /// the PCZT does not authenticate these answers.
     #[cfg(feature = "pq-key-request")]
     pub fn answer_pq_key_requests(
         &mut self,
+        seed_fingerprint: &zip32::fingerprint::SeedFingerprint,
         answer: impl FnMut(
             &crate::pq_key_request::RequestedPqKey,
         ) -> Option<::transparent::bundle::pq::bonsai::PublicKey>,
     ) -> Result<(), crate::pq_key_request::Error> {
-        crate::pq_key_request::answer_requests(&mut self.global, answer)
+        crate::pq_key_request::answer_requests(&mut self.global, seed_fingerprint, answer)
     }
 
     /// Finishes the Signer role, returning the updated PCZT.
