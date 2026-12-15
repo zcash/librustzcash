@@ -489,7 +489,7 @@ mod tests {
         PoolType, TxId,
         consensus::{BlockHeight, BranchId, Parameters as _},
         local_consensus::LocalNetwork,
-        value::{ZatBalance, Zatoshis, testing::arb_zatoshis},
+        value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
     };
     use zip32::DiversifierIndex;
 
@@ -1699,6 +1699,154 @@ mod tests {
             .unwrap()
     }
 
+    /// The largest amount by which a generated value exceeds the fee threshold. Four values
+    /// of at most this much over the threshold sum to less than [`MAX_MONEY`].
+    const MAX_ECONOMIC_EXCESS: u64 = MAX_MONEY / 8;
+
+    /// Generates the amount by which a value exceeds the fee threshold.
+    fn arb_economic_excess() -> impl Strategy<Value = Zatoshis> {
+        (1..=MAX_ECONOMIC_EXCESS).prop_map(|excess| Zatoshis::from_u64(excess).unwrap())
+    }
+
+    /// Returns the value `excess` above the fee threshold at `target_height`, which is
+    /// economically relevant.
+    fn economic_value(st: &TestStateT, target_height: TargetHeight, excess: Zatoshis) -> Zatoshis {
+        let threshold = zip317::marginal_fee(st.network(), BlockHeight::from(target_height));
+        (threshold + excess).unwrap()
+    }
+
+    /// The index of the output that pays the other account in a [`CreatedPayment`]: after the
+    /// legacy output and the output to the sender's own PQ receiver.
+    const OTHER_OUTPUT_INDEX: u32 = 2;
+
+    /// A transaction that the test account creates from one legacy coin. It pays a legacy
+    /// output to the sender, then a PQ output each to a receiver of the sender, a receiver of
+    /// another account, and a receiver of no account, all of `output_value`.
+    struct CreatedPayment {
+        sender: AccountUuid,
+        other_account: AccountUuid,
+        own: PqP2shReceiver,
+        other: PqP2shReceiver,
+        prevout: OutPoint,
+        mined_height: Option<BlockHeight>,
+        target_height: TargetHeight,
+        tx: Transaction,
+        outputs: Vec<SentTransactionOutput<AccountUuid>>,
+        pq_outputs: [pq::Output<Zatoshis>; 3],
+        output_value: Zatoshis,
+        input_value: Zatoshis,
+    }
+
+    impl CreatedPayment {
+        /// Stores the receivers and the spent coin in `st`, and builds the transaction. The
+        /// receivers must be distinct.
+        fn new(
+            st: &mut TestStateT,
+            receivers: [PqP2shReceiver; 3],
+            prevout: OutPoint,
+            output_excess: Zatoshis,
+        ) -> Self {
+            let sender = st.test_account().unwrap().id();
+            let [own, other, unowned] = receivers;
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(sender, PqKeyIndex::ZERO, &[own])
+                .unwrap();
+            let other_uivk = pq_only_uivk(st, &[other]);
+            let other_account = import_uivk_account(st, other_uivk);
+            let legacy_address = st
+                .wallet()
+                .get_transparent_receivers(sender, false, false)
+                .unwrap()
+                .keys()
+                .find_map(|receiver| receiver.legacy().copied())
+                .unwrap();
+
+            let target_height = next_height(st);
+            let output_value = economic_value(st, target_height, output_excess);
+            let input_value = (output_value + output_value + output_value + output_value).unwrap();
+            let legacy_script = legacy_address.script();
+            let input_coin = TxOut::new(input_value, legacy_script.clone().into());
+            let mined_height = st.wallet().chain_height().unwrap();
+            let input = WalletTransparentOutput::from_parts(
+                prevout.clone(),
+                input_coin,
+                mined_height,
+                Some(sender),
+                None,
+                None,
+            )
+            .unwrap();
+            st.wallet_mut()
+                .put_received_transparent_utxo(&input)
+                .unwrap();
+
+            let legacy_output = TxOut::new(output_value, legacy_script.into());
+            let pq_outputs = receivers.map(|receiver| receiver_output(&receiver, output_value));
+            let legacy_input = TxIn::from_parts(prevout.clone(), Script::default(), FINAL_SEQUENCE);
+            let bundle = TransparentBundle::from_parts(
+                vec![legacy_input],
+                vec![legacy_output],
+                vec![],
+                Vec::from(pq_outputs.clone()),
+                TransparentAuthorized,
+            );
+            let expiry_height = BlockHeight::from(target_height);
+            let tx = transparent_payment(bundle, &prevout, input_value, expiry_height);
+            let payment_receivers = [
+                TransparentReceiver::from(legacy_address),
+                TransparentReceiver::from(own),
+                TransparentReceiver::from(other),
+                TransparentReceiver::from(unowned),
+            ];
+            let outputs = payment_receivers
+                .into_iter()
+                .enumerate()
+                .map(|(index, receiver)| {
+                    let recipient = Recipient::External {
+                        recipient_address: Address::from(receiver).to_zcash_address(st.network()),
+                        output_pool: PoolType::Transparent,
+                    };
+                    SentTransactionOutput::from_parts(index, recipient, output_value, None)
+                })
+                .collect::<Vec<_>>();
+            Self {
+                sender,
+                other_account,
+                own,
+                other,
+                prevout,
+                mined_height,
+                target_height,
+                tx,
+                outputs,
+                pq_outputs,
+                output_value,
+                input_value,
+            }
+        }
+
+        /// The transaction, as the wallet stores it when it is sent.
+        fn sent(&self) -> [SentTransaction<'_, AccountUuid>; 1] {
+            [SentTransaction::new(
+                &self.tx,
+                time::OffsetDateTime::UNIX_EPOCH,
+                self.target_height,
+                self.sender,
+                &self.outputs,
+                Zatoshis::ZERO,
+                core::slice::from_ref(&self.prevout),
+            )]
+        }
+    }
+
+    /// Generates three distinct PQ receivers.
+    fn arb_distinct_receivers() -> impl Strategy<Value = [PqP2shReceiver; 3]> {
+        prop::array::uniform3(arb_pq_p2sh_receiver())
+            .prop_filter("three distinct receivers", |[a, b, c]| {
+                a != b && a != c && b != c
+            })
+    }
+
     proptest! {
         // Each case builds a wallet database.
         #![proptest_config(ProptestConfig::with_cases(16))]
@@ -1871,6 +2019,8 @@ mod tests {
             receiver in arb_pq_p2sh_receiver(),
             pq_outpoint in arb_outpoint(),
             legacy_outpoint in arb_outpoint(),
+            pq_excess in arb_economic_excess(),
+            legacy_excess in arb_economic_excess(),
         ) {
             let mut st = setup();
             let account = st.test_account().unwrap().id();
@@ -1878,14 +2028,12 @@ mod tests {
                 .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
                 .unwrap();
             let target_height = next_height(&st);
-            let fee = zip317::marginal_fee(st.network(), target_height.into());
-            let exp_pq_value = (fee + fee).unwrap();
+            let exp_pq_value = economic_value(&st, target_height, pq_excess);
             let coin = receiver_output(&receiver, exp_pq_value);
             let mined_height = st.wallet().chain_height().unwrap();
-            let output = WalletTransparentOutput::from_pq_parts(
-                pq_outpoint, coin, receiver, mined_height, None, None, None,
-            )
-            .unwrap();
+            let output = WalletTransparentOutput::from_pq_coin(
+                pq_outpoint, coin, mined_height, None, None, None,
+            );
             st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
 
             let legacy_address = st.wallet()
@@ -1894,7 +2042,7 @@ mod tests {
                 .keys()
                 .find_map(|receiver| receiver.legacy().copied())
                 .unwrap();
-            let exp_legacy_value = (fee + fee).unwrap();
+            let exp_legacy_value = economic_value(&st, target_height, legacy_excess);
             let legacy_coin = TxOut::new(exp_legacy_value, legacy_address.script().into());
             let legacy = WalletTransparentOutput::from_parts(
                 legacy_outpoint, legacy_coin, output.mined_height(), Some(account), None, None,
@@ -1926,125 +2074,93 @@ mod tests {
         }
 
         #[test]
-        fn store_created_pq_outputs_for_each_wallet_recipient(
-            receivers in prop::array::uniform3(arb_pq_p2sh_receiver())
-                .prop_filter("three distinct recipients", |[a, b, c]| a != b && a != c && b != c),
+        fn storing_a_send_rolls_back_when_a_pq_receipt_fails(
+            receivers in arb_distinct_receivers(),
             prevout in arb_outpoint(),
+            output_excess in arb_economic_excess(),
         ) {
             let mut st = setup();
-            let sender = st.test_account().unwrap().id();
-            let [own, other, unowned] = receivers;
-            st.wallet_mut()
-                .store_pq_p2sh_receivers(sender, PqKeyIndex::ZERO, &[own])
-                .unwrap();
-            let other_uivk = pq_only_uivk(&st, &[other]);
-            let other_account = import_uivk_account(&mut st, other_uivk);
-            let legacy_address = st.wallet()
-                .get_transparent_receivers(sender, false, false)
-                .unwrap()
-                .keys()
-                .find_map(|receiver| receiver.legacy().copied())
-                .unwrap();
-
-            let target_height = next_height(&st);
-            let fee = zip317::marginal_fee(st.network(), target_height.into());
-            let output_value = (fee + fee).unwrap();
-            let input_value = (output_value + output_value + output_value + output_value).unwrap();
-            let legacy_script = legacy_address.script();
-            let input_coin = TxOut::new(input_value, legacy_script.clone().into());
-            let mined_height = st.wallet().chain_height().unwrap();
-            let input = WalletTransparentOutput::from_parts(
-                prevout.clone(), input_coin, mined_height, Some(sender), None, None,
-            )
-            .unwrap();
-            st.wallet_mut().put_received_transparent_utxo(&input).unwrap();
-
-            let legacy_output = TxOut::new(output_value, legacy_script.into());
-            let pq_outputs = receivers.map(|receiver| receiver_output(&receiver, output_value));
-            let legacy_input = TxIn::from_parts(prevout.clone(), Script::default(), FINAL_SEQUENCE);
-            let bundle = TransparentBundle::from_parts(
-                vec![legacy_input],
-                vec![legacy_output],
-                vec![],
-                Vec::from(pq_outputs.clone()),
-                TransparentAuthorized,
-            );
-            let tx = transparent_payment(bundle, &prevout, input_value, target_height.into());
-            let txid = tx.txid();
-            let payment_receivers = [
-                TransparentReceiver::from(legacy_address),
-                TransparentReceiver::from(own),
-                TransparentReceiver::from(other),
-                TransparentReceiver::from(unowned),
-            ];
-            let outputs = payment_receivers
-                .into_iter()
-                .enumerate()
-                .map(|(index, receiver)| {
-                    let recipient = Recipient::External {
-                        recipient_address: Address::from(receiver).to_zcash_address(st.network()),
-                        output_pool: PoolType::Transparent,
-                    };
-                    SentTransactionOutput::from_parts(index, recipient, output_value, None)
-                })
-                .collect::<Vec<_>>();
-            let sent = [SentTransaction::new(
-                &tx,
-                time::OffsetDateTime::UNIX_EPOCH,
-                target_height,
-                sender,
-                &outputs,
-                Zatoshis::ZERO,
-                std::slice::from_ref(&prevout),
-            )];
-
-            // Reject the second PQ receipt, after storing the send and the first receipt.
-            let other_index = 2;
+            let payment = CreatedPayment::new(&mut st, receivers, prevout, output_excess);
+            let exp_input_value = payment.input_value;
+            // Reject the receipt for the other account, after the send and the sender's
+            // receipt are written.
             st.wallet().db().conn.execute_batch(&format!(
                 "CREATE TEMP TRIGGER reject_second_pq_receipt
                  BEFORE INSERT ON transparent_received_outputs
-                 WHEN NEW.output_index = {other_index}
+                 WHEN NEW.output_index = {OTHER_OUTPUT_INDEX}
                  BEGIN SELECT RAISE(ABORT, 'reject second PQ receipt'); END;"
             )).unwrap();
-            let result = st.wallet_mut().db_mut().store_transactions_to_be_sent(&sent);
+
+            let result = st.wallet_mut().db_mut().store_transactions_to_be_sent(&payment.sent());
+
             prop_assert!(matches!(
                 result,
                 Err(SqliteClientError::DbError(rusqlite::Error::SqliteFailure(_, Some(message))))
                     if message == "reject second PQ receipt"
             ));
-            prop_assert!(st.wallet().get_transaction(txid).unwrap().is_none());
+            prop_assert!(st.wallet().get_transaction(payment.tx.txid()).unwrap().is_none());
             prop_assert_eq!(coin_count(&st), 1);
             let snapshot = st.wallet().db().get_wallet_snapshot(ConfirmationsPolicy::MIN).unwrap().unwrap();
             prop_assert_eq!(
-                snapshot.account_balances()[&sender].unshielded_balance().spendable_value(),
-                input_value,
+                snapshot.account_balances()[&payment.sender].unshielded_balance().spendable_value(),
+                exp_input_value,
             );
-            st.wallet().db().conn.execute_batch("DROP TRIGGER reject_second_pq_receipt").unwrap();
+        }
 
-            // Store the same transaction twice and observe its cross-account PQ output mined.
-            st.wallet_mut().db_mut().store_transactions_to_be_sent(&sent).unwrap();
-            st.wallet_mut().db_mut().store_transactions_to_be_sent(&sent).unwrap();
+        #[test]
+        fn storing_a_send_twice_records_its_pq_receipts_once(
+            receivers in arb_distinct_receivers(),
+            prevout in arb_outpoint(),
+            output_excess in arb_economic_excess(),
+        ) {
+            let mut st = setup();
+            let payment = CreatedPayment::new(&mut st, receivers, prevout, output_excess);
+            let exp_output_value = payment.output_value;
+
+            st.wallet_mut().db_mut().store_transactions_to_be_sent(&payment.sent()).unwrap();
+            st.wallet_mut().db_mut().store_transactions_to_be_sent(&payment.sent()).unwrap();
+
+            // The spent coin, the legacy output, and the outputs to the two accounts' PQ
+            // receivers.
+            prop_assert_eq!(coin_count(&st), 4);
             let snapshot = st.wallet().db().get_wallet_snapshot(ConfirmationsPolicy::MIN).unwrap().unwrap();
             let require_confirmation = ConfirmationsPolicy::new_symmetrical_unchecked(1, false);
             let strict_snapshot = st.wallet().db().get_wallet_snapshot(require_confirmation).unwrap().unwrap();
-            for (account, receiver) in [(sender, own), (other_account, other)] {
+            for (account, receiver) in [(payment.sender, payment.own), (payment.other_account, payment.other)] {
                 let balances = st.wallet()
-                    .get_transparent_balances(account, target_height, require_confirmation)
+                    .get_transparent_balances(account, payment.target_height, require_confirmation)
                     .unwrap();
                 let (_, receiver_balance) = balances[&TransparentReceiver::from(receiver)];
                 prop_assert_eq!(receiver_balance.spendable_value(), Zatoshis::ZERO);
-                prop_assert_eq!(receiver_balance.value_pending_spendability(), output_value);
+                prop_assert_eq!(receiver_balance.value_pending_spendability(), exp_output_value);
                 prop_assert_eq!(snapshot.account_balances()[&account].pq_balance(), &receiver_balance);
                 prop_assert_eq!(strict_snapshot.account_balances()[&account].pq_balance(), &receiver_balance);
             }
-            let outpoint = OutPoint::new(<[u8; 32]>::from(txid), other_index);
-            let observed = WalletTransparentOutput::from_pq_parts(
-                outpoint, pq_outputs[1].clone(), other, mined_height, None, None, None,
-            )
-            .unwrap();
-            st.wallet_mut().put_received_transparent_utxo(&observed).unwrap();
-            prop_assert_eq!(coin_count(&st), 4);
+        }
 
+        #[test]
+        fn store_created_pq_outputs_for_each_wallet_recipient(
+            receivers in arb_distinct_receivers(),
+            prevout in arb_outpoint(),
+            output_excess in arb_economic_excess(),
+        ) {
+            let mut st = setup();
+            let payment = CreatedPayment::new(&mut st, receivers, prevout, output_excess);
+            let (sender, other_account) = (payment.sender, payment.other_account);
+            let exp_output_value = payment.output_value;
+            let exp_input_value = payment.input_value;
+            let txid = payment.tx.txid();
+            st.wallet_mut().db_mut().store_transactions_to_be_sent(&payment.sent()).unwrap();
+
+            // Observe the output to the other account mined.
+            let outpoint = OutPoint::new(<[u8; 32]>::from(txid), OTHER_OUTPUT_INDEX);
+            let other_coin = payment.pq_outputs[1].clone();
+            let observed = WalletTransparentOutput::from_pq_coin(
+                outpoint, other_coin, payment.mined_height, None, None, None,
+            );
+            st.wallet_mut().put_received_transparent_utxo(&observed).unwrap();
+
+            prop_assert_eq!(coin_count(&st), 4);
             let conn = &st.wallet().db().conn;
             let recorded = conn.prepare(
                 "SELECT output_index, from_account_uuid, to_account_uuid, value
@@ -2053,32 +2169,32 @@ mod tests {
                 Ok((row.get::<_, u32>(0)?, row.get::<_, uuid::Uuid>(1)?,
                     row.get::<_, Option<uuid::Uuid>>(2)?, row.get::<_, u64>(3)?))
             }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-            let value = u64::from(output_value);
+            let exp_value = u64::from(exp_output_value);
             prop_assert_eq!(
                 recorded,
                 vec![
-                    (0, sender.expose_uuid(), Some(sender.expose_uuid()), value),
-                    (1, sender.expose_uuid(), Some(sender.expose_uuid()), value),
-                    (other_index, sender.expose_uuid(), Some(other_account.expose_uuid()), value),
-                    (3, sender.expose_uuid(), None, value),
+                    (0, sender.expose_uuid(), Some(sender.expose_uuid()), exp_value),
+                    (1, sender.expose_uuid(), Some(sender.expose_uuid()), exp_value),
+                    (OTHER_OUTPUT_INDEX, sender.expose_uuid(), Some(other_account.expose_uuid()), exp_value),
+                    (3, sender.expose_uuid(), None, exp_value),
                 ],
             );
 
             let history = st.wallet().get_tx_history().unwrap();
-            let legacy_txid = TxId::from_bytes(*prevout.hash());
+            let legacy_txid = TxId::from_bytes(*payment.prevout.hash());
             let legacy_receipt = history.iter().find(|row| row.txid() == legacy_txid).unwrap();
-            prop_assert_eq!(legacy_receipt.total_received(), input_value);
+            prop_assert_eq!(legacy_receipt.total_received(), exp_input_value);
             prop_assert_eq!(legacy_receipt.pq_spent(), Zatoshis::ZERO);
             prop_assert_eq!(legacy_receipt.pq_received(), Zatoshis::ZERO);
             let sent_rows = history.iter().filter(|row| row.txid() == txid).collect::<Vec<_>>();
             prop_assert_eq!(sent_rows.len(), 2);
             for (account, exp_spent, exp_received) in [
-                (sender, input_value, (output_value + output_value).unwrap()),
-                (other_account, Zatoshis::ZERO, output_value),
+                (sender, exp_input_value, (exp_output_value + exp_output_value).unwrap()),
+                (other_account, Zatoshis::ZERO, exp_output_value),
             ] {
                 let row = sent_rows.iter().find(|row| row.account_id() == &account).unwrap();
                 prop_assert_eq!(row.pq_spent(), Zatoshis::ZERO);
-                prop_assert_eq!(row.pq_received(), output_value);
+                prop_assert_eq!(row.pq_received(), exp_output_value);
                 prop_assert_eq!(row.total_spent(), exp_spent);
                 prop_assert_eq!(row.total_received(), exp_received);
                 let exp_delta = (ZatBalance::from(exp_received) - ZatBalance::from(exp_spent)).unwrap();
