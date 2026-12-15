@@ -1,5 +1,4 @@
 use crate::transparent::{Bundle, Input, Output};
-#[cfg(feature = "unstable-pczt-v3")]
 use crate::transparent::{PqInput, PqOutput};
 
 impl super::Redactor {
@@ -18,7 +17,6 @@ pub struct TransparentRedactor<'a>(&'a mut Bundle);
 
 impl TransparentRedactor<'_> {
     /// Redacts every PQ input in the same way.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub fn redact_pq_inputs<F>(&mut self, f: F)
     where
         F: FnOnce(PqInputRedactor<'_>),
@@ -27,7 +25,6 @@ impl TransparentRedactor<'_> {
     }
 
     /// Redacts the PQ input at `index`, if present.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub fn redact_pq_input<F>(&mut self, index: usize, f: F)
     where
         F: FnOnce(PqInputRedactor<'_>),
@@ -38,7 +35,6 @@ impl TransparentRedactor<'_> {
     }
 
     /// Redacts every PQ output in the same way.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub fn redact_pq_outputs<F>(&mut self, f: F)
     where
         F: FnOnce(PqOutputRedactor<'_>),
@@ -47,7 +43,6 @@ impl TransparentRedactor<'_> {
     }
 
     /// Redacts the PQ output at `index`, if present.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub fn redact_pq_output<F>(&mut self, index: usize, f: F)
     where
         F: FnOnce(PqOutputRedactor<'_>),
@@ -99,16 +94,13 @@ impl TransparentRedactor<'_> {
 }
 
 /// A Redactor for one or all PQ transparent inputs.
-#[cfg(feature = "unstable-pczt-v3")]
 pub struct PqInputRedactor<'a>(PqInputs<'a>);
 
-#[cfg(feature = "unstable-pczt-v3")]
 enum PqInputs<'a> {
     All(&'a mut [PqInput]),
     One(&'a mut PqInput),
 }
 
-#[cfg(feature = "unstable-pczt-v3")]
 impl PqInputRedactor<'_> {
     fn redact(&mut self, f: impl Fn(&mut PqInput)) {
         match &mut self.0 {
@@ -170,16 +162,13 @@ impl PqInputRedactor<'_> {
 }
 
 /// A Redactor for one or all PQ transparent outputs.
-#[cfg(feature = "unstable-pczt-v3")]
 pub struct PqOutputRedactor<'a>(PqOutputs<'a>);
 
-#[cfg(feature = "unstable-pczt-v3")]
 enum PqOutputs<'a> {
     All(&'a mut [PqOutput]),
     One(&'a mut PqOutput),
 }
 
-#[cfg(feature = "unstable-pczt-v3")]
 impl PqOutputRedactor<'_> {
     fn redact(&mut self, f: impl Fn(&mut PqOutput)) {
         match &mut self.0 {

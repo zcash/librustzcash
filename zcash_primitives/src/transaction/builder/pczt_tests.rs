@@ -289,13 +289,13 @@ fn v7_pczt_signature_index_boundaries() {
                 let mut parts = result.unwrap().pczt_parts;
                 parts.version = TxVersion::V7;
                 parts
-                    .check_v7_builder_rules_inner::<Infallible>(height, Zatoshis::ZERO)
+                    .check_v7_builder_rules_inner::<Infallible>(height)
                     .unwrap_err()
             }
             (_, true) => {
                 let parts = result.unwrap().pczt_parts;
                 parts
-                    .check_v7_builder_rules_inner::<Infallible>(height, Zatoshis::ZERO)
+                    .check_v7_builder_rules_inner::<Infallible>(height)
                     .unwrap();
                 assert_eq!(parts.transparent.unwrap().inputs().len(), count);
                 continue;
@@ -328,24 +328,18 @@ fn v7_pczt_rechecks_current_transparent_amounts_and_fee() {
         .unwrap()
         .pczt_parts;
     parts
-        .check_v7_builder_rules_inner::<Infallible>(height, FEE)
+        .check_v7_builder_rules_inner::<Infallible>(height)
         .unwrap();
-    #[cfg(feature = "unstable-pczt-v3")]
-    {
-        assert_eq!(parts.fee(), FEE);
-        parts = parts.with_v7_amounts(Zatoshis::ZERO, Zatoshis::ZERO);
-    }
+    assert_eq!(parts.fee(), FEE);
+    parts = parts.with_v7_amounts(Zatoshis::ZERO, Zatoshis::ZERO);
     assert!(matches!(
-        parts.check_v7_builder_rules_inner::<Infallible>(height, Zatoshis::ZERO),
+        parts.check_v7_builder_rules_inner::<Infallible>(height),
         Err(Error::PcztBalance(TransactionBalanceError::ValueImbalance))
     ));
-    #[cfg(feature = "unstable-pczt-v3")]
-    {
-        parts = parts.with_v7_amounts(FEE, Zatoshis::ZERO);
-    }
+    parts = parts.with_v7_amounts(FEE, Zatoshis::ZERO);
     parts.transparent = None;
     assert!(matches!(
-        parts.check_v7_builder_rules_inner::<Infallible>(height, FEE),
+        parts.check_v7_builder_rules_inner::<Infallible>(height),
         Err(Error::PcztBalance(TransactionBalanceError::ValueImbalance))
     ));
 }
@@ -366,7 +360,7 @@ fn v7_pczt_rejects_sapling_deposits() {
     ));
 }
 
-#[cfg(all(feature = "transparent-inputs", feature = "unstable-pczt-v3"))]
+#[cfg(feature = "transparent-inputs")]
 #[test]
 fn v7_pczt_validation_uses_stored_fee_and_zip233_amount() {
     const FEE: Zatoshis = Zatoshis::const_from_u64(3);
@@ -386,18 +380,16 @@ fn v7_pczt_validation_uses_stored_fee_and_zip233_amount() {
         .pczt_parts;
     assert_eq!(parts.fee(), FEE);
     assert_eq!(parts.zip233_amount(), ZIP233);
-    // A legacy fee argument cannot override the explicit V7 amounts.
     parts
-        .check_v7_builder_rules_inner::<Infallible>(height, Zatoshis::ZERO)
+        .check_v7_builder_rules_inner::<Infallible>(height)
         .unwrap();
     let parts = parts.with_v7_amounts(FEE, Zatoshis::ZERO);
     assert!(matches!(
-        parts.check_v7_builder_rules_inner::<Infallible>(height, FEE),
+        parts.check_v7_builder_rules_inner::<Infallible>(height),
         Err(Error::PcztBalance(TransactionBalanceError::ValueImbalance))
     ));
 }
 
-#[cfg(feature = "unstable-pczt-v3")]
 #[test]
 fn deferred_v7_pczt_preserves_nonzero_fee() {
     const FEE: Zatoshis = Zatoshis::const_from_u64(3);
@@ -421,7 +413,7 @@ fn deferred_v7_pczt_preserves_nonzero_fee() {
     assert_eq!(parts.zip233_amount(), Zatoshis::ZERO);
     let (_, height) = network();
     parts
-        .check_v7_builder_rules_inner::<Infallible>(height, Zatoshis::ZERO)
+        .check_v7_builder_rules_inner::<Infallible>(height)
         .unwrap();
 }
 
@@ -621,7 +613,7 @@ fn v7_pczt_builders_reject_negative_orchard_balance() {
 fn assert_unproven_migration(parts: PcztParts<LocalNetwork>, deferred: bool) {
     let (_, height) = network();
     parts
-        .check_v7_builder_rules_inner::<Infallible>(height, Zatoshis::ZERO)
+        .check_v7_builder_rules_inner::<Infallible>(height)
         .unwrap();
     let orchard = parts.orchard.unwrap();
     let ironwood = parts.ironwood.unwrap();
@@ -698,14 +690,14 @@ fn v7_pczt_validation_checks_target_height_not_expiry() {
         None,
     );
     assert!(matches!(
-        parts.check_v7_builder_rules_inner::<Infallible>(height - 1, Zatoshis::ZERO),
+        parts.check_v7_builder_rules_inner::<Infallible>(height - 1),
         Err(Error::V7Consensus(
             V7ConsensusError::NotActivatedAtHeight { .. }
         ))
     ));
     parts.expiry_height = MAX_TX_EXPIRY_HEIGHT + 1;
     assert!(matches!(
-        parts.check_v7_builder_rules_inner::<Infallible>(height, Zatoshis::ZERO),
+        parts.check_v7_builder_rules_inner::<Infallible>(height),
         Err(Error::V7Consensus(
             V7ConsensusError::InvalidExpiryHeight { .. }
         ))

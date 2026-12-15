@@ -1,11 +1,9 @@
 //! Checks of the rules for the whole transaction in a PCZT.
 //!
-//! The functions in this module read the global fields and the bundle structs of a PCZT.
-//! One function calls a protocol crate: with the `unstable-pczt-v3` feature,
-//! `Pczt::validate` passes the fields of each PQ input and each PQ output to
-//! `zcash_transparent::pczt::verify_pq_metadata`. Every other check that needs the types
-//! of a protocol crate belongs in that crate. The "Scope" section of the crate
-//! documentation lists which crate provides each operation.
+//! The functions in this module read the global fields and the bundle structs of a PCZT,
+//! and call no protocol crate. Every check that needs the types of a protocol crate
+//! belongs in that crate. The "Scope" section of the crate documentation lists which crate
+//! provides each operation.
 
 use alloc::collections::BTreeSet;
 
@@ -18,12 +16,6 @@ use zcash_protocol::{
 
 use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
 
-#[cfg(feature = "unstable-pczt-v3")]
-use ::transparent::{
-    bundle::pq::{Commitment, Format, Scheme},
-    pczt::{PqMetadataError, verify_pq_metadata},
-};
-
 /// Errors in the transaction-wide invariants of a PCZT.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -34,18 +26,6 @@ pub enum ValidationError {
     RepeatedOutpoint,
     /// PQ inputs or outputs require a V7 transaction.
     PqRequiresV7,
-    /// A PQ coin's output format or signature scheme is unsupported.
-    UnsupportedPqProtocol,
-    /// A PQ input has an invalid key origin.
-    InvalidPqInputKeyOrigin(usize),
-    /// A PQ output has an invalid key origin.
-    InvalidPqOutputKeyOrigin(usize),
-    /// A present PQ input body does not match its commitment.
-    InvalidPqInputBody(usize),
-    /// A present PQ output body does not match its commitment.
-    InvalidPqOutputBody(usize),
-    /// The transparent protocol reported a PQ metadata error not recognized by this crate.
-    UnrecognizedPqMetadata,
     /// An empty shielded bundle carries a nonzero value sum.
     NonzeroEmptyBundle(PoolType),
     /// A transparent coin or value-pool delta is outside its permitted range.
@@ -85,20 +65,6 @@ impl core::fmt::Display for ValidationError {
             Self::InvalidFlags => f.write_str("invalid transaction modification flags"),
             Self::RepeatedOutpoint => f.write_str("repeated transparent outpoint"),
             Self::PqRequiresV7 => f.write_str("PQ transparent data requires V7"),
-            Self::UnsupportedPqProtocol => f.write_str("unsupported PQ output format or scheme"),
-            Self::InvalidPqInputKeyOrigin(index) => {
-                write!(f, "PQ input {index} has an invalid key origin")
-            }
-            Self::InvalidPqOutputKeyOrigin(index) => {
-                write!(f, "PQ output {index} has an invalid key origin")
-            }
-            Self::InvalidPqInputBody(index) => {
-                write!(f, "PQ input {index} has a mismatched body")
-            }
-            Self::InvalidPqOutputBody(index) => {
-                write!(f, "PQ output {index} has a mismatched body")
-            }
-            Self::UnrecognizedPqMetadata => f.write_str("unrecognized PQ metadata error"),
             Self::NonzeroEmptyBundle(pool) => {
                 write!(f, "empty {pool} bundle has a nonzero value sum")
             }
@@ -201,51 +167,6 @@ impl Pczt {
                 return Err(ValidationError::MismatchedSaplingWitnessPosition(index));
             }
         }
-        #[cfg(feature = "unstable-pczt-v3")]
-        {
-            for (index, input) in self.transparent.pq_inputs.iter().enumerate() {
-                verify_pq_metadata(
-                    Format::from_byte(input.format),
-                    Scheme::from_byte(input.scheme),
-                    &Commitment::from_bytes(input.commitment),
-                    input.body.as_deref(),
-                    input
-                        .key_origins
-                        .iter()
-                        .map(|(key, origin)| (key, origin.to_parsed())),
-                    self.global.coin_type,
-                )
-                .map_err(|error| match error {
-                    PqMetadataError::UnsupportedCoin => ValidationError::UnsupportedPqProtocol,
-                    PqMetadataError::WrongBody => ValidationError::InvalidPqInputBody(index),
-                    PqMetadataError::InvalidKeyOrigin | PqMetadataError::KeyNotInBody => {
-                        ValidationError::InvalidPqInputKeyOrigin(index)
-                    }
-                    _ => ValidationError::UnrecognizedPqMetadata,
-                })?;
-            }
-            for (index, output) in self.transparent.pq_outputs.iter().enumerate() {
-                verify_pq_metadata(
-                    Format::from_byte(output.format),
-                    Scheme::from_byte(output.scheme),
-                    &Commitment::from_bytes(output.commitment),
-                    output.body.as_deref(),
-                    output
-                        .key_origins
-                        .iter()
-                        .map(|(key, origin)| (key, origin.to_parsed())),
-                    self.global.coin_type,
-                )
-                .map_err(|error| match error {
-                    PqMetadataError::UnsupportedCoin => ValidationError::UnsupportedPqProtocol,
-                    PqMetadataError::WrongBody => ValidationError::InvalidPqOutputBody(index),
-                    PqMetadataError::InvalidKeyOrigin | PqMetadataError::KeyNotInBody => {
-                        ValidationError::InvalidPqOutputKeyOrigin(index)
-                    }
-                    _ => ValidationError::UnrecognizedPqMetadata,
-                })?;
-            }
-        }
         Ok(())
     }
 
@@ -279,7 +200,6 @@ impl Pczt {
     }
 
     /// Checks the stored V7 accounting without constructing or normalizing bundles.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub(crate) fn validate_v7_balance(&self) -> Result<(), ValidationError> {
         if !self.global.is_v7() {
             return Ok(());
@@ -356,13 +276,7 @@ impl Pczt {
             })?;
             #[cfg(feature = "transparent")]
             self.validate_v7_sighashes()?;
-            // Without `unstable-pczt-v3` a PCZT stores no fee, and the fee is the
-            // balance of its deltas, as for the high-level Signer.
-            self.validate_empty_balances()?;
-            #[cfg(not(feature = "unstable-pczt-v3"))]
-            self.validate_v7_shielded_deltas()?;
         }
-        #[cfg(feature = "unstable-pczt-v3")]
         self.validate_v7_balance()?;
         Ok(())
     }
@@ -443,8 +357,6 @@ impl Pczt {
 mod tests {
     use alloc::collections::BTreeMap;
 
-    #[cfg(feature = "tx-extractor")]
-    use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
     use zcash_protocol::{
         PoolType,
         consensus::{BlockHeight, BranchId},
@@ -459,14 +371,10 @@ mod tests {
         transparent::{PqInput, PqOutput},
     };
 
-    #[cfg(feature = "unstable-pczt-v3")]
-    use {
-        crate::transparent::PqKeyOrigin,
-        ::transparent::{
-            bundle::pq::{Commitment, bonsai},
-            pczt::{MAX_PQ_KEY_PATH_ELEMENTS, MIN_PQ_KEY_PATH_ELEMENTS},
-        },
-    };
+    use {crate::transparent::PqKeyOrigin, alloc::vec};
+
+    #[cfg(feature = "transparent")]
+    use ::transparent::bundle::pq::{Commitment, bonsai};
 
     fn v7() -> Pczt {
         Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
@@ -507,198 +415,97 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "unstable-pczt-v3")]
-    #[test]
-    fn wire_origin_constraints_cover_both_pq_maps() {
-        let origin = PqKeyOrigin {
+    /// A key origin whose path names the coin type `coin_type`.
+    fn key_origin(coin_type: u32) -> PqKeyOrigin {
+        PqKeyOrigin {
             seed_fingerprint: [3; 32],
             zip_number: 333,
-            path: vec![133, 0, 0, 0],
+            path: vec![coin_type, 0, 0, 0],
             scheme: 1,
             mode: 0,
-        };
-        let mut pczt = v7();
-        pczt.transparent.pq_inputs.push(pq_input());
-        pczt.transparent.pq_outputs.push(pq_output());
-        pczt.transparent.pq_inputs[0]
-            .key_origins
-            .insert([4; 40], origin.clone());
-        pczt.transparent.pq_outputs[0]
-            .key_origins
-            .insert([4; 40], origin.clone());
-        assert_eq!(pczt.validate(), Ok(()));
-        let wire = pczt.clone().serialize().unwrap();
-        let origin_bytes = postcard::to_allocvec(&origin).unwrap();
-        let positions: alloc::vec::Vec<_> = wire
-            .windows(origin_bytes.len())
-            .enumerate()
-            .filter_map(|(index, bytes)| (bytes == origin_bytes).then_some(index))
-            .collect();
-        assert_eq!(positions.len(), 2);
-        for (position, expected) in positions.into_iter().zip([
-            ValidationError::InvalidPqInputKeyOrigin(0),
-            ValidationError::InvalidPqOutputKeyOrigin(0),
-        ]) {
-            let mut malformed = wire.clone();
-            // The mode is the last field in the key origin's wire encoding.
-            malformed[position + origin_bytes.len() - 1] = 2;
-            assert!(matches!(
-                Pczt::parse(&malformed),
-                Err(crate::ParseError::InvalidPczt(error)) if error == expected
-            ));
         }
-        let mut other_zip = origin.clone();
-        other_zip.zip_number = 999;
-        other_zip.path[2] = 2;
-        pczt.transparent.pq_outputs[0]
-            .key_origins
-            .insert([4; 40], other_zip);
-        assert_eq!(pczt.validate(), Ok(()));
-        let encoded = pczt.clone().serialize().unwrap();
-        assert_eq!(
-            Pczt::parse(&encoded).unwrap().transparent.pq_outputs[0].key_origins,
-            pczt.transparent.pq_outputs[0].key_origins
-        );
-        for change in [
-            (|o: &mut PqKeyOrigin| o.path[0] = 1) as fn(&mut PqKeyOrigin),
-            |o| o.path[1] = 1 << 31,
-            |o| o.path[2] = 1 << 31,
-            |o| o.path[3] = 1 << 31,
-            |o| o.scheme = 2,
-            |o| o.mode = 2,
-            |o| o.path.resize(MAX_PQ_KEY_PATH_ELEMENTS + 1, 0),
-            |o| o.path.truncate(MIN_PQ_KEY_PATH_ELEMENTS - 1),
-            |o| o.path.clear(),
-        ] {
-            let mut invalid = origin.clone();
-            change(&mut invalid);
-            for is_input in [true, false] {
-                let mut pczt = pczt.clone();
-                if is_input {
-                    pczt.transparent.pq_inputs[0]
-                        .key_origins
-                        .insert([4; 40], invalid.clone());
-                    assert_eq!(
-                        pczt.validate(),
-                        Err(ValidationError::InvalidPqInputKeyOrigin(0))
-                    );
-                    assert!(matches!(
-                        pczt.serialize(),
-                        Err(crate::EncodingError::InvalidPczt(
-                            ValidationError::InvalidPqInputKeyOrigin(0)
-                        ))
-                    ));
-                } else {
-                    pczt.transparent.pq_outputs[0]
-                        .key_origins
-                        .insert([4; 40], invalid.clone());
-                    assert_eq!(
-                        pczt.validate(),
-                        Err(ValidationError::InvalidPqOutputKeyOrigin(0))
-                    );
-                    assert!(matches!(
-                        pczt.serialize(),
-                        Err(crate::EncodingError::InvalidPczt(
-                            ValidationError::InvalidPqOutputKeyOrigin(0)
-                        ))
-                    ));
-                }
-            }
-        }
-        let mut unsupported = origin;
-        unsupported.path[0] = 2;
-        pczt.global.coin_type = 2;
-        pczt.transparent.pq_inputs[0]
-            .key_origins
-            .insert([4; 40], unsupported);
-        assert_eq!(
-            pczt.validate(),
-            Err(ValidationError::InvalidPqInputKeyOrigin(0))
-        );
     }
 
-    #[cfg(feature = "unstable-pczt-v3")]
-    #[test]
-    fn imported_pq_origins_must_name_keys_in_present_bodies() {
-        let key = bonsai::PublicKey::from_array([4; 40]);
-        let body = key.single_key_body();
-        let origin = PqKeyOrigin {
-            seed_fingerprint: [3; 32],
-            zip_number: 333,
-            path: vec![133, 0, 0, 0],
-            scheme: 1,
-            mode: 0,
-        };
+    /// A V7 PCZT with one PQ input and one PQ output, whose fields no protocol crate
+    /// accepts: an unsupported format, a body that is not committed to, a key origin for
+    /// another coin type, and a key origin whose key is not in the body.
+    fn pczt_with_uninterpreted_pq_fields() -> Pczt {
+        /// A coin type that differs from the coin type of the PCZT.
+        const OTHER_COIN_TYPE: u32 = 1;
+        /// A format that no PCZT role supports.
+        const UNSUPPORTED_FORMAT: u8 = 2;
         let mut pczt = v7();
-        let commitment = *Commitment::from_body(&body).as_bytes();
         let mut input = pq_input();
-        input.commitment = commitment;
-        input.body = Some(body.to_vec());
-        input.key_origins.insert(*key.as_bytes(), origin.clone());
+        input.format = UNSUPPORTED_FORMAT;
+        input.body = Some(vec![0x51]);
+        input
+            .key_origins
+            .insert([4; 40], key_origin(OTHER_COIN_TYPE));
         let mut output = pq_output();
-        output.commitment = commitment;
-        output.body = Some(body.to_vec());
-        output.key_origins.insert(*key.as_bytes(), origin);
+        output.body = Some(vec![0x51]);
+        output
+            .key_origins
+            .insert([4; 40], key_origin(OTHER_COIN_TYPE));
         pczt.transparent.pq_inputs.push(input);
         pczt.transparent.pq_outputs.push(output);
-        let wire = pczt.clone().serialize().unwrap();
-        assert!(Pczt::parse(&wire).is_ok());
-        for (index, expected) in [
-            ValidationError::InvalidPqInputKeyOrigin(0),
-            ValidationError::InvalidPqOutputKeyOrigin(0),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut malformed = wire.clone();
-            let positions: alloc::vec::Vec<_> = malformed
-                .windows(key.as_bytes().len())
-                .enumerate()
-                .filter_map(|(position, bytes)| (bytes == key.as_bytes()).then_some(position))
-                .collect();
-            assert_eq!(positions.len(), 4);
-            malformed[positions[index * 2 + 1]] ^= 1;
-            assert!(matches!(
-                Pczt::parse(&malformed),
-                Err(crate::ParseError::InvalidPczt(error)) if error == expected
-            ));
-            let mut invalid = pczt.clone();
-            if index == 0 {
-                let origin = invalid.transparent.pq_inputs[0].key_origins[&[4; 40]].clone();
-                invalid.transparent.pq_inputs[0]
-                    .key_origins
-                    .insert([5; 40], origin);
-            } else {
-                let origin = invalid.transparent.pq_outputs[0].key_origins[&[4; 40]].clone();
-                invalid.transparent.pq_outputs[0]
-                    .key_origins
-                    .insert([5; 40], origin);
-            }
-            assert_eq!(invalid.validate(), Err(expected));
-        }
-        pczt.transparent.pq_inputs[0].body = None;
-        pczt.transparent.pq_outputs[0].body = None;
-        let input_origin = pczt.transparent.pq_inputs[0].key_origins[&[4; 40]].clone();
-        let output_origin = pczt.transparent.pq_outputs[0].key_origins[&[4; 40]].clone();
-        pczt.transparent.pq_inputs[0]
-            .key_origins
-            .insert([5; 40], input_origin);
-        pczt.transparent.pq_outputs[0]
-            .key_origins
-            .insert([5; 40], output_origin);
-        assert_eq!(pczt.validate(), Ok(()));
+        pczt
     }
 
-    #[cfg(feature = "unstable-pczt-v3")]
     #[test]
-    fn pq_origin_key_inside_another_push_is_not_direct() {
-        let key = bonsai::PublicKey::from_array([4; 40]);
-        let mut body = alloc::vec![41, 40];
-        body.extend_from_slice(key.as_bytes());
-        assert!(!::transparent::pczt::pq_key_in_body(&body, &key));
-        body.extend_from_slice(&[40]);
-        body.extend_from_slice(key.as_bytes());
-        assert!(::transparent::pczt::pq_key_in_body(&body, &key));
+    fn encoding_round_trips_pq_fields_without_interpreting_them() {
+        let exp_pczt = pczt_with_uninterpreted_pq_fields();
+
+        let validated = exp_pczt.validate();
+        let encoded = exp_pczt.clone().serialize().unwrap();
+        let decoded = Pczt::parse(&encoded).unwrap();
+
+        assert_eq!(validated, Ok(()));
+        assert_eq!(decoded.transparent, exp_pczt.transparent);
+    }
+
+    #[cfg(any(feature = "io-finalizer", feature = "signer"))]
+    #[test]
+    fn roles_reject_pq_coins_that_the_transparent_protocol_does_not_accept() {
+        let unsupported = pczt_with_uninterpreted_pq_fields();
+        let mut wrong_body = unsupported.clone();
+        wrong_body.transparent.pq_inputs[0].format = 0;
+
+        let unsupported_effects = unsupported.into_effects();
+        let wrong_body_effects = wrong_body.into_effects();
+
+        assert!(matches!(
+            unsupported_effects,
+            Err(crate::ExtractError::TransparentParse(
+                ::transparent::pczt::ParseError::InvalidPqFormat
+            ))
+        ));
+        assert!(matches!(
+            wrong_body_effects,
+            Err(crate::ExtractError::TransparentParse(
+                ::transparent::pczt::ParseError::WrongPqBody
+            ))
+        ));
+    }
+
+    #[cfg(feature = "transparent")]
+    #[test]
+    fn roles_accept_key_origins_of_another_coin_type_or_absent_keys() {
+        let key = bonsai::PublicKey::from_array([6; 40]);
+        let body = key.single_key_body();
+        let mut pczt = pczt_with_uninterpreted_pq_fields();
+        for input in &mut pczt.transparent.pq_inputs {
+            input.format = 0;
+            input.commitment = *Commitment::from_body(&body).as_bytes();
+            input.body = Some(body.to_vec());
+        }
+        for output in &mut pczt.transparent.pq_outputs {
+            output.commitment = *Commitment::from_body(&body).as_bytes();
+            output.body = Some(body.to_vec());
+        }
+
+        let parsed = pczt.transparent.clone().into_parsed();
+
+        assert!(parsed.is_ok());
     }
 
     #[test]
@@ -709,46 +516,6 @@ mod tests {
             Err(V7HeaderError::TooManyPqSignatures { count })
                 if count == MAX_V7_SIGNATURE_COUNT + 1
         ));
-    }
-
-    #[test]
-    fn shared_validation_rejects_unsupported_pq_coins() {
-        let mut pczt = v7();
-        pczt.transparent.pq_inputs.push(pq_input());
-        pczt.transparent.pq_inputs[0].format = 2;
-        assert_eq!(pczt.validate(), Err(ValidationError::UnsupportedPqProtocol));
-        #[cfg(any(feature = "io-finalizer", feature = "signer"))]
-        assert!(matches!(
-            pczt.clone().into_effects(),
-            Err(crate::ExtractError::InvalidPczt(
-                ValidationError::UnsupportedPqProtocol
-            ))
-        ));
-        #[cfg(feature = "signer")]
-        assert!(matches!(
-            crate::roles::signer::Signer::new(pczt.clone()),
-            Err(crate::roles::signer::Error::Extract(
-                crate::ExtractError::InvalidPczt(ValidationError::UnsupportedPqProtocol)
-            ))
-        ));
-        #[cfg(feature = "tx-extractor")]
-        assert!(matches!(
-            crate::roles::tx_extractor::TransactionExtractor::new(pczt.clone())
-                .extract(ChaCha20Rng::from_seed([0; 32])),
-            Err(crate::roles::tx_extractor::Error::Extract(
-                crate::ExtractError::InvalidPczt(ValidationError::UnsupportedPqProtocol)
-            ))
-        ));
-        pczt.transparent.pq_inputs[0].format = 0;
-        pczt.transparent.pq_inputs[0].scheme = 2;
-        assert_eq!(pczt.validate(), Err(ValidationError::UnsupportedPqProtocol));
-        pczt.transparent.pq_inputs[0].scheme = 1;
-        pczt.transparent.pq_outputs.push(pq_output());
-        pczt.transparent.pq_outputs[0].format = 2;
-        assert_eq!(pczt.validate(), Err(ValidationError::UnsupportedPqProtocol));
-        pczt.transparent.pq_outputs[0].format = 0;
-        pczt.transparent.pq_outputs[0].scheme = 2;
-        assert_eq!(pczt.validate(), Err(ValidationError::UnsupportedPqProtocol));
     }
 
     #[test]
@@ -786,7 +553,6 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "unstable-pczt-v3",
         feature = "orchard",
         any(feature = "io-finalizer", feature = "prover", feature = "signer")
     ))]

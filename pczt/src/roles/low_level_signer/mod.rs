@@ -6,6 +6,14 @@
 //! For V7, a callback that requests user confirmation must display a nonzero
 //! `Global::zip233_amount()` as an amount removed from circulation, separately
 //! from the outputs and `Global::fee()`. The library does not implement a UI.
+//!
+//! `Signer::new` does not parse the transparent bundle. The Sapling, Orchard and
+//! Ironwood signing methods do not parse it either. So a callback of these methods can
+//! receive a PQ coin with an unsupported format or scheme, a body that does not match
+//! its commitment, or invalid key origins. Every version 7 signature digest commits to
+//! the format, the scheme and the commitment of each PQ coin, but not to its body or its
+//! key origins. A callback that shows or uses the body or the key origins checks them
+//! first, for example by parsing the transparent bundle.
 
 use crate::Pczt;
 
@@ -19,8 +27,8 @@ impl Signer {
     /// Rejects invalid modification flags, repeated outpoints, and dummy spend secret
     /// keys. V7 also requires a supported version group and branch, a valid expiry
     /// height, representable signature indices, no value sum on an empty shielded
-    /// bundle, and shielded deltas within the V7 pool-specific ranges; with
-    /// `unstable-pczt-v3`, the stored fee and ZIP 233 amount must balance.
+    /// bundle, shielded deltas within the V7 pool-specific ranges, and a stored fee and
+    /// ZIP 233 amount that balance.
     ///
     /// With `pq-key-request`, this removes every answer to a request for post-quantum
     /// public keys that the PCZT holds, because this signer did not write them.
@@ -652,7 +660,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "transparent", feature = "unstable-pczt-v3"))]
+#[cfg(all(test, feature = "transparent"))]
 mod v7_flag_tests {
     use core::convert::Infallible;
 
@@ -695,38 +703,5 @@ mod v7_flag_tests {
                 Err(error) => prop_assert!(false, "unexpected error: {error:?}"),
             }
         }
-    }
-}
-
-#[cfg(all(test, not(feature = "unstable-pczt-v3")))]
-mod v7_without_explicit_amounts_tests {
-    use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
-        constants::mainnet,
-    };
-
-    use super::Signer;
-    use crate::{ValidationError, common::EXPIRY_DISABLED, roles::creator::Creator};
-
-    /// Without `unstable-pczt-v3` a V7 PCZT stores no fee; the low-level Signer
-    /// accepts it, as the high-level Signer does, and still checks the rules that
-    /// need no stored fee.
-    #[test]
-    fn v7_without_explicit_amounts_is_signable() {
-        let consensus_branch_id = BranchId::Nu8;
-        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
-        let coin_type = mainnet::COIN_TYPE;
-        let pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
-            .unwrap()
-            .build()
-            .unwrap();
-        assert!(Signer::new(pczt.clone()).is_ok());
-
-        let mut nonzero_empty = pczt;
-        nonzero_empty.sapling.value_sum = 1;
-        assert!(matches!(
-            Signer::new(nonzero_empty),
-            Err(ValidationError::NonzeroEmptyBundle(_))
-        ));
     }
 }

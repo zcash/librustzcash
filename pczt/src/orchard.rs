@@ -35,7 +35,6 @@ use crate::{
     roles::combiner::{merge_map, merge_optional},
 };
 
-#[cfg(feature = "unstable-pczt-v3")]
 pub(crate) mod v3;
 
 #[cfg(not(feature = "orchard"))]
@@ -169,7 +168,6 @@ impl fmt::Display for MemoPlaintextError {
 /// Shared fixtures and proptest strategies for Orchard-protocol PCZT test data.
 #[cfg(test)]
 pub(crate) mod testing {
-    #[cfg(feature = "unstable-pczt-v3")]
     use {
         super::Bundle,
         crate::common::{SecretKeyBytes, testing::arb_bytes},
@@ -260,7 +258,6 @@ pub(crate) mod testing {
 
     /// A bundle with no actions whose remaining fields vary around `empty`, the canonical
     /// empty bundle for its slot. The flags keep only bits that `empty` sets.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub(crate) fn arb_actionless_bundle(empty: Bundle) -> impl Strategy<Value = Bundle> {
         (
             any::<u8>(),
@@ -1710,7 +1707,6 @@ pub(crate) mod v2 {
             ));
         }
 
-        #[cfg(feature = "unstable-pczt-v3")]
         #[test]
         fn v3_rejects_unresolved_action_fields() {
             let complete = logical_bundle(Some([5; 32]), Some([6; 32]));
@@ -1729,7 +1725,7 @@ pub(crate) mod v2 {
             }
         }
 
-        #[cfg(all(feature = "unstable-pczt-v3", feature = "orchard"))]
+        #[cfg(feature = "orchard")]
         #[test]
         fn v3_expands_compact_action_fields_without_changing_the_encoding() {
             let mut action = decryptable_action_with_memo([0; MEMO_SIZE]);

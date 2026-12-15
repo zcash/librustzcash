@@ -17,12 +17,6 @@ use serde_with::serde_as;
 #[cfg(feature = "transparent")]
 use zcash_script::script::Evaluable;
 
-#[cfg(any(
-    feature = "unstable-pczt-v3",
-    feature = "io-finalizer",
-    feature = "signer",
-    feature = "tx-extractor"
-))]
 use zcash_protocol::value::{BalanceError, ZatBalance, Zatoshis};
 
 /// PCZT fields that are specific to producing the transaction's transparent bundle (if
@@ -176,7 +170,9 @@ pub struct PqInput {
     /// A map from a Bonsai public key to the key origin from which a Signer can derive
     /// the corresponding private key.
     ///
-    /// - The public keys should appear in `body`.
+    /// - The public keys should appear in `body`. Parsing does not check this. A reader
+    ///   that uses an entry checks that `body` pushes its key, for example with
+    ///   `zcash_transparent::pczt::pq_key_in_body`.
     /// - Each entry is set by an Updater.
     /// - Individual entries may be required by a Signer.
     /// - The map does not need an entry for every public key in `body`.
@@ -224,7 +220,9 @@ pub struct PqOutput {
     /// A map from a Bonsai public key to the key origin from which a Signer can derive
     /// the corresponding private key.
     ///
-    /// - The public keys should appear in `body`.
+    /// - The public keys should appear in `body`. Parsing does not check this. A reader
+    ///   that uses an entry checks that `body` pushes its key, for example with
+    ///   `zcash_transparent::pczt::pq_key_in_body`.
     /// - Each entry is set by an Updater.
     /// - The map does not need an entry for every public key in `body`.
     #[serde_as(as = "BTreeMap<[_; 40], _>")]
@@ -263,7 +261,13 @@ pub struct PqKeyOrigin {
     pub(crate) zip_number: u32,
 
     /// The unhardened path elements after `zip_number`, from the SLIP 44 coin type to the
-    /// key index. The first element must match the coin type in the PCZT global fields.
+    /// key index.
+    ///
+    /// [ZIP 374] requires the first element to be equal to the coin type in the global
+    /// fields of the PCZT. Parsing does not check this. A signer does not derive a key
+    /// from an origin whose first element is another coin type.
+    ///
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub(crate) path: Vec<u32>,
 
     /// The signature scheme of the key. This must be 1 (Bonsai).
@@ -441,12 +445,6 @@ impl Bundle {
     ///   - [`ValueBalanceError::Input`] if the outputs are in range, and an input value
     ///     or the total of the input values is above `MAX_MONEY`.
     /// - Side effects: none.
-    #[cfg(any(
-        feature = "unstable-pczt-v3",
-        feature = "io-finalizer",
-        feature = "signer",
-        feature = "tx-extractor"
-    ))]
     pub(crate) fn value_balance(&self) -> Result<ZatBalance, ValueBalanceError> {
         fn total(mut values: impl Iterator<Item = u64>) -> Result<ZatBalance, BalanceError> {
             // `Iterator::try_reduce` is still unstable, so fold explicitly.
@@ -693,12 +691,6 @@ impl Bundle {
 }
 
 /// The source of an unrepresentable transparent value balance.
-#[cfg(any(
-    feature = "unstable-pczt-v3",
-    feature = "io-finalizer",
-    feature = "signer",
-    feature = "tx-extractor"
-))]
 #[derive(Debug)]
 pub(crate) enum ValueBalanceError {
     /// The value of a spent coin, or the total of those values, is out of range.
@@ -963,7 +955,7 @@ impl Bundle {
     }
 }
 
-#[cfg(any(feature = "transparent", feature = "unstable-pczt-v3"))]
+#[cfg(feature = "transparent")]
 impl PqKeyOrigin {
     /// Returns this key origin as the type that `zcash_transparent` defines.
     pub(crate) fn to_parsed(&self) -> transparent::pczt::PqKeyOrigin {
@@ -996,7 +988,7 @@ impl From<transparent::pczt::PqKeyOrigin> for PqKeyOrigin {
 }
 
 /// Proptest strategies for transparent PCZT data.
-#[cfg(all(test, feature = "unstable-pczt-v3"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use alloc::{collections::BTreeSet, vec::Vec};
 
@@ -1162,7 +1154,7 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(all(test, feature = "unstable-pczt-v3"))]
+#[cfg(test)]
 mod balance_tests {
     use alloc::{collections::BTreeMap, vec};
 

@@ -2,16 +2,11 @@
 //!
 //! - Combines partial transparent signatures into `script_sig`s.
 
-use ::transparent::sighash::SighashPolicy;
+use alloc::vec::Vec;
 
-use crate::Pczt;
+use ::transparent::sighash::{SighashPolicy, SighashType};
 
-#[cfg(feature = "unstable-pczt-v3")]
-use {
-    crate::{ExtractError, ParsedPczt, PqDigestError, PqInputDigest, pq_signature_digests},
-    ::transparent::sighash::SighashType,
-    alloc::vec::Vec,
-};
+use crate::{ExtractError, ParsedPczt, Pczt, PqDigestError, PqInputDigest, pq_signature_digests};
 
 pub struct SpendFinalizer {
     pczt: Pczt,
@@ -53,7 +48,7 @@ impl SpendFinalizer {
     /// that permits it is applied as [`SighashPolicy::ALL_ONLY`]; one that does not is
     /// applied as [`SighashPolicy::EMPTY`], so every input is refused.
     ///
-    /// With `unstable-pczt-v3`, returns [`Error::InvalidPczt`] if the PCZT has PQ inputs
+    /// Returns [`Error::InvalidPczt`] if the PCZT has PQ inputs
     /// and a shielded delta outside the range that ZIP 248 permits for its pool.
     pub fn finalize_spends(self) -> Result<Pczt, Error> {
         self.pczt.validate().map_err(Error::InvalidPczt)?;
@@ -62,7 +57,6 @@ impl SpendFinalizer {
             sighash_policy,
         } = self;
 
-        #[cfg(feature = "unstable-pczt-v3")]
         if !pczt.transparent.pq_inputs.is_empty() {
             // The signature digests of the PQ inputs commit to the value pool deltas.
             pczt.validate_v7_shielded_deltas()
@@ -145,10 +139,8 @@ impl SpendFinalizer {
 #[non_exhaustive]
 pub enum Error {
     /// Transaction data cannot be extracted for PQ signature verification.
-    #[cfg(feature = "unstable-pczt-v3")]
     Extract(crate::ExtractError),
     /// PQ inputs require a version 7 transaction.
-    #[cfg(feature = "unstable-pczt-v3")]
     UnsupportedPqTransaction,
     /// The PCZT violates a transaction-wide invariant.
     InvalidPczt(crate::ValidationError),
@@ -284,7 +276,7 @@ mod v7_policy_tests {
     }
 }
 
-#[cfg(all(test, feature = "unstable-pczt-v3", feature = "signer"))]
+#[cfg(all(test, feature = "signer"))]
 mod pq_policy_tests {
     use alloc::{collections::BTreeMap, string::ToString, vec::Vec};
     use core::error::Error as StdError;
@@ -776,7 +768,6 @@ mod lock_time_tests {
             user_address: None,
             proprietary: BTreeMap::new(),
         });
-        #[cfg(feature = "unstable-pczt-v3")]
         if pczt.global.is_v7() {
             pczt.global.fee = Some((INPUT_VALUE - OUTPUT_VALUE).unwrap());
         }

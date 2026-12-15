@@ -524,7 +524,7 @@ jobs:
         shell: bash
         run: |
           cargo check -p zcash_primitives --lib --no-default-features
-          for feature in circuits test-dependencies transparent-inputs unstable-pczt-v3; do
+          for feature in circuits test-dependencies transparent-inputs; do
             cargo check \
               -p zcash_primitives \
               --lib \

@@ -8,7 +8,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-#[cfg(feature = "unstable-pczt-v3")]
 use zcash_protocol::value::Zatoshis;
 
 use crate::roles::combiner::merge_map;
@@ -29,7 +28,7 @@ pub(crate) const DEFINED_FLAGS: u8 = MODIFIABLE_FLAGS | FLAG_HAS_SIGHASH_SINGLE;
 pub(crate) const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
 
 /// ZIP 248 expiry heights are below the timestamp interpretation threshold.
-#[cfg(all(test, any(feature = "sapling", feature = "unstable-pczt-v3")))]
+#[cfg(test)]
 pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = LOCK_TIME_THRESHOLD - 1;
 
 /// An expiry height of zero, which disables expiry.
@@ -145,9 +144,7 @@ pub struct Global {
     pub(crate) expiry_height: u32,
 
     // Only the v3 wire structure serializes these additional logical fields.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub(crate) fee: Option<Zatoshis>,
-    #[cfg(feature = "unstable-pczt-v3")]
     pub(crate) zip233_amount: Zatoshis,
 
     /// The [SLIP 44] coin type, indicating the network for which this transaction is
@@ -271,9 +268,7 @@ impl From<LegacyGlobal> for Global {
             consensus_branch_id: global.consensus_branch_id,
             fallback_lock_time: global.fallback_lock_time,
             expiry_height: global.expiry_height,
-            #[cfg(feature = "unstable-pczt-v3")]
             fee: None,
-            #[cfg(feature = "unstable-pczt-v3")]
             zip233_amount: Zatoshis::ZERO,
             coin_type: global.coin_type,
             tx_modifiable: global.tx_modifiable,
@@ -318,7 +313,6 @@ impl Global {
     }
 
     /// Returns the explicit V7 transaction fee, or `None` for a legacy transaction.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub fn fee(&self) -> Option<Zatoshis> {
         self.fee
     }
@@ -328,21 +322,13 @@ impl Global {
     /// A signer asking a user to confirm the transaction must display a nonzero
     /// amount explicitly as removed from circulation, separately from outputs
     /// and the transaction fee.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub fn zip233_amount(&self) -> Zatoshis {
         self.zip233_amount
     }
 
     /// Whether no v3-only global information would be lost by a legacy encoding.
     pub(crate) fn is_legacy_representable(&self) -> bool {
-        #[cfg(feature = "unstable-pczt-v3")]
-        {
-            self.fee.is_none() && self.zip233_amount == Zatoshis::ZERO
-        }
-        #[cfg(not(feature = "unstable-pczt-v3"))]
-        {
-            true
-        }
+        self.fee.is_none() && self.zip233_amount == Zatoshis::ZERO
     }
 
     /// Returns whether transparent inputs can be added to or removed from the
@@ -379,9 +365,7 @@ impl Global {
             consensus_branch_id,
             fallback_lock_time,
             expiry_height,
-            #[cfg(feature = "unstable-pczt-v3")]
             fee,
-            #[cfg(feature = "unstable-pczt-v3")]
             zip233_amount,
             coin_type,
             tx_modifiable,
@@ -399,7 +383,6 @@ impl Global {
             return None;
         }
         self.fallback_lock_time = self.fallback_lock_time.or(fallback_lock_time);
-        #[cfg(feature = "unstable-pczt-v3")]
         if self.fee != fee || self.zip233_amount != zip233_amount {
             return None;
         }
@@ -642,7 +625,7 @@ impl<'de> Deserialize<'de> for SecretKeyBytes {
 }
 
 /// Proptest strategies for the fields shared by every bundle.
-#[cfg(all(test, feature = "unstable-pczt-v3"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
@@ -769,7 +752,6 @@ mod secret_key_bytes_tests {
 mod tests {
     use alloc::collections::BTreeMap;
 
-    #[cfg(feature = "unstable-pczt-v3")]
     use zcash_protocol::value::Zatoshis;
 
     use proptest::prelude::*;
@@ -796,9 +778,7 @@ mod tests {
             consensus_branch_id: BranchId::Nu8.into(),
             fallback_lock_time: Some(FALLBACK_LOCK_TIME),
             expiry_height: 100,
-            #[cfg(feature = "unstable-pczt-v3")]
             fee: None,
-            #[cfg(feature = "unstable-pczt-v3")]
             zip233_amount: Zatoshis::ZERO,
             coin_type: mainnet::COIN_TYPE,
             tx_modifiable: 0,
@@ -931,9 +911,7 @@ mod tests {
             consensus_branch_id: BranchId::Nu6.into(),
             fallback_lock_time: Some(FALLBACK_LOCK_TIME),
             expiry_height: EXPIRY_HEIGHT,
-            #[cfg(feature = "unstable-pczt-v3")]
             fee: None,
-            #[cfg(feature = "unstable-pczt-v3")]
             zip233_amount: Zatoshis::ZERO,
             coin_type: mainnet::COIN_TYPE,
             tx_modifiable: TX_MODIFIABLE,
@@ -959,9 +937,7 @@ mod tests {
             consensus_branch_id: 0,
             fallback_lock_time: None,
             expiry_height: 0,
-            #[cfg(feature = "unstable-pczt-v3")]
             fee: None,
-            #[cfg(feature = "unstable-pczt-v3")]
             zip233_amount: Zatoshis::ZERO,
             coin_type: 0,
             tx_modifiable: 0b0000_0000,

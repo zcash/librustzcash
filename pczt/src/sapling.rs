@@ -685,7 +685,6 @@ pub(crate) mod v2 {
 }
 
 /// Types for the v3 Sapling PCZT encoding.
-#[cfg(feature = "unstable-pczt-v3")]
 pub(crate) mod v3 {
     use alloc::vec::Vec;
 
@@ -1147,7 +1146,6 @@ mod tests {
     }
 
     /// The v3 encoding keeps the `position` of a spend that has no witness.
-    #[cfg(feature = "unstable-pczt-v3")]
     #[test]
     fn v3_encoding_keeps_the_position_of_an_unwitnessed_spend() {
         let (bundle, _, _) = unwitnessed_spend_bundle();
@@ -1160,7 +1158,7 @@ mod tests {
 }
 
 /// Proptest strategies for Sapling PCZT data.
-#[cfg(all(test, feature = "unstable-pczt-v3"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use proptest::{option, prelude::*};
 
