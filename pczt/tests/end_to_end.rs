@@ -70,6 +70,18 @@ use {
 };
 
 /// The PCZT magic followed by the little-endian V3 encoding version.
+#[cfg(all(feature = "zip-48", feature = "unstable-pczt-v3"))]
+use {
+    ::transparent::pczt::PqKeyOrigin as PcztPqKeyOrigin,
+    pczt::zip48::pq::{PqPolicyInput, PqPolicyOutput, verify_pq_policy},
+    zcash_keys::keys::transparent::pq::{
+        PqKeyIndex, PqKeyOrigin,
+        zip48::{CosignerId, PqWalletPolicy, testing::key_batch},
+    },
+    zcash_protocol::consensus::{NetworkConstants, Parameters},
+    zip32::{AccountId, fingerprint::SeedFingerprint},
+};
+
 #[cfg(feature = "unstable-pczt-v3")]
 const V3_HEADER: &[u8; 8] = b"PCZT\x03\x00\x00\x00";
 
@@ -1280,6 +1292,124 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
         &BonsaiSignatureChecker::new(*sighash.as_ref(), tx.lock_time(), input.sequence()),
     )
     .unwrap();
+}
+
+/// A 2-of-2 PQ wallet policy of ZIP 48 Revision 1. The Updater records the key origin of
+/// each cosigner's key; each cosigner checks the encoded PCZT against the policy and signs the
+/// selections that the check returns; the combined PCZT finalizes.
+#[test]
+#[cfg(all(feature = "zip-48", feature = "unstable-pczt-v3"))]
+fn v7_pq_policy_spend_checked_and_signed_by_each_cosigner_finalizes() {
+    let params = nu8_test_network();
+    let network = params.network_type();
+    let cosigner = |id: u8| {
+        let key = SigningKey::from_seed(
+            KeyMode::Regular,
+            &mut [id; pq::bonsai::SECRET_BYTES],
+            [id; pq::bonsai::PUBLIC_SEED_BYTES],
+        );
+        let public_key = pq::bonsai::PublicKey::from_array(key.public_key());
+        let cosigner_id = CosignerId::new(
+            SeedFingerprint::from_bytes([id; 32]),
+            AccountId::ZERO,
+            pq::bonsai::KeyMode::Regular,
+        );
+        (OneKeyPqSigner(key), public_key, cosigner_id)
+    };
+    let cosigners = [cosigner(1), cosigner(2)];
+    let batches = cosigners
+        .iter()
+        .map(|(_, key, id)| key_batch(*id, 0, &[*key]))
+        .collect::<Vec<_>>();
+    let policy = PqWalletPolicy::new(2, &batches).unwrap();
+    let body = policy.threshold_body(PqKeyIndex::ZERO).unwrap();
+    let coin = pq::Output::new(
+        Zatoshis::const_from_u64(800_000),
+        pq::Scheme::BONSAI,
+        body.commitment(),
+    );
+    let input =
+        PqInputInfo::from_parts(transparent::OutPoint::fake(), coin.clone(), body.to_body())
+            .unwrap();
+    let mut builder = Builder::new(
+        params,
+        12.into(),
+        BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: None,
+            ironwood_anchor: None,
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
+    );
+    builder
+        .propose_version::<zip317::FeeRule>(TxVersion::V7)
+        .unwrap();
+    builder.add_transparent_pq_input(input);
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    // The change returns to the address of the policy.
+    builder.add_transparent_pq_output(pq::Output::new(
+        (coin.value() - fee).unwrap(),
+        pq::Scheme::BONSAI,
+        *coin.commitment(),
+    ));
+    let PcztResult { pczt_parts, .. } = builder
+        .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+        .unwrap();
+    let pczt = Creator::build_from_parts(pczt_parts).unwrap();
+    let pczt = IoFinalizer::new(pczt)
+        .finalize_io(UnwrapErr(SysRng))
+        .unwrap();
+    let pczt = Updater::new(pczt)
+        .unwrap()
+        .update_transparent_with(|mut bundle| {
+            bundle.update_pq_input_with(0, |mut input| {
+                for (_, key, id) in &cosigners {
+                    let origin = PqKeyOrigin::zip48_threshold(
+                        network,
+                        id.account(),
+                        PqKeyIndex::ZERO,
+                        pq::Scheme::BONSAI,
+                        id.mode(),
+                    );
+                    let pczt_origin = PcztPqKeyOrigin::parse(
+                        id.seed_fingerprint().to_bytes(),
+                        u32::from(origin.tree().zip_number()),
+                        origin.registered_path(),
+                        pq::Scheme::BONSAI.to_byte(),
+                        id.mode().to_byte(),
+                    );
+                    input.set_key_origin(*key.as_bytes(), pczt_origin, network.coin_type())?;
+                }
+                Ok(())
+            })
+        })
+        .unwrap()
+        .finish();
+    let (_, encoded) = pczt.serialize_with_version().unwrap();
+    let pczt = Pczt::parse(&encoded).unwrap();
+
+    let sign = |(signer, key, id): &(OneKeyPqSigner, pq::bonsai::PublicKey, CosignerId)| {
+        let verification = verify_pq_policy(&pczt, network, &policy, id).unwrap();
+        assert!(matches!(
+            &verification.inputs()[..],
+            [PqPolicyInput::Policy(spend)] if spend.own_key() == key
+        ));
+        assert_eq!(
+            verification.pq_outputs(),
+            &[PqPolicyOutput::Change(PqKeyIndex::ZERO)]
+        );
+        assert_eq!(verification.fee(), &Some(fee));
+        let mut signer_role = Signer::new(pczt.clone()).unwrap();
+        signer_role
+            .sign_pq_keys(&verification.selections(), signer)
+            .unwrap();
+        signer_role.finish()
+    };
+    let combined = Combiner::new(cosigners.iter().map(sign).collect())
+        .combine()
+        .unwrap();
+    SpendFinalizer::new(combined).finalize_spends().unwrap();
 }
 
 #[test]

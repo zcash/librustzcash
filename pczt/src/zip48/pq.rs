@@ -604,6 +604,31 @@ mod tests {
         }
 
         #[test]
+        fn a_one_of_two_policy_that_pays_change_to_its_address_passes(
+            lists in arb_key_lists(MIN_COSIGNERS..=MIN_COSIGNERS, 1..=1),
+            own in 0..MIN_COSIGNERS,
+        ) {
+            // The example of ZIP 48: a 1-of-2 body over the key of the signer and another
+            // key, and an output to the address of that body.
+            let batches = lists
+                .iter()
+                .map(|(id, keys)| key_batch(*id, 0, keys))
+                .collect::<Vec<_>>();
+            let policy = PqWalletPolicy::new(1, &batches).unwrap();
+            let id = lists[own].0;
+            let address = *policy.commitment(key_index(0)).unwrap().as_bytes();
+            let pczt = pczt(inputs(&policy, &[key_index(0)]), vec![output(0, address)]);
+
+            let verification = verify_pq_policy(&pczt, NETWORK, &policy, &id).unwrap();
+
+            prop_assert_eq!(verification.selections(), vec![(0, lists[own].1[0])]);
+            prop_assert_eq!(
+                verification.pq_outputs(),
+                &vec![PqPolicyOutput::Change(key_index(0))]
+            );
+        }
+
+        #[test]
         fn an_output_to_an_unspent_address_of_the_policy_is_a_payment(
             (policy, own) in arb_policy_with_two_addresses(),
         ) {
@@ -638,13 +663,15 @@ mod tests {
         #[test]
         fn an_input_with_two_own_origins_fails(
             (policy, own, indices) in arb_spend(),
-            extra in any::<[u8; 40]>(),
             extra_index in 0..1_000u32,
         ) {
             let id = *policy.cosigners()[own].id();
             let mut inputs = inputs(&policy, &indices);
-            prop_assume!(!inputs[0].key_origins.contains_key(&extra));
-            inputs[0].key_origins.insert(extra, wire_origin(&id, key_index(extra_index)));
+            // The entry of another cosigner's key, which the body pushes, names an origin of
+            // the wallet's cosigner.
+            let other = (own + 1) % policy.cosigners().len();
+            let other_key = *own_key(&policy, other, indices[0]).as_bytes();
+            inputs[0].key_origins.insert(other_key, wire_origin(&id, key_index(extra_index)));
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
@@ -668,16 +695,18 @@ mod tests {
         }
 
         #[test]
-        fn an_own_origin_with_another_key_fails(
+        fn an_own_origin_on_the_key_of_another_cosigner_fails(
             (policy, own, indices) in arb_spend(),
-            stranger in any::<[u8; 40]>(),
         ) {
             let id = *policy.cosigners()[own].id();
             let mut inputs = inputs(&policy, &indices);
-            prop_assume!(!inputs[0].key_origins.contains_key(&stranger));
+            // The wallet's own origin moves to the entry of another cosigner's key, which the
+            // body pushes, so the PCZT stays valid.
             let key = *own_key(&policy, own, indices[0]).as_bytes();
             let origin = inputs[0].key_origins.remove(&key).unwrap();
-            inputs[0].key_origins.insert(stranger, origin);
+            let other = (own + 1) % policy.cosigners().len();
+            let other_key = *own_key(&policy, other, indices[0]).as_bytes();
+            inputs[0].key_origins.insert(other_key, origin);
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
