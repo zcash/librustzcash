@@ -1829,6 +1829,7 @@ where
 
 #[cfg(feature = "transparent-inputs")]
 enum PqSigningFailure {
+    NoSigner,
     MissingKey(usize),
     Signer(Box<dyn StdError + Send + Sync>),
 }
@@ -1856,7 +1857,7 @@ impl PqSigner for RecordPqSigningFailure<'_> {
             };
             self.failure.replace(Some(failure));
         } else {
-            self.failure.replace(Some(PqSigningFailure::MissingKey(0)));
+            self.failure.replace(Some(PqSigningFailure::NoSigner));
         }
         NoPqKeys.sign(requests)
     }
@@ -1882,11 +1883,12 @@ impl Drop for SpendingKeys {
 /// The account is the one that the viewing key of `spending_keys`'s [`UnifiedSpendingKey`]
 /// identifies. That key may hold keys for only some protocols. If the proposal spends from, or
 /// sends change to, a pool for which it holds no key, this returns [`Error::KeyNotAvailable`].
-/// If the PQ signer has no key for a selected ZIP 333 output, this returns
-/// [`Error::PqSigningKeyUnavailable`].
+/// If the proposal spends a ZIP 333 output, this returns [`Error::PqSignerNotConfigured`] when
+/// no PQ signer is supplied and [`Error::PqSigningKeyUnavailable`] when the signer lacks a key.
 #[cfg_attr(
     not(feature = "transparent-inputs"),
     doc = "",
+    doc = "[`Error::PqSignerNotConfigured`]: Error",
     doc = "[`Error::PqSigningKeyUnavailable`]: Error"
 )]
 ///
@@ -3445,6 +3447,7 @@ where
     );
     #[cfg(feature = "transparent-inputs")]
     match pq_signer.failure.into_inner() {
+        Some(PqSigningFailure::NoSigner) => return Err(Error::PqSignerNotConfigured),
         Some(PqSigningFailure::Signer(error)) => return Err(Error::PqSigner(error)),
         Some(PqSigningFailure::MissingKey(index)) => {
             if let Some(outpoint) = pq_outpoints.get(index) {
@@ -5324,7 +5327,12 @@ where
                         receiver,
                     }
                 }
-                _ => return Err(PcztError::Invalid("Invalid PQ recipient metadata".into()).into()),
+                (PcztRecipient::External, None)
+                | (PcztRecipient::InternalTransparent { .. }, Some(_))
+                | (PcztRecipient::InternalShielded { .. }, _)
+                | (PcztRecipient::EphemeralTransparent { .. }, _) => {
+                    return Err(PcztError::Invalid("Invalid PQ recipient metadata".into()).into());
+                }
             };
             let output_index = bundle
                 .pq_output_index(index)

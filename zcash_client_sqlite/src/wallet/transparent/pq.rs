@@ -3456,7 +3456,7 @@ mod tests {
     struct PqSpendFixture {
         state: TestStateT,
         account: AccountUuid,
-        change_receiver: PqP2shReceiver,
+        change_key: PublicKey,
         paid_key: PublicKey,
         paid_origin: PqKeyOrigin,
         outpoint: OutPoint,
@@ -3471,6 +3471,31 @@ mod tests {
         const PAYMENT: Zatoshis = Zatoshis::const_from_u64(200_000);
 
         fn receive() -> Self {
+            let mut fixture = Self::receive_unregistered();
+            fixture
+                .state
+                .wallet_mut()
+                .register_pq_spending_key(
+                    fixture.account,
+                    fixture.paid_origin.index(),
+                    fixture.paid_key,
+                    KeyMode::Regular,
+                )
+                .unwrap();
+            fixture
+                .state
+                .wallet_mut()
+                .register_pq_spending_key(
+                    fixture.account,
+                    PqKeyIndex::ZERO,
+                    fixture.change_key,
+                    KeyMode::Regular,
+                )
+                .unwrap();
+            fixture
+        }
+
+        fn receive_unregistered() -> Self {
             const ACTIVATION_HEIGHT: BlockHeight = BlockHeight::from_u32(100_000);
             let params = LocalNetwork::new(&[(NetworkUpgrade::Nu8, ACTIVATION_HEIGHT)]).unwrap();
             let limits = GapLimits::default();
@@ -3539,53 +3564,10 @@ mod tests {
                 .unwrap();
             let outpoint = OutPoint::new(receipt.txid().into(), output_index);
             serve_pq_history(&mut state, &[(paid_receiver, height, &receipt)]);
-            let target_height = next_height(&state);
-            assert!(
-                state
-                    .wallet()
-                    .get_unspent_transparent_output(&outpoint, target_height)
-                    .unwrap()
-                    .is_none()
-            );
-
-            // The existing receipt becomes spendable when its public data is supplied.
-            assert_matches!(
-                state.wallet_mut().register_pq_spending_key(account, paid_index, change_key, KeyMode::Regular),
-                Err(SqliteClientError::PqSpendingKeyMismatch(i)) if i == paid_index
-            );
-            state
-                .wallet_mut()
-                .register_pq_spending_key(account, paid_index, paid_key, KeyMode::Regular)
-                .unwrap();
-            assert_matches!(
-                state.wallet_mut().register_pq_spending_key(
-                    account,
-                    PqKeyIndex::ZERO,
-                    change_key,
-                    KeyMode::HighVolume
-                ),
-                Err(SqliteClientError::PqSpendingKeyModeMismatch(
-                    PqKeyIndex::ZERO
-                ))
-            );
-            state
-                .wallet_mut()
-                .register_pq_spending_key(account, PqKeyIndex::ZERO, change_key, KeyMode::Regular)
-                .unwrap();
-            let unspent = state
-                .wallet()
-                .get_unspent_transparent_output(&outpoint, target_height)
-                .unwrap()
-                .unwrap();
-            assert_eq!(unspent.recipient_account(), Some(&account));
-            assert_eq!(
-                unspent.serialized_size(TxVersion::V7),
-                InputSize::Pq(SINGLE_KEY_INPUT_BYTES)
-            );
             Self {
                 state,
                 account,
-                change_receiver,
+                change_key,
                 paid_key,
                 paid_origin,
                 outpoint,
@@ -3664,6 +3646,7 @@ mod tests {
         fn assert_spend(&mut self, txid: TxId) {
             let params = *self.state.network();
             let height = BlockHeight::from(next_height(&self.state));
+            let exp_change_receiver = pq_receiver(&self.change_key);
             let tx = self.state.wallet().get_transaction(txid).unwrap().unwrap();
             assert_eq!(tx.version(), TxVersion::V7);
             let bundle = tx.transparent_bundle().unwrap();
@@ -3689,7 +3672,7 @@ mod tests {
             assert_eq!(outputs[1].value(), exp_change);
             assert_eq!(
                 outputs[1].commitment().as_bytes(),
-                self.change_receiver.commitment()
+                exp_change_receiver.commitment()
             );
             assert_eq!(
                 tx.fee_paid(|outpoint| Ok::<_, BalanceError>(
@@ -3707,7 +3690,7 @@ mod tests {
                     .unwrap();
             assert_eq!(
                 stored.recipient(),
-                TransparentReceiver::from(self.change_receiver)
+                TransparentReceiver::from(exp_change_receiver)
             );
             assert_eq!(stored.value(), exp_change);
             let sent: (u64, u32) = self
@@ -3752,6 +3735,68 @@ mod tests {
 
     #[cfg(feature = "pq-transparent-tests")]
     #[test]
+    fn register_zip333_spending_key_for_existing_receipt() {
+        let PqSpendFixture {
+            mut state,
+            account,
+            change_key,
+            paid_key,
+            paid_origin,
+            outpoint,
+            ..
+        } = PqSpendFixture::receive_unregistered();
+        let paid_index = paid_origin.index();
+        let unknown_index = index(PqSpendFixture::PAID_INDEX + 1);
+        let target_height = next_height(&state);
+        assert!(
+            state
+                .wallet()
+                .get_unspent_transparent_output(&outpoint, target_height)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut register = |index, key, mode| {
+            state
+                .wallet_mut()
+                .register_pq_spending_key(account, index, key, mode)
+        };
+        assert_matches!(
+            register(unknown_index, paid_key, KeyMode::Regular),
+            Err(SqliteClientError::PqSpendingKeyMismatch(i)) if i == unknown_index
+        );
+        assert_matches!(
+            register(paid_index, change_key, KeyMode::Regular),
+            Err(SqliteClientError::PqSpendingKeyMismatch(i)) if i == paid_index
+        );
+        register(paid_index, paid_key, KeyMode::Regular).unwrap();
+        register(paid_index, paid_key, KeyMode::Regular).unwrap();
+        assert_matches!(
+            register(paid_index, change_key, KeyMode::Regular),
+            Err(SqliteClientError::PqSpendingKeyMismatch(i)) if i == paid_index
+        );
+        assert_matches!(
+            register(PqKeyIndex::ZERO, change_key, KeyMode::HighVolume),
+            Err(SqliteClientError::PqSpendingKeyModeMismatch(
+                PqKeyIndex::ZERO
+            ))
+        );
+        register(PqKeyIndex::ZERO, change_key, KeyMode::Regular).unwrap();
+
+        let unspent = state
+            .wallet()
+            .get_unspent_transparent_output(&outpoint, target_height)
+            .unwrap()
+            .unwrap();
+        assert_eq!(unspent.recipient_account(), Some(&account));
+        assert_eq!(
+            unspent.serialized_size(TxVersion::V7),
+            InputSize::Pq(SINGLE_KEY_INPUT_BYTES)
+        );
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
     fn spends_discovered_zip333_coin_and_returns_external_index_zero_change() {
         let mut fixture = PqSpendFixture::receive();
         let proposal = fixture.proposal();
@@ -3785,8 +3830,9 @@ mod tests {
                 None,
             )
         };
-        let keys =
-            SpendingKeys::from_unified_spending_key(usk.clone()).with_pq_signer(unregistered);
+        let keys = SpendingKeys::from_unified_spending_key(usk.clone());
+        assert_matches!(execute(&keys), Err(Error::PqSignerNotConfigured));
+        let keys = keys.with_pq_signer(unregistered);
         assert_matches!(execute(&keys), Err(Error::PqSigningKeyUnavailable(actual)) if actual == outpoint);
         let keys =
             SpendingKeys::from_unified_spending_key(usk.clone()).with_pq_signer(failing_signer);

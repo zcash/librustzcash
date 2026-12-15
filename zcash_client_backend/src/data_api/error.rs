@@ -105,6 +105,10 @@ pub enum Error<DataSourceError, CommitmentTreeError, SelectionError, FeeError, C
     #[cfg(feature = "transparent-inputs")]
     PqSpendingDataUnavailable(OutPoint),
 
+    /// A ZIP 333 input requires a PQ signer, but none was configured.
+    #[cfg(feature = "transparent-inputs")]
+    PqSignerNotConfigured,
+
     /// The PQ signer does not hold the key for this input.
     #[cfg(feature = "transparent-inputs")]
     PqSigningKeyUnavailable(OutPoint),
@@ -433,6 +437,8 @@ where
             Error::PqSpendingDataUnavailable(outpoint) => {
                 write!(f, "Spending data unavailable for PQ input {outpoint:?}")
             }
+            #[cfg(feature = "transparent-inputs")]
+            Error::PqSignerNotConfigured => write!(f, "No PQ signer was configured"),
             #[cfg(feature = "transparent-inputs")]
             Error::PqSigningKeyUnavailable(outpoint) => {
                 write!(f, "The signer has no key for PQ input {outpoint:?}")

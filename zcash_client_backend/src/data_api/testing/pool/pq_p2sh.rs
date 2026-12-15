@@ -15,7 +15,7 @@ use zcash_keys::{address::Address, keys::transparent::pq::receiver_output};
 use zcash_primitives::{block::BlockHash, transaction::TxVersion};
 use zcash_protocol::{
     ShieldedPool,
-    consensus::{NetworkUpgrade, Parameters},
+    consensus::{NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD},
     local_consensus::LocalNetwork,
     value::Zatoshis,
 };
@@ -28,10 +28,11 @@ use super::{
 use crate::{
     data_api::{
         Account as _, InputSource, MaxSpendMode, WalletRead as _, WalletTest as _,
+        chain::ChainState,
         error::Error,
         testing::{
-            DataStoreFactory, TestBuilder, TestCache, orchard::OrchardPoolTester,
-            sapling::SaplingPoolTester,
+            DataStoreFactory, InitialChainState, TestBuilder, TestCache,
+            orchard::OrchardPoolTester, sapling::SaplingPoolTester,
         },
         wallet::{
             ConfirmationsPolicy,
@@ -44,7 +45,7 @@ use crate::{
 };
 
 #[cfg(feature = "pczt")]
-use crate::data_api::error::PcztError;
+use pczt::{EncodingVersion, Pczt};
 
 /// The value that these tests pay to the post-quantum P2SH receiver.
 const PAYMENT: Zatoshis = Zatoshis::const_from_u64(10000);
@@ -97,7 +98,17 @@ fn nu8_wallet<Dsf: DataStoreFactory, C: TestCache>(dsf: Dsf, cache: C) -> PqTest
             .with_data_store_factory(dsf)
             .with_block_cache(cache)
             .with_network(nu8_network())
-            .with_account_from_sapling_activation(BlockHash([0; 32])),
+            .with_initial_chain_state(|_, network| {
+                // Sapling PCZTs require ZIP 212 to be enforced.
+                let canopy = network.activation_height(NetworkUpgrade::Canopy).unwrap();
+                let birthday_height = canopy + ZIP212_GRACE_PERIOD;
+                InitialChainState {
+                    chain_state: ChainState::empty(birthday_height - 1, BlockHash([0; 32])),
+                    prior_sapling_roots: vec![],
+                    prior_orchard_roots: vec![],
+                }
+            })
+            .with_account_having_current_birthday(),
     )
     .build::<SaplingPoolTester>();
     st.add_a_single_note_checking_balance(NOTE_VALUE);
@@ -286,25 +297,32 @@ pub fn proposal_to_pq_p2sh_receiver_survives_encoding(
     assert_eq!(tx.transparent_bundle().unwrap().pq_outputs().len(), 1);
 }
 
-/// Checks that the wallet refuses to create a PCZT that pays a post-quantum P2SH receiver,
-/// which a PCZT cannot yet carry.
+/// Checks that a payment to a post-quantum P2SH receiver survives PCZT v3 serialization.
 #[cfg(feature = "pczt")]
-pub fn pczt_paying_pq_p2sh_receiver_is_an_error<Dsf>(dsf: Dsf, cache: impl TestCache)
+pub fn pczt_pays_pq_p2sh_receiver<Dsf>(dsf: Dsf, cache: impl TestCache)
 where
     Dsf: DataStoreFactory,
     <Dsf as DataStoreFactory>::AccountId: serde::Serialize,
 {
     let (mut st, proposal) = wallet_paying_pq_receiver(dsf, cache);
     let account = st.get_account();
-    assert_matches!(
-        st.create_pczt_from_proposal::<Infallible, _, Infallible>(
+    let pczt = st
+        .create_pczt_from_proposal::<Infallible, _, Infallible>(
             account.id(),
             OvkPolicy::Sender,
             &proposal,
             None,
-        ),
-        Err(Error::Pczt(PcztError::PqReceiverNotSupported))
-    );
+        )
+        .unwrap();
+    let (encoding, encoded) = pczt.serialize_with_version().unwrap();
+    assert_eq!(encoding, EncodingVersion::V3);
+
+    let effects = Pczt::parse(&encoded).unwrap().into_effects().unwrap();
+    assert_eq!(effects.version(), TxVersion::V7);
+    let bundle = effects.transparent_bundle().unwrap();
+    assert!(bundle.vout().is_empty());
+    let exp_output = receiver_output(&pq_receiver(), PAYMENT);
+    assert_eq!(bundle.pq_outputs(), &[exp_output]);
 }
 
 /// Checks that the wallet does not propose a payment to a Unified Address whose only

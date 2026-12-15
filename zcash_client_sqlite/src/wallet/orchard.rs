@@ -817,8 +817,8 @@ pub(crate) mod tests {
 
     #[cfg(feature = "pczt-tests")]
     #[test]
-    fn pczt_paying_pq_p2sh_receiver_is_an_error() {
-        testing::pool::pczt_paying_pq_p2sh_receiver_is_an_error()
+    fn pczt_pays_pq_p2sh_receiver() {
+        testing::pool::pczt_pays_pq_p2sh_receiver()
     }
 
     #[test]
