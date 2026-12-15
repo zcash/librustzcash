@@ -351,6 +351,15 @@ impl Bundle {
                     (spends, outputs) => (spends, outputs),
                 };
 
+                // Bundles with as many spends and as many outputs as each other hold the
+                // same entries, so their value sums must be equal.
+                if spends_cmp_other == Ordering::Equal
+                    && outputs_cmp_other == Ordering::Equal
+                    && self.value_sum != value_sum
+                {
+                    return None;
+                }
+
                 match (
                     self_global.shielded_modifiable(),
                     other_global.shielded_modifiable(),

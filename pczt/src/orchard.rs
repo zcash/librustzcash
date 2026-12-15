@@ -1876,6 +1876,9 @@ impl Bundle {
             ) {
                 // Fail if the merge would add actions to a non-modifiable bundle.
                 (false, _, Ordering::Less) | (_, false, Ordering::Greater) => return None,
+                // Bundles with as many actions as each other hold the same actions, so their
+                // value sums must be equal.
+                (_, _, Ordering::Equal) if self.value_sum != value_sum => return None,
                 // If the other bundle has more actions than us, move them over; these
                 // cannot conflict by construction.
                 (true, _, Ordering::Less) => {

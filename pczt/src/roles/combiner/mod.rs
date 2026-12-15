@@ -140,3 +140,132 @@ pub enum Error {
     /// The merged V7 legacy and PQ inputs have no common lock-time type.
     IncompatibleLockTimes,
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::{collections::BTreeMap, vec, vec::Vec};
+
+    use proptest::prelude::*;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
+
+    use super::{Combiner, Error};
+    use crate::{Pczt, common::EXPIRY_DISABLED, roles::creator::Creator, sapling};
+
+    /// The largest Sapling value sum that the tests generate.
+    const MAX_VALUE_SUM: i128 = 1_000_000;
+
+    /// An empty V7 PCZT.
+    fn empty() -> Pczt {
+        Creator::new_v7(
+            BranchId::Nu8,
+            BlockHeight::from_u32(EXPIRY_DISABLED),
+            mainnet::COIN_TYPE,
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+    }
+
+    /// A Sapling spend with only its effecting data.
+    fn sapling_spend() -> sapling::Spend {
+        sapling::Spend {
+            cv: [1; 32],
+            nullifier: [2; 32],
+            rk: [3; 32],
+            zkproof: None,
+            spend_auth_sig: None,
+            recipient: None,
+            value: None,
+            rcm: None,
+            rseed: None,
+            rcv: None,
+            proof_generation_key: None,
+            position: None,
+            witness: None,
+            alpha: None,
+            zip32_derivation: None,
+            dummy_ask: None,
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    /// The PCZT with one Sapling spend and the value sum `value_sum`.
+    fn with_sapling_value_sum(value_sum: i128) -> Pczt {
+        let mut pczt = empty();
+        pczt.sapling.spends.push(sapling_spend());
+        pczt.sapling.value_sum = value_sum;
+        pczt
+    }
+
+    fn combine(pczts: Vec<Pczt>) -> Result<Pczt, Error> {
+        Combiner::new(pczts).combine()
+    }
+
+    proptest! {
+        /// Copies with the same Sapling entries combine only if their value sums are equal,
+        /// in either order.
+        #[test]
+        fn sapling_copies_combine_only_with_equal_value_sums(
+            lhs_sum in 0..=MAX_VALUE_SUM,
+            rhs_sum in 0..=MAX_VALUE_SUM,
+        ) {
+            let lhs = with_sapling_value_sum(lhs_sum);
+            let rhs = with_sapling_value_sum(rhs_sum);
+
+            let forward = combine(vec![lhs.clone(), rhs.clone()]);
+            let backward = combine(vec![rhs, lhs]);
+
+            for combined in [forward, backward] {
+                if lhs_sum == rhs_sum {
+                    prop_assert_eq!(combined.unwrap().sapling.value_sum, lhs_sum);
+                } else {
+                    prop_assert!(matches!(combined, Err(Error::DataMismatch)));
+                }
+            }
+        }
+    }
+
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
+    proptest! {
+        /// Copies with the same Orchard actions combine only if their value sums are equal,
+        /// in either order.
+        #[test]
+        fn orchard_copies_combine_only_with_equal_value_sums(
+            lhs_sum in 0..=MAX_ORCHARD_VALUE_SUM,
+            rhs_sum in 0..=MAX_ORCHARD_VALUE_SUM,
+        ) {
+            let with_value_sum = |value_sum| {
+                let mut pczt = empty();
+                pczt.orchard.actions.push(crate::orchard::testing::dummy_action());
+                pczt.orchard.value_sum = (value_sum, false);
+                pczt
+            };
+            let lhs = with_value_sum(lhs_sum);
+            let rhs = with_value_sum(rhs_sum);
+
+            let forward = combine(vec![lhs.clone(), rhs.clone()]);
+            let backward = combine(vec![rhs, lhs]);
+
+            for combined in [forward, backward] {
+                if lhs_sum == rhs_sum {
+                    prop_assert_eq!(combined.unwrap().orchard.value_sum, (lhs_sum, false));
+                } else {
+                    prop_assert!(matches!(combined, Err(Error::DataMismatch)));
+                }
+            }
+        }
+    }
+
+    /// The largest Orchard value sum that the tests generate.
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
+    const MAX_ORCHARD_VALUE_SUM: u64 = 1_000_000;
+}
