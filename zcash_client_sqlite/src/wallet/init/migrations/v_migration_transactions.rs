@@ -64,9 +64,9 @@ LEFT JOIN (SELECT migration_id, layer, tx_index,
              FROM orchard_ironwood_migration_prep_outputs GROUP BY migration_id, layer, tx_index) pout
        ON pout.migration_id = mt.migration_id
       AND pout.layer = mt.kind_layer AND pout.tx_index = mt.kind_index
- WHERE m.status NOT IN ('complete', 'failed', 'superseded', 'cancelled')
-   AND mt.state IN ('awaiting_signature', 'signed', 'proved')
-   AND NOT EXISTS (SELECT 1 FROM transactions tt WHERE tt.txid = mt.txid)";
+WHERE m.status NOT IN ('complete', 'failed', 'superseded', 'cancelled')
+  AND mt.state IN ('awaiting_signature', 'signed', 'proved')
+  AND NOT EXISTS (SELECT 1 FROM transactions tt WHERE tt.txid = mt.txid)";
 
 /// The merged history view at this schema version.
 const CREATE_PENDING_VIEW_SQL: &str = "CREATE VIEW v_transactions_with_pending_migrations AS
