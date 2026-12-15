@@ -358,6 +358,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use proptest::{collection::vec, prelude::*};
+    use zcash_protocol::{TxId, testing::arb_txid};
     use zcash_script::script::Evaluable;
 
     use crate::address::TransparentAddress;
@@ -516,7 +517,7 @@ mod tests {
     /// The fields of a PQ input and a PQ output that the body tests do not depend on.
     #[derive(Debug)]
     struct PqCoinFields {
-        prevout_txid: [u8; 32],
+        prevout_txid: TxId,
         prevout_index: u32,
         input_value: u64,
         output_value: u64,
@@ -524,7 +525,7 @@ mod tests {
 
     prop_compose! {
         fn arb_pq_coin_fields()(
-            prevout_txid in any::<[u8; 32]>(),
+            prevout_txid in arb_txid(),
             prevout_index in any::<u32>(),
             input_value in any::<u64>(),
             output_value in any::<u64>(),
@@ -545,7 +546,7 @@ mod tests {
     ) {
         let commitment = *Commitment::from_body(committed_body).as_bytes();
         let input = PqInput::<u64>::parse(
-            fields.prevout_txid,
+            <[u8; 32]>::from(fields.prevout_txid),
             fields.prevout_index,
             None,
             None,

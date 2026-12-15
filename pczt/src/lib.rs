@@ -1613,6 +1613,10 @@ pub enum ParseError {
     InvalidV3Global,
     /// Bytes remain after a complete v3 PCZT.
     TrailingData,
+    /// The bytes are a v3 PCZT, but not its canonical encoding: a varint is longer than
+    /// it needs to be, a map repeats a key or holds its keys out of order, or an empty
+    /// bundle is present instead of absent.
+    NonCanonical,
     /// The bytes do not contain a PCZT.
     NotPczt,
     /// The PCZT encoding was invalid.
@@ -1633,6 +1637,7 @@ impl core::fmt::Display for ParseError {
             ParseError::UnsupportedTxVersion(v) => write!(f, "unsupported transaction version {v}"),
             ParseError::InvalidV3Global => write!(f, "invalid v3 global fields"),
             ParseError::TrailingData => write!(f, "trailing PCZT data"),
+            ParseError::NonCanonical => write!(f, "the PCZT is not canonically encoded"),
             ParseError::NotPczt => write!(f, "the bytes do not contain a PCZT"),
             ParseError::Invalid(e) => write!(f, "invalid PCZT encoding: {e}"),
             ParseError::MissingRequiredField(field) => {

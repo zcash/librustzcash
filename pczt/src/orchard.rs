@@ -1859,8 +1859,8 @@ impl Bundle {
 
         // If `bsk` is set on either bundle, the IO Finalizer has run, which means we
         // cannot have differing numbers of actions, and the value sums must match.
-        match (self.bsk.as_mut(), bsk) {
-            (Some(lhs), Some(rhs)) if lhs != &rhs => return None,
+        match (self.bsk.as_ref(), bsk.as_ref()) {
+            (Some(lhs), Some(rhs)) if lhs != rhs => return None,
             (Some(_), _) | (_, Some(_))
                 if self.actions.len() != actions.len() || self.value_sum != value_sum =>
             {
@@ -1876,6 +1876,9 @@ impl Bundle {
             ) {
                 // Fail if the merge would add actions to a non-modifiable bundle.
                 (false, _, Ordering::Less) | (_, false, Ordering::Greater) => return None,
+                // Bundles with as many actions as each other hold the same actions, so their
+                // value sums must be equal.
+                (_, _, Ordering::Equal) if self.value_sum != value_sum => return None,
                 // If the other bundle has more actions than us, move them over; these
                 // cannot conflict by construction.
                 (true, _, Ordering::Less) => {
@@ -1889,6 +1892,18 @@ impl Bundle {
                 (_, _, Ordering::Equal) | (_, true, Ordering::Greater) => (),
             },
         }
+
+        // A proof is made against the anchor of its own copy. A copy without an anchor does
+        // not say which anchor its proof is for, so its proof is not combined with the
+        // other copy's anchor. It is dropped, and the Prover can make it again.
+        let zkproof = match (&self.anchor, &anchor) {
+            (Some(_), None) => None,
+            (None, Some(_)) => {
+                self.zkproof = None;
+                zkproof
+            }
+            (Some(_), Some(_)) | (None, None) => zkproof,
+        };
 
         if !merge_optional(&mut self.anchor, anchor) {
             return None;
@@ -1969,6 +1984,17 @@ impl Bundle {
                 && merge_optional(&mut lhs.rcv, rcv))
             {
                 return None;
+            }
+        }
+
+        // A bundle with `bsk` has passed the IO Finalizer, which removes the spending keys
+        // of dummy spends, so the combined bundle keeps none of them.
+        if self.bsk.is_none() {
+            self.bsk = bsk;
+        }
+        if self.bsk.is_some() {
+            for action in &mut self.actions {
+                action.spend.dummy_sk = None;
             }
         }
 

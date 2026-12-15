@@ -14,7 +14,7 @@ use crate::{
     roles::combiner::{merge_map, merge_optional},
 };
 
-const GROTH_PROOF_SIZE: usize = 48 + 96 + 48;
+pub(crate) const GROTH_PROOF_SIZE: usize = 48 + 96 + 48;
 
 /// PCZT fields that are specific to producing the transaction's Sapling bundle (if any).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Getters)]
@@ -321,11 +321,24 @@ impl Bundle {
             bsk,
         } = other;
 
+        // The proof of a spend is made against the anchor of its own copy. A copy without
+        // an anchor does not say which anchor its spend proofs are for, so they are not
+        // combined with the other copy's anchor. They are dropped, and the Prover can make
+        // them again. Output proofs do not depend on the anchor.
+        match (&self.anchor, &anchor) {
+            (Some(_), None) => spends.iter_mut().for_each(|spend| spend.zkproof = None),
+            (None, Some(_)) => self
+                .spends
+                .iter_mut()
+                .for_each(|spend| spend.zkproof = None),
+            (Some(_), Some(_)) | (None, None) => (),
+        }
+
         // If `bsk` is set on either bundle, the IO Finalizer has run, which means we
         // cannot have differing numbers of spends or outputs, and the value balances must
         // match.
-        match (self.bsk.as_mut(), bsk) {
-            (Some(lhs), Some(rhs)) if lhs != &rhs => return None,
+        match (self.bsk.as_ref(), bsk.as_ref()) {
+            (Some(lhs), Some(rhs)) if lhs != rhs => return None,
             (Some(_), _) | (_, Some(_))
                 if self.spends.len() != spends.len()
                     || self.outputs.len() != outputs.len()
@@ -350,6 +363,15 @@ impl Bundle {
                     // and we can use it directly.
                     (spends, outputs) => (spends, outputs),
                 };
+
+                // Bundles with as many spends and as many outputs as each other hold the
+                // same entries, so their value sums must be equal.
+                if spends_cmp_other == Ordering::Equal
+                    && outputs_cmp_other == Ordering::Equal
+                    && self.value_sum != value_sum
+                {
+                    return None;
+                }
 
                 match (
                     self_global.shielded_modifiable(),
@@ -483,6 +505,17 @@ impl Bundle {
                 && merge_map(&mut lhs.proprietary, proprietary))
             {
                 return None;
+            }
+        }
+
+        // A bundle with `bsk` has passed the IO Finalizer, which removes the spending keys
+        // of dummy spends, so the combined bundle keeps none of them.
+        if self.bsk.is_none() {
+            self.bsk = bsk;
+        }
+        if self.bsk.is_some() {
+            for spend in &mut self.spends {
+                spend.dummy_ask = None;
             }
         }
 
