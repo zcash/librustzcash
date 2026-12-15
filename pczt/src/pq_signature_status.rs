@@ -114,7 +114,7 @@ impl fmt::Display for PqSignatureStatusError {
             Self::Input { index, error } => {
                 write!(
                     f,
-                    "the signature status of PQ input {index} cannot be determined: {error:?}"
+                    "the signature status of PQ input {index} cannot be determined: {error}"
                 )
             }
         }
@@ -126,7 +126,8 @@ impl Error for PqSignatureStatusError {
         match self {
             Self::Extract(error) => Some(error),
             Self::Sighash { error, .. } => Some(error),
-            Self::DisallowedSighashAll | Self::Input { .. } => None,
+            Self::Input { error, .. } => Some(error),
+            Self::DisallowedSighashAll => None,
         }
     }
 }
