@@ -17,7 +17,7 @@ use {
     alloc::vec,
 };
 
-/// The number of signatures that a P2PKH script requires.
+/// The number of signatures that a P2PKH script or a single-key PQ body requires.
 pub(super) const SINGLE_SIGNATURE: u8 = 1;
 
 impl<V> Bundle<V> {
@@ -279,6 +279,99 @@ fn check_sighash_type(
     Ok(())
 }
 
+/// The verified partial signatures of a PQ input, grouped by the keys of its body.
+#[cfg(feature = "pq-verification")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PqSignatureStatus {
+    required: u8,
+    signed_keys: Vec<bonsai::PublicKey>,
+    missing_keys: Vec<bonsai::PublicKey>,
+}
+
+#[cfg(feature = "pq-verification")]
+impl PqSignatureStatus {
+    /// Returns the number of signatures that the body requires.
+    pub fn required(&self) -> u8 {
+        self.required
+    }
+
+    /// Returns all keys with a valid partial signature, in body order.
+    pub fn signed_keys(&self) -> &[bonsai::PublicKey] {
+        &self.signed_keys
+    }
+
+    /// Returns all keys with no partial signature, in body order.
+    pub fn missing_keys(&self) -> &[bonsai::PublicKey] {
+        &self.missing_keys
+    }
+
+    /// Returns whether at least the required number of keys have signed.
+    pub fn is_complete(&self) -> bool {
+        self.signed_keys.len() >= usize::from(self.required)
+    }
+}
+
+#[cfg(feature = "pq-verification")]
+impl<V> PqInput<V> {
+    /// Reports which keys of this input's body have signed its V7 signature `digest`.
+    ///
+    /// Call this before spend finalization clears the body and partial signatures.
+    /// Signatures by keys outside the body are ignored. Fewer than the required number
+    /// of signatures is reported as an incomplete status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpendFinalizerError::InvalidPqBody`] if the body is missing, inconsistent,
+    /// or unsupported, or [`SpendFinalizerError::InvalidPqSignature`] with `input_index`
+    /// (the input's position among the PQ inputs) and the key if any of the body's stored
+    /// signatures fails verification, including signatures beyond the threshold.
+    pub fn signature_status(
+        &self,
+        input_index: usize,
+        digest: &[u8; 32],
+    ) -> Result<PqSignatureStatus, SpendFinalizerError> {
+        let body = self.verified_spend_body(input_index, digest)?;
+        let required = match &body {
+            SpendBody::SingleKey(_) => SINGLE_SIGNATURE,
+            SpendBody::Threshold(threshold) => threshold.required(),
+        };
+        let (signed_keys, missing_keys) = body
+            .keys()
+            .iter()
+            .copied()
+            .partition(|key| self.partial_signatures.contains_key(key.as_bytes()));
+        Ok(PqSignatureStatus {
+            required,
+            signed_keys,
+            missing_keys,
+        })
+    }
+
+    /// Checks the body and every partial signature belonging to one of its keys.
+    fn verified_spend_body(
+        &self,
+        input_index: usize,
+        digest: &[u8; 32],
+    ) -> Result<SpendBody, SpendFinalizerError> {
+        let body = self
+            .spend_body()
+            .map_err(SpendFinalizerError::InvalidPqBody)?;
+        for key in body.keys() {
+            if let Some(signature_bytes) = self.partial_signatures.get(key.as_bytes()) {
+                let valid = bonsai::Signature::from_bytes(signature_bytes)
+                    .is_ok_and(|signature| key.verify(digest, &signature));
+                if !valid {
+                    return Err(SpendFinalizerError::InvalidPqSignature {
+                        input_index,
+                        key: *key,
+                    });
+                }
+            }
+        }
+        Ok(body)
+    }
+}
+
 /// Builds the input script that spends one PQ input.
 ///
 /// - Preconditions: none.
@@ -293,21 +386,7 @@ fn pq_input_script<V>(
     input: &PqInput<V>,
     digest: &[u8; 32],
 ) -> Result<Vec<u8>, SpendFinalizerError> {
-    let body = input
-        .spend_body()
-        .map_err(SpendFinalizerError::InvalidPqBody)?;
-    for key in body.keys() {
-        if let Some(signature_bytes) = input.partial_signatures.get(key.as_bytes()) {
-            let valid = bonsai::Signature::from_bytes(signature_bytes)
-                .is_ok_and(|signature| key.verify(digest, &signature));
-            if !valid {
-                return Err(SpendFinalizerError::InvalidPqSignature {
-                    input_index,
-                    key: *key,
-                });
-            }
-        }
-    }
+    let body = input.verified_spend_body(input_index, digest)?;
     let signature_of = |key: &bonsai::PublicKey| input.partial_signatures.get(key.as_bytes());
     let arguments: Vec<&[u8]> = match &body {
         SpendBody::SingleKey(key) => {
@@ -923,6 +1002,8 @@ mod pq_tests {
             ))
         ));
         assert!(input.partial_signatures.is_empty());
+        let status = input.signature_status(0, &digest).unwrap();
+        assert_eq!(status.missing_keys(), unsorted.keys());
 
         // A signature that another party stored still spends the coin.
         input.partial_signatures.insert(

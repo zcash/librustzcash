@@ -30,6 +30,8 @@ mod signer;
 pub use signer::{SignatureStatus, SignatureStatusError, SignerError};
 
 mod spend_finalizer;
+#[cfg(feature = "pq-verification")]
+pub use spend_finalizer::PqSignatureStatus;
 pub use spend_finalizer::SpendFinalizerError;
 
 mod tx_extractor;
