@@ -219,6 +219,11 @@ CREATE TABLE zip48_account_descriptors (
 ///   other row.
 /// - `cached_pq_p2sh_receiver`: for a row with `key_scope = -2`, the post-quantum P2SH receiver
 ///   of `address`: the scheme byte followed by the 32-byte commitment. NULL on every other row.
+/// - `pq_history_end`: for a row with `key_scope = -2`, the exclusive end height of the
+///   contiguous range, from the account birthday, over which the receiver's mined history has
+///   been retrieved and stored. NULL when no such range is recorded, and on every other row. The
+///   trigger `reset_pq_history_on_birthday_change` sets it to NULL for each receiver of an
+///   account whose birthday height decreases.
 ///
 /// At most one of `imported_transparent_receiver_pubkey` and
 /// `imported_transparent_receiver_script` may be set. An imported row (key_scope = -1) with
@@ -246,6 +251,8 @@ CREATE TABLE "addresses" (
     reservation_expiry_height INTEGER CHECK (reservation_expiry_height > 0),
     pq_key_index INTEGER,
     cached_pq_p2sh_receiver BLOB,
+    pq_history_end INTEGER
+        CHECK (pq_history_end IS NULL OR pq_key_index IS NOT NULL),
     UNIQUE (account_id, key_scope, diversifier_index_be),
     UNIQUE (imported_transparent_receiver_pubkey),
     UNIQUE (imported_transparent_receiver_script),

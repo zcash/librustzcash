@@ -310,6 +310,15 @@ pub enum SqliteClientError {
         actual: BlockHeight,
     },
 
+    /// The caller notified the completion of a [`TransactionsInvolvingAddress`] request for a
+    /// post-quantum receiver with status filters that the wallet does not request for one. The
+    /// wallet requests the history of a post-quantum receiver for mined transactions and all of
+    /// their outputs.
+    ///
+    /// [`TransactionsInvolvingAddress`]: zcash_client_backend::data_api::TransactionsInvolvingAddress
+    #[cfg(feature = "transparent-inputs")]
+    PqHistoryFilterMismatch,
+
     /// An attempt to import a standalone transparent address failed because it had already been
     /// imported to a different account.
     #[cfg(feature = "transparent-key-import")]
@@ -731,6 +740,11 @@ impl fmt::Display for SqliteClientError {
                     "The client performed an address check over a block range that did not match the requested range; expected as_of_height: {expected}, actual as_of_height: {actual}"
                 )
             }
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqHistoryFilterMismatch => write!(
+                f,
+                "The client notified a history check of a post-quantum receiver with filters other than mined transactions and all outputs"
+            ),
             SqliteClientError::IneligibleNotes => {
                 write!(
                     f,

@@ -18,11 +18,12 @@ use transparent::{
     address::{Script, TransparentAddress},
     bundle::{OutPoint, TxOut},
 };
-use zcash_address::unified::{Ivk, Uivk};
+use zcash_address::unified::{Ivk, PqP2shReceiver, Uivk};
 use zcash_client_backend::{
     data_api::{
         Account, AccountBalance, Balance, CoinbaseFilter, OutputStatusFilter, TargetValue,
-        TransactionDataRequest, TransactionExpiry, TransactionStatusFilter, TransparentBalances,
+        TransactionDataRequest, TransactionExpiry, TransactionStatusFilter,
+        TransactionsInvolvingAddress, TransparentBalances,
         scanning::ScanPriority,
         wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
     },
@@ -51,14 +52,15 @@ use zcash_primitives::transaction::fees::{
 };
 use zcash_protocol::{
     TxId,
-    consensus::{self, BlockHeight, COINBASE_MATURITY_BLOCKS, NetworkUpgrade},
+    consensus::{
+        self, BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade,
+        default_tx_expiry_delta,
+    },
     value::{ZatBalance, Zatoshis},
 };
 use zcash_script::script;
 use zip32::Scope;
 
-#[cfg(not(feature = "spend-index"))]
-use zcash_protocol::consensus::{BranchId, default_tx_expiry_delta};
 #[cfg(feature = "transparent-key-import")]
 use {
     bip32::{PublicKey, PublicKeyBytes},
@@ -3214,6 +3216,45 @@ pub(crate) fn mark_transparent_utxo_spent(
     Ok(affected_rows > 0)
 }
 
+/// Records that the caller checked the transactions involving the receiver of `request` over the
+/// requested block range, which ends at `as_of_height`.
+///
+/// For a legacy address, this raises the observed unspent height of its outputs. For a
+/// post-quantum receiver, this records the progress of its history.
+///
+/// # Errors
+///
+/// - [`SqliteClientError::NotificationMismatch`] if `as_of_height` is not the last height of the
+///   requested range.
+/// - [`SqliteClientError::PqHistoryFilterMismatch`] for a post-quantum receiver, if the request
+///   is not for mined transactions and all outputs.
+pub(crate) fn notify_address_checked<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    request: TransactionsInvolvingAddress,
+    as_of_height: BlockHeight,
+) -> Result<(), SqliteClientError> {
+    if let Some(requested_end) = request.block_range_end() {
+        // The end of the requested range is exclusive.
+        let expected = requested_end - 1;
+        if as_of_height != expected {
+            return Err(SqliteClientError::NotificationMismatch {
+                expected,
+                actual: as_of_height,
+            });
+        }
+    }
+
+    match request.address() {
+        TransparentReceiver::Legacy(address) => {
+            update_observed_unspent_heights(conn, params, address, as_of_height)
+        }
+        TransparentReceiver::PqP2sh(receiver) => {
+            pq::complete_history_request(conn, receiver, request, as_of_height)
+        }
+    }
+}
+
 /// Sets the max observed unspent height for all unspent transparent outputs received at the given
 /// address to at least the given height (calling this method will not cause the max observed
 /// unspent height to decrease).
@@ -3415,10 +3456,11 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
     params: &P,
     clock: C,
     mut rng: R,
-    address: &TransparentAddress,
+    receiver: TransparentReceiver,
     offset_seconds: u32,
 ) -> Result<Option<SystemTime>, SqliteClientError> {
-    let addr_str = address.encode(params);
+    let legacy_address = receiver.legacy().map(|address| address.encode(params));
+    let pq_receiver = receiver.pq_p2sh().map(PqP2shReceiver::to_bytes);
     let now = clock.now();
     let next_check = next_check_time(&mut rng, now, offset_seconds)?;
     let scheduled_next_check = conn
@@ -3429,11 +3471,13 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
                 WHEN :next_check <= IFNULL(transparent_receiver_next_check_time, :next_check) THEN :next_check
                 ELSE IFNULL(transparent_receiver_next_check_time, :next_check)
              END
-             WHERE cached_transparent_receiver_address = :addr_str
+             WHERE cached_transparent_receiver_address = :legacy_address
+                OR cached_pq_p2sh_receiver = :pq_receiver
              RETURNING transparent_receiver_next_check_time",
             named_params! {
                 ":current_time": epoch_seconds(now)?,
-                ":addr_str": addr_str,
+                ":legacy_address": legacy_address,
+                ":pq_receiver": pq_receiver.as_ref().map(|bytes| bytes.as_slice()),
                 ":next_check": epoch_seconds(next_check)?
             },
             |row| row.get::<_, i64>(0),
@@ -3566,7 +3610,7 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
                 ON tros.transparent_received_output_id = tro.id
              WHERE tros.transaction_id IS NULL
              AND addresses.key_scope != :ephemeral_key_scope
-             -- an address-based request cannot name a post-quantum receiver
+             -- PQ spends are covered by the receiver's full history requests.
              AND tro.coin_kind = :legacy_coin_kind
              AND (
                  tro.max_observed_unspent_height IS NULL
@@ -3593,19 +3637,13 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
                         .get::<_, Option<u32>>(1)?
                         .map(BlockHeight::from)
                         .unwrap_or(chain_tip_height);
-                    let max_end_height = block_range_start
-                        + default_tx_expiry_delta(BranchId::for_height(params, block_range_start))
-                        + 1;
-                    Ok::<TransactionDataRequest, SqliteClientError>(
-                        TransactionDataRequest::transactions_involving_address(
-                            address,
-                            block_range_start,
-                            Some(std::cmp::min(chain_tip_height + 1, max_end_height)),
-                            None,
-                            TransactionStatusFilter::Mined,
-                            OutputStatusFilter::All,
-                        ),
-                    )
+                    Ok::<TransactionDataRequest, SqliteClientError>(mined_address_history_request(
+                        params,
+                        TransparentReceiver::from(address),
+                        block_range_start,
+                        chain_tip_height,
+                        None,
+                    ))
                 },
             )?
             .collect::<Result<Vec<_>, _>>()?
@@ -3678,6 +3716,27 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
             .map(TransactionDataRequest::GetStatus),
     );
     Ok(requests)
+}
+
+/// Requests mined address history over at most one default expiry interval, inclusive of both
+/// endpoints, and ending no later than the chain tip.
+fn mined_address_history_request<P: consensus::Parameters>(
+    params: &P,
+    receiver: TransparentReceiver,
+    start: BlockHeight,
+    chain_tip: BlockHeight,
+    request_at: Option<SystemTime>,
+) -> TransactionDataRequest {
+    let expiry_delta = default_tx_expiry_delta(BranchId::for_height(params, start));
+    let end = (chain_tip.min(start + expiry_delta)) + 1;
+    TransactionDataRequest::transactions_involving_address(
+        receiver,
+        start,
+        Some(end),
+        request_at,
+        TransactionStatusFilter::Mined,
+        OutputStatusFilter::All,
+    )
 }
 
 /// Returns the transactions whose mined status the wallet must observe before it can release

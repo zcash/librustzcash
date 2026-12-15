@@ -60,6 +60,7 @@ use {
         transparent::{
             TransparentKeyScope,
             gap_limits::{AddressStore, GapAddressesError, GapLimits, generate_gap_addresses},
+            pq::output_receiver,
         },
     },
 };
@@ -1019,16 +1020,45 @@ where
             |address| wallet_db.find_account_for_transparent_address(address),
         )?;
 
-    // `detect_wallet_transparent_outputs` does not detect PQ outputs. If the wallet already holds
-    // a PQ output of this transaction, for example from `put_received_transparent_utxo`, then the
-    // wallet received an output of this transaction and stores the transaction.
     #[cfg(feature = "transparent-inputs")]
-    let has_recorded_pq_output = {
-        let pq_outpoints = pq_output_outpoints(d_tx.tx());
-        !wallet_db
-            .detect_accounts_transparent(pq_outpoints.iter())?
-            .is_empty()
+    let wallet_transparent_outputs = {
+        let mut outputs = wallet_transparent_outputs;
+        let tx = d_tx.tx();
+        let txid = <[u8; 32]>::from(tx.txid());
+        for (index, output) in tx
+            .transparent_bundle()
+            .iter()
+            .flat_map(|bundle| bundle.outputs_with_index())
+        {
+            // Only format-0 PQ outputs are represented in the typed transparent bundle.
+            let Some(coin) = output.pq() else {
+                continue;
+            };
+            let receiver = output_receiver(coin);
+            if let Some(account) = wallet_db.find_account_for_pq_p2sh_receiver(&receiver)? {
+                let outpoint = OutPoint::new(txid, index);
+                let output = WalletTransparentOutput::from_pq_coin(
+                    outpoint,
+                    coin.clone(),
+                    d_tx.mined_height(),
+                    Some(account),
+                    None,
+                    funding_account,
+                );
+                outputs.push(output);
+            }
+        }
+        outputs
     };
+
+    // The wallet may already hold a PQ coin of this transaction, for example from
+    // `put_received_transparent_utxo`, even if no output above pays a stored receiver. The
+    // transaction then still involves the wallet.
+    #[cfg(feature = "transparent-inputs")]
+    let has_recorded_pq_output = wallet_transparent_outputs.is_empty()
+        && !wallet_db
+            .detect_accounts_transparent(pq_output_outpoints(d_tx.tx()).iter())?
+            .is_empty();
     #[cfg(not(feature = "transparent-inputs"))]
     let has_recorded_pq_output = false;
 
@@ -1252,7 +1282,7 @@ where
     Ok(())
 }
 
-/// Returns the transparent outputs of `tx` for which the wallet should store records: those
+/// Returns the legacy transparent outputs of `tx` for which the wallet should store records: those
 /// paying an address of a wallet account, and, when `funding_account` is given, those paying
 /// anyone else.
 ///
@@ -1279,8 +1309,7 @@ where
     AccountId: Copy + core::fmt::Debug + std::hash::Hash + std::cmp::Eq,
 {
     let mut result = vec![];
-    // The wallet does not yet detect PQ outputs, so only the legacy outputs are read. Each
-    // one keeps the outpoint index that it has among the outputs of both lists.
+    // Each legacy output keeps its index in the shared transparent outpoint space.
     for (output_index, txout) in tx
         .transparent_bundle()
         .iter()
@@ -1651,9 +1680,11 @@ where
     // a problem in wallet recovery, where transactions can be processed out of
     // order: queuing here ensures the spend is detected even when the receive
     // side is processed first.
-    if let Some(address) = output.recipient().legacy() {
-        wallet_db.queue_transparent_spend_detection(*address, tx_ref, output.outpoint().n())?;
-    }
+    wallet_db.queue_transparent_spend_detection(
+        output.recipient(),
+        tx_ref,
+        output.outpoint().n(),
+    )?;
 
     Ok(())
 }

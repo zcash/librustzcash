@@ -80,6 +80,14 @@ impl TransparentReceiver {
         }
     }
 
+    /// Returns the post-quantum P2SH receiver, or `None` for a P2PKH or P2SH receiver.
+    pub fn pq_p2sh(&self) -> Option<&unified::PqP2shReceiver> {
+        match self {
+            TransparentReceiver::Legacy(_) => None,
+            TransparentReceiver::PqP2sh(receiver) => Some(receiver),
+        }
+    }
+
     /// Returns whether this is a P2PKH or P2SH receiver.
     pub fn is_legacy(&self) -> bool {
         match self {

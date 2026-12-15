@@ -324,12 +324,12 @@ struct AddressRef(pub(crate) i64);
 #[cfg_attr(
     feature = "transparent-inputs",
     doc = "
-Transparent coin storage and selection support legacy receivers. The transparent address
-metadata methods return `None` for PQ receivers, including in their original positions in
-batch queries. [`WalletWrite::schedule_next_check`] returns `None` for a PQ receiver, and
-[`WalletWrite::notify_address_checked`] makes no update for one after validating the range.
-Recording a PQ coin or marking a PQ receiver as exposed returns
-[`SqliteClientError::AddressNotRecognized`]."
+Transparent coin storage supports legacy and PQ receivers; coin selection supports legacy coins.
+The transparent address metadata methods return `None` for PQ receivers, including in their
+original positions in batch queries. PQ history requests track completion per receiver;
+[`WalletWrite::notify_address_checked`] returns [`SqliteClientError::PqHistoryFilterMismatch`]
+for a PQ receiver's request that is not for mined transactions and all outputs.
+Marking a PQ receiver as exposed returns [`SqliteClientError::AddressNotRecognized`]."
 )]
 pub struct WalletDb<C, P, CL, R> {
     conn: C,
@@ -1796,11 +1796,18 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
                 wallet::transaction_data_requests(self.conn.borrow(), &self.params)?.into_iter();
 
             #[cfg(feature = "transparent-inputs")]
-            let iter = iter.chain(wallet::transparent::transaction_data_requests(
-                self.conn.borrow(),
-                &self.params,
-                _chain_tip_height,
-            )?);
+            let iter = iter
+                .chain(wallet::transparent::transaction_data_requests(
+                    self.conn.borrow(),
+                    &self.params,
+                    _chain_tip_height,
+                )?)
+                .chain(wallet::transparent::pq::history_requests(
+                    self.conn.borrow(),
+                    &self.params,
+                    _chain_tip_height,
+                    self.gap_limits.pq_external(),
+                )?);
 
             Ok(iter.collect())
         } else {
@@ -2878,20 +2885,24 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         max_height: BlockHeight,
     ) -> Result<BlockHeight, <Self as WalletRead>::Error> {
-        wallet::truncate_to_height(
+        let truncated_height = wallet::truncate_to_height(
             self.conn.0,
             &self.params,
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
             max_height,
-        )
+        )?;
+        wallet::truncate_pq_history_to(self.conn.0, truncated_height)?;
+        Ok(truncated_height)
     }
 
     fn truncate_to_chain_state(
         &mut self,
         chain_state: ChainState,
     ) -> Result<(), <Self as WalletRead>::Error> {
-        wallet::truncate_to_chain_state(self, chain_state)
+        let target_height = chain_state.block_height();
+        wallet::truncate_to_chain_state(self, chain_state)?;
+        wallet::truncate_pq_history_to(self.conn.0, target_height)
     }
 
     fn rewind_to_chain_state(
@@ -3016,16 +3027,12 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         address: &TransparentReceiver,
         offset_seconds: u32,
     ) -> Result<Option<SystemTime>, <Self as WalletRead>::Error> {
-        // PQ coins are not tracked for UTXO checks.
-        let Some(address) = address.legacy() else {
-            return Ok(None);
-        };
         wallet::transparent::schedule_next_check(
             self.conn.0,
             &self.params,
             &self.clock,
             &mut self.rng,
-            address,
+            *address,
             offset_seconds,
         )
     }
@@ -3048,25 +3055,12 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         request: TransactionsInvolvingAddress,
         as_of_height: BlockHeight,
     ) -> Result<(), <Self as WalletRead>::Error> {
-        if let Some(requested_end) = request.block_range_end() {
-            // block_end_height is end-exclusive
-            if as_of_height != requested_end - 1 {
-                return Err(SqliteClientError::NotificationMismatch {
-                    expected: requested_end - 1,
-                    actual: as_of_height,
-                });
-            }
-        }
-
-        match request.address().legacy() {
-            Some(address) => wallet::transparent::update_observed_unspent_heights(
-                self.conn.0,
-                &self.params,
-                *address,
-                as_of_height,
-            ),
-            None => Ok(()),
-        }
+        wallet::transparent::notify_address_checked(
+            self.conn.0,
+            &self.params,
+            request,
+            as_of_height,
+        )
     }
 
     #[cfg(feature = "spend-index")]
@@ -3131,6 +3125,14 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
             address,
         )
         .map(|opt| opt.map(|(a, s)| (a, s.as_transparent())))
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn find_account_for_pq_p2sh_receiver(
+        &self,
+        receiver: &PqP2shReceiver,
+    ) -> Result<Option<Self::AccountId>, Self::Error> {
+        wallet::transparent::pq::account_for_receiver(self.conn.borrow(), receiver)
     }
 
     #[cfg(feature = "transparent-inputs")]
@@ -3623,14 +3625,14 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     #[cfg(feature = "transparent-inputs")]
     fn queue_transparent_spend_detection(
         &mut self,
-        receiving_address: TransparentAddress,
+        receiver: TransparentReceiver,
         tx_ref: Self::TxRef,
         output_index: u32,
     ) -> Result<(), Self::Error> {
         wallet::transparent::queue_transparent_spend_detection(
             self.conn.borrow(),
             &self.params,
-            TransparentReceiver::from(receiving_address),
+            receiver,
             tx_ref,
             output_index,
         )

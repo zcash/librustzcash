@@ -38,9 +38,13 @@ use crate::{
 use {
     crate::wallet::WalletTransparentOutput,
     transparent::address::TransparentAddress,
-    zcash_keys::keys::{
-        UnifiedAddressRequest,
-        transparent::{TransparentKeyScope, gap_limits::GapLimits},
+    zcash_address::unified::PqP2shReceiver,
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::{
+            UnifiedAddressRequest,
+            transparent::{TransparentKeyScope, gap_limits::GapLimits},
+        },
     },
 };
 
@@ -216,6 +220,14 @@ pub trait LowLevelWalletRead {
         &self,
         address: &TransparentAddress,
     ) -> Result<Option<(Self::AccountId, Option<TransparentKeyScope>)>, Self::Error>;
+
+    /// Returns the account that stores the post-quantum P2SH receiver `receiver`, or `None` if
+    /// no account of the wallet stores it.
+    #[cfg(feature = "transparent-inputs")]
+    fn find_account_for_pq_p2sh_receiver(
+        &self,
+        receiver: &PqP2shReceiver,
+    ) -> Result<Option<Self::AccountId>, Self::Error>;
 
     /// Finds the set of accounts that either provide inputs to or receive outputs from any of the
     /// provided transactions.
@@ -750,7 +762,7 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
 
     /// Adds a [`TransactionDataRequest::TransactionsInvolvingAddress`] request to the transaction
     /// data request queue. When the transparent output of `tx_ref` at output index `output_index`
-    /// (which must have been received at `receiving_address`) is detected as having been spent,
+    /// (which must have been received at `receiver`) is detected as having been spent,
     /// this request will be considered fulfilled.
     ///
     /// NOTE: The somewhat awkward API of this method is a historical artifact; if the light wallet
@@ -762,7 +774,7 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     #[cfg(feature = "transparent-inputs")]
     fn queue_transparent_spend_detection(
         &mut self,
-        receiving_address: TransparentAddress,
+        receiver: TransparentReceiver,
         tx_ref: Self::TxRef,
         output_index: u32,
     ) -> Result<(), Self::Error>;
