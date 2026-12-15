@@ -239,6 +239,32 @@ pub trait PqSigner {
     ///
     /// [ZIP 274]: https://zips.z.cash/zip-0274
     fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error>;
+
+    /// Returns the keys of `candidates` that this signer can sign with.
+    ///
+    /// A caller uses this method to choose the keys with which the signer signs a body that
+    /// has several keys, such as a threshold body. A single-key body needs no such choice.
+    ///
+    /// The default implementation returns no key. A signer that does not override this
+    /// method therefore signs only with keys that the caller names in its requests.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `candidates` are public keys. A key can occur more than once.
+    /// - Outputs: the keys of `candidates` that the signer can sign with, in the order of
+    ///   `candidates`, each one once.
+    /// - Side effects: none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the signer's error if the signer cannot tell which keys it holds, for
+    /// example a device that does not answer.
+    fn held_keys(
+        &self,
+        candidates: &[bonsai::PublicKey],
+    ) -> Result<Vec<bonsai::PublicKey>, Self::Error> {
+        let _ = candidates;
+        Ok(Vec::new())
+    }
 }
 
 impl<S: PqSigner + ?Sized> PqSigner for &S {
@@ -247,6 +273,13 @@ impl<S: PqSigner + ?Sized> PqSigner for &S {
     fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
         (**self).sign(requests)
     }
+
+    fn held_keys(
+        &self,
+        candidates: &[bonsai::PublicKey],
+    ) -> Result<Vec<bonsai::PublicKey>, Self::Error> {
+        (**self).held_keys(candidates)
+    }
 }
 
 impl<S: PqSigner + ?Sized> PqSigner for Box<S> {
@@ -254,6 +287,13 @@ impl<S: PqSigner + ?Sized> PqSigner for Box<S> {
 
     fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
         (**self).sign(requests)
+    }
+
+    fn held_keys(
+        &self,
+        candidates: &[bonsai::PublicKey],
+    ) -> Result<Vec<bonsai::PublicKey>, Self::Error> {
+        (**self).held_keys(candidates)
     }
 }
 
@@ -1273,7 +1313,7 @@ impl<V: fmt::Debug> TransparentSignatureContext<V> {
 
 #[cfg(test)]
 mod pq_tests {
-    use alloc::boxed::Box;
+    use alloc::{boxed::Box, vec, vec::Vec};
     use core::convert::Infallible;
 
     use super::{
@@ -1290,7 +1330,6 @@ mod pq_tests {
     use {
         super::{PqInputInfo, SpendInfo, TransparentInputInfo},
         crate::bundle::TxOut,
-        alloc::vec::Vec,
         secp256k1::{Message, PublicKey, SecretKey},
         zcash_script::script,
     };
@@ -1420,6 +1459,45 @@ mod pq_tests {
         let boxed: Box<dyn PqSigner<Error = Infallible>> = Box::new(NoPqKeys);
         assert_eq!(requires_sized(&borrowed, &[]), direct);
         assert_eq!(requires_sized(&boxed, &[]), direct);
+    }
+
+    #[test]
+    fn held_keys_defaults_to_none_and_reaches_through_references_and_boxes() {
+        /// A signer that holds the key `self.0`, and signs nothing.
+        struct HoldsOne(pq::bonsai::PublicKey);
+
+        impl PqSigner for HoldsOne {
+            type Error = Infallible;
+
+            fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+                Ok(PqSigningOutcome::MissingKey(0))
+            }
+
+            fn held_keys(
+                &self,
+                candidates: &[pq::bonsai::PublicKey],
+            ) -> Result<Vec<pq::bonsai::PublicKey>, Self::Error> {
+                Ok(candidates
+                    .iter()
+                    .filter(|candidate| **candidate == self.0)
+                    .copied()
+                    .collect())
+            }
+        }
+
+        let key = |id| pq::bonsai::PublicKey::from_array([id; pq::bonsai::PUBLIC_KEY_BYTES]);
+        let exp_held = vec![key(1)];
+        let candidates = [key(2), key(1)];
+        let borrowed: &dyn PqSigner<Error = Infallible> = &HoldsOne(key(1));
+        let boxed: Box<dyn PqSigner<Error = Infallible>> = Box::new(HoldsOne(key(1)));
+
+        let default_held = NoPqKeys.held_keys(&candidates);
+        let borrowed_held = (&borrowed).held_keys(&candidates);
+        let boxed_held = boxed.held_keys(&candidates);
+
+        assert_eq!(default_held, Ok(vec![]));
+        assert_eq!(borrowed_held, Ok(exp_held.clone()));
+        assert_eq!(boxed_held, Ok(exp_held));
     }
 
     #[test]

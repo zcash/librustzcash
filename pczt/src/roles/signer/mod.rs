@@ -71,11 +71,14 @@ use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE,
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 #[cfg(feature = "unstable-pczt-v3")]
-use ::transparent::{
-    builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-    bundle::pq::bonsai,
-    pczt::VerifyError as PqVerifyError,
-    sighash::SighashType,
+use {
+    ::transparent::{
+        builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
+        bundle::pq::{SpendBody, bonsai},
+        pczt::VerifyError as PqVerifyError,
+        sighash::SighashType,
+    },
+    alloc::collections::BTreeSet,
 };
 
 use crate::{
@@ -183,17 +186,31 @@ pub struct Signer {
 }
 
 impl Signer {
+    /// Checks that the sighash policy of this Signer permits `SIGHASH_ALL`, the only
+    /// sighash type of a PQ input signature.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TransparentSign`] with `SignerError::DisallowedSighashType` if the policy
+    /// does not permit it.
+    #[cfg(feature = "unstable-pczt-v3")]
+    fn check_pq_sighash_policy(&self) -> Result<(), Error> {
+        if self.transparent_sighash_policy().permits(SighashType::ALL) {
+            Ok(())
+        } else {
+            Err(Error::TransparentSign(
+                transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL),
+            ))
+        }
+    }
+
     /// Computes the variant 0 digest of the PQ input at `index`. The body's
     /// commitment is checked before exposing a digest that could be signed. A threshold
     /// body whose keys are not sorted gives no digest: the draft Revision 1 of ZIP 48
     /// tells a signer to refuse it.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn pq_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
-        if !self.transparent_sighash_policy().permits(SighashType::ALL) {
-            return Err(Error::TransparentSign(
-                transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL),
-            ));
-        }
+        self.check_pq_sighash_policy()?;
         let input = self
             .transparent
             .pq_inputs()
@@ -260,10 +277,14 @@ impl Signer {
 
     /// Signs every PQ input in one atomic batch with a [`PqSigner`].
     ///
-    /// Every PQ input must have a single-key body. A threshold body has several keys, so
-    /// this method returns [`PqSigningError::InvalidBody`] with
-    /// `VerifyError::PqBodyHasSeveralKeys` for it. Use [`Self::sign_pq_keys`] to sign a
-    /// threshold body with a named key.
+    /// A single-key input is signed with its key. A threshold input is signed with each key
+    /// of its body that [`PqSigner::held_keys`] returns. So a threshold input needs a signer
+    /// that overrides `held_keys`: the default returns no key.
+    ///
+    /// This method checks only that each key is a key of its input's body. It signs with a
+    /// held key wherever the key occurs in a body of the PCZT. It does not check that a
+    /// body, the outputs or the change belong to a policy that the caller accepted. The
+    /// caller must make those checks before it signs.
     ///
     /// An empty PQ input list is an error, not a successful signing. A missing
     /// key is an error for this all-input operation. Use
@@ -284,6 +305,16 @@ impl Signer {
     /// A missing key, incorrect signature count, or invalid signature rejects
     /// the entire batch without storing any signatures.
     ///
+    /// A single-key input is signed with its key. A threshold input is signed with each key
+    /// of its body that [`PqSigner::held_keys`] returns. The signer answers that question
+    /// once, for the keys of every selected threshold input. So a threshold input needs a
+    /// signer that overrides `held_keys`: the default returns no key.
+    ///
+    /// This method checks only that each key is a key of its input's body. It signs with a
+    /// held key wherever the key occurs in a selected body. It does not check that a body,
+    /// the outputs or the change belong to a policy that the caller accepted. The caller
+    /// must make those checks before it signs.
+    ///
     /// # Errors
     ///
     /// Each error that holds a position holds the position in `indices`.
@@ -291,17 +322,25 @@ impl Signer {
     /// - [`PqSigningError::DuplicateInput`] if an index occurs twice.
     /// - [`PqSigningError::Pczt`] with [`Error::InvalidIndex`] if there is no PQ input at an
     ///   index.
-    /// - [`PqSigningError::InvalidBody`] if the body of a selected input is not a
-    ///   single-key body. These are the errors of `PqInput::single_key`.
-    /// - The errors of [`Self::sign_pq_keys`], for the key of each selected input.
+    /// - [`PqSigningError::InvalidBody`] if the body of a selected input is missing, does
+    ///   not match its coin, or is neither a single-key nor a threshold body.
+    /// - [`PqSigningError::UnsortedKeys`] if the body of a selected input is a threshold body
+    ///   whose keys are not sorted.
+    /// - [`PqSigningError::Pczt`] with an error of [`Self::pq_sighash`] if the sighash policy
+    ///   of this Signer does not permit `SIGHASH_ALL`. The signer is then not asked which
+    ///   keys it holds.
+    /// - [`PqSigningError::Signer`] if [`PqSigner::held_keys`] returns an error.
+    /// - [`PqSigningError::NoHeldKey`] if `held_keys` returns no key of a selected threshold
+    ///   input.
+    /// - The errors of [`Self::sign_pq_keys`], for the keys of each selected input.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn sign_pq_indices<S: PqSigner>(
         &mut self,
         indices: &[usize],
         signer: &S,
     ) -> Result<(), PqSigningError<S::Error>> {
-        let mut selections = Vec::with_capacity(indices.len());
-        let mut seen = alloc::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut bodies = Vec::with_capacity(indices.len());
         for (position, &index) in indices.iter().enumerate() {
             if !seen.insert(index) {
                 return Err(PqSigningError::DuplicateInput(position));
@@ -311,10 +350,67 @@ impl Signer {
                 .pq_inputs()
                 .get(index)
                 .ok_or(PqSigningError::Pczt(Error::InvalidIndex))?;
-            let key = input.single_key().map_err(PqSigningError::InvalidBody)?;
-            selections.push((index, key));
+            let body = match input.signer_body() {
+                Ok(body) => body,
+                Err(PqVerifyError::UnsortedThresholdKeys) => {
+                    return Err(PqSigningError::UnsortedKeys(position));
+                }
+                Err(e) => return Err(PqSigningError::InvalidBody(e)),
+            };
+            bodies.push((index, body));
         }
+
+        let candidates = bodies
+            .iter()
+            .flat_map(|(_, body)| match body {
+                SpendBody::SingleKey(_) => &[][..],
+                SpendBody::Threshold(threshold) => threshold.keys(),
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        // A PQ input is signed only under `SIGHASH_ALL`. When the policy refuses it, the
+        // signer is not asked which keys it holds.
+        self.check_pq_sighash_policy()
+            .map_err(PqSigningError::Pczt)?;
+        let held = if candidates.is_empty() {
+            BTreeSet::new()
+        } else {
+            signer
+                .held_keys(&candidates)
+                .map_err(PqSigningError::Signer)?
+                .iter()
+                .map(|key| *key.as_bytes())
+                .collect::<BTreeSet<_>>()
+        };
+
+        // Each selection is a pair of an input and a key. `selection_positions` holds, for
+        // each selection, the position of its input in `indices`.
+        let mut selections = Vec::with_capacity(bodies.len());
+        let mut selection_positions = Vec::with_capacity(bodies.len());
+        for (position, (index, body)) in bodies.iter().enumerate() {
+            let keys = match body {
+                SpendBody::SingleKey(key) => vec![*key],
+                SpendBody::Threshold(threshold) => threshold
+                    .keys()
+                    .iter()
+                    .filter(|key| held.contains(key.as_bytes()))
+                    .copied()
+                    .collect(),
+            };
+            if keys.is_empty() {
+                return Err(PqSigningError::NoHeldKey(position));
+            }
+            for key in keys {
+                selections.push((*index, key));
+                selection_positions.push(position);
+            }
+        }
+        // Each position that `sign_pq_keys` reports is the position of a selection, so it is
+        // less than the number of selections: `sign_pq_keys` returns `MissingKeyOutOfRange`,
+        // which `map_position` keeps, for a position that the signer reported out of range.
+        // This maps each position to the position of its input in `indices`.
         self.sign_pq_keys(&selections, signer)
+            .map_err(|e| e.map_position(|selection| selection_positions[selection]))
     }
 
     /// Signs the selected PQ inputs in one atomic batch, each with a selected key of its
@@ -350,6 +446,8 @@ impl Signer {
     ///   digest of a selected input cannot be computed.
     /// - [`PqSigningError::Signer`] if `signer` returns an error.
     /// - [`PqSigningError::MissingKey`] if the signer does not hold the key of a pair.
+    /// - [`PqSigningError::MissingKeyOutOfRange`] if the signer reports a missing key at a
+    ///   position that is not the position of a pair.
     /// - [`PqSigningError::WrongSignatureCount`] if the signer returns a number of
     ///   signatures other than the number of pairs.
     /// - [`PqSigningError::InvalidSignature`] if a returned signature does not verify.
@@ -393,7 +491,12 @@ impl Signer {
                 signatures
             }
             PqSigningOutcome::Signed(_) => return Err(PqSigningError::WrongSignatureCount),
-            PqSigningOutcome::MissingKey(index) => return Err(PqSigningError::MissingKey(index)),
+            PqSigningOutcome::MissingKey(position) if position < requests.len() => {
+                return Err(PqSigningError::MissingKey(position));
+            }
+            PqSigningOutcome::MissingKey(position) => {
+                return Err(PqSigningError::MissingKeyOutOfRange(position));
+            }
         };
         for (position, (request, signature)) in requests.iter().zip(&signatures).enumerate() {
             if !request
@@ -1058,13 +1161,47 @@ pub enum PqSigningError<E> {
     /// The external signer failed.
     Signer(E),
     /// The external signer does not hold the key of a selected pair. Holds the position of
-    /// the pair in the list that the caller gave.
+    /// the pair in the list that the caller gave. For [`Signer::sign_pq_indices`], that is
+    /// the position of the pair's input.
     MissingKey(usize),
+    /// [`PqSigner::held_keys`] returned no key of the body of a selected threshold input.
+    /// Holds the position of the input in the list that the caller gave.
+    ///
+    /// A signer that does not override `held_keys` returns no key, so this error can mean
+    /// that the signer does not implement it.
+    NoHeldKey(usize),
     /// The signer returned the wrong number of signatures.
     WrongSignatureCount,
+    /// The signer reported a missing key at a position that is not the position of a
+    /// request. Holds the position that the signer reported.
+    MissingKeyOutOfRange(usize),
     /// The signature for a selected pair does not verify. Holds the position of the pair in
     /// the list that the caller gave.
     InvalidSignature(usize),
+}
+
+#[cfg(feature = "unstable-pczt-v3")]
+impl<E> PqSigningError<E> {
+    /// Returns this error with each position that it holds replaced by `position` of it.
+    ///
+    /// A method that builds the list of pairs for [`Signer::sign_pq_keys`] from its own
+    /// list uses this to report the positions in its own list.
+    fn map_position(self, position: impl Fn(usize) -> usize) -> Self {
+        match self {
+            Self::DuplicateInput(p) => Self::DuplicateInput(position(p)),
+            Self::KeyNotInBody(p) => Self::KeyNotInBody(position(p)),
+            Self::UnsortedKeys(p) => Self::UnsortedKeys(position(p)),
+            Self::MissingKey(p) => Self::MissingKey(position(p)),
+            Self::InvalidSignature(p) => Self::InvalidSignature(position(p)),
+            Self::NoInputsSelected
+            | Self::InvalidBody(_)
+            | Self::Pczt(_)
+            | Self::Signer(_)
+            | Self::WrongSignatureCount
+            | Self::MissingKeyOutOfRange(_)
+            | Self::NoHeldKey(_) => self,
+        }
+    }
 }
 
 impl From<crate::ExtractError> for Error {
@@ -1737,7 +1874,7 @@ mod v7_policy_tests {
 
 #[cfg(all(test, feature = "unstable-pczt-v3"))]
 mod pq_security_tests {
-    use alloc::{collections::BTreeMap, vec};
+    use alloc::{collections::BTreeMap, vec, vec::Vec};
 
     use ::transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
@@ -1838,9 +1975,28 @@ mod pq_security_tests {
             fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
                 panic!("disallowed sighash must not reach the external signer")
             }
+
+            fn held_keys(
+                &self,
+                _: &[bonsai::PublicKey],
+            ) -> Result<Vec<bonsai::PublicKey>, Self::Error> {
+                panic!("disallowed sighash must not reach the external signer")
+            }
         }
 
-        let (pczt, _, second) = pczt();
+        // A threshold input: the signer is not asked which keys it holds either.
+        let (pczt, first, second) = pczt();
+        let threshold = with_threshold_input(pczt.clone(), &first, &second, true);
+        let mut signer = Signer::new(threshold)
+            .unwrap()
+            .with_transparent_sighash_policy(SighashPolicy::EMPTY);
+        assert!(matches!(
+            signer.sign_pq_indices(&[1], &NeverSign),
+            Err(super::PqSigningError::Pczt(Error::TransparentSign(
+                ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
+            )))
+        ));
+
         for policy in [
             SighashPolicy::EMPTY,
             SighashPolicy::EMPTY.permitting(SighashType::NONE),
@@ -1933,6 +2089,134 @@ mod pq_security_tests {
         input.commitment = *Commitment::from_body(&body).as_bytes();
         input.body = Some(body);
         pczt
+    }
+
+    /// A signer that holds `keys`, and says so through `held_keys`.
+    struct Holds(Vec<SigningKey>);
+
+    impl Holds {
+        fn holds(&self, public_key: &bonsai::PublicKey) -> Option<&SigningKey> {
+            self.0
+                .iter()
+                .find(|key| key.public_key() == *public_key.as_bytes())
+        }
+    }
+
+    impl PqSigner for Holds {
+        type Error = core::convert::Infallible;
+
+        fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+            if let Some(position) = requests
+                .iter()
+                .position(|request| self.holds(request.public_key()).is_none())
+            {
+                return Ok(PqSigningOutcome::MissingKey(position));
+            }
+            Ok(PqSigningOutcome::Signed(
+                requests
+                    .iter()
+                    .map(|request| {
+                        let key = self.holds(request.public_key()).unwrap();
+                        let signature = key
+                            .sign(request.signature_digest(), SIGNING_CONTEXT)
+                            .unwrap();
+                        bonsai::Signature::from_bytes(&signature).unwrap()
+                    })
+                    .collect(),
+            ))
+        }
+
+        fn held_keys(
+            &self,
+            candidates: &[bonsai::PublicKey],
+        ) -> Result<Vec<bonsai::PublicKey>, Self::Error> {
+            Ok(candidates
+                .iter()
+                .filter(|candidate| self.holds(candidate).is_some())
+                .copied()
+                .collect())
+        }
+    }
+
+    #[test]
+    fn a_threshold_input_is_signed_with_each_key_that_the_signer_holds() {
+        let (pczt, first, second) = pczt();
+        let pczt = with_threshold_input(pczt, &first, &second, true);
+        let exp_keys = [first.public_key(), second.public_key()];
+        let holder = Holds(vec![first, second]);
+        let mut signer = Signer::new(pczt).unwrap();
+
+        signer.sign_pq_indices(&[1], &holder).unwrap();
+
+        let signed = signer.finish();
+        let signed_keys = signed.transparent.pq_inputs[1]
+            .partial_signatures
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        let mut exp_keys = exp_keys.to_vec();
+        exp_keys.sort();
+        assert_eq!(signed_keys, exp_keys);
+    }
+
+    #[test]
+    fn a_signer_that_names_no_held_key_cannot_sign_a_threshold_input() {
+        let (pczt, first, second) = pczt();
+        let pczt = with_threshold_input(pczt, &first, &second, true);
+        // `OnlySecond` keeps the default `held_keys`, which returns no key.
+        let holder = OnlySecond(second);
+        let mut signer = Signer::new(pczt.clone()).unwrap();
+
+        let result = signer.sign_pq_indices(&[0, 1], &holder);
+
+        assert!(matches!(result, Err(super::PqSigningError::NoHeldKey(1))));
+        assert_eq!(
+            signer.finish().serialize().unwrap(),
+            pczt.serialize().unwrap()
+        );
+    }
+
+    #[test]
+    fn an_error_after_a_threshold_input_names_the_position_of_its_input() {
+        let (mut pczt, first, second) = pczt();
+        // Input 0 has a key that the signer does not hold.
+        pczt.transparent.pq_inputs[0] = input(0, &key(7));
+        let pczt = with_threshold_input(pczt, &first, &second, true);
+        let holder = Holds(vec![first, second]);
+        let mut signer = Signer::new(pczt).unwrap();
+
+        // Input 1 gives two pairs, one for each held key, and input 0 gives the third.
+        let result = signer.sign_pq_indices(&[1, 0], &holder);
+
+        assert!(matches!(result, Err(super::PqSigningError::MissingKey(1))));
+    }
+
+    #[test]
+    fn a_missing_key_position_past_the_requests_is_a_typed_error() {
+        /// A signer that reports a missing key one position past the last request.
+        struct MissingPastTheEnd;
+
+        impl PqSigner for MissingPastTheEnd {
+            type Error = core::convert::Infallible;
+
+            fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+                Ok(PqSigningOutcome::MissingKey(requests.len()))
+            }
+        }
+
+        let (pczt, _, _) = pczt();
+        let mut signer = Signer::new(pczt.clone()).unwrap();
+
+        let result = signer.sign_pq_indices(&[0], &MissingPastTheEnd);
+
+        assert!(matches!(
+            result,
+            Err(super::PqSigningError::MissingKeyOutOfRange(1))
+        ));
+        assert_eq!(
+            signer.finish().serialize().unwrap(),
+            pczt.serialize().unwrap()
+        );
     }
 
     #[test]

@@ -27,7 +27,7 @@ use super::window::BoundedIndex;
 
 #[cfg(feature = "pq-transparent")]
 use {
-    alloc::collections::BTreeMap,
+    alloc::collections::{BTreeMap, BTreeSet},
     secrecy::{ExposeSecret, SecretVec, zeroize::Zeroizing},
     transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
@@ -832,6 +832,25 @@ impl PqSigner for SeedPqSigner {
                 ))
             }
         }
+    }
+
+    /// Returns the keys of `candidates` that have a registered origin, in the order of
+    /// `candidates`, each one once. The signer derives no key here: [`Self::sign`] checks
+    /// each registered origin when it signs.
+    fn held_keys(&self, candidates: &[PublicKey]) -> Result<Vec<PublicKey>, PqSignError> {
+        let registered = self
+            .keys
+            .iter()
+            .map(|(public_key, _)| *public_key.as_bytes())
+            .collect::<BTreeSet<_>>();
+        let mut seen = BTreeSet::new();
+        let mut held = Vec::new();
+        for candidate in candidates {
+            if registered.contains(candidate.as_bytes()) && seen.insert(*candidate.as_bytes()) {
+                held.push(*candidate);
+            }
+        }
+        Ok(held)
     }
 }
 
@@ -1755,6 +1774,23 @@ mod derivation_tests {
         // and refuses the pair when it signs.
         assert_eq!(registration, Ok(vec![other_key]));
         assert_eq!(signing, Err(PqSignError::KeyMismatch));
+    }
+
+    #[test]
+    fn the_signer_holds_each_registered_key_once_in_the_order_asked() {
+        let mut signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
+        let origins = [threshold_origin(0, 0), threshold_origin(0, 1)];
+        let registered = origins.map(|origin| {
+            let key = signer.public_key(&origin).unwrap();
+            signer.register(origin, key);
+            key
+        });
+        let unregistered = signer.public_key(&threshold_origin(0, 2)).unwrap();
+        let candidates = [registered[1], unregistered, registered[0], registered[1]];
+
+        let held = signer.held_keys(&candidates);
+
+        assert_eq!(held, Ok(vec![registered[1], registered[0]]));
     }
 
     #[test]
