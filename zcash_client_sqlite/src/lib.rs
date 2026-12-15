@@ -326,7 +326,9 @@ struct AddressRef(pub(crate) i64);
     doc = "
 Transparent coin storage supports legacy and PQ receivers; coin selection supports legacy coins.
 The transparent address metadata methods return `None` for PQ receivers, including in their
-original positions in batch queries. PQ history requests track completion per receiver.
+original positions in batch queries. PQ history requests track completion per receiver;
+[`WalletWrite::notify_address_checked`] returns [`SqliteClientError::PqHistoryFilterMismatch`]
+for a PQ receiver's request that is not for mined transactions and all outputs.
 Marking a PQ receiver as exposed returns [`SqliteClientError::AddressNotRecognized`]."
 )]
 pub struct WalletDb<C, P, CL, R> {
