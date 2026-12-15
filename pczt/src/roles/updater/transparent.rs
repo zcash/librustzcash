@@ -7,7 +7,7 @@ impl super::Updater {
     /// Updates the transparent bundle with information in the given closure.
     ///
     /// Returns [`TransparentError::InvalidPczt`] if the result conflicts with
-    /// transaction-wide metadata, including the PCZT's coin type.
+    /// transaction-wide metadata.
     pub fn update_transparent_with<F>(self, f: F) -> Result<Self, TransparentError>
     where
         F: FnOnce(Updater<'_, Zatoshis>) -> Result<(), UpdaterError>,

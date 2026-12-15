@@ -6,6 +6,14 @@
 //! For V7, a callback that requests user confirmation must display a nonzero
 //! `Global::zip233_amount()` as an amount removed from circulation, separately
 //! from the outputs and `Global::fee()`. The library does not implement a UI.
+//!
+//! `Signer::new` does not parse the transparent bundle. The Sapling, Orchard and
+//! Ironwood signing methods do not parse it either. So a callback of these methods can
+//! receive a PQ coin with an unsupported format or scheme, a body that does not match
+//! its commitment, or invalid key origins. Every version 7 signature digest commits to
+//! the format, the scheme and the commitment of each PQ coin, but not to its body or its
+//! key origins. A callback that shows or uses the body or the key origins checks them
+//! first, for example by parsing the transparent bundle.
 
 use crate::Pczt;
 

@@ -1869,12 +1869,15 @@ mod pq_security_tests {
         pczt::VerifyError,
         sighash::{SighashPolicy, SighashType},
     };
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet::COIN_TYPE,
+    };
     use zpq_blake2_160::{KeyMode, SigningKey};
 
     use super::{Error, Signer};
     use crate::{
-        ExtractError, ValidationError,
+        ExtractError,
         roles::creator::Creator,
         transparent::{PqInput, PqOutput},
     };
@@ -2252,18 +2255,31 @@ mod pq_security_tests {
     fn externally_supplied_output_body_must_match_before_signing() {
         let (mut pczt, _, _) = pczt();
         pczt.transparent.pq_outputs[0].body = Some(vec![0x51]);
+
+        let signer = Signer::new(pczt.clone());
+        let low_level = crate::roles::low_level_signer::Signer::new(pczt)
+            .unwrap()
+            .sign_transparent_with::<core::convert::Infallible, _>(|_, _, _| Ok(()));
+
         assert!(matches!(
-            Signer::new(pczt.clone()),
-            Err(Error::Extract(ExtractError::InvalidPczt(
-                ValidationError::InvalidPqOutputBody(0)
+            signer,
+            Err(Error::Extract(ExtractError::TransparentParse(
+                transparent::pczt::ParseError::WrongPqBody
             )))
         ));
         assert!(matches!(
-            crate::roles::low_level_signer::Signer::new(pczt),
-            Err(ValidationError::InvalidPqOutputBody(0))
+            low_level,
+            Err(crate::roles::low_level_signer::Error::TransparentParse(
+                transparent::pczt::ParseError::WrongPqBody
+            ))
         ));
+    }
 
-        let mut metadata_only = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+    #[test]
+    fn a_pczt_with_only_a_pq_output_of_another_body_is_refused_before_signing() {
+        let committed_body = [0x52];
+        let held_body = vec![0x51];
+        let mut metadata_only = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), COIN_TYPE)
             .unwrap()
             .build()
             .unwrap();
@@ -2271,21 +2287,29 @@ mod pq_security_tests {
             value: 0,
             format: 0,
             scheme: 1,
-            commitment: [7; 32],
-            body: Some(vec![0x51]),
+            commitment: *Commitment::from_body(&committed_body).as_bytes(),
+            body: Some(held_body),
             key_origins: BTreeMap::new(),
             user_address: None,
             proprietary: BTreeMap::new(),
         });
+
+        let signer = Signer::new(metadata_only.clone());
+        let low_level = crate::roles::low_level_signer::Signer::new(metadata_only)
+            .unwrap()
+            .sign_transparent_with::<core::convert::Infallible, _>(|_, _, _| Ok(()));
+
         assert!(matches!(
-            Signer::new(metadata_only.clone()),
-            Err(Error::Extract(ExtractError::InvalidPczt(
-                ValidationError::InvalidPqOutputBody(0)
+            signer,
+            Err(Error::Extract(ExtractError::TransparentParse(
+                transparent::pczt::ParseError::WrongPqBody
             )))
         ));
         assert!(matches!(
-            crate::roles::low_level_signer::Signer::new(metadata_only),
-            Err(ValidationError::InvalidPqOutputBody(0))
+            low_level,
+            Err(crate::roles::low_level_signer::Error::TransparentParse(
+                transparent::pczt::ParseError::WrongPqBody
+            ))
         ));
     }
 }

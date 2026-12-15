@@ -170,7 +170,9 @@ pub struct PqInput {
     /// A map from a Bonsai public key to the key origin from which a Signer can derive
     /// the corresponding private key.
     ///
-    /// - The public keys should appear in `body`.
+    /// - The public keys should appear in `body`. Parsing does not check this. A reader
+    ///   that uses an entry checks that `body` pushes its key, for example with
+    ///   `zcash_transparent::pczt::pq_key_in_body`.
     /// - Each entry is set by an Updater.
     /// - Individual entries may be required by a Signer.
     /// - The map does not need an entry for every public key in `body`.
@@ -218,7 +220,9 @@ pub struct PqOutput {
     /// A map from a Bonsai public key to the key origin from which a Signer can derive
     /// the corresponding private key.
     ///
-    /// - The public keys should appear in `body`.
+    /// - The public keys should appear in `body`. Parsing does not check this. A reader
+    ///   that uses an entry checks that `body` pushes its key, for example with
+    ///   `zcash_transparent::pczt::pq_key_in_body`.
     /// - Each entry is set by an Updater.
     /// - The map does not need an entry for every public key in `body`.
     #[serde_as(as = "BTreeMap<[_; 40], _>")]
@@ -257,7 +261,13 @@ pub struct PqKeyOrigin {
     pub(crate) zip_number: u32,
 
     /// The unhardened path elements after `zip_number`, from the SLIP 44 coin type to the
-    /// key index. The first element must match the coin type in the PCZT global fields.
+    /// key index.
+    ///
+    /// [ZIP 374] requires the first element to be equal to the coin type in the global
+    /// fields of the PCZT. Parsing does not check this. A signer does not derive a key
+    /// from an origin whose first element is another coin type.
+    ///
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub(crate) path: Vec<u32>,
 
     /// The signature scheme of the key. This must be 1 (Bonsai).

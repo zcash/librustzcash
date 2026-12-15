@@ -1052,7 +1052,9 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
         annotated.transparent().pq_outputs()[0].key_origins()[&key],
         origin
     );
-    let mismatched_network =
+    // A key origin for another network is not an error in a PCZT: a Signer ignores an
+    // origin that it does not derive from.
+    let other_network =
         Updater::new(pczt.clone())
             .unwrap()
             .update_transparent_with(|mut bundle| {
@@ -1070,12 +1072,7 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
                     )
                 })
             });
-    assert!(matches!(
-        mismatched_network,
-        Err(pczt::roles::updater::TransparentError::InvalidPczt(
-            pczt::ValidationError::InvalidPqOutputKeyOrigin(0)
-        ))
-    ));
+    assert!(other_network.is_ok());
 
     let pczt = IoFinalizer::new(pczt)
         .finalize_io(UnwrapErr(SysRng))

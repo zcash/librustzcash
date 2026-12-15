@@ -691,8 +691,6 @@ pub enum EncodingError {
     RequiresV3,
     /// The PCZT's V7 global fields are missing or inconsistent.
     InvalidV3Global,
-    /// A PQ coin has a format or signature scheme unsupported by PCZT v3.
-    InvalidV3PqCoin,
     /// The v3 encoding requires Orchard-protocol commitments or ciphertext that
     /// cannot be resolved from the available fields and enabled protocol features.
     UnresolvedOrchardFields,
@@ -1622,8 +1620,6 @@ pub enum ParseError {
     UnsupportedTxVersion(u32),
     /// The v3 global fields violate their format constraints.
     InvalidV3Global,
-    /// A PQ coin has a format or signature scheme unsupported by PCZT v3.
-    InvalidV3PqCoin,
     /// Bytes remain after a complete v3 PCZT.
     TrailingData,
     /// The bytes do not contain a PCZT.
@@ -1645,7 +1641,6 @@ impl core::fmt::Display for ParseError {
             ParseError::InvalidPczt(error) => write!(f, "invalid PCZT: {error}"),
             ParseError::UnsupportedTxVersion(v) => write!(f, "unsupported transaction version {v}"),
             ParseError::InvalidV3Global => write!(f, "invalid v3 global fields"),
-            ParseError::InvalidV3PqCoin => write!(f, "invalid v3 PQ coin format or scheme"),
             ParseError::TrailingData => write!(f, "trailing PCZT data"),
             ParseError::NotPczt => write!(f, "the bytes do not contain a PCZT"),
             ParseError::Invalid(e) => write!(f, "invalid PCZT encoding: {e}"),

@@ -17,16 +17,15 @@
 //!   ZIP 374 describes the finalization of each input on its own.
 //! - Decoding rejects data after the end of the encoding. ZIP 374 permits this, and
 //!   states that its reference implementation ignores such data.
+//! - Parsing accepts a PQ key origin whose first path element is not
+//!   `Global.coin_type`. ZIP 374 requires the two to be equal. A signer that reads key
+//!   origins with `zcash_keys` does not derive a key from such an origin.
 //! - The Signer does not check the `user_address` of an output. ZIP 374 requires a
 //!   Signer to check that the address contains the receiver of the output.
 //!
 //! [ZIP 374]: https://zips.z.cash/zip-0374
 //! [ZIP 48]: https://zips.z.cash/zip-0048
 
-use ::transparent::{
-    bundle::pq::{Format, Scheme},
-    pczt::supported_pq_coin,
-};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 use zcash_protocol::{
@@ -34,7 +33,7 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 
-use crate::{EncodingError, ParseError, ValidationError, common, orchard, sapling, transparent};
+use crate::{EncodingError, ParseError, common, orchard, sapling, transparent};
 
 /// The version-specific wire representation of a V7 PCZT.
 ///
@@ -87,10 +86,7 @@ impl TryFrom<crate::Pczt> for Pczt {
 
     /// Converts a V7 PCZT, rejecting missing amounts or invalid version/flag fields.
     fn try_from(pczt: crate::Pczt) -> Result<Self, Self::Error> {
-        pczt.validate().map_err(|error| match error {
-            ValidationError::UnsupportedPqProtocol => EncodingError::InvalidV3PqCoin,
-            error => EncodingError::InvalidPczt(error),
-        })?;
+        pczt.validate().map_err(EncodingError::InvalidPczt)?;
         if !pczt.global.is_v7() {
             return Err(EncodingError::UnsupportedTxVersion);
         }
@@ -159,21 +155,6 @@ impl Pczt {
         ) {
             return Err(ParseError::InvalidV3Global);
         }
-        if let Some(bundle) = &self.transparent
-            && (!bundle.pq_inputs.iter().all(|coin| {
-                supported_pq_coin(
-                    Format::from_byte(coin.format),
-                    Scheme::from_byte(coin.scheme),
-                )
-            }) || !bundle.pq_outputs.iter().all(|coin| {
-                supported_pq_coin(
-                    Format::from_byte(coin.format),
-                    Scheme::from_byte(coin.scheme),
-                )
-            }))
-        {
-            return Err(ParseError::InvalidV3PqCoin);
-        }
         Ok(crate::Pczt {
             global: common::Global {
                 tx_version: global.tx_version,
@@ -223,6 +204,7 @@ pub(crate) fn parse_body(body: &[u8]) -> Result<crate::Pczt, ParseError> {
 
 #[cfg(test)]
 mod tests {
+    use ::transparent::bundle::pq::Commitment;
     use proptest::prelude::*;
     use zcash_protocol::{
         PoolType,
@@ -444,7 +426,7 @@ mod tests {
             body,
             ::transparent::bundle::pq::bonsai::PublicKey::from_array(key).single_key_body()
         );
-        let commitment = *::transparent::bundle::pq::Commitment::from_body(&body).as_bytes();
+        let commitment = *Commitment::from_body(&body).as_bytes();
         pczt.transparent.pq_inputs.push(transparent::PqInput {
             prevout_txid: [0x11; 32],
             prevout_index: 4,
@@ -536,34 +518,32 @@ mod tests {
         assert!(no_pq.transparent.pq_inputs.is_empty());
     }
 
-    #[test]
-    fn pq_wire_rejects_mismatched_format_and_scheme() {
-        let mut pczt = empty();
-        pczt.transparent.pq_outputs.push(transparent::PqOutput {
-            value: 1,
-            format: 0,
-            scheme: 1,
-            commitment: [0x50; 32],
-            body: None,
-            key_origins: BTreeMap::new(),
-            user_address: None,
-            proprietary: BTreeMap::new(),
-        });
-        let mut wire = V3Pczt::try_from(pczt.clone()).unwrap();
-        for (format, scheme) in [(1, 1), (0, 2)] {
-            let output = &mut wire.transparent.as_mut().unwrap().pq_outputs[0];
-            output.format = format;
-            output.scheme = scheme;
-            assert!(matches!(
-                Pczt::parse(&wire.serialize()),
-                Err(ParseError::InvalidV3PqCoin)
-            ));
-            pczt.transparent.pq_outputs[0].format = format;
-            pczt.transparent.pq_outputs[0].scheme = scheme;
-            assert!(matches!(
-                V3Pczt::try_from(pczt.clone()),
-                Err(EncodingError::InvalidV3PqCoin)
-            ));
+    /// Pairs of a PQ format and a PQ scheme that no PCZT role supports.
+    const UNSUPPORTED_PQ_FORMATS_AND_SCHEMES: [(u8, u8); 2] = [(1, 1), (0, 2)];
+
+    proptest! {
+        #[test]
+        fn v3_encoding_carries_unsupported_pq_formats_and_schemes(
+            (format, scheme) in proptest::sample::select(&UNSUPPORTED_PQ_FORMATS_AND_SCHEMES[..]),
+            value in arb_zatoshis(),
+            commitment in any::<[u8; 32]>(),
+        ) {
+            let mut exp_pczt = empty();
+            exp_pczt.transparent.pq_outputs.push(transparent::PqOutput {
+                value: value.into_u64(),
+                format,
+                scheme,
+                commitment,
+                body: None,
+                key_origins: BTreeMap::new(),
+                user_address: None,
+                proprietary: BTreeMap::new(),
+            });
+
+            let encoded = V3Pczt::try_from(exp_pczt.clone()).unwrap().serialize();
+            let decoded = Pczt::parse(&encoded).unwrap();
+
+            prop_assert_eq!(decoded.transparent, exp_pczt.transparent);
         }
     }
 
@@ -590,7 +570,7 @@ mod tests {
             value: 40,
             format: 0,
             scheme: 1,
-            commitment: *::transparent::bundle::pq::Commitment::from_body(&body).as_bytes(),
+            commitment: *Commitment::from_body(&body).as_bytes(),
             body: Some(body),
             partial_signatures: BTreeMap::from([(key, [2; 7812])]),
             key_origins: BTreeMap::from([(key, origin.clone())]),
@@ -676,7 +656,7 @@ mod tests {
     #[test]
     fn combiner_merges_pq_prefixes_and_optional_metadata_without_erasing_signatures() {
         let mut first = empty();
-        let commitment = *::transparent::bundle::pq::Commitment::from_body(&[0x51]).as_bytes();
+        let commitment = *Commitment::from_body(&[0x51]).as_bytes();
         let input = transparent::PqInput {
             prevout_txid: [3; 32],
             prevout_index: 1,
