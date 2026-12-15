@@ -111,7 +111,7 @@ use {
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 use {
     ::transparent::{
-        pczt::{SignatureStatus, SignatureStatusError},
+        pczt::{Bundle as TransparentBundle, SignatureStatus, SignatureStatusError},
         sighash::{SighashPolicy, SighashType, SignableInput as TransparentInput},
     },
     alloc::boxed::Box,
@@ -121,7 +121,7 @@ use {
         },
         txid::to_txid,
     },
-    zcash_protocol::TxId,
+    zcash_protocol::{TxId, value::Zatoshis},
 };
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
@@ -1330,7 +1330,7 @@ impl PcztSighashData {
 pub(crate) fn precompute_sighash_data(
     global: &Global,
     tx_data: TransactionData<EffectsOnly>,
-    transparent: &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
+    transparent: &TransparentBundle<Zatoshis>,
 ) -> Result<PcztSighashData, ExtractError> {
     let context = transparent.signing_context();
     if tx_data.version() == TxVersion::V7 {
@@ -1384,7 +1384,7 @@ pub(crate) enum PqDigestError {
 pub(crate) fn pq_signature_digests(
     global: &Global,
     tx_data: TransactionData<EffectsOnly>,
-    transparent: &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
+    transparent: &TransparentBundle<Zatoshis>,
 ) -> Result<Vec<[u8; 32]>, PqDigestError> {
     let sighash_data =
         precompute_sighash_data(global, tx_data, transparent).map_err(PqDigestError::Extract)?;
