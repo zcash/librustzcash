@@ -367,6 +367,7 @@ pub struct WalletTransparentOutput<AccountId> {
     known_input_size: Option<usize>,
     #[cfg(feature = "transparent-inputs")]
     pq_spending_key: Option<(bonsai::PublicKey, bonsai::KeyMode)>,
+    known_non_coinbase: bool,
 }
 
 impl<AccountId> WalletTransparentOutput<AccountId> {
@@ -395,6 +396,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
                 known_input_size: None,
                 #[cfg(feature = "transparent-inputs")]
                 pq_spending_key: None,
+                known_non_coinbase: false,
             })
     }
 
@@ -424,6 +426,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             known_input_size: None,
             #[cfg(feature = "transparent-inputs")]
             pq_spending_key: None,
+            known_non_coinbase: false,
         })
     }
 
@@ -449,6 +452,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             known_input_size: None,
             #[cfg(feature = "transparent-inputs")]
             pq_spending_key: None,
+            known_non_coinbase: false,
         }
     }
 
@@ -480,6 +484,7 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             funding_account: None,
             known_input_size: self.known_input_size,
             pq_spending_key: self.pq_spending_key,
+            known_non_coinbase: false,
         }
     }
 
@@ -537,6 +542,21 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
     pub fn with_known_input_size(mut self, size: usize) -> Self {
         self.known_input_size = Some(size);
         self
+    }
+
+    /// Marks this output as funded by a transaction known to be non-coinbase.
+    ///
+    /// Set this only when the funding transaction has been identified as non-coinbase,
+    /// for example from its nonzero position in a scanned block.
+    pub fn with_known_non_coinbase(mut self) -> Self {
+        self.known_non_coinbase = true;
+        self
+    }
+
+    /// Returns whether the funding transaction is known to be non-coinbase.
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) fn is_known_non_coinbase(&self) -> bool {
+        self.known_non_coinbase
     }
 
     /// Returns the [`OutPoint`] corresponding to the output.

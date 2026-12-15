@@ -2217,6 +2217,8 @@ pub trait InputSource {
     ///
     /// Any output that is potentially spent by an unmined transaction in the mempool should be
     /// excluded unless the spending transaction will be expired at `target_height`.
+    /// If the funding transaction is known to be non-coinbase, the backend should mark the
+    /// output with [`WalletTransparentOutput::with_known_non_coinbase`].
     /// Locked outputs are selected according to `lock_filter` (see [`LockFilter`]; a
     /// [`LockFilter::Policy`] carrying the default `Exclude` selects none).
     #[cfg(feature = "transparent-inputs")]
@@ -2956,10 +2958,11 @@ pub trait WalletRead {
     /// Inputs: `account_id`: the account.
     ///
     /// Outputs: `Some(request)` if the wallet lacks the receiver of a key index at or below the
-    /// last index of the account's watch window; the request covers every such index. `None`
-    /// if the wallet holds every receiver up to that index. Returns an error if the account is
-    /// unknown. The watch window is the [ZIP 333] window computed over every key index with a
-    /// mined payment, settled or not.
+    /// last index of the account's watch window; the request covers every such index. A request
+    /// starting at [`PqKeyIndex::ZERO`] means no receivers are provisioned. Returns `None` if the
+    /// wallet holds every receiver up to that index, or an error if the account is unknown. The
+    /// watch window is the [ZIP 333] window computed over every key index with a mined payment,
+    /// settled or not.
     ///
     /// Side effects: None. The wallet computes the request from its stored receivers and the
     /// watch window on each call, so repeated calls return the same request until the stored

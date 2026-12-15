@@ -1,10 +1,10 @@
 //! # Functions for creating Zcash transactions that spend funds belonging to the wallet
 //!
 //!
-//! This module contains several different ways of creating Zcash transactions. This module is
-//! designed around the idea that a Zcash wallet holds its funds in notes in either the Orchard
-//! or Sapling shielded pool. Ordinary payment proposals use shielded funds by default. Callers
-//! can explicitly permit transparent inputs with a [`SpendPolicy`].
+//! This module proposes and creates wallet transactions, including payments, shielding, and
+//! transfers to the account's post-quantum receiver.
+//! Ordinary payment proposals use shielded funds by default. Callers can explicitly permit
+//! transparent inputs with a [`SpendPolicy`].
 //!
 //! The important high-level operations provided by this module are [`propose_transfer`],
 //! and [`create_proposed_transactions`].
@@ -162,6 +162,8 @@ use {
 use zcash_protocol::value::BalanceError;
 
 pub mod input_selection;
+#[cfg(feature = "transparent-inputs")]
+pub mod pq_transfer;
 use input_selection::{
     GreedyInputSelector, GreedyInputSelectorError, InputSelector, InputSelectorError,
 };

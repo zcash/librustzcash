@@ -117,16 +117,38 @@ pub enum ProposalError {
     /// unavailable before NU6.3.
     #[cfg(feature = "transparent-inputs")]
     ShieldingPoolUnavailable(ShieldedPool),
-    /// A shielding proposal was asked to shield the funds of an account, but the wrapped
-    /// source address received funds on behalf of another account.
+    /// A source address of a shielding or post-quantum transfer received funds on behalf of
+    /// another account.
     #[cfg(feature = "transparent-inputs")]
     ShieldingSourceNotOwned(TransparentReceiver),
-    /// A shielding proposal was required to spend every transparent output at its source
-    /// addresses, but would leave outputs of the wrapped total value unspent.
+    /// A shielding or post-quantum transfer was required to spend every eligible transparent
+    /// output at its source addresses, but would leave outputs of the wrapped total value unspent.
     #[cfg(feature = "transparent-inputs")]
     ShieldingIncomplete {
         /// The total value of the outputs the proposal would leave unspent.
         value_left: Zatoshis,
+    },
+    /// The account has no provisioned post-quantum P2SH receiver.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferNoReceiver,
+    /// The account has no internal Ironwood receiver for the change this transfer requires.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferNoIronwoodReceiver,
+    /// The caller specified an exact legacy transparent source amount for a post-quantum transfer.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferExactLegacyUnsupported,
+    /// The requested source pool for a post-quantum transfer is not supported by this build.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferSourceUnsupported(ShieldedPool),
+    /// An exact or all-funds request exceeds the spendable value in a shielded source pool.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferInsufficientSource {
+        /// The pool in which the wallet could not select enough notes.
+        pool: ShieldedPool,
+        /// The value selected from the pool.
+        available: Zatoshis,
+        /// The requested amount before fees.
+        required: Zatoshis,
     },
     /// The transaction version requested is not compatible with the consensus branch for which the
     /// transaction is intended.
@@ -315,6 +337,45 @@ impl Display for ProposalError {
                 f,
                 "The shielding would leave {} zatoshis of transparent outputs unspent.",
                 u64::from(*value_left)
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferNoReceiver => {
+                write!(
+                    f,
+                    "The account has no provisioned post-quantum P2SH receiver."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferNoIronwoodReceiver => {
+                write!(
+                    f,
+                    "The account has no internal Ironwood receiver for change."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferExactLegacyUnsupported => {
+                write!(
+                    f,
+                    "A post-quantum transfer cannot take an exact legacy transparent amount."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferSourceUnsupported(pool) => {
+                write!(
+                    f,
+                    "This build cannot spend {pool:?} notes in a post-quantum transfer."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferInsufficientSource {
+                pool,
+                available,
+                required,
+            } => write!(
+                f,
+                "The {pool:?} pool can supply only {} zatoshis of the requested {}.",
+                u64::from(*available),
+                u64::from(*required),
             ),
             #[cfg(feature = "orchard")]
             ProposalError::OrchardPoolValueCreation {
