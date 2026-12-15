@@ -40,9 +40,10 @@ impl Pczt {
         if parsed.transparent.pq_inputs().is_empty() {
             return Ok(Vec::new());
         }
-        // Every digest is computed before any input's status, so a digest error at one input
-        // takes precedence over a status error at an earlier input. On effects-only data, a
-        // PQ digest fails only when its index exceeds `u16::MAX`.
+        // The digests cannot fail here: extraction has checked that a PCZT with PQ inputs is a
+        // version 7 transaction with at most `MAX_V7_SIGNATURE_COUNT` of them, so every PQ
+        // index has a version 7 encoding, and effects-only data has no unrecognized sighash
+        // variant.
         let inputs_with_digests =
             pq_signature_digests(&parsed.global, parsed.tx_data, &parsed.transparent).map_err(
                 |error| match error {
