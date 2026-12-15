@@ -240,6 +240,11 @@ impl PqWalletPolicy {
             let position = match self.position_of(&batch.cosigner) {
                 Some(position) => position,
                 None => match new_cosigners {
+                    // Refusing the first cosigner too many bounds the search for the
+                    // cosigner of each later batch.
+                    NewCosigners::Admit if self.cosigners.len() == MAX_COSIGNERS => {
+                        return Err(PolicyError::CosignerCount(MAX_COSIGNERS + 1));
+                    }
                     NewCosigners::Admit => {
                         self.cosigners.push(Cosigner {
                             id: batch.cosigner,
@@ -456,7 +461,9 @@ pub enum PolicyError {
     },
     /// A public key occurs twice.
     DuplicateKey(PublicKey),
-    /// The number of cosigners is not from [`MIN_COSIGNERS`] to [`MAX_COSIGNERS`].
+    /// The number of cosigners is not from [`MIN_COSIGNERS`] to [`MAX_COSIGNERS`]. The
+    /// value is the number of cosigners, or `MAX_COSIGNERS + 1` if there are more than
+    /// [`MAX_COSIGNERS`].
     CosignerCount(usize),
     /// The threshold is 0, or more than the number of cosigners.
     Threshold {
@@ -872,19 +879,20 @@ mod tests {
 
         #[test]
         fn a_policy_has_from_two_to_twenty_cosigners(
-            lists in arb_key_lists(1..=MAX_COSIGNERS + 1, 1..=1),
+            lists in arb_key_lists(1..=2 * MAX_COSIGNERS, 1..=1),
         ) {
             let batches = lists
                 .iter()
                 .map(|(id, keys)| key_batch(*id, 0, keys))
                 .collect::<Vec<_>>();
+            let exp_count = lists.len().min(MAX_COSIGNERS + 1);
 
             let result = PqWalletPolicy::new(1, &batches);
 
             if (MIN_COSIGNERS..=MAX_COSIGNERS).contains(&lists.len()) {
                 prop_assert!(result.is_ok());
             } else {
-                prop_assert_eq!(result, Err(PolicyError::CosignerCount(lists.len())));
+                prop_assert_eq!(result, Err(PolicyError::CosignerCount(exp_count)));
             }
         }
 
