@@ -179,6 +179,9 @@ impl PqWalletPolicy {
     /// cosigner must cover its key indices from 0 without a gap or an overlap: its first
     /// batch starts at 0, and each later batch starts after the last key before it.
     ///
+    /// A cosigner is identified by its whole [`CosignerId`]. One seed can therefore hold
+    /// several seats of a policy, as cosigners with different accounts or key modes.
+    ///
     /// # Errors
     ///
     /// - [`PolicyError::BatchStart`] if a batch does not start at the first key index that
@@ -310,8 +313,9 @@ impl PqWalletPolicy {
             .map(|cosigner| cosigner.keys.len())
             .min()
             .unwrap_or(0);
-        // `KeyBatch::new` keeps every key index below 2^31, so a key list is shorter.
-        u32::try_from(shortest).expect("a key list holds fewer than 2^31 keys")
+        // `KeyBatch::new` keeps every key index below 2^31, so a key list holds at most 2^31
+        // keys.
+        u32::try_from(shortest).expect("a key list holds at most 2^31 keys")
     }
 
     /// Returns the threshold body of the address at key index `index`, or `None` if the
@@ -701,7 +705,7 @@ mod tests {
     use proptest::{collection, prelude::*};
     use transparent::bundle::pq::{
         PqKeyIndex,
-        bonsai::{KeyMode, PublicKey},
+        bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey},
     };
 
     use super::{
@@ -802,8 +806,10 @@ mod tests {
 
             prop_assert_eq!(usize::try_from(count).unwrap(), exp_count);
             prop_assert_eq!(policy.threshold_body(key_index(count)), None);
+            prop_assert_eq!(policy.commitment(key_index(count)), None);
             for index in 0..count {
                 let body = policy.threshold_body(key_index(index)).unwrap();
+                prop_assert_eq!(policy.commitment(key_index(index)), Some(body.commitment()));
                 prop_assert_eq!(body.required(), policy.required());
                 prop_assert!(body.has_sorted_keys());
                 let position = usize::try_from(index).unwrap();
@@ -841,7 +847,7 @@ mod tests {
         #[test]
         fn a_batch_that_leaves_a_gap_or_overlaps_is_refused(
             policy in arb_pq_wallet_policy(),
-            key in any::<[u8; 40]>(),
+            key in any::<[u8; PUBLIC_KEY_BYTES]>(),
             overlap in any::<bool>(),
         ) {
             let cosigner = policy.cosigners()[0].clone();
@@ -876,7 +882,7 @@ mod tests {
         fn an_update_from_an_unknown_cosigner_is_refused(
             policy in arb_pq_wallet_policy(),
             stranger in arb_cosigner_id(),
-            key in any::<[u8; 40]>(),
+            key in any::<[u8; PUBLIC_KEY_BYTES]>(),
         ) {
             prop_assume!(policy.cosigners().iter().all(|cosigner| *cosigner.id() != stranger));
             let batch = key_batch(stranger, 0, &[PublicKey::from_array(key)]);
@@ -889,7 +895,7 @@ mod tests {
         #[test]
         fn a_cosigner_with_another_key_mode_is_another_cosigner(
             policy in arb_pq_wallet_policy(),
-            key in any::<[u8; 40]>(),
+            key in any::<[u8; PUBLIC_KEY_BYTES]>(),
         ) {
             let id = *policy.cosigners()[0].id();
             let other_mode = match id.mode() {
@@ -959,9 +965,86 @@ mod tests {
         }
 
         #[test]
+        fn a_first_batch_that_does_not_start_at_zero_is_refused(
+            lists in arb_key_lists(MIN_COSIGNERS..=MAX_COSIGNERS, 1..=1),
+            start in 1..=MAX_GENERATED_KEYS,
+        ) {
+            let (id, keys) = &lists[0];
+            let batches = lists
+                .iter()
+                .skip(1)
+                .map(|(id, keys)| key_batch(*id, 0, keys))
+                .chain([key_batch(*id, start, keys)])
+                .collect::<Vec<_>>();
+
+            let result = PqWalletPolicy::new(1, &batches);
+
+            prop_assert_eq!(
+                result,
+                Err(PolicyError::BatchStart {
+                    cosigner: *id,
+                    start: key_index(u32::try_from(start).unwrap()),
+                    key_count: 0,
+                })
+            );
+        }
+
+        #[test]
+        fn a_key_in_two_lists_is_refused_also_above_the_shortest_list(
+            lists in arb_key_lists(MIN_COSIGNERS..=MIN_COSIGNERS, 1..=MAX_GENERATED_KEYS),
+            kept in 0..=MAX_GENERATED_KEYS,
+        ) {
+            // The first list has one key, so the policy defines an address only at index 0.
+            // The second list holds `kept` of its keys, and then the key of the first list.
+            // With `kept` above 0, the duplicate sits at a key index without an address.
+            let (first_id, first_keys) = &lists[0];
+            let (second_id, second_keys) = &lists[1];
+            let reused = first_keys[0];
+            let second = second_keys
+                .iter()
+                .take(kept)
+                .copied()
+                .chain([reused])
+                .collect::<Vec<_>>();
+            let batches = [key_batch(*first_id, 0, &[reused]), key_batch(*second_id, 0, &second)];
+
+            let result = PqWalletPolicy::new(1, &batches);
+
+            prop_assert_eq!(result, Err(PolicyError::DuplicateKey(reused)));
+        }
+
+        #[test]
+        fn a_changed_policy_does_not_extend_the_previous_one(
+            policy in arb_pq_wallet_policy(),
+            key in any::<[u8; PUBLIC_KEY_BYTES]>(),
+            change in 0..3usize,
+        ) {
+            let mut cosigners = policy.cosigners().to_vec();
+            match change {
+                // Two cosigners swap places.
+                0 => cosigners.swap(0, 1),
+                // A key changes.
+                1 => cosigners[0].keys[0] = PublicKey::from_array(key),
+                // A key list becomes shorter.
+                _ => {
+                    cosigners[0].keys.pop();
+                }
+            }
+            prop_assume!(change != 1 || cosigners[0].keys[0] != policy.cosigners()[0].keys()[0]);
+            let changed = PqWalletPolicy {
+                required: policy.required(),
+                cosigners,
+            };
+
+            let extends = changed.extends(&policy);
+
+            prop_assert!(!extends);
+        }
+
+        #[test]
         fn a_batch_past_the_last_key_index_is_refused(
             id in arb_cosigner_id(),
-            keys in collection::vec(any::<[u8; 40]>(), 1..=3),
+            keys in collection::vec(any::<[u8; PUBLIC_KEY_BYTES]>(), 1..=3),
         ) {
             let keys = NonEmpty::from_vec(keys.into_iter().map(PublicKey::from_array).collect())
                 .unwrap();
@@ -983,7 +1066,7 @@ mod tests {
         use secrecy::SecretVec;
         use transparent::bundle::pq::{
             PqKeyIndex, Scheme,
-            bonsai::{KeyMode, PublicKey},
+            bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey},
         };
         use zcash_protocol::consensus::NetworkType;
         use zip32::{AccountId, fingerprint::SeedFingerprint};
@@ -1082,7 +1165,10 @@ mod tests {
         fn a_policy_with_another_own_key_fails_at_its_index() {
             let mut own = derived_keys(OWN_SEED);
             own[1] = derived_keys(OTHER_SEED)[0];
-            let other = [derived_keys(OTHER_SEED)[1], PublicKey::from_array([5; 40])];
+            let other = [
+                derived_keys(OTHER_SEED)[1],
+                PublicKey::from_array([5; PUBLIC_KEY_BYTES]),
+            ];
             let policy = policy(&own, &other);
 
             let result = check(&policy, OWN_SEED, None);
