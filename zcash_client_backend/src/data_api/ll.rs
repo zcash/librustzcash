@@ -227,7 +227,9 @@ pub trait LowLevelWalletRead {
     ) -> Result<HashSet<(Self::AccountId, Option<TransparentKeyScope>)>, Self::Error>;
 
     /// Detects the set of accounts that received transparent outputs corresponding to the provided
-    /// [`OutPoint`]s. This is used to determine which account(s) funded a given transaction.
+    /// [`OutPoint`]s, legacy and PQ outputs alike. [`wallet::store_decrypted_tx`] uses this to
+    /// determine which accounts funded a transaction, and whether the wallet already holds a PQ
+    /// output of the transaction.
     ///
     /// [`OutPoint`]: transparent::bundle::OutPoint
     #[cfg(feature = "transparent-inputs")]

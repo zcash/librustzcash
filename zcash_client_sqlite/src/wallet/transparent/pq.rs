@@ -441,6 +441,13 @@ mod tests {
     use assert_matches::assert_matches;
     use proptest::prelude::*;
     use rusqlite::{OptionalExtension as _, named_params};
+    use transparent::{
+        address::Script,
+        bundle::{
+            Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, pq,
+            testing::arb_outpoint,
+        },
+    };
     use zcash_address::unified::{
         Encoding as _, Ivk, MetadataItem, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision,
         Typecode, Uitem, Uivk, testing::arb_pq_p2sh_receivers,
@@ -451,7 +458,10 @@ mod tests {
             InputSource as _, TargetValue, TransactionDataRequest, TransparentKeyOrigin,
             WalletRead, WalletWrite,
             testing::{TestBuilder, TestState},
-            wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+            wallet::{
+                ConfirmationsPolicy, TargetHeight, decrypt_and_store_transaction,
+                input_selection::LockFilter,
+            },
         },
         fees::StandardFeeRule,
         wallet::{WalletTransparentCoin, WalletTransparentOutput, testing::arb_pq_wallet_output},
@@ -464,11 +474,15 @@ mod tests {
             transparent::{pq::PqKeyIndex, window::SETTLEMENT_DEPTH},
         },
     };
-    use zcash_primitives::{block::BlockHash, transaction::TxVersion};
+    use zcash_primitives::{
+        block::BlockHash,
+        transaction::{Transaction, TransactionData, TxVersion},
+    };
     use zcash_protocol::{
-        consensus::{BlockHeight, Parameters as _},
+        TxId,
+        consensus::{BlockHeight, BranchId, Parameters as _},
         local_consensus::LocalNetwork,
-        value::{Zatoshis, testing::arb_zatoshis},
+        value::{ZatBalance, Zatoshis, testing::arb_zatoshis},
     };
     use zip32::DiversifierIndex;
 
@@ -1598,6 +1612,44 @@ mod tests {
         .unwrap()
     }
 
+    /// A V7 transaction, mined at `expiry_height` or below, that spends the PQ output at
+    /// `prevout`, which is outside the wallet, and pays all of its value to `coin`.
+    fn pq_payment(
+        prevout: OutPoint,
+        coin: pq::Output<Zatoshis>,
+        expiry_height: BlockHeight,
+    ) -> Transaction {
+        /// The lock time of a transaction that any block can include.
+        const NO_LOCK_TIME: u32 = 0;
+        /// The sequence number of an input that does not use a relative lock time.
+        const FINAL_SEQUENCE: u32 = u32::MAX;
+        let value = coin.value();
+        let input = pq::Input::new(prevout.clone(), Script::default(), FINAL_SEQUENCE).unwrap();
+        let bundle = TransparentBundle::from_parts(
+            vec![],
+            vec![],
+            vec![input],
+            vec![coin],
+            TransparentAuthorized,
+        );
+        TransactionData::from_parts_v7(
+            BranchId::Nu8,
+            NO_LOCK_TIME,
+            expiry_height,
+            ZatBalance::zero(),
+            |outpoint| (outpoint == &prevout).then_some(value),
+            Zatoshis::ZERO,
+            Zatoshis::ZERO,
+            Some(bundle),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .freeze()
+        .unwrap()
+    }
+
     /// The height of the block after the chain tip.
     fn next_height(st: &TestStateT) -> TargetHeight {
         TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1)
@@ -1779,6 +1831,51 @@ mod tests {
                 )
                 .unwrap();
             prop_assert_eq!(selected, vec![]);
+        }
+
+        #[test]
+        fn enhancement_of_a_recorded_pq_coin_stores_its_transaction(
+            generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+            prevout in arb_outpoint(),
+        ) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            let receiver = paid_receiver(&generated);
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+                .unwrap();
+            let WalletTransparentCoin::Pq(coin) = generated.coin() else {
+                panic!("the output holds a legacy coin");
+            };
+            let mined_height = st.wallet().chain_height().unwrap().unwrap();
+            let tx = pq_payment(prevout.clone(), coin.clone(), mined_height);
+            let exp_txid = tx.txid();
+            let output_index = tx
+                .transparent_bundle()
+                .and_then(|bundle| {
+                    bundle.outputs_with_index().find_map(|(index, output)| output.pq().map(|_| index))
+                })
+                .unwrap();
+            let outpoint = OutPoint::new(<[u8; 32]>::from(exp_txid), output_index);
+            let output = WalletTransparentOutput::from_pq_parts(
+                outpoint, coin.clone(), receiver, Some(mined_height), None, None, None,
+            )
+            .unwrap();
+            st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+            let enhancement = TransactionDataRequest::Enhancement(exp_txid);
+            prop_assert!(st.wallet().transaction_data_requests().unwrap().contains(&enhancement));
+            let params = *st.network();
+
+            decrypt_and_store_transaction(&params, st.wallet_mut(), &tx, Some(mined_height))
+                .unwrap();
+
+            let stored = st.wallet().get_transaction(exp_txid).unwrap();
+            prop_assert_eq!(stored.map(|stored| stored.txid()), Some(exp_txid));
+            let requests = st.wallet().transaction_data_requests().unwrap();
+            prop_assert!(!requests.contains(&enhancement));
+            let exp_prevout_request =
+                TransactionDataRequest::Enhancement(TxId::from_bytes(*prevout.hash()));
+            prop_assert!(requests.contains(&exp_prevout_request));
         }
 
         #[test]
