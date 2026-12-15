@@ -774,7 +774,11 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(result, Err(PqPolicyError::AmbiguousOwnOrigin { input: 0 })));
+            prop_assert!(
+                matches!(result, Err(PqPolicyError::AmbiguousOwnOrigin { input: 0 })),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -787,10 +791,14 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(
-                result,
-                Err(PqPolicyError::IndexNotDefined { input: 0, index }) if index == past
-            ));
+            prop_assert!(
+                matches!(
+                    result,
+                    Err(PqPolicyError::IndexNotDefined { input: 0, index }) if index == past
+                ),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -809,7 +817,11 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(result, Err(PqPolicyError::OwnKeyMismatch { input: 0 })));
+            prop_assert!(
+                matches!(result, Err(PqPolicyError::OwnKeyMismatch { input: 0 })),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -829,10 +841,14 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(
-                result,
-                Err(PqPolicyError::CoinNotPolicyAddress { input: 0, index }) if index == other
-            ));
+            prop_assert!(
+                matches!(
+                    result,
+                    Err(PqPolicyError::CoinNotPolicyAddress { input: 0, index }) if index == other
+                ),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -843,7 +859,11 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(result, Err(PqPolicyError::MissingBody { input: 0 })));
+            prop_assert!(
+                matches!(result, Err(PqPolicyError::MissingBody { input: 0 })),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -858,7 +878,11 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(result, Err(PqPolicyError::BodyNotPolicyBody { input: 0 })));
+            prop_assert!(
+                matches!(result, Err(PqPolicyError::BodyNotPolicyBody { input: 0 })),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -871,7 +895,11 @@ mod tests {
 
             let result = verify_pq_policy(&pczt, NETWORK, &policy, &stranger);
 
-            assert!(matches!(result, Err(PqPolicyError::NotACosigner)));
+            prop_assert!(
+                matches!(result, Err(PqPolicyError::NotACosigner)),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -882,12 +910,16 @@ mod tests {
 
             let result = verify_pq_policy(&pczt, NETWORK, &policy, &id);
 
-            assert!(matches!(
-                result,
-                Err(PqPolicyError::WrongCoinType { global, network })
-                    if global == NetworkType::Main.coin_type()
-                        && network == NETWORK.coin_type()
-            ));
+            prop_assert!(
+                matches!(
+                    result,
+                    Err(PqPolicyError::WrongCoinType { global, network })
+                        if global == NetworkType::Main.coin_type()
+                            && network == NETWORK.coin_type()
+                ),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -904,7 +936,11 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(result, Err(PqPolicyError::NoPolicyInputs)));
+            prop_assert!(
+                matches!(result, Err(PqPolicyError::NoPolicyInputs)),
+                "unexpected result: {:?}",
+                result
+            );
         }
     }
 }
