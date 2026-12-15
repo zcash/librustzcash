@@ -51,14 +51,15 @@ use zcash_primitives::transaction::fees::{
 };
 use zcash_protocol::{
     TxId,
-    consensus::{self, BlockHeight, COINBASE_MATURITY_BLOCKS, NetworkUpgrade},
+    consensus::{
+        self, BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade,
+        default_tx_expiry_delta,
+    },
     value::{ZatBalance, Zatoshis},
 };
 use zcash_script::script;
 use zip32::Scope;
 
-#[cfg(not(feature = "spend-index"))]
-use zcash_protocol::consensus::{BranchId, default_tx_expiry_delta};
 #[cfg(feature = "transparent-key-import")]
 use {
     bip32::{PublicKey, PublicKeyBytes},
@@ -3326,18 +3327,21 @@ pub(crate) fn put_received_transparent_utxo<P: consensus::Parameters>(
         None,
     )?;
 
-    let tx_ref = conn.query_row(
-        "SELECT transaction_id FROM transparent_received_outputs WHERE id = :utxo_id",
-        named_params! { ":utxo_id": stored.3.0 },
-        |row| row.get(0).map(TxRef),
-    )?;
-    queue_transparent_spend_detection(
-        conn,
-        params,
-        output.recipient(),
-        tx_ref,
-        output.outpoint().n(),
-    )?;
+    // The PQ path queues spend detection as part of storing the output itself.
+    if output.recipient().is_legacy() {
+        let tx_ref = conn.query_row(
+            "SELECT transaction_id FROM transparent_received_outputs WHERE id = :utxo_id",
+            named_params! { ":utxo_id": stored.3.0 },
+            |row| row.get(0).map(TxRef),
+        )?;
+        queue_transparent_spend_detection(
+            conn,
+            params,
+            output.recipient(),
+            tx_ref,
+            output.outpoint().n(),
+        )?;
+    }
 
     Ok(stored)
 }
@@ -3415,10 +3419,13 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
     params: &P,
     clock: C,
     mut rng: R,
-    address: &TransparentAddress,
+    receiver: TransparentReceiver,
     offset_seconds: u32,
 ) -> Result<Option<SystemTime>, SqliteClientError> {
-    let addr_str = address.encode(params);
+    let (legacy_address, pq_receiver) = match receiver {
+        TransparentReceiver::Legacy(address) => (Some(address.encode(params)), None),
+        TransparentReceiver::PqP2sh(receiver) => (None, Some(receiver.to_bytes())),
+    };
     let now = clock.now();
     let next_check = next_check_time(&mut rng, now, offset_seconds)?;
     let scheduled_next_check = conn
@@ -3429,11 +3436,13 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
                 WHEN :next_check <= IFNULL(transparent_receiver_next_check_time, :next_check) THEN :next_check
                 ELSE IFNULL(transparent_receiver_next_check_time, :next_check)
              END
-             WHERE cached_transparent_receiver_address = :addr_str
+             WHERE cached_transparent_receiver_address = :legacy_address
+                OR cached_pq_p2sh_receiver = :pq_receiver
              RETURNING transparent_receiver_next_check_time",
             named_params! {
                 ":current_time": epoch_seconds(now)?,
-                ":addr_str": addr_str,
+                ":legacy_address": legacy_address,
+                ":pq_receiver": pq_receiver.as_ref().map(|bytes| bytes.as_slice()),
                 ":next_check": epoch_seconds(next_check)?
             },
             |row| row.get::<_, i64>(0),
@@ -3566,7 +3575,7 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
                 ON tros.transparent_received_output_id = tro.id
              WHERE tros.transaction_id IS NULL
              AND addresses.key_scope != :ephemeral_key_scope
-             -- an address-based request cannot name a post-quantum receiver
+             -- PQ spends are covered by the receiver's full history requests.
              AND tro.coin_kind = :legacy_coin_kind
              AND (
                  tro.max_observed_unspent_height IS NULL
@@ -3593,19 +3602,13 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
                         .get::<_, Option<u32>>(1)?
                         .map(BlockHeight::from)
                         .unwrap_or(chain_tip_height);
-                    let max_end_height = block_range_start
-                        + default_tx_expiry_delta(BranchId::for_height(params, block_range_start))
-                        + 1;
-                    Ok::<TransactionDataRequest, SqliteClientError>(
-                        TransactionDataRequest::transactions_involving_address(
-                            address,
-                            block_range_start,
-                            Some(std::cmp::min(chain_tip_height + 1, max_end_height)),
-                            None,
-                            TransactionStatusFilter::Mined,
-                            OutputStatusFilter::All,
-                        ),
-                    )
+                    Ok::<TransactionDataRequest, SqliteClientError>(mined_address_history_request(
+                        params,
+                        TransparentReceiver::from(address),
+                        block_range_start,
+                        chain_tip_height,
+                        None,
+                    ))
                 },
             )?
             .collect::<Result<Vec<_>, _>>()?
@@ -3678,6 +3681,27 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
             .map(TransactionDataRequest::GetStatus),
     );
     Ok(requests)
+}
+
+/// Requests mined address history over at most one default expiry interval, inclusive of both
+/// endpoints, and ending no later than the chain tip.
+fn mined_address_history_request<P: consensus::Parameters>(
+    params: &P,
+    receiver: TransparentReceiver,
+    start: BlockHeight,
+    chain_tip: BlockHeight,
+    request_at: Option<SystemTime>,
+) -> TransactionDataRequest {
+    let expiry_delta = default_tx_expiry_delta(BranchId::for_height(params, start));
+    let end = (chain_tip.min(start + expiry_delta)) + 1;
+    TransactionDataRequest::transactions_involving_address(
+        receiver,
+        start,
+        Some(end),
+        request_at,
+        TransactionStatusFilter::Mined,
+        OutputStatusFilter::All,
+    )
 }
 
 /// Returns the transactions whose mined status the wallet must observe before it can release
@@ -4493,6 +4517,19 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
                 )?;
             }
         }
+    }
+
+    // The shared wallet code queues only legacy outputs. Queue PQ outputs here so the
+    // outpoint remains available to spend-index, even if this wallet is reopened with
+    // another feature configuration.
+    if coin_kind == TransparentCoinKind::PqP2sh {
+        queue_transparent_spend_detection(
+            conn,
+            params,
+            receiver,
+            TxRef(id_tx),
+            output.outpoint().n(),
+        )?;
     }
 
     Ok(Some((account_id, account_uuid, key_scope, utxo_id)))
