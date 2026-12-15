@@ -1859,8 +1859,8 @@ impl Bundle {
 
         // If `bsk` is set on either bundle, the IO Finalizer has run, which means we
         // cannot have differing numbers of actions, and the value sums must match.
-        match (self.bsk.as_mut(), bsk) {
-            (Some(lhs), Some(rhs)) if lhs != &rhs => return None,
+        match (self.bsk.as_ref(), bsk.as_ref()) {
+            (Some(lhs), Some(rhs)) if lhs != rhs => return None,
             (Some(_), _) | (_, Some(_))
                 if self.actions.len() != actions.len() || self.value_sum != value_sum =>
             {
@@ -1984,6 +1984,17 @@ impl Bundle {
                 && merge_optional(&mut lhs.rcv, rcv))
             {
                 return None;
+            }
+        }
+
+        // A bundle with `bsk` has passed the IO Finalizer, which removes the spending keys
+        // of dummy spends, so the combined bundle keeps none of them.
+        if self.bsk.is_none() {
+            self.bsk = bsk;
+        }
+        if self.bsk.is_some() {
+            for action in &mut self.actions {
+                action.spend.dummy_sk = None;
             }
         }
 

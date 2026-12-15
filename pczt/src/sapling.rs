@@ -337,8 +337,8 @@ impl Bundle {
         // If `bsk` is set on either bundle, the IO Finalizer has run, which means we
         // cannot have differing numbers of spends or outputs, and the value balances must
         // match.
-        match (self.bsk.as_mut(), bsk) {
-            (Some(lhs), Some(rhs)) if lhs != &rhs => return None,
+        match (self.bsk.as_ref(), bsk.as_ref()) {
+            (Some(lhs), Some(rhs)) if lhs != rhs => return None,
             (Some(_), _) | (_, Some(_))
                 if self.spends.len() != spends.len()
                     || self.outputs.len() != outputs.len()
@@ -505,6 +505,17 @@ impl Bundle {
                 && merge_map(&mut lhs.proprietary, proprietary))
             {
                 return None;
+            }
+        }
+
+        // A bundle with `bsk` has passed the IO Finalizer, which removes the spending keys
+        // of dummy spends, so the combined bundle keeps none of them.
+        if self.bsk.is_none() {
+            self.bsk = bsk;
+        }
+        if self.bsk.is_some() {
+            for spend in &mut self.spends {
+                spend.dummy_ask = None;
             }
         }
 

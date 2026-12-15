@@ -152,7 +152,12 @@ mod tests {
     };
 
     use super::{Combiner, Error};
-    use crate::{Pczt, common::EXPIRY_DISABLED, roles::creator::Creator, sapling};
+    use crate::{
+        Pczt,
+        common::{EXPIRY_DISABLED, SecretKeyBytes},
+        roles::creator::Creator,
+        sapling,
+    };
 
     /// The largest Sapling value sum that the tests generate.
     const MAX_VALUE_SUM: i128 = 1_000_000;
@@ -336,6 +341,54 @@ mod tests {
             let combined = combine(pczts).unwrap();
             assert_eq!(combined.orchard.anchor, Some(PROVEN_ANCHOR));
             assert_eq!(combined.orchard.zkproof, proof);
+        }
+    }
+
+    /// The binding signing key that the IO Finalizer sets, and the spending key of a dummy
+    /// spend, which the IO Finalizer removes.
+    const BSK: [u8; 32] = [10; 32];
+    const DUMMY_KEY: [u8; 32] = [11; 32];
+
+    #[test]
+    fn a_finalized_sapling_copy_keeps_its_bsk_and_no_dummy_key() {
+        let mut base = empty();
+        let mut spend = sapling_spend();
+        spend.dummy_ask = Some(SecretKeyBytes::new(DUMMY_KEY));
+        base.sapling.spends.push(spend);
+        let mut finalized = empty();
+        finalized.sapling.spends.push(sapling_spend());
+        finalized.sapling.bsk = Some(SecretKeyBytes::new(BSK));
+
+        for pczts in [vec![base.clone(), finalized.clone()], vec![finalized, base]] {
+            let combined = combine(pczts).unwrap();
+
+            assert_eq!(combined.sapling.bsk, Some(SecretKeyBytes::new(BSK)));
+            assert!(combined.sapling.spends[0].dummy_ask.is_none());
+        }
+    }
+
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
+    #[test]
+    fn a_finalized_orchard_copy_keeps_its_bsk_and_no_dummy_key() {
+        let mut base = empty();
+        let mut action = crate::orchard::testing::dummy_action();
+        action.spend.dummy_sk = Some(SecretKeyBytes::new(DUMMY_KEY));
+        base.orchard.actions.push(action);
+        let mut finalized = empty();
+        finalized
+            .orchard
+            .actions
+            .push(crate::orchard::testing::dummy_action());
+        finalized.orchard.bsk = Some(SecretKeyBytes::new(BSK));
+
+        for pczts in [vec![base.clone(), finalized.clone()], vec![finalized, base]] {
+            let combined = combine(pczts).unwrap();
+
+            assert_eq!(combined.orchard.bsk, Some(SecretKeyBytes::new(BSK)));
+            assert!(combined.orchard.actions[0].spend.dummy_sk.is_none());
         }
     }
 
