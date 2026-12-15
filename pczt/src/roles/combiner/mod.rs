@@ -19,6 +19,12 @@ impl Combiner {
 
     /// Combines the PCZTs.
     ///
+    /// The PCZTs are merged in decreasing order of their number of entries. If one PCZT
+    /// has at least as many entries as every other PCZT in each list, the result does not
+    /// depend on the order of the PCZTs. PCZTs that each add entries to a different list
+    /// of the same shielded bundle cannot be combined, because the value sum of the
+    /// combined bundle cannot be computed from theirs.
+    ///
     /// Returns [`Error::IncompatibleLockTimes`] if the PCZTs describe a V7 transaction
     /// and no type of lock time satisfies every legacy and PQ transparent input of the
     /// combined PCZT.
@@ -26,8 +32,9 @@ impl Combiner {
         for pczt in &self.pczts {
             pczt.validate().map_err(Error::InvalidPczt)?;
         }
-        let combined = self
-            .pczts
+        let mut pczts = self.pczts;
+        pczts.sort_by_key(|pczt| core::cmp::Reverse(entry_count(pczt)));
+        let combined = pczts
             .into_iter()
             .try_fold(None, |acc, pczt| match acc {
                 None => Ok(Some(pczt)),
@@ -50,6 +57,25 @@ impl Combiner {
         }
         Ok(combined)
     }
+}
+
+/// The number of entries in the lists of a PCZT that a merge can extend.
+fn entry_count(pczt: &Pczt) -> usize {
+    let Pczt {
+        global: _,
+        transparent,
+        sapling,
+        orchard,
+        ironwood,
+    } = pczt;
+    transparent.inputs.len()
+        + transparent.outputs.len()
+        + transparent.pq_inputs.len()
+        + transparent.pq_outputs.len()
+        + sapling.spends.len()
+        + sapling.outputs.len()
+        + orchard.actions.len()
+        + ironwood.actions.len()
 }
 
 fn merge(lhs: Pczt, rhs: Pczt) -> Result<Pczt, Error> {
@@ -341,6 +367,58 @@ mod tests {
             let combined = combine(pczts).unwrap();
             assert_eq!(combined.orchard.anchor, Some(PROVEN_ANCHOR));
             assert_eq!(combined.orchard.zkproof, proof);
+        }
+    }
+
+    /// A Sapling output with only its effecting data.
+    fn sapling_output() -> sapling::Output {
+        sapling::Output {
+            cv: [4; 32],
+            cmu: [5; 32],
+            ephemeral_key: [6; 32],
+            enc_ciphertext: vec![7],
+            out_ciphertext: vec![8],
+            zkproof: None,
+            recipient: None,
+            value: None,
+            rseed: None,
+            rcv: None,
+            ock: None,
+            zip32_derivation: None,
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    /// The value of the Sapling spend, and of the Sapling output, of the order tests.
+    const SPEND_VALUE: i128 = 10;
+    const OUTPUT_VALUE: i128 = 4;
+
+    #[test]
+    fn combining_does_not_depend_on_the_order_of_the_pczts() {
+        let mut spend_only = empty();
+        spend_only.sapling.spends.push(sapling_spend());
+        spend_only.sapling.value_sum = SPEND_VALUE;
+        let mut output_only = empty();
+        output_only.sapling.outputs.push(sapling_output());
+        output_only.sapling.value_sum = -OUTPUT_VALUE;
+        let mut both = empty();
+        both.sapling.spends.push(sapling_spend());
+        both.sapling.outputs.push(sapling_output());
+        both.sapling.value_sum = SPEND_VALUE - OUTPUT_VALUE;
+        let orders = [
+            [&spend_only, &output_only, &both],
+            [&spend_only, &both, &output_only],
+            [&output_only, &spend_only, &both],
+            [&output_only, &both, &spend_only],
+            [&both, &spend_only, &output_only],
+            [&both, &output_only, &spend_only],
+        ];
+
+        for order in orders {
+            let combined = combine(order.map(Pczt::clone).to_vec()).unwrap();
+
+            assert_eq!(combined.sapling, both.sapling);
         }
     }
 
