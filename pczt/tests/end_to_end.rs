@@ -55,9 +55,9 @@ use zcash_script::script::{self, Evaluable};
 #[cfg(feature = "unstable-pczt-v3")]
 use {
     ::transparent::builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-    ::transparent::pczt::{SpendFinalizerError, VerifyError},
+    ::transparent::pczt::{PqSignatureStatus, SpendFinalizerError, VerifyError},
     pczt::{
-        ExtractError, PqSignatureStatus, PqSignatureStatusError,
+        ExtractError, PqSignatureStatusError,
         common::{LockTimeInput, determine_lock_time},
         roles::{io_finalizer, signer::PqSigningError, tx_extractor},
     },

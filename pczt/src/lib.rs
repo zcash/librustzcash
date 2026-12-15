@@ -145,7 +145,7 @@ pub mod transparent;
     feature = "unstable-pczt-v3",
     any(feature = "io-finalizer", feature = "signer")
 ))]
-pub use pq_signature_status::{PqSignatureStatus, PqSignatureStatusError};
+pub use pq_signature_status::PqSignatureStatusError;
 
 mod validation;
 pub use validation::ValidationError;

@@ -1,12 +1,10 @@
 use alloc::vec::Vec;
 use core::{error::Error, fmt};
 
-use transparent::pczt::SpendFinalizerError;
+use transparent::pczt::{PqSignatureStatus, SpendFinalizerError};
 use zcash_primitives::transaction::sighash::SighashError;
 
 use crate::{ExtractError, Pczt, PqDigestError, pq_signature_digests};
-
-pub use transparent::pczt::PqSignatureStatus;
 
 impl Pczt {
     /// Returns the [`PqSignatureStatus`] of each PQ transparent input, in PQ input order.
