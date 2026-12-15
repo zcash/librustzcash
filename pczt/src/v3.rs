@@ -1,12 +1,27 @@
-//! The unstable PCZT v3 encoding for V7 transactions.
+//! The PCZT v3 encoding for V7 transactions, as specified in [ZIP 374].
 //!
 //! The NU8 transparent, Sapling, Orchard and Ironwood bundle slots are
 //! represented, including post-quantum transparent inputs and outputs.
-//! The wire layout follows the [PCZT v3 draft]. The key origin of a post-quantum key
-//! follows a [later revision] of the draft, which holds the path of the origin as a list.
 //!
-//! [PCZT v3 draft]: https://github.com/zcash/zips/blob/4de7e21cd742abd74196a2622a9d6af02a4225c1/zips/zip-0374.md
-//! [later revision]: https://github.com/zcash/zips/blob/d034f6a92fdff15215d1749e8a673e546dad7ce7/zips/zip-0374.md
+//! # Differences from ZIP 374
+//!
+//! The encoding follows [ZIP 374]. The roles of this crate differ from it in these points:
+//!
+//! - The Spend Finalizer recognizes a threshold body only with 2 to 20 keys, as the draft
+//!   Revision 1 of [ZIP 48] specifies. ZIP 374 gives the threshold body form to bodies
+//!   with 1 to 200 keys. The Spend Finalizer returns an error for a PQ input whose body
+//!   has another form.
+//! - The Spend Finalizer returns an error if a stored signature of a PQ input does not
+//!   verify. ZIP 374 uses the valid signatures, and ignores the others.
+//! - The Spend Finalizer finalizes every PQ input, or returns an error and finalizes none.
+//!   ZIP 374 describes the finalization of each input on its own.
+//! - Decoding rejects data after the end of the encoding. ZIP 374 permits this, and
+//!   states that its reference implementation ignores such data.
+//! - The Signer does not check the `user_address` of an output. ZIP 374 requires a
+//!   Signer to check that the address contains the receiver of the output.
+//!
+//! [ZIP 374]: https://zips.z.cash/zip-0374
+//! [ZIP 48]: https://zips.z.cash/zip-0048
 
 use ::transparent::{
     bundle::pq::{Format, Scheme},

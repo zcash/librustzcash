@@ -706,7 +706,12 @@ pub enum EncodingVersion {
     V1,
     /// The version 2 encoding, produced by [`v2::Pczt::serialize`].
     V2,
-    /// The unstable version 3 encoding.
+    /// The version 3 encoding, produced by [`v3::Pczt::serialize`].
+    #[cfg_attr(
+        not(feature = "transparent"),
+        doc = "",
+        doc = "[`v3::Pczt::serialize`]: Pczt::serialize"
+    )]
     V3,
 }
 
