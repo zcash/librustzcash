@@ -223,7 +223,7 @@ mod tests {
 
     use zcash_script::{
         Opcode, interpreter, op, pattern,
-        pq::{self, SignatureChecker as _},
+        pq::{self, Push, SignatureChecker as _},
         script::{self, Evaluable as _},
     };
     use zpq_blake2_160::{KeyMode, SigningKey, params::N};
@@ -232,8 +232,7 @@ mod tests {
     use crate::{
         address::Script,
         bundle::pq::{
-            self as pq_bundle, Commitment, OP_PUSHDATA2, Output, SIGNING_CONTEXT, Scheme,
-            bonsai::PublicKey,
+            self as pq_bundle, Commitment, Output, SIGNING_CONTEXT, Scheme, bonsai::PublicKey,
         },
     };
 
@@ -426,10 +425,9 @@ mod tests {
         let body = public_key(&key).single_key_body();
         let mut signature = key.sign(&DIGEST, SIGNING_CONTEXT).unwrap().to_vec();
         signature.push(0);
-        // The encoder refuses an oversized argument, so push it by hand before the body.
-        let mut script_sig = vec![OP_PUSHDATA2];
-        script_sig.extend_from_slice(&u16::try_from(signature.len()).unwrap().to_le_bytes());
-        script_sig.extend_from_slice(&signature);
+        // `input_script` refuses an oversized argument, so push it alone before the body.
+        let mut script_sig = Vec::new();
+        Push::new(signature).unwrap().write_to(&mut script_sig);
         script_sig.extend_from_slice(&input_script(&[], &body).0.0);
         assert_eq!(
             output(&body).verify_spend(&Script(script::Code(script_sig)), &checker(DIGEST)),

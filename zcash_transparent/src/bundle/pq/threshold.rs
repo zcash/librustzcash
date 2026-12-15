@@ -25,14 +25,14 @@ use zcash_script::{
     Opcode, op,
     opcode::{Bad, PossiblyBad, PushValue, push_value::LargeValue},
     pattern::push_num,
-    pq::{OP_CHECKPQSIG, OP_CHECKPQSIGADD},
+    pq::{OP_CHECKPQSIG, OP_CHECKPQSIGADD, Push},
     pv,
     script::{self, Evaluable},
 };
 
 use super::{
-    Commitment, Push,
-    bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES},
+    Commitment,
+    bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES, SIGNATURE_PUSH_BYTES},
 };
 
 /// The most keys that a threshold body can have: `MaxCosigners` of the draft Revision 1 of
@@ -324,12 +324,10 @@ impl ThresholdBody {
     /// [`Self::required`] signatures: the shortest push of each signature, an empty
     /// argument for each other key, then the shortest push of the body.
     pub fn spend_script_size(&self) -> usize {
-        let signature = [0; SIGNATURE_BYTES];
-        let body = self.to_body().0;
         let signers = usize::from(self.required);
-        signers * Push::shortest(&signature).len(&signature)
-            + (self.keys.len() - signers) * Push::shortest(&[]).len(&[])
-            + Push::shortest(&body).len(&body)
+        signers * SIGNATURE_PUSH_BYTES
+            + (self.keys.len() - signers) * Push::encoded_len_of(&[])
+            + Push::encoded_len_of(&self.to_body().0)
     }
 
     /// Returns the arguments of an input script that spends this body, before the body
@@ -417,7 +415,7 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{vec, vec::Vec};
+    use alloc::vec::Vec;
 
     use zcash_script::script;
 

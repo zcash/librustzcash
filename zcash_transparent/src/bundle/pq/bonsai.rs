@@ -12,9 +12,7 @@
 use alloc::boxed::Box;
 use core::fmt;
 
-use zcash_script::pq::OP_CHECKPQSIG;
-
-use super::MAX_DIRECT_PUSH;
+use zcash_script::pq::{OP_CHECKPQSIG, Push};
 
 #[cfg(feature = "pq-verification")]
 use super::{SIGNATURE_DIGEST_BYTES, SIGNING_CONTEXT};
@@ -36,6 +34,15 @@ pub const SINGLE_KEY_BODY_BYTES: usize = 1 + PUBLIC_KEY_BYTES + 1;
 pub const SECRET_BYTES: usize = 40;
 /// The size of the public seed `S` from which a key is generated.
 pub const PUBLIC_SEED_BYTES: usize = 20;
+
+/// The size of the shortest push of a Bonsai signature.
+pub(crate) const SIGNATURE_PUSH_BYTES: usize = Push::encoded_len_of(&[0; SIGNATURE_BYTES]);
+/// The size of the shortest push of a single-key body.
+pub(crate) const SINGLE_KEY_BODY_PUSH_BYTES: usize =
+    Push::encoded_len_of(&[0; SINGLE_KEY_BODY_BYTES]);
+
+/// The longest item that a single opcode byte pushes directly; the opcode is its length.
+const MAX_DIRECT_PUSH: usize = 0x4b;
 
 // A direct push's opcode is the length it pushes, and this bound keeps the cast in
 // `PUSH_PUBLIC_KEY` from truncating.
