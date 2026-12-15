@@ -56,8 +56,10 @@
 //!   method calls the protocol crate's code to check that argument.
 //!
 //! The optional `zip48` module checks a [ZIP 48] multisig policy that a PCZT stores in
-//! its proprietary fields. The module uses `zcash_keys` to derive keys and
-//! scripts, and does not implement either itself.
+//! its proprietary fields. With `unstable-pczt-v3`, its `pq` submodule checks a PCZT
+//! against the post-quantum wallet policy of ZIP 48 Revision 1, which the signer holds.
+//! The module uses `zcash_keys` to derive keys and scripts, to read key origins, and for
+//! the policy type, and does not implement any of them itself.
 //!
 //! The `user_address` field of an output holds the address that a wallet shows to its
 //! user for that output. No role compares a `user_address` with the recipient of its

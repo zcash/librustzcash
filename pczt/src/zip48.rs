@@ -39,6 +39,9 @@ use crate::{Pczt, common::Global, roles::updater::Updater};
 #[cfg(zcash_unstable = "nutachyon")]
 use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 
+#[cfg(feature = "unstable-pczt-v3")]
+pub mod pq;
+
 /// The global proprietary field holding the account's BIP 389 multipath descriptor.
 ///
 /// The value is UTF-8, in the form `zcash_keys::keys::transparent::zip48::FullViewingKey::multipath_descriptor`

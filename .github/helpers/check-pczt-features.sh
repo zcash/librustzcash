@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 # The empty entry checks the crate with no features at all.
-features=('' orchard sapling spend-finalizer zcp-builder signer io-finalizer tx-extractor)
+features=('' orchard sapling spend-finalizer zcp-builder signer io-finalizer tx-extractor zip-48)
 
 for mode in legacy v3; do
   for feature in "${features[@]}"; do

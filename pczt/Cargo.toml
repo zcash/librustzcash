@@ -215,6 +215,7 @@ internal-tests = [
     "transparent",
     "tx-extractor",
     "zcash_keys?/pq-transparent",
+    "zcash_keys?/test-dependencies",
     "zcash_script/signature-validation",
     "zcp-builder",
 ]
