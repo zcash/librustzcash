@@ -286,16 +286,19 @@ mod v7_policy_tests {
 
 #[cfg(all(test, feature = "unstable-pczt-v3", feature = "signer"))]
 mod pq_policy_tests {
-    use alloc::{collections::BTreeMap, vec::Vec};
+    use alloc::{collections::BTreeMap, string::ToString, vec::Vec};
+    use core::error::Error as StdError;
 
     use ::transparent::{
         bundle::pq::{
-            Commitment, Format, SIGNING_CONTEXT, Scheme, bonsai, threshold::ThresholdBody,
+            Commitment, Format, SIGNING_CONTEXT, Scheme,
+            bonsai::{self, testing::arb_public_key},
+            threshold::{MIN_KEYS, ThresholdBody},
         },
         pczt::SpendFinalizerError,
         sighash::{SighashPolicy, SighashType},
     };
-    use proptest::prelude::*;
+    use proptest::{collection, prelude::*};
     use zcash_protocol::{
         PoolType,
         consensus::{BlockHeight, BranchId},
@@ -322,19 +325,34 @@ mod pq_policy_tests {
     /// Bytes that are not a valid Bonsai signature for any key and digest.
     const INVALID_SIGNATURE: [u8; bonsai::SIGNATURE_BYTES] = [0; bonsai::SIGNATURE_BYTES];
 
+    /// The most keys of a threshold body in the finalization property test. Each key costs
+    /// a key generation and a signature per case.
+    const MAX_TEST_KEYS: usize = 4;
+
+    /// The secret and the public seed of a Bonsai signing key.
+    type KeySeed = ([u8; bonsai::SECRET_BYTES], [u8; bonsai::PUBLIC_SEED_BYTES]);
+
     /// Generates the secret and the public seed of a Bonsai signing key.
-    fn arb_key_seed()
-    -> impl Strategy<Value = ([u8; bonsai::SECRET_BYTES], [u8; bonsai::PUBLIC_SEED_BYTES])> {
+    fn arb_key_seed() -> impl Strategy<Value = KeySeed> {
         (
             any::<[u8; bonsai::SECRET_BYTES]>(),
             any::<[u8; bonsai::PUBLIC_SEED_BYTES]>(),
         )
     }
 
+    /// Generates the key seeds of a threshold body of [`MIN_KEYS`] to [`MAX_TEST_KEYS`]
+    /// keys, a threshold from 1 to the number of keys, and for each key whether it signs.
+    fn arb_threshold_signing() -> impl Strategy<Value = (Vec<KeySeed>, u8, Vec<bool>)> {
+        collection::vec(arb_key_seed(), MIN_KEYS..=MAX_TEST_KEYS).prop_flat_map(|seeds| {
+            let key_count =
+                u8::try_from(seeds.len()).expect("`MAX_TEST_KEYS` is at most `u8::MAX`");
+            let signs = collection::vec(any::<bool>(), seeds.len());
+            (Just(seeds), 1..=key_count, signs)
+        })
+    }
+
     /// Returns the signing key with the given secret and public seed.
-    fn signing_key(
-        (mut secret, public_seed): ([u8; bonsai::SECRET_BYTES], [u8; bonsai::PUBLIC_SEED_BYTES]),
-    ) -> SigningKey {
+    fn signing_key((mut secret, public_seed): KeySeed) -> SigningKey {
         SigningKey::from_seed(KeyMode::Regular, &mut secret, public_seed)
     }
 
@@ -530,6 +548,17 @@ mod pq_policy_tests {
             let status = pczt.pq_signature_status();
             let finalized = SpendFinalizer::new(pczt).finalize_spends();
 
+            let status_source = status
+                .as_ref()
+                .err()
+                .and_then(StdError::source)
+                .map(ToString::to_string);
+            let exp_source = SpendFinalizerError::InvalidPqSignature {
+                input_index: 1,
+                key: surplus_key,
+            }
+            .to_string();
+            prop_assert_eq!(status_source, Some(exp_source));
             prop_assert!(matches!(
                 status,
                 Err(PqSignatureStatusError::Input {
@@ -546,6 +575,110 @@ mod pq_policy_tests {
                     SpendFinalizerError::InvalidPqSignature { input_index: 1, key }
                 )) if key == surplus_key
             ),
+                "{:?}",
+                finalized
+            );
+        }
+
+        #[test]
+        fn pq_signature_status_predicts_finalization(
+            (seeds, required, signs) in arb_threshold_signing(),
+            prevout_txid in any::<[u8; 32]>(),
+        ) {
+            let members = seeds.into_iter().map(signing_key).collect::<Vec<_>>();
+            let member_keys = members
+                .iter()
+                .map(|key| bonsai::PublicKey::from_array(key.public_key()))
+                .collect::<Vec<_>>();
+            let threshold = ThresholdBody::new(required, member_keys.clone());
+            // Two equal keys among the random ones are vanishingly rare.
+            prop_assume!(threshold.is_ok());
+            let threshold = threshold.unwrap();
+            let mut pczt = empty_v7_pczt();
+            pczt.transparent
+                .pq_inputs
+                .push(pq_input(prevout_txid, 0, threshold.to_body().0));
+            let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(0).unwrap();
+            for (key, signs) in members.iter().zip(&signs) {
+                if *signs {
+                    let signature = key.sign(&digest, SIGNING_CONTEXT).unwrap();
+                    pczt.transparent.pq_inputs[0]
+                        .partial_signatures
+                        .insert(key.public_key(), signature);
+                }
+            }
+            let signers = member_keys
+                .iter()
+                .zip(&signs)
+                .filter_map(|(key, signs)| signs.then_some(*key))
+                .collect::<Vec<_>>();
+            let (exp_signed, exp_missing): (Vec<_>, Vec<_>) = threshold
+                .keys()
+                .iter()
+                .copied()
+                .partition(|key| signers.contains(key));
+            let exp_complete = signers.len() >= usize::from(required);
+
+            let status = pczt.pq_signature_status().unwrap();
+            let finalized = SpendFinalizer::new(pczt).finalize_spends();
+
+            prop_assert_eq!(status.len(), 1);
+            prop_assert_eq!(status[0].required(), required);
+            prop_assert_eq!(status[0].signed_keys(), &exp_signed[..]);
+            prop_assert_eq!(status[0].missing_keys(), &exp_missing[..]);
+            prop_assert_eq!(status[0].is_complete(), exp_complete);
+            if exp_complete {
+                prop_assert!(finalized.is_ok(), "{:?}", finalized.err());
+            } else {
+                prop_assert!(
+                    matches!(
+                        finalized,
+                        Err(Error::TransparentFinalize(
+                            SpendFinalizerError::MissingPqSignatures {
+                                input_index: 0,
+                                found,
+                                required: found_required,
+                            }
+                        )) if found == signers.len() && found_required == required
+                    ),
+                    "{:?}",
+                    finalized
+                );
+            }
+        }
+
+        #[test]
+        fn pq_inputs_require_a_v7_transaction(
+            key in arb_public_key(),
+            prevout_txid in any::<[u8; 32]>(),
+        ) {
+            let expiry_height = u32::from(NO_EXPIRY);
+            // NU7 selects the version 6 transaction format.
+            let mut pczt =
+                Creator::new(BranchId::Nu7.into(), expiry_height, COIN_TYPE, None, None)
+                    .unwrap()
+                    .build()
+                    .unwrap();
+            let body = key.single_key_body();
+            pczt.transparent
+                .pq_inputs
+                .push(pq_input(prevout_txid, 0, body.to_vec()));
+
+            let status = pczt.pq_signature_status();
+            let finalized = SpendFinalizer::new(pczt).finalize_spends();
+
+            prop_assert!(
+                matches!(
+                    status,
+                    Err(PqSignatureStatusError::Extract(ExtractError::InvalidPczt(
+                        ValidationError::PqRequiresV7
+                    )))
+                ),
+                "{:?}",
+                status
+            );
+            prop_assert!(
+                matches!(finalized, Err(Error::InvalidPczt(ValidationError::PqRequiresV7))),
                 "{:?}",
                 finalized
             );
