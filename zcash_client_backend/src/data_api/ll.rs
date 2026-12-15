@@ -221,16 +221,13 @@ pub trait LowLevelWalletRead {
         address: &TransparentAddress,
     ) -> Result<Option<(Self::AccountId, Option<TransparentKeyScope>)>, Self::Error>;
 
-    /// Returns the account that stores this post-quantum P2SH receiver, if any.
-    ///
-    /// Backends that do not store PQ receivers return `None`.
+    /// Returns the account that stores the post-quantum P2SH receiver `receiver`, or `None` if
+    /// no account of the wallet stores it.
     #[cfg(feature = "transparent-inputs")]
     fn find_account_for_pq_p2sh_receiver(
         &self,
-        _receiver: &PqP2shReceiver,
-    ) -> Result<Option<Self::AccountId>, Self::Error> {
-        Ok(None)
-    }
+        receiver: &PqP2shReceiver,
+    ) -> Result<Option<Self::AccountId>, Self::Error>;
 
     /// Finds the set of accounts that either provide inputs to or receive outputs from any of the
     /// provided transactions.

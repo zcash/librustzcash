@@ -1051,8 +1051,9 @@ where
         outputs
     };
 
-    // Backends may already hold a PQ coin (e.g. from a UTXO query) without implementing receiver
-    // lookup. Retain enhancement and prevout retrieval for that case.
+    // The wallet may already hold a PQ coin of this transaction, for example from
+    // `put_received_transparent_utxo`, even if no output above pays a stored receiver. The
+    // transaction then still involves the wallet.
     #[cfg(feature = "transparent-inputs")]
     let has_recorded_pq_output = wallet_transparent_outputs.is_empty()
         && !wallet_db
