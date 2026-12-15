@@ -55,8 +55,9 @@ use zcash_script::script::{self, Evaluable};
 #[cfg(feature = "unstable-pczt-v3")]
 use {
     ::transparent::builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
+    ::transparent::pczt::{SpendFinalizerError, VerifyError},
     pczt::{
-        ExtractError,
+        ExtractError, PqSignatureStatus, PqSignatureStatusError,
         common::{LockTimeInput, determine_lock_time},
         roles::{io_finalizer, signer::PqSigningError, tx_extractor},
     },
@@ -1232,6 +1233,14 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
         .unwrap();
     check_v3_round_trip(&pczt);
 
+    let status = |pczt: &Pczt| {
+        let [status]: [PqSignatureStatus; 1] = pczt
+            .pq_signature_status(SighashPolicy::ALL_ONLY)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        status
+    };
     let sign = |pczt: Pczt, (signer, key): &(OneKeyPqSigner, pq::bonsai::PublicKey)| {
         let mut signer_role = Signer::new(pczt).unwrap();
         signer_role.sign_pq_keys(&[(0, *key)], signer).unwrap();
@@ -1244,20 +1253,56 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
         signer_role.sign_pq_keys(&[(0, outsider.1)], &outsider.0),
         Err(PqSigningError::KeyNotInBody(0))
     ));
+
+    let unsigned = status(&pczt);
+    assert_eq!(unsigned.required(), 2);
+    assert!(unsigned.signed_keys().is_empty());
+    assert_eq!(unsigned.missing_keys(), threshold.keys());
+    assert!(!unsigned.is_complete());
+
     // One signature of a 2-of-3 is not enough.
+    let one_signed = sign(pczt.clone(), &members[0]);
+    let one_signature = status(&one_signed);
+    let exp_missing: Vec<_> = threshold
+        .keys()
+        .iter()
+        .copied()
+        .filter(|key| *key != members[0].1)
+        .collect();
+    assert_eq!(one_signature.required(), 2);
+    assert_eq!(one_signature.signed_keys(), &[members[0].1]);
+    assert_eq!(one_signature.missing_keys(), exp_missing);
+    assert!(!one_signature.is_complete());
     assert!(
-        SpendFinalizer::new(sign(pczt.clone(), &members[1]))
+        SpendFinalizer::new(one_signed.clone())
             .finalize_spends()
             .is_err()
     );
-    let combined = Combiner::new(vec![
-        sign(pczt.clone(), &members[0]),
-        sign(pczt, &members[2]),
-    ])
-    .combine()
-    .unwrap();
+
+    let combined = Combiner::new(vec![one_signed, sign(pczt, &members[2])])
+        .combine()
+        .unwrap();
     check_v3_round_trip(&combined);
+    let two_signatures = status(&combined);
+    let exp_signed: Vec<_> = threshold
+        .keys()
+        .iter()
+        .copied()
+        .filter(|key| *key != members[1].1)
+        .collect();
+    assert_eq!(two_signatures.required(), 2);
+    assert_eq!(two_signatures.signed_keys(), exp_signed);
+    assert_eq!(two_signatures.missing_keys(), &[members[1].1]);
+    assert!(two_signatures.is_complete());
+
     let finalized = SpendFinalizer::new(combined).finalize_spends().unwrap();
+    assert!(matches!(
+        finalized.pq_signature_status(SighashPolicy::ALL_ONLY),
+        Err(PqSignatureStatusError::Input {
+            index: 0,
+            error: SpendFinalizerError::InvalidPqBody(VerifyError::MissingPqBody),
+        })
+    ));
     let sighashes = V7SighashData::from_transaction(
         &finalized.clone().into_effects().unwrap(),
         &(),

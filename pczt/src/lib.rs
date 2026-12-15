@@ -133,8 +133,19 @@ pub mod common;
 pub mod orchard;
 #[cfg(feature = "pq-key-request")]
 pub mod pq_key_request;
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+mod pq_signature_status;
 pub mod sapling;
 pub mod transparent;
+
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+pub use pq_signature_status::{PqSignatureStatus, PqSignatureStatusError};
 
 mod validation;
 pub use validation::ValidationError;
@@ -900,11 +911,10 @@ impl Pczt {
         self.validate().map_err(ExtractError::InvalidPczt)?;
         self.validate_empty_balances()
             .map_err(ExtractError::InvalidPczt)?;
-        // This function checks only the range of each V7 shielded delta. The IO
-        // Finalizer, the Signer and the Spend Finalizer check the sign before they
-        // call this function. The Transaction Extractor reports a negative Sapling
-        // or Orchard delta as a V7 consensus error after it extracts the bundles.
-        // The other callers, such as `Pczt::into_effects`, do not check the sign.
+        // This function checks only the range of each V7 shielded delta. Callers that
+        // prepare or verify V7 PQ signatures also check the sign before extraction.
+        // The Transaction Extractor reports a negative Sapling or Orchard delta as a
+        // V7 consensus error after it extracts the bundles.
         self.validate_v7_shielded_ranges()
             .map_err(ExtractError::InvalidPczt)?;
         let Pczt {
@@ -1123,11 +1133,15 @@ impl Pczt {
         )
     }
 
-    /// Returns the [`SignatureStatus`] of each transparent spend of this PCZT, in order, as
-    /// determined by [`Input::signature_status`] under `sighash_policy`.
+    /// Returns the [`SignatureStatus`] of each legacy transparent spend of this PCZT,
+    /// in order, as determined by [`Input::signature_status`] under `sighash_policy`.
     ///
-    /// The transparent spends can be finalized once every status is complete. A PCZT without
-    /// transparent spends has no statuses.
+    /// The legacy transparent spends can be finalized once every status is complete.
+    /// A PCZT without legacy transparent spends has no statuses.
+    #[cfg_attr(
+        feature = "unstable-pczt-v3",
+        doc = "Use [`Self::pq_signature_status`] for PQ transparent spends."
+    )]
     ///
     /// Returns an error if the transaction's effects cannot be extracted from this PCZT, or
     /// if the status of a transparent spend cannot be determined; see
@@ -1184,8 +1198,8 @@ impl Pczt {
     }
 }
 
-/// Errors that can occur while determining the signature status of a PCZT's transparent
-/// spends.
+/// Errors that can occur while determining the signature status of a PCZT's legacy
+/// transparent spends.
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 #[derive(Debug)]
 #[non_exhaustive]
