@@ -377,6 +377,9 @@ impl ZcashAddress {
 
     /// Returns whether or not this address contains or corresponds to the given unified address
     /// receiver.
+    ///
+    /// This method does not compare the network of the address. To check an address that
+    /// another party supplied, use [`Self::matches_receiver_on`].
     pub fn matches_receiver(&self, receiver: &Receiver) -> bool {
         match (&self.kind, receiver) {
             (AddressKind::Unified(ua), r) => ua.contains_receiver(r),
@@ -386,6 +389,23 @@ impl ZcashAddress {
             (AddressKind::P2sh(d), Receiver::P2sh(r)) => r == d,
             _ => false,
         }
+    }
+
+    /// Returns whether this address is an address of a given network that holds a given
+    /// receiver.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: `net` is the network that the address must belong to. `receiver` is the
+    ///   receiver that the address must hold.
+    /// - Outputs: `true` if this address is an address of `net`, and the address either is
+    ///   `receiver` or is a Unified Address that contains `receiver`. `false` otherwise.
+    ///   - The Sprout and transparent address encodings use the same prefixes on Testnet
+    ///     and on Regtest, so an address of those kinds with a Testnet encoding is also an
+    ///     address of Regtest.
+    ///   - A TEX address is the P2PKH receiver with the same public key hash.
+    /// - Side effects: None.
+    pub fn matches_receiver_on(&self, net: NetworkType, receiver: &Receiver) -> bool {
+        self.is_on_network(net) && self.matches_receiver(receiver)
     }
 }
 
@@ -463,6 +483,55 @@ pub mod testing {
             )
         ) -> ZcashAddress {
             ZcashAddress { net, kind }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::{array::uniform20, collection::vec, prelude::*};
+    use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
+
+    use crate::{ToAddress, ZcashAddress, unified::Receiver};
+
+    /// The length of a raw Sapling payment address.
+    const SAPLING_ADDRESS_BYTES: usize = 43;
+
+    /// Returns whether `net` uses the transparent encodings of `address_net`: Testnet and
+    /// Regtest share them.
+    fn shares_transparent_encoding(address_net: NetworkType, net: NetworkType) -> bool {
+        let is_test = |n| matches!(n, NetworkType::Test | NetworkType::Regtest);
+        address_net == net || (is_test(address_net) && is_test(net))
+    }
+
+    proptest! {
+        #[test]
+        fn a_transparent_address_matches_its_receiver_on_the_networks_of_its_encoding(
+            address_net in arb_network_type(),
+            net in arb_network_type(),
+            key_hash in uniform20(any::<u8>()),
+        ) {
+            let address = ZcashAddress::from_transparent_p2pkh(address_net, key_hash);
+
+            let matches = address.matches_receiver_on(net, &Receiver::P2pkh(key_hash));
+
+            let exp_matches = shares_transparent_encoding(address_net, net);
+            prop_assert_eq!(matches, exp_matches);
+        }
+
+        #[test]
+        fn a_sapling_address_matches_its_receiver_only_on_its_own_network(
+            address_net in arb_network_type(),
+            net in arb_network_type(),
+            raw in vec(any::<u8>(), SAPLING_ADDRESS_BYTES),
+        ) {
+            let raw: [u8; SAPLING_ADDRESS_BYTES] = raw.try_into().unwrap();
+            let address = ZcashAddress::from_sapling(address_net, raw);
+
+            let matches = address.matches_receiver_on(net, &Receiver::Sapling(raw));
+
+            let exp_matches = net == address_net;
+            prop_assert_eq!(matches, exp_matches);
         }
     }
 }

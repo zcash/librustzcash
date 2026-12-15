@@ -30,6 +30,7 @@ proptest = { workspace = true, optional = true }
 [dev-dependencies]
 assert_matches.workspace = true
 proptest.workspace = true
+zcash_protocol = { workspace = true, features = ["test-dependencies"] }
 
 [features]
 default = ["std"]
