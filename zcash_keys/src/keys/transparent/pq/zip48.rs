@@ -350,13 +350,17 @@ impl PqWalletPolicy {
     /// Checks the keys of the cosigners of `signer`'s seed, as ZIP 48 requires before a
     /// wallet accepts a policy or an update.
     ///
-    /// - Preconditions: none.
+    /// - Preconditions: if `previous` is given, this wallet accepted `previous` after this
+    ///   method returned `Ok` for it, with the same seed and network. This method does not
+    ///   check the keys of `previous` again, so a `previous` that the wallet did not check
+    ///   lets wrong keys pass.
     /// - Inputs: `signer` holds the seed of this wallet. `network` is the network of the
     ///   policy. `previous` is the policy that this wallet accepted before, if this policy
-    ///   is an update of it.
-    /// - Outputs: `Ok(())` if, at each key index at which this policy defines an address and
-    ///   `previous` does not, the key that the seed derives for each cosigner of the seed
-    ///   equals that cosigner's key in this policy. The errors are:
+    ///   is an update of it, and `None` otherwise.
+    /// - Outputs: `Ok(())` if, for each cosigner of the seed, each key that this policy has
+    ///   and `previous` does not equals the key that the seed derives at its key index. The
+    ///   check covers the keys at key indices at which the policy defines no address yet.
+    ///   The errors are:
     ///   - [`OwnKeyError::NotAnUpdate`] if `previous` is given and this policy does not
     ///     [extend](Self::extends) it;
     ///   - [`OwnKeyError::NotACosigner`] if no cosigner of this policy has the fingerprint
@@ -371,11 +375,9 @@ impl PqWalletPolicy {
         network: NetworkType,
         previous: Option<&PqWalletPolicy>,
     ) -> Result<(), OwnKeyError> {
-        let checked_count = match previous {
-            Some(previous) if !self.extends(previous) => return Err(OwnKeyError::NotAnUpdate),
-            Some(previous) => previous.address_count(),
-            None => 0,
-        };
+        if previous.is_some_and(|previous| !self.extends(previous)) {
+            return Err(OwnKeyError::NotAnUpdate);
+        }
         let seed_fingerprint = signer.seed_fingerprint();
         let own = self
             .cosigners
@@ -386,10 +388,15 @@ impl PqWalletPolicy {
             return Err(OwnKeyError::NotACosigner);
         }
         for cosigner in own {
-            for index in checked_count..self.address_count() {
-                // An index below `address_count` is below 2^31.
-                let key_index =
-                    PqKeyIndex::from_u32(index).expect("an address index is below 2^31");
+            let checked_count = previous
+                .and_then(|previous| previous.cosigner(&cosigner.id))
+                .map_or(0, |earlier| earlier.keys.len());
+            for position in checked_count..cosigner.keys.len() {
+                // `KeyBatch::new` keeps every key index of a policy below 2^31.
+                let key_index = u32::try_from(position)
+                    .ok()
+                    .and_then(PqKeyIndex::from_u32)
+                    .expect("every key of a policy has a key index below 2^31");
                 let origin = PqKeyOrigin::zip48_threshold(
                     network,
                     cosigner.id.account,
@@ -1018,11 +1025,51 @@ mod tests {
         }
 
         #[test]
-        fn an_update_checks_only_the_new_addresses() {
+        fn a_wrong_own_key_above_the_shortest_list_fails() {
             let own = derived_keys(OWN_SEED);
             let other = derived_keys(OTHER_SEED);
-            // The previous policy has the other cosigner's key at index 0 for this wallet;
-            // the wallet accepted that policy before, so the update does not check index 0.
+            // The policy defines an address only at index 0, and the own key at index 1 is
+            // wrong.
+            let policy = policy(&[own[0], other[1]], &[other[0]]);
+
+            let result = policy.check_own_keys(&signer(OWN_SEED), NetworkType::Test, None);
+
+            assert_eq!(
+                result,
+                Err(OwnKeyError::KeyMismatch {
+                    cosigner: id(OWN_SEED),
+                    index: key_index(1),
+                })
+            );
+        }
+
+        #[test]
+        fn an_update_that_adds_only_own_keys_checks_them() {
+            let own = derived_keys(OWN_SEED);
+            let other = derived_keys(OTHER_SEED);
+            let previous = policy(&own[..1], &other[..1]);
+            let updated = previous
+                .extend(&[key_batch(id(OWN_SEED), 1, &[other[1]])])
+                .unwrap();
+
+            let result =
+                updated.check_own_keys(&signer(OWN_SEED), NetworkType::Test, Some(&previous));
+
+            assert_eq!(
+                result,
+                Err(OwnKeyError::KeyMismatch {
+                    cosigner: id(OWN_SEED),
+                    index: key_index(1),
+                })
+            );
+        }
+
+        #[test]
+        fn an_update_checks_only_the_new_own_keys() {
+            let own = derived_keys(OWN_SEED);
+            let other = derived_keys(OTHER_SEED);
+            // The previous policy has a wrong own key at index 0. This method does not check
+            // the keys of `previous` again, so the update passes.
             let previous = policy(&[other[0]], &[own[0]]);
             let updated = previous
                 .extend(&[
