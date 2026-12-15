@@ -444,8 +444,8 @@ mod tests {
     use transparent::{
         address::Script,
         bundle::{
-            Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, TxOut, pq,
-            testing::arb_outpoint,
+            Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, TxIn,
+            TxOut, pq, testing::arb_outpoint,
         },
     };
     use zcash_address::unified::{
@@ -456,8 +456,8 @@ mod tests {
     use zcash_client_backend::{
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, Balance, CoinbaseFilter,
-            InputSource as _, TargetValue, TransactionDataRequest, TransparentKeyOrigin,
-            WalletRead, WalletWrite,
+            InputSource as _, SentTransaction, SentTransactionOutput, TargetValue,
+            TransactionDataRequest, TransparentKeyOrigin, WalletRead, WalletWrite,
             testing::{TestBuilder, TestState},
             wallet::{
                 ConfirmationsPolicy, TargetHeight, decrypt_and_store_transaction,
@@ -465,7 +465,10 @@ mod tests {
             },
         },
         fees::StandardFeeRule,
-        wallet::{WalletTransparentCoin, WalletTransparentOutput, testing::arb_pq_wallet_output},
+        wallet::{
+            Recipient, WalletTransparentCoin, WalletTransparentOutput,
+            testing::arb_pq_wallet_output,
+        },
     };
     use zcash_keys::{
         address::{Address, TransparentReceiver, UnifiedAddress},
@@ -480,7 +483,7 @@ mod tests {
         transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
     };
     use zcash_protocol::{
-        TxId,
+        PoolType, TxId,
         consensus::{BlockHeight, BranchId, Parameters as _},
         local_consensus::LocalNetwork,
         value::{ZatBalance, Zatoshis, testing::arb_zatoshis},
@@ -513,6 +516,9 @@ mod tests {
     };
 
     type TestStateT = TestState<BlockCache, TestDb, LocalNetwork>;
+
+    /// The sequence number of an input that does not use a relative lock time.
+    const FINAL_SEQUENCE: u32 = u32::MAX;
 
     fn receiver(byte: u8) -> PqP2shReceiver {
         PqP2shReceiver::from_parts(PqScheme::BONSAI, [byte; 32])
@@ -1620,10 +1626,6 @@ mod tests {
         coin: pq::Output<Zatoshis>,
         expiry_height: BlockHeight,
     ) -> Transaction {
-        /// The lock time of a transaction that any block can include.
-        const NO_LOCK_TIME: u32 = 0;
-        /// The sequence number of an input that does not use a relative lock time.
-        const FINAL_SEQUENCE: u32 = u32::MAX;
         let value = coin.value();
         let input = pq::Input::new(prevout.clone(), Script::default(), FINAL_SEQUENCE).unwrap();
         let bundle = TransparentBundle::from_parts(
@@ -1633,12 +1635,24 @@ mod tests {
             vec![coin],
             TransparentAuthorized,
         );
+        transparent_payment(bundle, &prevout, value, expiry_height)
+    }
+
+    /// Builds a transparent-only V7 fixture with a single input of known value.
+    fn transparent_payment(
+        bundle: TransparentBundle<TransparentAuthorized, Zatoshis>,
+        prevout: &OutPoint,
+        input_value: Zatoshis,
+        expiry_height: BlockHeight,
+    ) -> Transaction {
+        /// The lock time of a transaction that any block can include.
+        const NO_LOCK_TIME: u32 = 0;
         TransactionData::from_parts_v7(
             BranchId::Nu8,
             NO_LOCK_TIME,
             expiry_height,
             ZatBalance::zero(),
-            |outpoint| (outpoint == &prevout).then_some(value),
+            |outpoint| (outpoint == prevout).then_some(input_value),
             Zatoshis::ZERO,
             Zatoshis::ZERO,
             Some(bundle),
@@ -1912,6 +1926,146 @@ mod tests {
                 let (_, pq_balance) = per_receiver[&TransparentReceiver::from(receiver)];
                 prop_assert_eq!(&pq_balance, balance.pq_balance());
             }
+        }
+
+        #[test]
+        fn store_created_pq_outputs_for_each_wallet_recipient(
+            receivers in prop::array::uniform3(arb_pq_p2sh_receiver())
+                .prop_filter("three distinct recipients", |[a, b, c]| a != b && a != c && b != c),
+            prevout in arb_outpoint(),
+        ) {
+            let mut st = setup();
+            let sender = st.test_account().unwrap().id();
+            let [own, other, unowned] = receivers;
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(sender, PqKeyIndex::ZERO, &[own])
+                .unwrap();
+            let other_uivk = pq_only_uivk(&st, &[other]);
+            let other_account = import_uivk_account(&mut st, other_uivk);
+            let legacy_address = st.wallet()
+                .get_transparent_receivers(sender, false, false)
+                .unwrap()
+                .keys()
+                .find_map(|receiver| receiver.legacy().copied())
+                .unwrap();
+
+            let target_height = next_height(&st);
+            let fee = zip317::marginal_fee(st.network(), target_height.into());
+            let output_value = (fee + fee).unwrap();
+            let input_value = (output_value + output_value + output_value + output_value).unwrap();
+            let legacy_script = legacy_address.script();
+            let input_coin = TxOut::new(input_value, legacy_script.clone().into());
+            let mined_height = st.wallet().chain_height().unwrap();
+            let input = WalletTransparentOutput::from_parts(
+                prevout.clone(), input_coin, mined_height, Some(sender), None, None,
+            )
+            .unwrap();
+            st.wallet_mut().put_received_transparent_utxo(&input).unwrap();
+
+            let legacy_output = TxOut::new(output_value, legacy_script.into());
+            let pq_outputs = receivers.map(|receiver| pq_coin(receiver, output_value));
+            let legacy_input = TxIn::from_parts(prevout.clone(), Script::default(), FINAL_SEQUENCE);
+            let bundle = TransparentBundle::from_parts(
+                vec![legacy_input],
+                vec![legacy_output],
+                vec![],
+                Vec::from(pq_outputs.clone()),
+                TransparentAuthorized,
+            );
+            let tx = transparent_payment(bundle, &prevout, input_value, target_height.into());
+            let txid = tx.txid();
+            let payment_receivers = [
+                TransparentReceiver::from(legacy_address),
+                TransparentReceiver::from(own),
+                TransparentReceiver::from(other),
+                TransparentReceiver::from(unowned),
+            ];
+            let outputs = payment_receivers
+                .into_iter()
+                .enumerate()
+                .map(|(index, receiver)| {
+                    let recipient = Recipient::External {
+                        recipient_address: Address::from(receiver).to_zcash_address(st.network()),
+                        output_pool: PoolType::Transparent,
+                    };
+                    SentTransactionOutput::from_parts(index, recipient, output_value, None)
+                })
+                .collect::<Vec<_>>();
+            let sent = [SentTransaction::new(
+                &tx,
+                time::OffsetDateTime::UNIX_EPOCH,
+                target_height,
+                sender,
+                &outputs,
+                Zatoshis::ZERO,
+                std::slice::from_ref(&prevout),
+            )];
+
+            // Reject the second PQ receipt, after storing the send and the first receipt.
+            let other_index = 2;
+            st.wallet().db().conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER reject_second_pq_receipt
+                 BEFORE INSERT ON transparent_received_outputs
+                 WHEN NEW.output_index = {other_index}
+                 BEGIN SELECT RAISE(ABORT, 'reject second PQ receipt'); END;"
+            )).unwrap();
+            let result = st.wallet_mut().db_mut().store_transactions_to_be_sent(&sent);
+            prop_assert!(matches!(
+                result,
+                Err(SqliteClientError::DbError(rusqlite::Error::SqliteFailure(_, Some(message))))
+                    if message == "reject second PQ receipt"
+            ));
+            prop_assert!(st.wallet().get_transaction(txid).unwrap().is_none());
+            prop_assert_eq!(coin_count(&st), 1);
+            let snapshot = st.wallet().db().get_wallet_snapshot(ConfirmationsPolicy::MIN).unwrap().unwrap();
+            prop_assert_eq!(
+                snapshot.account_balances()[&sender].unshielded_balance().spendable_value(),
+                input_value,
+            );
+            st.wallet().db().conn.execute_batch("DROP TRIGGER reject_second_pq_receipt").unwrap();
+
+            // Store the same transaction twice and observe its cross-account PQ output mined.
+            st.wallet_mut().db_mut().store_transactions_to_be_sent(&sent).unwrap();
+            st.wallet_mut().db_mut().store_transactions_to_be_sent(&sent).unwrap();
+            let snapshot = st.wallet().db().get_wallet_snapshot(ConfirmationsPolicy::MIN).unwrap().unwrap();
+            let require_confirmation = ConfirmationsPolicy::new_symmetrical_unchecked(1, false);
+            let strict_snapshot = st.wallet().db().get_wallet_snapshot(require_confirmation).unwrap().unwrap();
+            for (account, receiver) in [(sender, own), (other_account, other)] {
+                let balances = st.wallet()
+                    .get_transparent_balances(account, target_height, require_confirmation)
+                    .unwrap();
+                let (_, receiver_balance) = balances[&TransparentReceiver::from(receiver)];
+                prop_assert_eq!(receiver_balance.spendable_value(), Zatoshis::ZERO);
+                prop_assert_eq!(receiver_balance.value_pending_spendability(), output_value);
+                prop_assert_eq!(snapshot.account_balances()[&account].pq_balance(), &receiver_balance);
+                prop_assert_eq!(strict_snapshot.account_balances()[&account].pq_balance(), &receiver_balance);
+            }
+            let outpoint = OutPoint::new(<[u8; 32]>::from(txid), other_index);
+            let observed = WalletTransparentOutput::from_pq_parts(
+                outpoint, pq_outputs[1].clone(), other, mined_height, None, None, None,
+            )
+            .unwrap();
+            st.wallet_mut().put_received_transparent_utxo(&observed).unwrap();
+            prop_assert_eq!(coin_count(&st), 4);
+
+            let conn = &st.wallet().db().conn;
+            let recorded = conn.prepare(
+                "SELECT output_index, from_account_uuid, to_account_uuid, value
+                 FROM v_tx_outputs WHERE txid = :txid ORDER BY output_index",
+            ).unwrap().query_map(named_params![":txid": txid.as_ref()], |row| {
+                Ok((row.get::<_, u32>(0)?, row.get::<_, uuid::Uuid>(1)?,
+                    row.get::<_, Option<uuid::Uuid>>(2)?, row.get::<_, u64>(3)?))
+            }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            let value = u64::from(output_value);
+            prop_assert_eq!(
+                recorded,
+                vec![
+                    (0, sender.expose_uuid(), Some(sender.expose_uuid()), value),
+                    (1, sender.expose_uuid(), Some(sender.expose_uuid()), value),
+                    (other_index, sender.expose_uuid(), Some(other_account.expose_uuid()), value),
+                    (3, sender.expose_uuid(), None, value),
+                ],
+            );
         }
 
         #[test]

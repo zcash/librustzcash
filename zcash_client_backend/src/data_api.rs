@@ -4549,6 +4549,12 @@ pub trait WalletWrite:
     ///
     /// This must be called before the transactions are sent to the network.
     ///
+    /// Implementations that track post-quantum transparent funds must record every
+    /// output in these transactions that pays a known wallet post-quantum receiver.
+    ///
+    /// Implementations must store the entire batch atomically, including spend records,
+    /// received outputs, and output unlocks. On error, none of these changes may persist.
+    ///
     /// Transactions that have been stored by this method should be retransmitted while it
     /// is still possible that they could be mined.
     ///

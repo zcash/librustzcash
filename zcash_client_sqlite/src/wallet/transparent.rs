@@ -3183,13 +3183,10 @@ pub(crate) fn mark_transparent_utxo_spent(
     // Since we know that the output is spent, we no longer need to search for
     // it to find out if it has been spent.
     //
-    // Both paths that record a received output — `observations::reconcile_output` and
-    // `zcash_client_backend`'s `put_received_transparent_output` — queue the outpoint for spend
-    // detection AFTER `put_transparent_output` returns, so an entry this deletes on their behalf
-    // is put back. That ordering is load-bearing. A spend known only by locator gives the
-    // spending transaction a row carrying no transaction data, and this queue is the only thing
-    // that goes on to ask for it; the data is what supplies the transaction's own outputs their
-    // funding account. Queueing before the output is stored would drop the request silently.
+    // When recording a received output, queue it for spend detection after storing it, so an
+    // entry this deletes while linking a known spend can be restored. A spend known only by
+    // locator gives the spending transaction a row with no transaction data. The queue is how
+    // the wallet asks for that data to attribute the spending transaction's outputs.
     let mut stmt_remove_spend_detection = conn.prepare_cached(
         "DELETE FROM transparent_spend_search_queue
          WHERE output_index = :prevout_idx
@@ -4241,6 +4238,28 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
     known_unspent: bool,
     gap_advance: GapAdvance,
 ) -> Result<(AccountRef, AccountUuid, KeyScope, UtxoId), SqliteClientError> {
+    put_transparent_output_if_known(
+        conn,
+        params,
+        gap_limits,
+        output,
+        observation_height,
+        known_unspent,
+        gap_advance,
+    )?
+    .ok_or_else(|| SqliteClientError::AddressNotRecognized(output.recipient()))
+}
+
+/// Records a transparent receipt, or returns `None` without writing if its receiver is unknown.
+pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    gap_limits: &GapLimits,
+    output: &WalletTransparentOutput<AccountUuid>,
+    observation_height: BlockHeight,
+    known_unspent: bool,
+    gap_advance: GapAdvance,
+) -> Result<Option<(AccountRef, AccountUuid, KeyScope, UtxoId)>, SqliteClientError> {
     let receiver = output.recipient();
     let addr_str = Address::from(receiver).encode(params);
     let (coin_kind, script) = match receiver {
@@ -4262,7 +4281,7 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
         ),
         TransparentCoinKind::PqP2sh => ("cached_pq_p2sh_receiver", Value::Blob(script.clone())),
     };
-    let (address_id, account_id, account_uuid, key_scope_code) = conn
+    let Some((address_id, account_id, account_uuid, key_scope_code)) = conn
         .query_row(
             &format!(
                 "SELECT addresses.id, account_id, accounts.uuid, key_scope
@@ -4281,7 +4300,9 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
             },
         )
         .optional()?
-        .ok_or(SqliteClientError::AddressNotRecognized(receiver))?;
+    else {
+        return Ok(None);
+    };
 
     let key_scope = KeyScope::decode(key_scope_code)?;
 
@@ -4479,7 +4500,7 @@ pub(crate) fn put_transparent_output<P: consensus::Parameters>(
         }
     }
 
-    Ok((account_id, account_uuid, key_scope, utxo_id))
+    Ok(Some((account_id, account_uuid, key_scope, utxo_id)))
 }
 
 /// Adds a request to retrieve transactions involving the specified address to the transparent
