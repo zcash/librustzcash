@@ -62,15 +62,20 @@
 //! the policy type, and does not implement any of them itself.
 //!
 //! The `user_address` field of an output holds the address that a wallet shows to its
-//! user for that output. No role compares a `user_address` with the recipient of its
-//! output. An application that shows a `user_address` to a user must make that
-//! comparison first.
+//! user for that output. The [`Signer`] rejects a PCZT in which a `user_address` is not
+//! an address of the network of the signer that holds the receiver of its output. The
+//! Signer parses the address with `zcash_address`, and uses `zcash_keys` to compare it
+//! with the receiver. The other roles, and the low-level Signer, do not compare a
+//! `user_address` with its output. An application that shows a `user_address` to a user
+//! without the Signer must make that comparison first.
 //!
 //! [`Combiner`]: roles::combiner::Combiner
 //! [`Redactor`]: roles::redactor::Redactor
 //! [`Updater`]: roles::updater::Updater
 //! [`Verifier`]: roles::verifier::Verifier
 //! [ZIP 48]: https://zips.z.cash/zip-0048
+#![cfg_attr(feature = "signer", doc = "[`Signer`]: roles::signer::Signer")]
+#![cfg_attr(not(feature = "signer"), doc = "[`Signer`]: roles")]
 //!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
 #![cfg_attr(feature = "std", doc = document_features::document_features!())]

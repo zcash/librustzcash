@@ -20,8 +20,6 @@
 //! - Parsing accepts a PQ key origin whose first path element is not
 //!   `Global.coin_type`. ZIP 374 requires the two to be equal. A signer that reads key
 //!   origins with `zcash_keys` does not derive a key from such an origin.
-//! - The Signer does not check the `user_address` of an output. ZIP 374 requires a
-//!   Signer to check that the address contains the receiver of the output.
 //!
 //! [ZIP 374]: https://zips.z.cash/zip-0374
 //! [ZIP 48]: https://zips.z.cash/zip-0048

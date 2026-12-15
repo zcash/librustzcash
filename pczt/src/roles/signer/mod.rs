@@ -66,6 +66,8 @@ use alloc::vec::Vec;
 
 use orchard::primitives::redpallas;
 use rand_core::{CryptoRng, Rng};
+use zcash_address::ZcashAddress;
+use zcash_keys::{address::Receiver, keys::transparent::pq::pczt_output_receiver};
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 
 use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
@@ -73,6 +75,7 @@ use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 use {
     ::transparent::{
+        address::TransparentAddress,
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
         bundle::pq::{SpendBody, bonsai},
         pczt::VerifyError as PqVerifyError,
@@ -525,12 +528,17 @@ impl Signer {
     /// - Outputs: the Signer, or one of these errors:
     ///   - [`Error::WrongNetwork`] if `Global.coin_type` of the PCZT is not the coin type
     ///     of `network`;
+    ///   - [`Error::UserAddress`] if an output has a `user_address` that is not an address
+    ///     of `network` holding the receiver of the output, as [ZIP 374] requires a Signer
+    ///     to check;
     ///   - [`Error::Extract`] if the transaction version, branch, v7 expiry height or
     ///     signature counts are unsupported, the shielded deltas of a v7 transaction
     ///     violate their pool-specific bounds, or a bundle cannot be extracted.
     /// - Side effects: None. With `pq-key-request`, the Signer removes every answer to a
     ///   request for post-quantum public keys that the PCZT holds, because this signer did
     ///   not write them.
+    ///
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub fn new(pczt: Pczt, network: NetworkType) -> Result<Self, Error> {
         let coin_type = pczt.global.coin_type;
         if coin_type != network.coin_type() {
@@ -581,6 +589,7 @@ impl Signer {
                     .map_err(ExtractError::IronwoodExtract)
             },
         )?;
+        check_user_addresses(network, &transparent, &sapling, &orchard, &ironwood)?;
         let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
         let shielded_sighash = sighash_data.shared_shielded_sighash()?;
 
@@ -1121,6 +1130,139 @@ impl Signer {
     }
 }
 
+/// The position of an output in a PCZT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputIndex {
+    /// The output at this index in the legacy transparent outputs.
+    Transparent(usize),
+    /// The output at this index in the PQ transparent outputs.
+    PqTransparent(usize),
+    /// The output at this index in the Sapling outputs.
+    Sapling(usize),
+    /// The output of the action at this index in the Orchard actions.
+    Orchard(usize),
+    /// The output of the action at this index in the Ironwood actions.
+    Ironwood(usize),
+}
+
+/// The reasons for which the Signer rejects the `user_address` of an output.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UserAddressError {
+    /// The `user_address` is not the encoding of a Zcash address.
+    Unparseable(zcash_address::ParseError),
+    /// The output has no receiver that an address can hold: a shielded output has no
+    /// `recipient`, or the `script_pubkey` of a legacy transparent output is not a P2PKH or
+    /// P2SH script.
+    NoReceiver,
+    /// The address is not an address of the network of the signer, or it does not hold the
+    /// receiver of the output.
+    Mismatch,
+}
+
+/// Checks the `user_address` of each output that has one, as [ZIP 374] requires a Signer to.
+///
+/// - Preconditions: None.
+/// - Inputs: `network` is the network of the signer. The bundles are the parsed bundles of
+///   the PCZT.
+/// - Outputs: `Ok(())`, or [`Error::UserAddress`] for the first output, in the order of the
+///   bundles as listed, whose `user_address` is not an address of `network` that holds the
+///   receiver of the output.
+/// - Side effects: None.
+///
+/// [ZIP 374]: https://zips.z.cash/zip-0374
+fn check_user_addresses(
+    network: NetworkType,
+    transparent: &transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
+    sapling: &::sapling::pczt::Bundle,
+    orchard: &::orchard::pczt::Bundle,
+    ironwood: &::orchard::pczt::Bundle,
+) -> Result<(), Error> {
+    for (index, output) in transparent.outputs().iter().enumerate() {
+        let receiver = TransparentAddress::from_script_pubkey(output.script_pubkey())
+            .map(Receiver::Transparent);
+        check_user_address(
+            network,
+            OutputIndex::Transparent(index),
+            output.user_address().as_deref(),
+            receiver,
+        )?;
+    }
+    for (index, output) in transparent.pq_outputs().iter().enumerate() {
+        let receiver = Receiver::PqP2sh(pczt_output_receiver(output));
+        check_user_address(
+            network,
+            OutputIndex::PqTransparent(index),
+            output.user_address().as_deref(),
+            Some(receiver),
+        )?;
+    }
+    for (index, output) in sapling.outputs().iter().enumerate() {
+        let receiver = output.recipient().map(Receiver::Sapling);
+        check_user_address(
+            network,
+            OutputIndex::Sapling(index),
+            output.user_address().as_deref(),
+            receiver,
+        )?;
+    }
+    for (index, action) in orchard.actions().iter().enumerate() {
+        let output = action.output();
+        let receiver = output.recipient().map(Receiver::Orchard);
+        check_user_address(
+            network,
+            OutputIndex::Orchard(index),
+            output.user_address().as_deref(),
+            receiver,
+        )?;
+    }
+    for (index, action) in ironwood.actions().iter().enumerate() {
+        let output = action.output();
+        let receiver = output.recipient().map(Receiver::Orchard);
+        check_user_address(
+            network,
+            OutputIndex::Ironwood(index),
+            output.user_address().as_deref(),
+            receiver,
+        )?;
+    }
+    Ok(())
+}
+
+/// Checks the `user_address` of one output.
+///
+/// - Preconditions: None.
+/// - Inputs: `network` is the network of the signer. `output` is the position of the
+///   output. `user_address` is its `user_address`, if it has one. `receiver` is the
+///   receiver that the output pays, or `None` if the output has no receiver that an address
+///   can hold.
+/// - Outputs: `Ok(())` if `user_address` is absent, or is an address of `network` that holds
+///   `receiver`. Otherwise [`Error::UserAddress`] with:
+///   - [`UserAddressError::Unparseable`] if `user_address` is not an address encoding;
+///   - [`UserAddressError::NoReceiver`] if `receiver` is `None`;
+///   - [`UserAddressError::Mismatch`] if the address is of another network, or does not
+///     hold `receiver`.
+/// - Side effects: None.
+fn check_user_address(
+    network: NetworkType,
+    output: OutputIndex,
+    user_address: Option<&str>,
+    receiver: Option<Receiver>,
+) -> Result<(), Error> {
+    let Some(encoded) = user_address else {
+        return Ok(());
+    };
+    let reject = |error| Error::UserAddress { output, error };
+    let address = ZcashAddress::try_from_encoded(encoded)
+        .map_err(|e| reject(UserAddressError::Unparseable(e)))?;
+    let receiver = receiver.ok_or_else(|| reject(UserAddressError::NoReceiver))?;
+    if receiver.corresponds_on(network, &address) {
+        Ok(())
+    } else {
+        Err(reject(UserAddressError::Mismatch))
+    }
+}
+
 /// Errors that can occur while creating signatures for a PCZT.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -1132,6 +1274,14 @@ pub enum Error {
         coin_type: u32,
         /// The network of the signer.
         network: NetworkType,
+    },
+    /// The `user_address` of an output is not an address of the network of the signer
+    /// that holds the receiver of the output.
+    UserAddress {
+        /// The output whose `user_address` the Signer rejects.
+        output: OutputIndex,
+        /// The reason for which the Signer rejects the address.
+        error: UserAddressError,
     },
     InvalidIndex,
     /// The transaction uses distinct per-signature digests, not a shared shielded digest.
@@ -1231,19 +1381,134 @@ mod tests {
     use alloc::collections::BTreeMap;
     use ff::{Field, PrimeField};
     use pasta_curves::pallas;
-    use proptest::prelude::*;
+    use proptest::{array::uniform20, prelude::*};
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
+    use transparent::address::TransparentAddress;
+    use zcash_address::unified::testing::arb_pq_p2sh_receiver;
+    use zcash_keys::address::Receiver;
     use zcash_protocol::consensus::{
         BlockHeight, BranchId, NetworkConstants, NetworkType, testing::arb_network_type,
     };
 
-    use super::{Error, Signer};
+    use super::{Error, OutputIndex, Signer, UserAddressError, check_user_address};
     use crate::{
         orchard::{Action, Spend},
         roles::{creator::Creator, io_finalizer::IoFinalizer, updater::Updater},
     };
 
+    /// Returns whether `result` rejects the `user_address` of `exp_output` for `exp_error`.
+    fn rejects(
+        result: &Result<(), Error>,
+        exp_output: OutputIndex,
+        exp_error: &UserAddressError,
+    ) -> bool {
+        matches!(
+            result,
+            Err(Error::UserAddress { output, error }) if *output == exp_output && error == exp_error
+        )
+    }
+
+    /// Returns whether `net` uses the transparent encodings of `address_net`: Testnet and
+    /// Regtest share them.
+    fn shares_transparent_encoding(address_net: NetworkType, net: NetworkType) -> bool {
+        let is_test = |n| matches!(n, NetworkType::Test | NetworkType::Regtest);
+        address_net == net || (is_test(address_net) && is_test(net))
+    }
+
+    #[test]
+    fn an_output_without_a_user_address_is_accepted_without_a_receiver() {
+        let output = OutputIndex::Sapling(0);
+
+        let result = check_user_address(NetworkType::Main, output, None, None);
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_user_address_that_is_not_an_address_is_rejected() {
+        /// A string that no Zcash address encoding produces.
+        const NOT_AN_ADDRESS: &str = "not an address";
+        let output = OutputIndex::Orchard(1);
+
+        let result = check_user_address(NetworkType::Main, output, Some(NOT_AN_ADDRESS), None);
+
+        assert!(matches!(
+            result,
+            Err(Error::UserAddress {
+                output: OutputIndex::Orchard(1),
+                error: UserAddressError::Unparseable(_),
+            })
+        ));
+    }
+
     proptest! {
+        #[test]
+        fn a_user_address_is_rejected_for_an_output_without_a_receiver(
+            key_hash in uniform20(any::<u8>()),
+            network in arb_network_type(),
+        ) {
+            let receiver = Receiver::Transparent(TransparentAddress::PublicKeyHash(key_hash));
+            let encoded = receiver.to_zcash_address(network).encode();
+            let output = OutputIndex::Transparent(2);
+
+            let result = check_user_address(network, output, Some(&encoded), None);
+
+            prop_assert!(rejects(&result, output, &UserAddressError::NoReceiver));
+        }
+
+        #[test]
+        fn a_pq_user_address_is_accepted_only_for_its_receiver_on_its_network(
+            exp_receiver in arb_pq_p2sh_receiver(),
+            other_receiver in arb_pq_p2sh_receiver(),
+            address_network in arb_network_type(),
+            signer_network in arb_network_type(),
+        ) {
+            prop_assume!(other_receiver != exp_receiver);
+            let encoded = Receiver::PqP2sh(exp_receiver)
+                .to_zcash_address(address_network)
+                .encode();
+            let output = OutputIndex::PqTransparent(0);
+
+            let own = check_user_address(
+                signer_network,
+                output,
+                Some(&encoded),
+                Some(Receiver::PqP2sh(exp_receiver)),
+            );
+            let other = check_user_address(
+                signer_network,
+                output,
+                Some(&encoded),
+                Some(Receiver::PqP2sh(other_receiver)),
+            );
+
+            let exp_own_accepted = address_network == signer_network;
+            prop_assert_eq!(own.is_ok(), exp_own_accepted);
+            if !exp_own_accepted {
+                prop_assert!(rejects(&own, output, &UserAddressError::Mismatch));
+            }
+            prop_assert!(rejects(&other, output, &UserAddressError::Mismatch));
+        }
+
+        #[test]
+        fn a_transparent_user_address_is_accepted_on_the_networks_of_its_encoding(
+            key_hash in uniform20(any::<u8>()),
+            address_network in arb_network_type(),
+            signer_network in arb_network_type(),
+        ) {
+            let receiver = Receiver::Transparent(TransparentAddress::PublicKeyHash(key_hash));
+            let encoded = receiver.to_zcash_address(address_network).encode();
+            let output = OutputIndex::Transparent(0);
+
+            let result = check_user_address(signer_network, output, Some(&encoded), Some(receiver));
+
+            let exp_accepted = shares_transparent_encoding(address_network, signer_network);
+            prop_assert_eq!(result.is_ok(), exp_accepted);
+            if !exp_accepted {
+                prop_assert!(rejects(&result, output, &UserAddressError::Mismatch));
+            }
+        }
+
         #[test]
         fn the_signer_refuses_a_pczt_of_another_network(
             pczt_network in arb_network_type(),

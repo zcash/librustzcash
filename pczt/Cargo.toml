@@ -59,11 +59,17 @@ getset.workspace = true
 # - Documentation
 document-features = { workspace = true, optional = true }
 
-# - ZIP 48 multisig, and the key trees of the PQ key request
+# - ZIP 48 multisig, the key trees of the PQ key request, and the receivers that the Signer
+#   compares with the `user_address` of each output
 #   - Also enabled by the `internal-tests` feature, for the tests that derive keys. This
-#     must not be a dev-dependency: that would enable `zcash_keys/transparent-inputs` for
-#     every crate in a workspace build, including those built without `transparent-inputs`.
-zcash_keys = { workspace = true, features = ["transparent-inputs"], optional = true }
+#     must not be a dev-dependency, and the dependency enables no feature of `zcash_keys`
+#     by itself: `zcash_keys/transparent-inputs` changes the signatures of `zcash_keys`
+#     functions, so it would break every crate in the build that depends on `zcash_keys`
+#     without enabling `transparent-inputs`. Only the features that need it enable it.
+zcash_keys = { workspace = true, optional = true }
+
+# - The parsing of the `user_address` of each output by the Signer
+zcash_address = { workspace = true, optional = true }
 
 [dev-dependencies]
 hex.workspace = true
@@ -77,6 +83,7 @@ secp256k1.workspace = true
 sha2.workspace = true
 shardtree.workspace = true
 transparent = { workspace = true, features = ["test-dependencies"] }
+zcash_address = { workspace = true, features = ["test-dependencies"] }
 zcash_primitives = { workspace = true, features = [
     "test-dependencies",
     "transparent-inputs",
@@ -98,6 +105,7 @@ orchard = [
     "dep:pasta_curves",
     "orchard/zeroize",
     "dep:zcash_note_encryption",
+    "zcash_keys?/orchard",
 ]
 
 ## Enables functionality that requires Sapling protocol types.
@@ -109,6 +117,7 @@ sapling = [
     "dep:sapling",
     "dep:zcash_note_encryption",
     "sapling/zeroize",
+    "zcash_keys?/sapling",
 ]
 
 ## Enables functionality that requires Zcash transparent protocol types.
@@ -125,13 +134,19 @@ zip-48 = [
   "transparent",
   "dep:zcash_keys",
   "dep:zip32",
+  "zcash_keys/transparent-inputs",
 ]
 
 ## Enables the `pq_key_request` module and the role methods that use it. With them, a
 ## wallet asks its signer for post-quantum public keys in `Global.proprietary`, and the
 ## signer answers there. The keys are those of the key trees of `zcash_keys`. This
 ## exchange is a proprietary extension: no PCZT version specifies it.
-pq-key-request = ["transparent", "dep:zcash_keys", "dep:zip32"]
+pq-key-request = [
+  "transparent",
+  "dep:zcash_keys",
+  "dep:zip32",
+  "zcash_keys/transparent-inputs",
+]
 
 ## Enables building a PCZT from the output of `zcash_primitives`'s `Builder::build_for_pczt`.
 ## This does not enable proof creation.
@@ -170,6 +185,8 @@ prover = [
 signer = [
     "dep:blake2b_simd",
     "dep:rand_core",
+    "dep:zcash_address",
+    "dep:zcash_keys",
     "dep:zcash_primitives",
     "orchard",
     "sapling",
@@ -199,6 +216,7 @@ tx-extractor = [
 # Undocumented internal feature flag for enabling features needed for tests.
 internal-tests = [
     "dep:zcash_keys",
+    "zcash_keys/transparent-inputs",
     "io-finalizer",
     "orchard",
     "prover",
