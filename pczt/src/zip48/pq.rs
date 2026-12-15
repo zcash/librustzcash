@@ -18,7 +18,7 @@ use transparent::{
 };
 use zcash_keys::keys::transparent::pq::{
     PqKeyOrigin, PqKeyTree,
-    zip48::{CosignerId, PqWalletPolicy},
+    zip48::{Cosigner, CosignerId, PqWalletPolicy},
 };
 use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
 
@@ -120,12 +120,7 @@ pub fn verify_pq_policy_bundle(
     policy: &PqWalletPolicy,
     own: &CosignerId,
 ) -> Result<PqPolicyVerification, PqPolicyError> {
-    let own_keys = policy
-        .cosigners()
-        .iter()
-        .find(|cosigner| cosigner.id() == own)
-        .ok_or(PqPolicyError::NotACosigner)?
-        .keys();
+    let own_cosigner = policy.cosigner(own).ok_or(PqPolicyError::NotACosigner)?;
     if bundle.pq_inputs().is_empty() {
         return Err(PqPolicyError::NoPqInputs);
     }
@@ -133,7 +128,7 @@ pub fn verify_pq_policy_bundle(
         .pq_inputs()
         .iter()
         .enumerate()
-        .map(|(input, pq_input)| verify_input(input, pq_input, network, policy, own, own_keys))
+        .map(|(input, pq_input)| verify_input(input, pq_input, network, policy, own_cosigner))
         .collect::<Result<Vec<_>, _>>()?;
     // A parsed bundle holds only PQ coins and outputs of format 0 and the Bonsai scheme, so
     // an output has the format, the scheme and the commitment of a spent coin if it has its
@@ -172,9 +167,9 @@ struct PolicyInput {
     commitment: Commitment,
 }
 
-/// Checks one PQ input against `policy`, for the cosigner `own`.
+/// Checks one PQ input against `policy`, for the wallet's cosigner `own_cosigner`.
 ///
-/// - Preconditions: `own_keys` is the key list of `own` in `policy`.
+/// - Preconditions: `own_cosigner` is a cosigner of `policy`.
 /// - Inputs: `input` is the position of `pq_input` in the PQ inputs. `network` is the
 ///   network of the PCZT.
 /// - Outputs: the key index of the spent address, the own key at that index, and the
@@ -185,9 +180,9 @@ fn verify_input(
     pq_input: &PqInput<Zatoshis>,
     network: NetworkType,
     policy: &PqWalletPolicy,
-    own: &CosignerId,
-    own_keys: &[PublicKey],
+    own_cosigner: &Cosigner,
 ) -> Result<PolicyInput, PqPolicyError> {
+    let own = own_cosigner.id();
     let own_entries = pq_input
         .key_origins()
         .iter()
@@ -209,11 +204,7 @@ fn verify_input(
     let body = policy
         .threshold_body(index)
         .ok_or(PqPolicyError::IndexNotDefined { input, index })?;
-    // The policy defines an address at `index`, so every key list has a key there.
-    let policy_key = usize::try_from(index.to_u32())
-        .ok()
-        .and_then(|position| own_keys.get(position));
-    if policy_key != Some(&key) {
+    if own_cosigner.key(index) != Some(&key) {
         return Err(PqPolicyError::OwnKeyMismatch { input });
     }
     let commitment = body.commitment();
