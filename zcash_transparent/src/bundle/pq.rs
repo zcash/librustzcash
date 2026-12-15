@@ -513,7 +513,7 @@ impl<A: Authorization> Input<A> {
 pub mod testing {
     use proptest::prelude::*;
 
-    use super::{COMMITMENT_BYTES, Commitment, Input, Output, Scheme};
+    use super::{COMMITMENT_BYTES, Commitment, Input, InputScriptError, Output, Scheme};
     use crate::bundle::{
         Authorized, OutPoint,
         testing::{arb_outpoint, arb_script_sig},
@@ -542,6 +542,17 @@ pub mod testing {
             any::<u32>(),
         )
             .prop_map(|(prevout, script, sequence)| Input::new(prevout, script, sequence).unwrap())
+    }
+
+    /// Generates an [`InputScriptError`] of any variant, with arbitrary fields.
+    pub fn arb_input_script_error() -> impl Strategy<Value = InputScriptError> {
+        prop_oneof![
+            any::<usize>().prop_map(|count| InputScriptError::TooManyPushes { count }),
+            (any::<usize>(), any::<usize>())
+                .prop_map(|(index, len)| InputScriptError::ArgumentTooLong { index, len }),
+            any::<usize>().prop_map(|len| InputScriptError::BodyTooLong { len }),
+            any::<usize>().prop_map(|len| InputScriptError::TooLong { len }),
+        ]
     }
 }
 
