@@ -1349,6 +1349,67 @@ pub(crate) fn precompute_sighash_data(
         })
 }
 
+/// An error that prevents the computation of the signature digests of the PQ inputs of a
+/// PCZT.
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+pub(crate) enum PqDigestError {
+    /// The signature digest data of the transaction cannot be prepared.
+    Extract(ExtractError),
+    /// The transaction is not a version 7 transaction, so its inputs have no PQ signature
+    /// digests.
+    NotV7,
+    /// The signature digest of a PQ input cannot be computed.
+    Sighash {
+        /// The position of the input among the PQ inputs.
+        index: usize,
+        /// The reason why the digest cannot be computed.
+        error: SighashError,
+    },
+}
+
+/// Computes the version 7 signature digest of each PQ input of a parsed PCZT.
+///
+/// Preconditions: `tx_data` holds the effects of the PCZT whose global fields are `global`
+/// and whose transparent bundle is `transparent`.
+///
+/// Inputs:
+/// - `global`: the global fields of the PCZT.
+/// - `tx_data`: the effects of the transaction.
+/// - `transparent`: the parsed transparent bundle of the PCZT.
+///
+/// Outputs: the digest that each PQ input signs, in PQ input order, or:
+/// - [`PqDigestError::Extract`] if the digest data cannot be prepared;
+/// - [`PqDigestError::NotV7`] if the transaction is not a version 7 transaction;
+/// - [`PqDigestError::Sighash`] if the digest of a PQ input cannot be computed.
+///
+/// Side effects: None.
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+pub(crate) fn pq_signature_digests(
+    global: &Global,
+    tx_data: TransactionData<EffectsOnly>,
+    transparent: &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
+) -> Result<Vec<[u8; 32]>, PqDigestError> {
+    let sighash_data =
+        precompute_sighash_data(global, tx_data, transparent).map_err(PqDigestError::Extract)?;
+    let PcztSighashData::V7(sighash_data) = sighash_data else {
+        return Err(PqDigestError::NotV7);
+    };
+    (0..transparent.pq_inputs().len())
+        .map(|index| {
+            sighash_data
+                .signature_hash(&V7SignatureContext::Pq { index })
+                .map(|digest| *digest.as_ref())
+                .map_err(|error| PqDigestError::Sighash { index, error })
+        })
+        .collect()
+}
+
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub(crate) fn extract_sapling_effects(
     bundle: &::sapling::pczt::Bundle,

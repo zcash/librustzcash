@@ -8,9 +8,7 @@ use ::transparent::sighash::SighashType;
 
 use crate::Pczt;
 #[cfg(feature = "unstable-pczt-v3")]
-use crate::{ExtractError, ParsedPczt, PcztSighashData, precompute_sighash_data};
-#[cfg(feature = "unstable-pczt-v3")]
-use zcash_primitives::transaction::sighash::V7SignatureContext;
+use crate::{ExtractError, ParsedPczt, PqDigestError, pq_signature_digests};
 
 pub struct SpendFinalizer {
     pczt: Pczt,
@@ -79,19 +77,15 @@ impl SpendFinalizer {
                 ironwood,
                 tx_data,
             } = pczt.into_parsed_effects().map_err(Error::Extract)?;
-            let data =
-                precompute_sighash_data(&global, tx_data, &transparent).map_err(Error::Extract)?;
-            let PcztSighashData::V7(data) = data else {
-                return Err(Error::UnsupportedPqTransaction);
-            };
-            let digests = (0..transparent.pq_inputs().len())
-                .map(|index| {
-                    data.signature_hash(&V7SignatureContext::Pq { index })
-                        .map(|digest| *digest.as_ref())
-                        .map_err(ExtractError::Sighash)
-                })
-                .collect::<Result<alloc::vec::Vec<_>, _>>()
-                .map_err(Error::Extract)?;
+            let digests = pq_signature_digests(&global, tx_data, &transparent).map_err(
+                |error| match error {
+                    PqDigestError::Extract(error) => Error::Extract(error),
+                    PqDigestError::NotV7 => Error::UnsupportedPqTransaction,
+                    PqDigestError::Sighash { error, .. } => {
+                        Error::Extract(ExtractError::Sighash(error))
+                    }
+                },
+            )?;
             transparent
                 .finalize_pq_spends(&digests)
                 .map_err(Error::TransparentFinalize)?;

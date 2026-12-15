@@ -2,9 +2,9 @@ use alloc::vec::Vec;
 use core::{error::Error, fmt};
 
 use transparent::pczt::SpendFinalizerError;
-use zcash_primitives::transaction::sighash::{SighashError, V7SignatureContext};
+use zcash_primitives::transaction::sighash::SighashError;
 
-use crate::{ExtractError, Pczt, PcztSighashData, precompute_sighash_data};
+use crate::{ExtractError, Pczt, PqDigestError, pq_signature_digests};
 
 pub use transparent::pczt::PqSignatureStatus;
 
@@ -43,24 +43,27 @@ impl Pczt {
         if inputs.is_empty() {
             return Ok(Vec::new());
         }
-        let data = precompute_sighash_data(&parsed.global, parsed.tx_data, &parsed.transparent)?;
-        let PcztSighashData::V7(data) = data else {
-            return Err(ExtractError::UnsupportedTxVersion {
-                version: parsed.global.tx_version,
-                version_group_id: parsed.global.version_group_id,
-            }
-            .into());
-        };
+        let digests = pq_signature_digests(&parsed.global, parsed.tx_data, &parsed.transparent)
+            .map_err(|error| match error {
+                PqDigestError::Extract(error) => PqSignatureStatusError::Extract(error),
+                PqDigestError::NotV7 => {
+                    PqSignatureStatusError::Extract(ExtractError::UnsupportedTxVersion {
+                        version: parsed.global.tx_version,
+                        version_group_id: parsed.global.version_group_id,
+                    })
+                }
+                PqDigestError::Sighash { index, error } => {
+                    PqSignatureStatusError::Sighash { index, error }
+                }
+            })?;
 
         inputs
             .iter()
+            .zip(&digests)
             .enumerate()
-            .map(|(index, input)| {
-                let digest = data
-                    .signature_hash(&V7SignatureContext::Pq { index })
-                    .map_err(|error| PqSignatureStatusError::Sighash { index, error })?;
+            .map(|(index, (input, digest))| {
                 input
-                    .signature_status(index, digest.as_ref())
+                    .signature_status(index, digest)
                     .map_err(|error| PqSignatureStatusError::Input { index, error })
             })
             .collect()
