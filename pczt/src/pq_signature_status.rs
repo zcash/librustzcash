@@ -4,7 +4,7 @@ use core::{error::Error, fmt};
 use transparent::pczt::{PqSignatureStatus, SpendFinalizerError};
 use zcash_primitives::transaction::sighash::SighashError;
 
-use crate::{ExtractError, Pczt, PqDigestError, pq_signature_digests};
+use crate::{ExtractError, Pczt, PqDigestError, PqInputDigest, pq_signature_digests};
 
 impl Pczt {
     /// Returns the [`PqSignatureStatus`] of each PQ transparent input, in PQ input order.
@@ -37,34 +37,32 @@ impl Pczt {
                 .map_err(ExtractError::InvalidPczt)?;
         }
         let parsed = self.clone().into_parsed_effects()?;
-        let inputs = parsed.transparent.pq_inputs();
-        if inputs.is_empty() {
+        if parsed.transparent.pq_inputs().is_empty() {
             return Ok(Vec::new());
         }
         // Every digest is computed before any input's status, so a digest error at one input
         // takes precedence over a status error at an earlier input. On effects-only data, a
         // PQ digest fails only when its index exceeds `u16::MAX`.
-        let digests = pq_signature_digests(&parsed.global, parsed.tx_data, &parsed.transparent)
-            .map_err(|error| match error {
-                PqDigestError::Extract(error) => PqSignatureStatusError::Extract(error),
-                PqDigestError::NotV7 => {
-                    PqSignatureStatusError::Extract(ExtractError::UnsupportedTxVersion {
-                        version: parsed.global.tx_version,
-                        version_group_id: parsed.global.version_group_id,
-                    })
-                }
-                PqDigestError::Sighash { index, error } => {
-                    PqSignatureStatusError::Sighash { index, error }
-                }
-            })?;
-        // `zip` stops at the shorter list, so a length mismatch would drop inputs silently.
-        debug_assert_eq!(digests.len(), inputs.len());
+        let inputs_with_digests =
+            pq_signature_digests(&parsed.global, parsed.tx_data, &parsed.transparent).map_err(
+                |error| match error {
+                    PqDigestError::Extract(error) => PqSignatureStatusError::Extract(error),
+                    PqDigestError::NotV7 => {
+                        PqSignatureStatusError::Extract(ExtractError::UnsupportedTxVersion {
+                            version: parsed.global.tx_version,
+                            version_group_id: parsed.global.version_group_id,
+                        })
+                    }
+                    PqDigestError::Sighash { index, error } => {
+                        PqSignatureStatusError::Sighash { index, error }
+                    }
+                },
+            )?;
 
-        inputs
+        inputs_with_digests
             .iter()
-            .zip(&digests)
             .enumerate()
-            .map(|(index, (input, digest))| {
+            .map(|(index, PqInputDigest { input, digest })| {
                 input
                     .signature_status(index, digest)
                     .map_err(|error| PqSignatureStatusError::Input { index, error })

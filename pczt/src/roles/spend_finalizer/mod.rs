@@ -8,8 +8,9 @@ use crate::Pczt;
 
 #[cfg(feature = "unstable-pczt-v3")]
 use {
-    crate::{ExtractError, ParsedPczt, PqDigestError, pq_signature_digests},
+    crate::{ExtractError, ParsedPczt, PqDigestError, PqInputDigest, pq_signature_digests},
     ::transparent::sighash::SighashType,
+    alloc::vec::Vec,
 };
 
 pub struct SpendFinalizer {
@@ -79,15 +80,18 @@ impl SpendFinalizer {
                 ironwood,
                 tx_data,
             } = pczt.into_parsed_effects().map_err(Error::Extract)?;
-            let digests = pq_signature_digests(&global, tx_data, &transparent).map_err(
-                |error| match error {
+            let inputs_with_digests = pq_signature_digests(&global, tx_data, &transparent)
+                .map_err(|error| match error {
                     PqDigestError::Extract(error) => Error::Extract(error),
                     PqDigestError::NotV7 => Error::UnsupportedPqTransaction,
                     PqDigestError::Sighash { error, .. } => {
                         Error::Extract(ExtractError::Sighash(error))
                     }
-                },
-            )?;
+                })?;
+            let digests = inputs_with_digests
+                .into_iter()
+                .map(|PqInputDigest { digest, .. }| digest)
+                .collect::<Vec<_>>();
             transparent
                 .finalize_pq_spends(&digests)
                 .map_err(Error::TransparentFinalize)?;

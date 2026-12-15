@@ -124,6 +124,12 @@ use {
     zcash_protocol::{TxId, value::Zatoshis},
 };
 
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+use ::transparent::pczt::PqInput as TransparentPqInput;
+
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub use zcash_primitives::transaction::EffectsOnly;
 
@@ -1370,7 +1376,18 @@ pub(crate) enum PqDigestError {
     },
 }
 
-/// Returns the version 7 signature digest of each PQ input, in PQ input order.
+/// A PQ input of a PCZT, with the version 7 signature digest that it signs.
+#[cfg(all(
+    feature = "unstable-pczt-v3",
+    any(feature = "io-finalizer", feature = "signer")
+))]
+pub(crate) struct PqInputDigest<'a> {
+    pub(crate) input: &'a TransparentPqInput<Zatoshis>,
+    pub(crate) digest: [u8; 32],
+}
+
+/// Returns each PQ input with the version 7 signature digest that it signs, in PQ input
+/// order.
 ///
 /// `global`, `tx_data` and `transparent` must come from the same parsed PCZT.
 ///
@@ -1381,21 +1398,28 @@ pub(crate) enum PqDigestError {
     feature = "unstable-pczt-v3",
     any(feature = "io-finalizer", feature = "signer")
 ))]
-pub(crate) fn pq_signature_digests(
+pub(crate) fn pq_signature_digests<'a>(
     global: &Global,
     tx_data: TransactionData<EffectsOnly>,
-    transparent: &TransparentBundle<Zatoshis>,
-) -> Result<Vec<[u8; 32]>, PqDigestError> {
+    transparent: &'a TransparentBundle<Zatoshis>,
+) -> Result<Vec<PqInputDigest<'a>>, PqDigestError> {
     let sighash_data =
         precompute_sighash_data(global, tx_data, transparent).map_err(PqDigestError::Extract)?;
     let PcztSighashData::V7(sighash_data) = sighash_data else {
         return Err(PqDigestError::NotV7);
     };
-    (0..transparent.pq_inputs().len())
-        .map(|index| {
+    transparent
+        .pq_inputs()
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let context = V7SignatureContext::Pq { index };
             sighash_data
-                .signature_hash(&V7SignatureContext::Pq { index })
-                .map(|digest| *digest.as_ref())
+                .signature_hash(&context)
+                .map(|digest| PqInputDigest {
+                    input,
+                    digest: *digest.as_ref(),
+                })
                 .map_err(|error| PqDigestError::Sighash { index, error })
         })
         .collect()
