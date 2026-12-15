@@ -277,25 +277,37 @@ impl ZcashAddress {
         self,
         net: NetworkType,
     ) -> Result<T, ConversionError<T::Error>> {
-        let network_matches = self.net == net;
-        // The Sprout and transparent address encodings use the same prefix for testnet
-        // and regtest, so we need to allow parsing testnet addresses as regtest.
-        let regtest_exception =
-            network_matches || (self.net == NetworkType::Test && net == NetworkType::Regtest);
-
-        match self.kind {
-            AddressKind::Sprout(data) if regtest_exception => T::try_from_sprout(net, data),
-            AddressKind::Sapling(data) if network_matches => T::try_from_sapling(net, data),
-            AddressKind::Unified(data) if network_matches => T::try_from_unified(net, data),
-            AddressKind::P2pkh(data) if regtest_exception => {
-                T::try_from_transparent_p2pkh(net, data)
-            }
-            AddressKind::P2sh(data) if regtest_exception => T::try_from_transparent_p2sh(net, data),
-            AddressKind::Tex(data) if network_matches => T::try_from_tex(net, data),
-            _ => Err(ConversionError::IncorrectNetwork {
+        if !self.is_on_network(net) {
+            return Err(ConversionError::IncorrectNetwork {
                 expected: net,
                 actual: self.net,
-            }),
+            });
+        }
+
+        match self.kind {
+            AddressKind::Sprout(data) => T::try_from_sprout(net, data),
+            AddressKind::Sapling(data) => T::try_from_sapling(net, data),
+            AddressKind::Unified(data) => T::try_from_unified(net, data),
+            AddressKind::P2pkh(data) => T::try_from_transparent_p2pkh(net, data),
+            AddressKind::P2sh(data) => T::try_from_transparent_p2sh(net, data),
+            AddressKind::Tex(data) => T::try_from_tex(net, data),
+        }
+    }
+
+    /// Returns whether this address is an address of the network `net`.
+    ///
+    /// The Sprout and transparent address encodings use the same prefixes on Testnet and on
+    /// Regtest. An address of one of those kinds whose encoding is a Testnet encoding is
+    /// therefore also an address of Regtest.
+    fn is_on_network(&self, net: NetworkType) -> bool {
+        let network_matches = self.net == net;
+        match self.kind {
+            AddressKind::Sprout(_) | AddressKind::P2pkh(_) | AddressKind::P2sh(_) => {
+                network_matches || (self.net == NetworkType::Test && net == NetworkType::Regtest)
+            }
+            AddressKind::Sapling(_) | AddressKind::Unified(_) | AddressKind::Tex(_) => {
+                network_matches
+            }
         }
     }
 
