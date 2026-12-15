@@ -537,6 +537,22 @@ mod tests {
         }
     }
 
+    proptest! {
+        #[test]
+        fn a_single_key_spend_size_is_the_size_of_its_input_script(
+            key in bonsai::testing::arb_public_key(),
+            signature_byte in any::<u8>(),
+        ) {
+            let body = SpendBody::SingleKey(key);
+            let signature = vec![signature_byte; bonsai::SIGNATURE_BYTES];
+            let exp_size = input_script(&[&signature], &body.to_body()).unwrap().0.0.len();
+
+            let size = body.spend_script_size();
+
+            prop_assert_eq!(size, exp_size);
+        }
+    }
+
     #[test]
     fn input_script_pushes_items_at_the_limits() {
         let argument = vec![0xa5; MAX_ARGUMENT_BYTES];
