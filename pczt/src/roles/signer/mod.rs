@@ -284,7 +284,8 @@ impl Signer {
     /// This method checks only that each key is a key of its input's body. It signs with a
     /// held key wherever the key occurs in a body of the PCZT. It does not check that a
     /// body, the outputs or the change belong to a policy that the caller accepted. The
-    /// caller must make those checks before it signs.
+    /// caller must make those checks before it signs. For a PQ wallet
+    /// policy of ZIP 48, `pczt::zip48::pq::verify_pq_policy` makes those checks.
     ///
     /// An empty PQ input list is an error, not a successful signing. A missing
     /// key is an error for this all-input operation. Use
@@ -313,7 +314,8 @@ impl Signer {
     /// This method checks only that each key is a key of its input's body. It signs with a
     /// held key wherever the key occurs in a selected body. It does not check that a body,
     /// the outputs or the change belong to a policy that the caller accepted. The caller
-    /// must make those checks before it signs.
+    /// must make those checks before it signs. For a PQ wallet
+    /// policy of ZIP 48, `pczt::zip48::pq::verify_pq_policy` makes those checks.
     ///
     /// # Errors
     ///
@@ -422,7 +424,8 @@ impl Signer {
     ///
     /// This method checks only that each key is a key of its input's body. It does not
     /// check that the body, the outputs or the change belong to a policy that the caller
-    /// accepted. The caller must make those checks before it signs.
+    /// accepted. The caller must make those checks before it signs. For a PQ wallet
+    /// policy of ZIP 48, `pczt::zip48::pq::verify_pq_policy` makes those checks.
     ///
     /// All selected bodies, keys and digests are checked before the signer is asked. A
     /// missing key, an incorrect signature count, or an invalid signature rejects the
