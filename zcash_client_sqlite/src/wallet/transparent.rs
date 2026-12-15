@@ -2892,6 +2892,7 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
         } else if is_locked_at(lock_expiry_height, target_height) {
             entry.1.add_locked_value(value)?;
         } else if is_pq {
+            // TODO(#3540): Count a confirmed PQ coin as spendable once the wallet can spend it.
             entry.1.add_pending_spendable_value(value)?;
         } else {
             entry.1.add_spendable_value(value)?;
@@ -3036,6 +3037,8 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
                 } else if is_locked_at(lock_expiry_height, target_height) {
                     bal.add_locked_value(value)
                 } else {
+                    // TODO(#3540): Count a confirmed PQ coin as spendable once the wallet can
+                    // spend it.
                     bal.add_pending_spendable_value(value)
                 }
             })?;
