@@ -120,7 +120,6 @@ transparent = [
   "dep:zcash_script",
   "transparent/pq-verification",
   "transparent/transparent-inputs",
-  "zcash_primitives?/unstable-pczt-v3",
 ]
 
 ## Enables the `zip48` module, which carries the policy of a ZIP 48 multisig account in a
