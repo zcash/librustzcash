@@ -17,6 +17,9 @@
 //!   ZIP 374 describes the finalization of each input on its own.
 //! - Decoding rejects data after the end of the encoding. ZIP 374 permits this, and
 //!   states that its reference implementation ignores such data.
+//! - Decoding rejects an encoding that is not canonical: a varint that is longer than it
+//!   needs to be, a map that repeats a key or holds its keys out of order, or an empty
+//!   bundle that is present instead of absent. ZIP 374 permits a decoder to accept these.
 //! - Parsing accepts a PQ key origin whose first path element is not
 //!   `Global.coin_type`. ZIP 374 requires the two to be equal. A signer that reads key
 //!   origins with `zcash_keys` does not derive a key from such an origin.
@@ -194,12 +197,42 @@ impl Pczt {
     }
 }
 
+/// Parses the body of a v3 PCZT, which must be the canonical encoding of its PCZT: the
+/// encoding that [`Pczt::serialize`] produces for it.
+///
+/// Rejects data after the PCZT, varints that are longer than they need to be, map keys
+/// that repeat or are out of order, and a bundle that is present but empty, which the
+/// canonical encoding writes as absent.
 pub(crate) fn parse_body(body: &[u8]) -> Result<crate::Pczt, ParseError> {
     let (wire, remaining) = postcard::take_from_bytes::<Pczt>(body).map_err(ParseError::Invalid)?;
     if !remaining.is_empty() {
         return Err(ParseError::TrailingData);
     }
-    wire.into_logical()
+    let reencoded = postcard::to_allocvec(&wire).map_err(ParseError::Invalid)?;
+    if reencoded != body {
+        return Err(ParseError::NonCanonical);
+    }
+    let present = [
+        wire.transparent.is_some(),
+        wire.sapling.is_some(),
+        wire.orchard.is_some(),
+        wire.ironwood.is_some(),
+    ];
+    let pczt = wire.into_logical()?;
+    let empty = [
+        pczt.transparent == transparent::EMPTY_BUNDLE,
+        pczt.sapling == sapling::EMPTY_BUNDLE,
+        pczt.orchard == orchard::EMPTY_ORCHARD,
+        pczt.ironwood == orchard::EMPTY_IRONWOOD,
+    ];
+    if present
+        .iter()
+        .zip(empty)
+        .any(|(present, empty)| *present && empty)
+    {
+        return Err(ParseError::NonCanonical);
+    }
+    Ok(pczt)
 }
 
 #[cfg(test)]
@@ -378,13 +411,51 @@ mod tests {
         assert_eq!(decoded.global.proprietary, pczt.global.proprietary);
         assert_eq!(decoded.serialize().unwrap(), bytes);
 
-        // A present empty bundle parses to the same logical canonical empty value.
+        // The canonical encoding writes an empty bundle as absent.
         let mut wire = V3Pczt::try_from(empty()).unwrap();
         wire.transparent = Some(empty_transparent());
-        assert_eq!(
-            Pczt::parse(&wire.serialize()).unwrap().serialize().unwrap(),
-            hex::decode(V3_VECTOR).unwrap()
-        );
+        assert!(matches!(
+            Pczt::parse(&wire.serialize()),
+            Err(ParseError::NonCanonical)
+        ));
+    }
+
+    /// The byte offset of the transaction version, the first field after the header.
+    const TX_VERSION_OFFSET: usize = 8;
+    /// The number of bytes after `Global.proprietary` in [`V3_VECTOR`]: the four absent
+    /// bundles.
+    const ABSENT_BUNDLES_BYTES: usize = 4;
+
+    #[test]
+    fn parsing_rejects_noncanonical_encodings() {
+        let canonical = hex::decode(V3_VECTOR).unwrap();
+        // `Global.proprietary` is the byte before the four absent bundles.
+        let proprietary = canonical.len() - ABSENT_BUNDLES_BYTES - 1;
+        let edited = |range: core::ops::Range<usize>, bytes: &[u8]| {
+            let mut edited = canonical.clone();
+            edited.splice(range, bytes.iter().copied());
+            edited
+        };
+        let noncanonical = [
+            // The transaction version 7 as a two-byte varint.
+            edited(TX_VERSION_OFFSET..TX_VERSION_OFFSET + 1, &[0x87, 0x00]),
+            // A map with the key `k` twice.
+            edited(
+                proprietary..proprietary + 1,
+                &[2, 1, b'k', 1, 1, 1, b'k', 1, 2],
+            ),
+            // A map with the keys `z` and `a`, in that order.
+            edited(proprietary..proprietary + 1, &[2, 1, b'z', 0, 1, b'a', 0]),
+        ];
+
+        assert!(Pczt::parse(&canonical).is_ok());
+        for bytes in noncanonical {
+            assert!(
+                matches!(Pczt::parse(&bytes), Err(ParseError::NonCanonical)),
+                "{}",
+                hex::encode(&bytes)
+            );
+        }
     }
 
     #[test]
