@@ -146,6 +146,14 @@ pub enum Error<FE> {
     /// The builder was constructed without support for the Sapling pool, but a Sapling
     /// spend or output was added.
     SaplingBuilderNotAvailable,
+    /// The Sapling outputs are worth more than the Sapling spends, which would add value
+    /// to the Sapling pool. [ZIP 219] forbids this from NU8 activation onward.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    SaplingPoolDeposit {
+        /// The Sapling value balance (spends minus outputs), which is negative.
+        value_balance: ZatBalance,
+    },
     /// The builder was constructed with a target height before NU5 activation, but an Orchard
     /// spend or output was added.
     OrchardBuilderNotAvailable,
@@ -204,6 +212,11 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::SaplingBuilderNotAvailable => write!(
                 f,
                 "Cannot create Sapling transactions without a Sapling anchor"
+            ),
+            Error::SaplingPoolDeposit { value_balance } => write!(
+                f,
+                "Sapling value balance {} would add value to the Sapling pool, which is forbidden from NU8 activation",
+                i64::from(*value_balance)
             ),
             Error::OrchardBuilderNotAvailable => write!(
                 f,
@@ -1134,6 +1147,31 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         }
     }
 
+    /// Refuses Sapling outputs worth more than the Sapling spends when NU8 is active at
+    /// the target height.
+    ///
+    /// [ZIP 219] requires `vSaplingPoolBalance`, the Sapling spends minus outputs, to be
+    /// nonnegative from NU8 activation onward, in every transaction version.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    fn check_sapling_pool_deposit<FE>(&self) -> Result<(), Error<FE>> {
+        let value_balance = self
+            .sapling_builder
+            .as_ref()
+            .map_or_else(ZatBalance::zero, |builder| {
+                builder.value_balance::<ZatBalance>()
+            });
+        if value_balance < ZatBalance::zero()
+            && self
+                .params
+                .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
+        {
+            Err(Error::SaplingPoolDeposit { value_balance })
+        } else {
+            Ok(())
+        }
+    }
+
     /// Adds an Orchard note to be spent in this bundle.
     ///
     /// Returns an error if the given Merkle path does not have the required anchor for
@@ -1547,6 +1585,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     {
         self.check_version_compatibility::<FE>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FE>()?;
+        self.check_sapling_pool_deposit::<FE>()?;
 
         //
         // Consistency checks
@@ -1794,6 +1833,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
+        self.check_sapling_pool_deposit::<FR::Error>()?;
 
         //
         // Consistency checks
@@ -2071,6 +2111,26 @@ mod tests {
     }
 
     #[cfg(feature = "circuits")]
+    fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
+        zcash_protocol::local_consensus::LocalNetwork {
+            overwinter: Some(BlockHeight::from_u32(1)),
+            sapling: Some(BlockHeight::from_u32(1)),
+            blossom: Some(BlockHeight::from_u32(1)),
+            heartwood: Some(BlockHeight::from_u32(1)),
+            canopy: Some(BlockHeight::from_u32(1)),
+            nu5: Some(BlockHeight::from_u32(1)),
+            nu6: Some(BlockHeight::from_u32(1)),
+            nu6_1: Some(BlockHeight::from_u32(1)),
+            nu6_2: Some(BlockHeight::from_u32(1)),
+            nu6_3: Some(BlockHeight::from_u32(1)),
+            nu7: Some(BlockHeight::from_u32(1)),
+            nu8: Some(BlockHeight::from_u32(20)),
+            #[cfg(zcash_unstable = "nutachyon")]
+            nu_tachyon: None,
+        }
+    }
+
+    #[cfg(feature = "circuits")]
     fn standard_build_config() -> BuildConfig {
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -2235,6 +2295,98 @@ mod tests {
                 .map(|_| orchard::bundle::BundleVersion::ironwood_v3()),
             Some(orchard::bundle::BundleVersion::ironwood_v3())
         );
+    }
+
+    /// From NU8, the builder refuses Sapling outputs worth more than the Sapling
+    /// spends, before proving. Just before NU8 it reaches the balance check instead.
+    /// V5 and V6 are the versions valid at NU8 that this builder can propose.
+    #[test]
+    #[cfg(feature = "circuits")]
+    fn sapling_pool_deposit_is_refused_from_nu8() {
+        let params = nu8_test_network();
+        let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let recipient = ExtendedSpendingKey::master(&[1; 32])
+            .unwrap()
+            .default_address()
+            .1;
+        let deposit = Zatoshis::const_from_u64(10_000);
+        let builder = |height: BlockHeight, version: TxVersion| {
+            let mut builder = Builder::new(
+                params,
+                height,
+                BuildConfig::Standard {
+                    sapling_anchor: Some(sapling::Anchor::empty_tree()),
+                    orchard_anchor: None,
+                    ironwood_anchor: None,
+                    orchard_padding: BundlePadding::DEFAULT,
+                    ironwood_padding: BundlePadding::DEFAULT,
+                },
+            );
+            builder.propose_version::<Infallible>(version).unwrap();
+            builder
+                .add_sapling_output::<Infallible>(None, recipient, deposit, MemoBytes::empty())
+                .unwrap();
+            builder
+        };
+        let build = |height, version| {
+            builder(height, version).mock_build(
+                &TransparentSigningSet::new(),
+                &[],
+                &[],
+                UnwrapErr(SysRng),
+            )
+        };
+        let build_for_pczt = |height, version| {
+            builder(height, version).build_for_pczt(
+                UnwrapErr(SysRng),
+                &crate::transaction::fees::zip317::FeeRule::standard(),
+            )
+        };
+        let expected = -ZatBalance::from(deposit);
+
+        for version in [TxVersion::V5, TxVersion::V6] {
+            assert_matches!(
+                build(activation, version),
+                Err(Error::SaplingPoolDeposit { value_balance }) if value_balance == expected
+            );
+            assert_matches!(
+                build_for_pczt(activation, version),
+                Err(Error::SaplingPoolDeposit { value_balance }) if value_balance == expected
+            );
+            assert_matches!(
+                build(activation - 1, version),
+                Err(Error::InsufficientFunds(_))
+            );
+            assert_matches!(
+                build_for_pczt(activation - 1, version),
+                Err(Error::InsufficientFunds(_))
+            );
+        }
+    }
+
+    /// Without a Sapling bundle the Sapling value balance is zero, so NU8 does not
+    /// trigger the deposit refusal.
+    #[test]
+    #[cfg(feature = "circuits")]
+    fn sapling_pool_deposit_is_not_refused_without_sapling_value() {
+        let params = nu8_test_network();
+        let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let builder = Builder::new(
+            params,
+            activation,
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+
+        assert!(!matches!(
+            builder.mock_build(&TransparentSigningSet::new(), &[], &[], UnwrapErr(SysRng),),
+            Err(Error::SaplingPoolDeposit { .. })
+        ));
     }
 
     #[test]
