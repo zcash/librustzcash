@@ -248,6 +248,7 @@ fn ensure_anchor_update_supported(global: &Global) -> Result<(), AnchorUpdateErr
     match BranchId::try_from(global.consensus_branch_id) {
         Ok(BranchId::Nu6_3) => Ok(()),
         Ok(BranchId::Nu7) => Ok(()),
+        Ok(BranchId::Nu8) => Ok(()),
         #[cfg(zcash_unstable = "nutachyon")]
         Ok(BranchId::NuTachyon) => Ok(()),
         Ok(_) => Err(AnchorUpdateError::UnsupportedConsensusBranchId),

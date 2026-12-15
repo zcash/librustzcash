@@ -10412,6 +10412,7 @@ fn nu7_activating_network() -> LocalNetwork {
         nu6_2: Some(activation),
         nu6_3: Some(activation),
         nu7: Some(activation + NU7_ACTIVATION_OFFSET),
+        nu8: None,
         ..TestBuilder::<(), ()>::DEFAULT_NETWORK
     }
 }

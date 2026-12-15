@@ -6834,6 +6834,7 @@ mod tests {
             nu6_2: Some(activation),
             nu6_3: Some(activation),
             nu7: Some(activation),
+            nu8: None,
             ..TestBuilder::<(), ()>::DEFAULT_NETWORK
         };
         let mut st = TestBuilder::new()

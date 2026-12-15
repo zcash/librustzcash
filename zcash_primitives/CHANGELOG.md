@@ -10,6 +10,17 @@ workspace.
 
 ## [Unreleased]
 
+### Added
+- `zcash_primitives::transaction::builder::Error::SaplingPoolDeposit`
+
+### Changed
+- `zcash_primitives::transaction::builder::Builder::{build, build_for_pczt}`
+  return `Error::SaplingPoolDeposit` when NU8 is active at the target height and
+  the Sapling outputs are worth more than the Sapling spends (ZIP 219).
+- `TxVersion::suggested_for_branch` returns `TxVersion::V6` for
+  `BranchId::Nu8`. `TxVersion::V5` and `TxVersion::V6` are valid in
+  `BranchId::Nu8`; `TxVersion::V4` is not.
+
 ## [0.31.0] - 2026-10-21
 
 ### Added
