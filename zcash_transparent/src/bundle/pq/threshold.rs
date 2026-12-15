@@ -382,13 +382,26 @@ pub mod testing {
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use zcash_script::{pq::MAX_BODY_BYTES, script};
+    use proptest::prelude::*;
+    use zcash_script::{
+        Opcode,
+        pattern::push_num,
+        pq::MAX_BODY_BYTES,
+        script::{self, Evaluable as _},
+    };
 
     use super::{
         MAX_KEYS, NotEnoughSignatures, ThresholdBody, ThresholdBodyError,
         testing::threshold_body_in_order,
     };
     use crate::bundle::pq::bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES};
+
+    /// The size of a key entry of the template: a push of the key and a check opcode.
+    const ENTRY_BYTES: usize = PUBLIC_KEY_BYTES + 2;
+    /// The longest shortest push of a threshold, which is at most `u8::MAX`.
+    const MAX_THRESHOLD_PUSH_BYTES: usize = 3;
+    /// The most key entries that a body holds with any threshold and `OP_NUMEQUAL`.
+    const MOST_ENTRIES: usize = (MAX_BODY_BYTES - MAX_THRESHOLD_PUSH_BYTES - 1) / ENTRY_BYTES;
 
     fn key(id: u8) -> PublicKey {
         PublicKey::from_array([id; PUBLIC_KEY_BYTES])
@@ -509,6 +522,24 @@ mod tests {
                 keys: 2
             })
         );
+    }
+
+    proptest! {
+        /// The key count is checked before the threshold, as `ThresholdBody::new` checks it.
+        #[test]
+        fn parsing_reports_too_many_keys_whatever_the_threshold(
+            exp_key_count in (MAX_KEYS + 1)..=MOST_ENTRIES,
+            required in (u8::try_from(MAX_KEYS).unwrap() + 1)..=u8::MAX,
+        ) {
+            let keys = vec![key(1); exp_key_count];
+            let threshold_push =
+                script::Component(vec![Opcode::PushValue(push_num(i64::from(required)))])
+                    .to_bytes();
+
+            let parsed = parse(&template(&keys, &threshold_push));
+
+            prop_assert_eq!(parsed, Err(ThresholdBodyError::KeyCount(exp_key_count)));
+        }
     }
 
     #[test]
