@@ -1664,7 +1664,7 @@ mod extraction_tests {
     use crate::{ExtractError, orchard::testing::dummy_action, roles::creator::Creator};
 
     #[cfg(feature = "signer")]
-    use crate::roles::signer::Signer;
+    use {crate::roles::signer::Signer, zcash_protocol::consensus::NetworkType};
 
     #[test]
     fn v5_v6_negative_sapling_balance_reaches_high_level_roles() {
@@ -1701,7 +1701,7 @@ mod extraction_tests {
             pczt.sapling.value_sum = -1;
             assert_eq!(pczt.clone().into_effects().unwrap().version(), version);
             #[cfg(feature = "signer")]
-            assert!(Signer::new(pczt).is_ok());
+            assert!(Signer::new(pczt, NetworkType::Main).is_ok());
         }
     }
 
@@ -1721,7 +1721,7 @@ mod extraction_tests {
             pczt.orchard.value_sum = (1, true);
             assert_eq!(pczt.clone().into_effects().unwrap().version(), version);
             #[cfg(feature = "signer")]
-            assert!(Signer::new(pczt).is_ok());
+            assert!(Signer::new(pczt, NetworkType::Main).is_ok());
         }
     }
 
@@ -1875,6 +1875,9 @@ mod extraction_tests {
             transparent::{Input, Output, PqInput, PqOutput},
             validation::{V7HeaderError, check_v7_signature_counts},
         };
+
+        #[cfg(feature = "signer")]
+        use zcash_protocol::consensus::NetworkType;
 
         #[cfg(feature = "tx-extractor")]
         use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
@@ -2153,7 +2156,7 @@ mod extraction_tests {
                 ));
                 #[cfg(feature = "signer")]
                 assert!(matches!(
-                    crate::roles::signer::Signer::new(imported.clone()),
+                    crate::roles::signer::Signer::new(imported.clone(), NetworkType::Main),
                     Err(crate::roles::signer::Error::Extract(
                         ExtractError::V7NotActivated
                     ))
@@ -2369,7 +2372,7 @@ mod extraction_tests {
             ));
             #[cfg(feature = "signer")]
             assert!(matches!(
-                crate::roles::signer::Signer::new(imported.clone()),
+                crate::roles::signer::Signer::new(imported.clone(), NetworkType::Main),
                 Err(crate::roles::signer::Error::Extract(
                     ExtractError::InvalidExpiryHeight
                 ))
@@ -2467,7 +2470,7 @@ mod extraction_tests {
             ));
             #[cfg(feature = "signer")]
             assert!(matches!(
-                crate::roles::signer::Signer::new(pczt.clone()),
+                crate::roles::signer::Signer::new(pczt.clone(), NetworkType::Main),
                 Err(crate::roles::signer::Error::Extract(
                     ExtractError::TooManySignatureIndices { .. }
                 ))

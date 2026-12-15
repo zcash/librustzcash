@@ -66,6 +66,7 @@ use alloc::vec::Vec;
 
 use orchard::primitives::redpallas;
 use rand_core::{CryptoRng, Rng};
+use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 
 use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
 use zcash_primitives::transaction::sighash::V7SignatureContext;
@@ -516,16 +517,25 @@ impl Signer {
         Ok(())
     }
 
-    /// Instantiates the Signer role with the given PCZT.
+    /// Instantiates the Signer role with the given PCZT, for a signer of the given network.
     ///
-    /// Returns [`Error::Extract`] if the transaction version, branch, v7 expiry
-    /// height or signature counts are unsupported, the shielded deltas of a v7
-    /// transaction violate their pool-specific bounds, or a bundle cannot be
-    /// extracted.
-    ///
-    /// With `pq-key-request`, this removes every answer to a request for post-quantum
-    /// public keys that the PCZT holds, because this signer did not write them.
-    pub fn new(pczt: Pczt) -> Result<Self, Error> {
+    /// - Preconditions: None.
+    /// - Inputs: `pczt` is the PCZT to sign. `network` is the network of the keys of the
+    ///   signer.
+    /// - Outputs: the Signer, or one of these errors:
+    ///   - [`Error::WrongNetwork`] if `Global.coin_type` of the PCZT is not the coin type
+    ///     of `network`;
+    ///   - [`Error::Extract`] if the transaction version, branch, v7 expiry height or
+    ///     signature counts are unsupported, the shielded deltas of a v7 transaction
+    ///     violate their pool-specific bounds, or a bundle cannot be extracted.
+    /// - Side effects: None. With `pq-key-request`, the Signer removes every answer to a
+    ///   request for post-quantum public keys that the PCZT holds, because this signer did
+    ///   not write them.
+    pub fn new(pczt: Pczt, network: NetworkType) -> Result<Self, Error> {
+        let coin_type = pczt.global.coin_type;
+        if coin_type != network.coin_type() {
+            return Err(Error::WrongNetwork { coin_type, network });
+        }
         #[cfg(feature = "pq-key-request")]
         let pczt = {
             let mut pczt = pczt;
@@ -1116,6 +1126,13 @@ impl Signer {
 #[non_exhaustive]
 pub enum Error {
     Extract(crate::ExtractError),
+    /// `Global.coin_type` of the PCZT is not the coin type of the network of the signer.
+    WrongNetwork {
+        /// The coin type of the PCZT.
+        coin_type: u32,
+        /// The network of the signer.
+        network: NetworkType,
+    },
     InvalidIndex,
     /// The transaction uses distinct per-signature digests, not a shared shielded digest.
     NoSharedShieldedSighash,
@@ -1214,14 +1231,52 @@ mod tests {
     use alloc::collections::BTreeMap;
     use ff::{Field, PrimeField};
     use pasta_curves::pallas;
+    use proptest::prelude::*;
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::consensus::{
+        BlockHeight, BranchId, NetworkConstants, NetworkType, testing::arb_network_type,
+    };
 
-    use super::Signer;
+    use super::{Error, Signer};
     use crate::{
         orchard::{Action, Spend},
         roles::{creator::Creator, io_finalizer::IoFinalizer, updater::Updater},
     };
+
+    proptest! {
+        #[test]
+        fn the_signer_refuses_a_pczt_of_another_network(
+            pczt_network in arb_network_type(),
+            signer_network in arb_network_type(),
+        ) {
+            /// An empty PCZT needs no expiry.
+            const EXPIRY_DISABLED: u32 = 0;
+            let coin_type = pczt_network.coin_type();
+            let pczt = Creator::new(
+                BranchId::Nu6.into(),
+                EXPIRY_DISABLED,
+                coin_type,
+                Some([0; 32]),
+                Some([0; 32]),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+
+            let result = Signer::new(pczt, signer_network);
+
+            let exp_accepted = coin_type == signer_network.coin_type();
+            match result {
+                Ok(_) => prop_assert!(exp_accepted),
+                Err(Error::WrongNetwork { coin_type: actual, network }) => {
+                    prop_assert!(!exp_accepted);
+                    prop_assert_eq!(actual, coin_type);
+                    prop_assert_eq!(network, signer_network);
+                }
+                Err(e) => prop_assert!(false, "unexpected error: {:?}", e),
+            }
+        }
+    }
 
     #[test]
     fn legacy_sighash_accessors_reject_missing_spends_and_actions() {
@@ -1240,7 +1295,7 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-            let signer = Signer::new(pczt).unwrap();
+            let signer = Signer::new(pczt, NetworkType::Main).unwrap();
             assert!(signer.shielded_sighash().is_ok());
             for index in [0, usize::MAX] {
                 assert!(matches!(
@@ -1275,7 +1330,7 @@ mod tests {
         pczt.ironwood
             .actions
             .push(crate::orchard::testing::dummy_action());
-        let signer = Signer::new(pczt).unwrap();
+        let signer = Signer::new(pczt, NetworkType::Main).unwrap();
         assert_eq!(
             signer.orchard_sighash(0).unwrap(),
             signer.shielded_sighash().unwrap()
@@ -1304,7 +1359,7 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let signer = Signer::new(pczt).unwrap();
+        let signer = Signer::new(pczt, NetworkType::Main).unwrap();
         assert!(matches!(
             signer.shielded_sighash(),
             Err(super::Error::NoSharedShieldedSighash)
@@ -1373,8 +1428,10 @@ mod tests {
                 action.spend.fvk = Some(orchard::keys::FullViewingKey::from(&sk).to_bytes());
             }
         }
-        let baseline = Signer::new(pczt.clone()).unwrap().finish();
-        let mut signer = Signer::new(pczt).unwrap();
+        let baseline = Signer::new(pczt.clone(), NetworkType::Main)
+            .unwrap()
+            .finish();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let own = signer.sapling_sighash(0).unwrap();
         let sibling = signer.sapling_sighash(1).unwrap();
         assert_ne!(own, sibling);
@@ -1400,7 +1457,7 @@ mod tests {
 
         let rsk = orchard::keys::SpendAuthorizingKey::from(&sk).randomize(&pallas::Scalar::ONE);
         for pool in [orchard::ValuePool::Orchard, orchard::ValuePool::Ironwood] {
-            let mut signer = Signer::new(baseline.clone()).unwrap();
+            let mut signer = Signer::new(baseline.clone(), NetworkType::Main).unwrap();
             let (own, wrong) = match pool {
                 orchard::ValuePool::Orchard => (
                     signer.orchard_sighash(0).unwrap(),
@@ -1439,7 +1496,7 @@ mod tests {
                 rejected.serialize().unwrap(),
                 baseline.clone().serialize().unwrap()
             );
-            let mut signer = Signer::new(baseline.clone()).unwrap();
+            let mut signer = Signer::new(baseline.clone(), NetworkType::Main).unwrap();
             let signature = super::SpendAuthSignature::from_parts(
                 pool,
                 0,
@@ -1449,7 +1506,7 @@ mod tests {
                 .apply_orchard_spend_auth_signature(&signature)
                 .unwrap();
         }
-        let mut signer = Signer::new(baseline).unwrap();
+        let mut signer = Signer::new(baseline, NetworkType::Main).unwrap();
         signer
             .apply_sapling_signature(0, sapling_rsk.sign(UnwrapErr(SysRng), &own))
             .unwrap();
@@ -1527,7 +1584,7 @@ mod tests {
             // `Signer::new` computes the shielded sighash and extracts transaction
             // effects; this must succeed with the anchor still absent (a v6 sighash
             // does not commit to it).
-            let signer = Signer::new(pczt).unwrap();
+            let signer = Signer::new(pczt, NetworkType::Main).unwrap();
             let pczt = signer.finish();
             assert!(pczt.ironwood.anchor.is_none());
 
@@ -1612,7 +1669,7 @@ mod tests {
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
-        let pczt = Signer::new(pczt).unwrap().finish();
+        let pczt = Signer::new(pczt, NetworkType::Main).unwrap().finish();
 
         assert_eq!(
             pczt.ironwood.actions[0].output.enc_ciphertext,
@@ -1638,7 +1695,7 @@ mod v7_policy_tests {
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
     use zcash_primitives::transaction::sighash::SighashError;
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkType};
 
     use super::{Error, Signer};
     use crate::{
@@ -1701,7 +1758,7 @@ mod v7_policy_tests {
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
-        let mut signer = Signer::new(pczt)
+        let mut signer = Signer::new(pczt, NetworkType::Main)
             .unwrap()
             .with_transparent_sighash_policy(policy);
 
@@ -1752,7 +1809,7 @@ mod v7_policy_tests {
     #[test]
     fn v7_callback_context_must_match_the_transaction_and_spent_coin() {
         let (pczt, _) = pczt_with_p2pkh_input(SighashType::ALL);
-        let signer = Signer::new(pczt.clone()).unwrap();
+        let signer = Signer::new(pczt.clone(), NetworkType::Main).unwrap();
         let changes: [fn(&mut transparent::Input); 4] = [
             |input| input.prevout_index += 1,
             |input| input.sequence = Some(0),
@@ -1781,7 +1838,7 @@ mod v7_policy_tests {
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let sighash = signer.transparent_sighash(0).unwrap();
         signer.sign_transparent(0, &sk).unwrap();
         let pczt = signer.finish();
@@ -1815,7 +1872,7 @@ mod v7_policy_tests {
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let sighash = signer.transparent_sighash(0).unwrap();
         let signature = secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), &sk);
         signer.append_transparent_signature(0, signature).unwrap();
@@ -1843,7 +1900,7 @@ mod v7_policy_tests {
         }
 
         let (pczt, _) = pczt_with_p2pkh_input(SighashType::ALL);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         assert!(matches!(
             signer.sign_pq(&NeverSign),
             Err(super::PqSigningError::NoInputsSelected)
@@ -1872,7 +1929,7 @@ mod pq_security_tests {
         sighash::{SighashPolicy, SighashType},
     };
     use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
+        consensus::{BlockHeight, BranchId, NetworkType},
         constants::mainnet::COIN_TYPE,
     };
     use zpq_blake2_160::{KeyMode, SigningKey};
@@ -1979,7 +2036,7 @@ mod pq_security_tests {
         // A threshold input: the signer is not asked which keys it holds either.
         let (pczt, first, second) = pczt();
         let threshold = with_threshold_input(pczt.clone(), &first, &second, true);
-        let mut signer = Signer::new(threshold)
+        let mut signer = Signer::new(threshold, NetworkType::Main)
             .unwrap()
             .with_transparent_sighash_policy(SighashPolicy::EMPTY);
         assert!(matches!(
@@ -1993,7 +2050,7 @@ mod pq_security_tests {
             SighashPolicy::EMPTY,
             SighashPolicy::EMPTY.permitting(SighashType::NONE),
         ] {
-            let mut signer = Signer::new(pczt.clone())
+            let mut signer = Signer::new(pczt.clone(), NetworkType::Main)
                 .unwrap()
                 .with_transparent_sighash_policy(policy);
             assert!(matches!(
@@ -2002,7 +2059,10 @@ mod pq_security_tests {
                     ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
                 ))
             ));
-            let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(1).unwrap();
+            let digest = Signer::new(pczt.clone(), NetworkType::Main)
+                .unwrap()
+                .pq_sighash(1)
+                .unwrap();
             let signature =
                 bonsai::Signature::from_bytes(&second.sign(&digest, SIGNING_CONTEXT).unwrap())
                     .unwrap();
@@ -2024,7 +2084,7 @@ mod pq_security_tests {
             );
         }
         assert!(
-            Signer::new(pczt)
+            Signer::new(pczt, NetworkType::Main)
                 .unwrap()
                 .with_transparent_sighash_policy(SighashPolicy::ANY)
                 .pq_sighash(1)
@@ -2035,7 +2095,7 @@ mod pq_security_tests {
     #[test]
     fn selected_pq_input_can_be_signed_by_partial_key_holder() {
         let (pczt, _, second) = pczt();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let digest = signer.pq_sighash(1).unwrap();
         let holder = OnlySecond(second);
         assert!(matches!(
@@ -2128,7 +2188,7 @@ mod pq_security_tests {
         let pczt = with_threshold_input(pczt, &first, &second, true);
         let exp_keys = [first.public_key(), second.public_key()];
         let holder = Holds(vec![first, second]);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
 
         signer.sign_pq_indices(&[1], &holder).unwrap();
 
@@ -2149,7 +2209,7 @@ mod pq_security_tests {
         let pczt = with_threshold_input(pczt, &first, &second, true);
         // `OnlySecond` keeps the default `held_keys`, which returns no key.
         let holder = OnlySecond(second);
-        let mut signer = Signer::new(pczt.clone()).unwrap();
+        let mut signer = Signer::new(pczt.clone(), NetworkType::Main).unwrap();
 
         let result = signer.sign_pq_indices(&[0, 1], &holder);
 
@@ -2167,7 +2227,7 @@ mod pq_security_tests {
         pczt.transparent.pq_inputs[0] = input(0, &key(7));
         let pczt = with_threshold_input(pczt, &first, &second, true);
         let holder = Holds(vec![first, second]);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
 
         // Input 1 gives two pairs, one for each held key, and input 0 gives the third.
         let result = signer.sign_pq_indices(&[1, 0], &holder);
@@ -2189,7 +2249,7 @@ mod pq_security_tests {
         }
 
         let (pczt, _, _) = pczt();
-        let mut signer = Signer::new(pczt.clone()).unwrap();
+        let mut signer = Signer::new(pczt.clone(), NetworkType::Main).unwrap();
 
         let result = signer.sign_pq_indices(&[0], &MissingPastTheEnd);
 
@@ -2211,7 +2271,7 @@ mod pq_security_tests {
         let sorted = with_threshold_input(pczt, &first, &second, true);
         let holder = OnlySecond(second);
 
-        let mut signer = Signer::new(unsorted.clone()).unwrap();
+        let mut signer = Signer::new(unsorted.clone(), NetworkType::Main).unwrap();
         assert!(matches!(
             signer.sign_pq_keys(&[(1, key)], &holder),
             Err(super::PqSigningError::UnsortedKeys(0))
@@ -2234,7 +2294,7 @@ mod pq_security_tests {
             unsorted.serialize().unwrap()
         );
 
-        let mut signer = Signer::new(sorted).unwrap();
+        let mut signer = Signer::new(sorted, NetworkType::Main).unwrap();
         signer.pq_sighash(1).unwrap();
         signer.sign_pq_keys(&[(1, key)], &holder).unwrap();
         assert_eq!(
@@ -2250,7 +2310,7 @@ mod pq_security_tests {
         let (mut pczt, _, _) = pczt();
         pczt.transparent.pq_outputs[0].body = Some(vec![0x51]);
 
-        let signer = Signer::new(pczt.clone());
+        let signer = Signer::new(pczt.clone(), NetworkType::Main);
         let low_level = crate::roles::low_level_signer::Signer::new(pczt)
             .unwrap()
             .sign_transparent_with::<core::convert::Infallible, _>(|_, _, _| Ok(()));
@@ -2288,7 +2348,7 @@ mod pq_security_tests {
             proprietary: BTreeMap::new(),
         });
 
-        let signer = Signer::new(metadata_only.clone());
+        let signer = Signer::new(metadata_only.clone(), NetworkType::Main);
         let low_level = crate::roles::low_level_signer::Signer::new(metadata_only)
             .unwrap()
             .sign_transparent_with::<core::convert::Infallible, _>(|_, _, _| Ok(()));

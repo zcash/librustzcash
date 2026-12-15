@@ -1063,7 +1063,7 @@ mod role_tests {
     };
     use zcash_protocol::{
         PoolType,
-        consensus::{BlockHeight, BranchId},
+        consensus::{BlockHeight, BranchId, NetworkType},
         constants::mainnet,
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, Zatoshis, testing::arb_zatoshis},
@@ -1129,7 +1129,7 @@ mod role_tests {
         let finalized = IoFinalizer::new(funded(funding))
             .finalize_io(funding.rng())
             .unwrap();
-        let mut signer = Signer::new(finalized).unwrap();
+        let mut signer = Signer::new(finalized, NetworkType::Regtest).unwrap();
         signer.sign_transparent(0, &funding.sk).unwrap();
         SpendFinalizer::new(signer.finish())
             .finalize_spends()
@@ -1213,7 +1213,7 @@ mod role_tests {
                     ))) if p == pool
                 ));
                 assert!(matches!(
-                    Signer::new(invalid),
+                    Signer::new(invalid, NetworkType::Regtest),
                     Err(signer::Error::Extract(ExtractError::InvalidPczt(
                         ValidationError::ValueOutOfRange(p) | ValidationError::NegativeShieldedBalance(p)
                     ))) if p == pool
@@ -1255,7 +1255,7 @@ mod role_tests {
                 ))) if p == pool
             ));
             assert!(matches!(
-                Signer::new(balanced),
+                Signer::new(balanced, NetworkType::Regtest),
                 Err(signer::Error::Extract(ExtractError::InvalidPczt(
                     ValidationError::NegativeShieldedBalance(p)
                 ))) if p == pool
@@ -1376,7 +1376,7 @@ mod role_tests {
             let pczt = IoFinalizer::new(funded(&funding))
                 .finalize_io(funding.rng())
                 .unwrap();
-            let mut signer = Signer::new(pczt).unwrap();
+            let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
             signer.sign_transparent(0, &funding.sk).unwrap();
             let mut absent = signer.finish();
             absent.global.fallback_lock_time = None;
@@ -1429,7 +1429,7 @@ mod role_tests {
             let rejections = [
                 Combiner::new(vec![pczt.clone()]).combine().is_err(),
                 IoFinalizer::new(pczt.clone()).finalize_io(funding.rng()).is_err(),
-                Signer::new(pczt.clone()).is_err(),
+                Signer::new(pczt.clone(), NetworkType::Regtest).is_err(),
                 LowLevelSigner::new(pczt.clone()).is_err(),
                 Updater::new(pczt.clone()).is_err(),
                 Verifier::new(pczt.clone()).is_err(),
@@ -1455,7 +1455,7 @@ mod role_tests {
                     .finalize_io(funding.rng())
                     .is_err()
             );
-            prop_assert!(Signer::new(invalid.clone()).is_err());
+            prop_assert!(Signer::new(invalid.clone(), NetworkType::Regtest).is_err());
             prop_assert!(LowLevelSigner::new(invalid.clone()).is_err());
             prop_assert!(Updater::new(invalid.clone()).is_err());
             prop_assert!(Verifier::new(invalid.clone()).is_err());
@@ -1608,7 +1608,7 @@ mod role_tests {
             for tamper in tamperings {
                 let mut invalid = pczt.clone();
                 tamper(&mut invalid);
-                prop_assert!(Signer::new(transport(invalid)).is_err());
+                prop_assert!(Signer::new(transport(invalid), NetworkType::Regtest).is_err());
             }
         }
 
@@ -1644,7 +1644,7 @@ mod role_tests {
                 u32::from(BranchId::NuTachyon)
             );
             let exp_txid = finalized.txid().unwrap();
-            let mut signer = Signer::new(transport(finalized)).unwrap();
+            let mut signer = Signer::new(transport(finalized), NetworkType::Regtest).unwrap();
             signer.sign_transparent(0, &funding.sk).unwrap();
             let signed = signer.finish();
             prop_assert_eq!(signed.global.tx_modifiable, 0);
@@ -1671,7 +1671,7 @@ mod role_tests {
                 Some(exp_required_height_lock_time);
             let finalized = IoFinalizer::new(pczt).finalize_io(funding.rng()).unwrap();
             let exp_txid = finalized.txid().unwrap();
-            let mut signer = Signer::new(finalized).unwrap();
+            let mut signer = Signer::new(finalized, NetworkType::Regtest).unwrap();
             signer.sign_transparent(0, &funding.sk).unwrap();
             let finalized = SpendFinalizer::new(transport(signer.finish()))
                 .finalize_spends()
@@ -1717,7 +1717,7 @@ mod role_tests {
                     ))
                 ));
                 prop_assert!(matches!(
-                    Signer::new(tampered(pczt.clone())),
+                    Signer::new(tampered(pczt.clone()), NetworkType::Regtest),
                     Err(signer::Error::Extract(ExtractError::TransactionBalance(
                         TransactionBalanceError::ValueImbalance
                     )))
@@ -1762,7 +1762,7 @@ mod role_tests {
             let mut pczt = funded(&funding);
             pczt.transparent.inputs[0].value = oversized_value;
             prop_assert!(matches!(
-                Signer::new(transport(pczt)),
+                Signer::new(transport(pczt), NetworkType::Regtest),
                 Err(signer::Error::Extract(ExtractError::InvalidPczt(
                     ValidationError::ValueOutOfRange(PoolType::TRANSPARENT)
                 )))

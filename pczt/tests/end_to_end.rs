@@ -45,7 +45,7 @@ use zcash_primitives::transaction::{
 };
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
-    consensus::{BlockHeight, NetworkUpgrade},
+    consensus::{BlockHeight, NetworkType, NetworkUpgrade},
     memo::{Memo, MemoBytes},
     value::Zatoshis,
 };
@@ -139,7 +139,7 @@ fn assert_external_orchard_signature_round_trip(
             .any(|signature| signature.action_index() == expected_action_index)
     );
 
-    let mut signer = Signer::new(unsigned_pczt).unwrap();
+    let mut signer = Signer::new(unsigned_pczt, NetworkType::Regtest).unwrap();
     for signature in &signatures {
         signer
             .apply_orchard_spend_auth_signature(signature)
@@ -267,7 +267,7 @@ fn transparent_to_orchard() {
     check_round_trip(&pczt);
 
     // Apply signatures.
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     signer.sign_transparent(0, &transparent_sk).unwrap();
     let pczt = signer.finish();
     check_round_trip(&pczt);
@@ -441,7 +441,7 @@ fn transparent_p2sh_multisig_to_orchard() {
 
     // If we only sign with one of the signers, we can't finalize spends.
     {
-        let mut signer = Signer::new(pczt.clone()).unwrap();
+        let mut signer = Signer::new(pczt.clone(), NetworkType::Regtest).unwrap();
         signer.sign_transparent(0, &transparent_sks[0]).unwrap();
         assert!(matches!(
             SpendFinalizer::new(signer.finish()).finalize_spends(),
@@ -452,7 +452,7 @@ fn transparent_p2sh_multisig_to_orchard() {
     }
 
     // Sign the input with all three signers.
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     for sk in &transparent_sks {
         signer.sign_transparent(0, sk).unwrap();
     }
@@ -730,7 +730,7 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
 
     // If we only sign with one of the signers, we can't finalize spends.
     {
-        let mut signer = Signer::new(pczt.clone()).unwrap();
+        let mut signer = Signer::new(pczt.clone(), NetworkType::Regtest).unwrap();
         signer.sign_transparent(0, &transparent_sks[0]).unwrap();
         let partial = signer.finish();
         assert_eq!(partial.txid().unwrap(), txid);
@@ -749,7 +749,7 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
     }
 
     // Sign the input with all three signers.
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     for sk in &transparent_sks {
         signer.sign_transparent(0, sk).unwrap();
     }
@@ -954,7 +954,7 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
     let funding_pczt = IoFinalizer::new(funding_pczt)
         .finalize_io(UnwrapErr(SysRng))
         .unwrap();
-    let mut funding_signer = Signer::new(funding_pczt).unwrap();
+    let mut funding_signer = Signer::new(funding_pczt, NetworkType::Regtest).unwrap();
     for sk in &transparent_sks {
         funding_signer.sign_transparent(0, sk).unwrap();
     }
@@ -1078,7 +1078,7 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
         .finalize_io(UnwrapErr(SysRng))
         .unwrap();
     check_v3_round_trip(&pczt);
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     let digest = signer.pq_sighash(0).unwrap();
     let signature =
         pq::bonsai::Signature::from_bytes(&signing_key.sign(&digest, pq::SIGNING_CONTEXT).unwrap())
@@ -1219,13 +1219,13 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
         status
     };
     let sign = |pczt: Pczt, (signer, key): &(OneKeyPqSigner, pq::bonsai::PublicKey)| {
-        let mut signer_role = Signer::new(pczt).unwrap();
+        let mut signer_role = Signer::new(pczt, NetworkType::Regtest).unwrap();
         signer_role.sign_pq_keys(&[(0, *key)], signer).unwrap();
         signer_role.finish()
     };
     // A key that is not in the body cannot sign.
     let outsider = member(4);
-    let mut signer_role = Signer::new(pczt.clone()).unwrap();
+    let mut signer_role = Signer::new(pczt.clone(), NetworkType::Regtest).unwrap();
     assert!(matches!(
         signer_role.sign_pq_keys(&[(0, outsider.1)], &outsider.0),
         Err(PqSigningError::KeyNotInBody(0))
@@ -1410,7 +1410,7 @@ fn v7_pq_policy_spend_checked_and_signed_by_each_cosigner_finalizes() {
             &[PqPolicyOutput::Change(PqKeyIndex::ZERO)]
         );
         assert_eq!(verification.fee(), &Some(fee));
-        let mut signer_role = Signer::new(pczt.clone()).unwrap();
+        let mut signer_role = Signer::new(pczt.clone(), network).unwrap();
         signer_role
             .sign_pq_keys(&verification.selections(), signer)
             .unwrap();
@@ -1578,7 +1578,7 @@ fn sapling_to_orchard() {
     let pczt = Pczt::parse(&pczt.serialize().unwrap()).unwrap();
 
     // Apply signatures.
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     signer
         .sign_sapling(UnwrapErr(SysRng), index, sapling_extsk.expsk().ask())
         .unwrap();
@@ -1722,7 +1722,7 @@ fn orchard_to_orchard() {
     // Apply signatures.
     let index = orchard_meta.spend_action_index(0).unwrap();
     let pczt_without_signatures = pczt.clone();
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     signer
         .sign_orchard(UnwrapErr(SysRng), index, &orchard_ask)
         .unwrap();
@@ -1953,7 +1953,7 @@ fn orchard_low_level_signer_uses_preverified_signing_parse() {
     );
 
     let index = orchard_meta.spend_action_index(0).unwrap();
-    let sighash = Signer::new(pczt.clone())
+    let sighash = Signer::new(pczt.clone(), NetworkType::Regtest)
         .unwrap()
         .shielded_sighash()
         .unwrap();
@@ -2316,7 +2316,7 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
     assert!(spend.witness().is_none());
     assert!(low_level_signed.sapling().anchor().is_none());
 
-    let mut signer = Signer::new(unwitnessed.clone()).unwrap();
+    let mut signer = Signer::new(unwitnessed.clone(), NetworkType::Regtest).unwrap();
     signer
         .sign_sapling(UnwrapErr(SysRng), index, sapling_extsk.expsk().ask())
         .unwrap();
@@ -2332,11 +2332,9 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
         .redact_sapling_with(|mut r| r.redact_spend(index, |mut spend| spend.clear_position()))
         .finish();
     assert!(matches!(
-        Signer::new(positionless).unwrap().sign_sapling(
-            UnwrapErr(SysRng),
-            index,
-            sapling_extsk.expsk().ask()
-        ),
+        Signer::new(positionless, NetworkType::Regtest)
+            .unwrap()
+            .sign_sapling(UnwrapErr(SysRng), index, sapling_extsk.expsk().ask()),
         Err(pczt::roles::signer::Error::SaplingVerify(
             sapling::pczt::VerifyError::MissingWitness
         ))
@@ -2351,7 +2349,7 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
         ))
     ));
 
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     let sighash = signer.shielded_sighash().unwrap();
     signer
         .sign_sapling(UnwrapErr(SysRng), index, sapling_extsk.expsk().ask())
@@ -2398,7 +2396,7 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
         .finish();
     assert_eq!(updated.sapling().anchor(), &Some(anchor.to_bytes()));
     assert_eq!(
-        Signer::new(updated.clone())
+        Signer::new(updated.clone(), NetworkType::Regtest)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -2542,7 +2540,7 @@ fn wallet_can_set_sapling_witness_after_signing() {
         .finish();
     check_round_trip(&pczt);
 
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     let sighash = signer.shielded_sighash().unwrap();
     signer
         .sign_sapling(UnwrapErr(SysRng), index, sapling_extsk.expsk().ask())
@@ -2569,7 +2567,7 @@ fn wallet_can_set_sapling_witness_after_signing() {
     );
 
     assert_eq!(
-        Signer::new(redacted.clone())
+        Signer::new(redacted.clone(), NetworkType::Regtest)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -2589,7 +2587,7 @@ fn wallet_can_set_sapling_witness_after_signing() {
         .unwrap()
         .finish();
     assert_eq!(
-        Signer::new(updated.clone())
+        Signer::new(updated.clone(), NetworkType::Regtest)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -2700,7 +2698,7 @@ fn v7_zip233_only_output_can_be_finalized_signed_and_extracted() {
     let pczt = IoFinalizer::new(pczt)
         .finalize_io(ChaCha20Rng::from_seed([0; 32]))
         .unwrap();
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     signer.sign_transparent(0, &sk).unwrap();
     let pczt = SpendFinalizer::new(signer.finish())
         .finalize_spends()
@@ -2783,7 +2781,7 @@ fn orchard_to_ironwood_pczt(
 /// effects a Signer signs over must carry every bundle of the transaction and be
 /// digested under the rules of its version.
 fn assert_shielded_sighash_is_txid(pczt: Pczt) {
-    let sighash = Signer::new(pczt.clone())
+    let sighash = Signer::new(pczt.clone(), NetworkType::Regtest)
         .unwrap()
         .shielded_sighash()
         .unwrap();
@@ -2927,7 +2925,7 @@ fn v7_pczt_signs_each_action_and_binding_over_its_own_digest() {
     );
     assert!(!pczt.ironwood().actions().is_empty());
 
-    let mut signer = Signer::new(pczt.clone()).unwrap();
+    let mut signer = Signer::new(pczt.clone(), NetworkType::Regtest).unwrap();
     let mut orchard_sighashes = Vec::new();
     for index in 0..orchard_action_count {
         let sighash = signer.orchard_sighash(index).unwrap();
@@ -3178,7 +3176,7 @@ fn redacted_orchard_anchor_can_be_restored_after_signing() {
         .finish();
     assert_eq!(installed.orchard().anchor(), &Some(anchor.to_bytes()));
 
-    let mut signer = Signer::new(redacted).unwrap();
+    let mut signer = Signer::new(redacted, NetworkType::Regtest).unwrap();
     let sighash = signer.shielded_sighash().unwrap();
     signer
         .sign_orchard(UnwrapErr(SysRng), index, &orchard_ask)
@@ -3192,7 +3190,7 @@ fn redacted_orchard_anchor_can_be_restored_after_signing() {
         .finish();
     assert_eq!(updated.orchard().anchor(), &Some(anchor.to_bytes()));
     assert_eq!(
-        Signer::new(updated.clone())
+        Signer::new(updated.clone(), NetworkType::Regtest)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -3340,7 +3338,7 @@ fn wallet_can_set_orchard_witness_after_signing() {
             .is_err()
     );
 
-    let mut signer = Signer::new(redacted.clone()).unwrap();
+    let mut signer = Signer::new(redacted.clone(), NetworkType::Regtest).unwrap();
     let sighash = signer.shielded_sighash().unwrap();
     signer
         .sign_orchard(UnwrapErr(SysRng), index, &orchard_ask)
@@ -3360,7 +3358,7 @@ fn wallet_can_set_orchard_witness_after_signing() {
         .unwrap()
         .finish();
     assert_eq!(
-        Signer::new(updated.clone())
+        Signer::new(updated.clone(), NetworkType::Regtest)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -3401,7 +3399,9 @@ fn redacted_ironwood_anchor_survives_signer_finish() {
     );
     assert_anchor_redacted(&redacted, ShieldedPool::Ironwood);
 
-    let signed = Signer::new(redacted).unwrap().finish();
+    let signed = Signer::new(redacted, NetworkType::Regtest)
+        .unwrap()
+        .finish();
     assert_anchor_redacted(&signed, ShieldedPool::Ironwood);
     check_v2_round_trip(&signed);
 
@@ -3527,7 +3527,7 @@ fn wallet_can_set_ironwood_witness_after_signing() {
             .is_err()
     );
 
-    let mut signer = Signer::new(redacted.clone()).unwrap();
+    let mut signer = Signer::new(redacted.clone(), NetworkType::Regtest).unwrap();
     let sighash = signer.shielded_sighash().unwrap();
     signer
         .sign_ironwood(UnwrapErr(SysRng), index, &orchard_ask)
@@ -3554,7 +3554,7 @@ fn wallet_can_set_ironwood_witness_after_signing() {
         .unwrap()
         .finish();
     assert_eq!(
-        Signer::new(updated.clone())
+        Signer::new(updated.clone(), NetworkType::Regtest)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -3721,7 +3721,7 @@ fn ironwood_low_level_signer_uses_preverified_signing_parse() {
     );
 
     let index = ironwood_meta.spend_action_index(0).unwrap();
-    let sighash = Signer::new(pczt.clone())
+    let sighash = Signer::new(pczt.clone(), NetworkType::Regtest)
         .unwrap()
         .shielded_sighash()
         .unwrap();
@@ -3808,7 +3808,7 @@ fn ironwood_low_level_signer_uses_preverified_signing_parse() {
             .is_err()
     );
     assert_eq!(
-        Signer::new(transported.clone())
+        Signer::new(transported.clone(), NetworkType::Regtest)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -4071,7 +4071,7 @@ fn check_deferred_anchor_workflow(
     let pczt = IoFinalizer::new(pczt)
         .finalize_io(UnwrapErr(SysRng))
         .unwrap();
-    let mut signer = Signer::new(pczt).unwrap();
+    let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     let sighash = signer.orchard_sighash(index).unwrap();
     signer
         .sign_orchard(UnwrapErr(SysRng), index, &orchard_ask)
@@ -4100,7 +4100,7 @@ fn check_deferred_anchor_workflow(
         .finish();
     assert_eq!(updated.orchard().anchor(), &Some(anchor.to_bytes()));
     assert_eq!(
-        Signer::new(updated.clone())
+        Signer::new(updated.clone(), NetworkType::Regtest)
             .unwrap()
             .orchard_sighash(index)
             .unwrap(),
@@ -4309,7 +4309,7 @@ fn v7_sapling_spends_use_per_index_sighashes() {
 
     // Sign spend 0 through the Signer, and apply spend 1's signature from a
     // separate Signer over the same committed state.
-    let mut signer = Signer::new(pczt.clone()).unwrap();
+    let mut signer = Signer::new(pczt.clone(), NetworkType::Regtest).unwrap();
     let sighashes = [
         signer.sapling_sighash(indices[0]).unwrap(),
         signer.sapling_sighash(indices[1]).unwrap(),
@@ -4318,7 +4318,7 @@ fn v7_sapling_spends_use_per_index_sighashes() {
         .sign_sapling(UnwrapErr(SysRng), indices[0], extsks[0].expsk().ask())
         .unwrap();
     let external_sig = {
-        let mut other = Signer::new(pczt).unwrap();
+        let mut other = Signer::new(pczt, NetworkType::Regtest).unwrap();
         other
             .sign_sapling(UnwrapErr(SysRng), indices[1], extsks[1].expsk().ask())
             .unwrap();
@@ -4537,7 +4537,7 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
             .finish();
 
         let unsigned = pczt.clone();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
         let transparent_sighash = signer.transparent_sighash(0).unwrap();
         let sapling_sighash = signer.sapling_sighash(spend_index).unwrap();
         signer.sign_transparent(0, sk).unwrap();

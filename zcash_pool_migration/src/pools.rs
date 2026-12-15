@@ -41,7 +41,7 @@ pub(crate) mod sealed {
             fees::zip317::FeeError as Zip317FeeError,
         },
         zcash_protocol::{
-            consensus::{BlockHeight, Parameters},
+            consensus::{BlockHeight, NetworkType, Parameters},
             value::{BalanceError, ZatBalance, Zatoshis},
         },
     };
@@ -98,15 +98,18 @@ pub(crate) mod sealed {
         where
             Self: Spendable;
 
-        /// Signs every spend of this pool in `pczt` that `sk` authorizes.
+        /// Signs every spend of this pool in `pczt` that `sk` authorizes. `network` is the
+        /// network of `sk`.
         ///
         /// # Errors
         ///
-        /// Returns [`BuildError::Build`] if a spend cannot be signed.
+        /// Returns [`BuildError::Build`] if `pczt` is a PCZT of another network, or if a
+        /// spend cannot be signed.
         fn sign<R>(
             _: Internal,
             rng: R,
             pczt: pczt::Pczt,
+            network: NetworkType,
             sk: &<Self as Spendable>::SpendingKey,
         ) -> Result<pczt::Pczt, BuildError>
         where

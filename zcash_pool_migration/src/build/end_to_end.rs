@@ -17,7 +17,7 @@ use super::test_util::{
 use super::{build_prep_tx, build_transfer_pczt, sign_pczt};
 use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_primitives::transaction::fees::{FeeRule as _, transparent, zip317};
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, Parameters as _};
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
@@ -133,8 +133,14 @@ fn migration_pipeline_end_to_end() {
         u64::from(expected_prep_fee),
         "the built preparation transaction pays exactly the canonical fee"
     );
-    sign_pczt(ChaCha8Rng::seed_from_u64(seed + 2), prep_pczt, &ask)
-        .expect("pre-signing the preparation transaction");
+    let network = params.network_type();
+    sign_pczt(
+        ChaCha8Rng::seed_from_u64(seed + 2),
+        prep_pczt,
+        network,
+        &ask,
+    )
+    .expect("pre-signing the preparation transaction");
 
     // 4. Build + pre-sign a pool-crossing transfer for one funding note (witnessed directly here, as
     //    it would be once the preparation transaction is mined). It sends exactly the canonical
@@ -202,8 +208,13 @@ fn migration_pipeline_end_to_end() {
         u64::from(expected_transfer_fee),
         "the built transfer pays exactly the canonical fee"
     );
-    sign_pczt(ChaCha8Rng::seed_from_u64(seed + 4), transfer_pczt, &ask)
-        .expect("pre-signing the transfer");
+    sign_pczt(
+        ChaCha8Rng::seed_from_u64(seed + 4),
+        transfer_pczt,
+        network,
+        &ask,
+    )
+    .expect("pre-signing the transfer");
 }
 
 /// The total output value a PCZT bundle carries (padded dummy outputs hold zero). Spend values are

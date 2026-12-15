@@ -151,7 +151,7 @@ mod tests {
             fees::zip317,
         };
         use zcash_protocol::{
-            consensus::{BlockHeight, NetworkUpgrade},
+            consensus::{BlockHeight, NetworkType, NetworkUpgrade},
             local_consensus::LocalNetwork,
             value::Zatoshis,
         };
@@ -259,7 +259,7 @@ mod tests {
             f: impl FnOnce(&mut crate::transparent::Input),
             sighash_policy: SighashPolicy,
         ) -> Signer {
-            Signer::new(tampered_pczt(f))
+            Signer::new(tampered_pczt(f), NetworkType::Regtest)
                 .unwrap()
                 .with_transparent_sighash_policy(sighash_policy)
         }
@@ -267,7 +267,7 @@ mod tests {
         /// The sighash for the single input of `pczt`, computed under a policy wide
         /// enough to admit whatever sighash type it carries.
         fn unguarded_sighash(pczt: Pczt) -> [u8; 32] {
-            Signer::new(pczt)
+            Signer::new(pczt, NetworkType::Regtest)
                 .unwrap()
                 .with_transparent_sighash_policy(SighashPolicy::ANY)
                 .transparent_sighash(0)
@@ -280,7 +280,7 @@ mod tests {
         fn append(pczt: Pczt, sighash: [u8; 32]) -> Result<(), signer::Error> {
             let sig =
                 secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), &secret_key());
-            Signer::new(pczt)
+            Signer::new(pczt, NetworkType::Regtest)
                 .unwrap()
                 .append_transparent_signature(0, sig)
         }
@@ -628,7 +628,7 @@ mod tests {
             let mut pczt = finalize(builder);
             pczt.transparent.inputs[1].sighash_type = SIGHASH_ALL_ANYONECANPAY;
 
-            let mut signer = Signer::new(pczt)
+            let mut signer = Signer::new(pczt, NetworkType::Regtest)
                 .unwrap()
                 .with_transparent_sighash_policy(SighashPolicy::ANY);
             signer.sign_transparent(0, &secret_key()).unwrap();
