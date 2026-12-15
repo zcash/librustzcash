@@ -564,6 +564,7 @@ mod tests {
             mode: 0,
         };
         let key = [3; 40];
+        let body = vec![7, 8];
         pczt.transparent.pq_inputs.push(transparent::PqInput {
             prevout_txid: [4; 32],
             prevout_index: 5,
@@ -574,8 +575,8 @@ mod tests {
             value: 40,
             format: 0,
             scheme: 1,
-            commitment: [6; 32],
-            body: Some(vec![7, 8]),
+            commitment: *::transparent::bundle::pq::Commitment::from_body(&body).as_bytes(),
+            body: Some(body),
             partial_signatures: BTreeMap::from([(key, [2; 7812])]),
             key_origins: BTreeMap::from([(key, origin.clone())]),
             proprietary: BTreeMap::new(),
