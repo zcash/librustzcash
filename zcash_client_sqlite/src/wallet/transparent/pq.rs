@@ -562,7 +562,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use assert_matches::assert_matches;
-    use proptest::prelude::*;
+    use proptest::{collection, prelude::*};
     use rusqlite::{OptionalExtension as _, named_params};
     use transparent::{
         address::{Script, TransparentAddress},
@@ -2023,6 +2023,99 @@ mod tests {
         request
     }
 
+    proptest! {
+        #[test]
+        fn lookup_address_is_a_pq_only_revision_2_unified_address(
+            exp_receiver in arb_pq_p2sh_receiver(),
+            start in 0..u32::MAX,
+        ) {
+            let start = BlockHeight::from(start);
+            let request = history_request(
+                TransparentReceiver::from(exp_receiver),
+                start,
+                start + 1,
+                TransactionStatusFilter::Mined,
+                OutputStatusFilter::All,
+            );
+            for network in [Network::MainNetwork, Network::TestNetwork] {
+                let encoded = request.lookup_address(&network).encode();
+
+                let (actual_network, revision, ua) = AddressContainer::decode(&encoded).unwrap();
+
+                prop_assert_eq!(actual_network, network.network_type());
+                prop_assert_eq!(revision, Revision::R2);
+                let exp_items = [Uitem::Data(Receiver::PqP2sh(exp_receiver))];
+                prop_assert_eq!(ua.items_as_parsed(), &exp_items);
+            }
+        }
+    }
+
+    /// The expected delay, in seconds, of a scheduled history check.
+    const CHECK_OFFSET_SECONDS: u32 = 30;
+
+    /// A wallet whose test account watches a list of PQ receivers, with its chain tip one block
+    /// past the end of the first history request.
+    struct WatchedReceiver {
+        st: TestStateT,
+        account_id: AccountUuid,
+        /// The first receiver of the list.
+        receiver: TransparentReceiver,
+        birthday: BlockHeight,
+        /// The exclusive end of the first history request.
+        first_end: BlockHeight,
+        tip: BlockHeight,
+    }
+
+    fn watched_receiver(receivers: &[PqP2shReceiver]) -> WatchedReceiver {
+        let mut st = setup();
+        let account = st.test_account().unwrap();
+        let account_id = account.id();
+        let birthday = account.birthday().height();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, receivers)
+            .unwrap();
+        let expiry_delta = default_tx_expiry_delta(BranchId::for_height(st.network(), birthday));
+        let first_end = birthday + expiry_delta + 1;
+        let tip = first_end + 1;
+        st.wallet_mut().update_chain_tip(tip).unwrap();
+        WatchedReceiver {
+            st,
+            account_id,
+            receiver: TransparentReceiver::from(receivers[0]),
+            birthday,
+            first_end,
+            tip,
+        }
+    }
+
+    /// Completes every PQ history request until the wallet makes none.
+    fn complete_all_history(st: &mut TestStateT) {
+        loop {
+            let requests = pq_history(st);
+            if requests.is_empty() {
+                break;
+            }
+            for request in requests {
+                complete_request(st, request);
+            }
+        }
+    }
+
+    /// The most receivers in a generated imported list.
+    const MAX_IMPORTED_RECEIVERS: usize = 8;
+
+    /// Generates a list of at least two distinct receivers, which extends past the default
+    /// window.
+    fn arb_several_distinct_pq_p2sh_receivers() -> impl Strategy<Value = Vec<PqP2shReceiver>> {
+        collection::vec(arb_pq_p2sh_receiver(), 2..=MAX_IMPORTED_RECEIVERS).prop_filter(
+            "the receivers are distinct",
+            |list| {
+                let encodings = list.iter().map(|receiver| receiver.to_bytes());
+                encodings.collect::<BTreeSet<_>>().len() == list.len()
+            },
+        )
+    }
+
     fn complete_request(st: &mut TestStateT, request: TransactionsInvolvingAddress) {
         let last_height = request.block_range_end().unwrap() - 1;
         st.wallet_mut()
@@ -2431,53 +2524,50 @@ mod tests {
         }
 
         #[test]
-        fn pq_history_advances_only_after_a_complete_contiguous_range(
+        fn pq_history_is_requested_from_the_account_birthday(
             receivers in arb_distinct_pq_p2sh_receivers(),
         ) {
-            let mut st = setup();
-            let account = st.test_account().unwrap();
-            let account_id = account.id();
-            let exp_birthday = account.birthday().height();
-            let receiver = TransparentReceiver::from(receivers[0]);
-            st.wallet_mut()
-                .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, &receivers)
+            let WatchedReceiver { mut st, account_id, receiver, birthday, first_end, .. } =
+                watched_receiver(&receivers);
+            let exp_time = st
+                .wallet_mut()
+                .schedule_next_check(&receiver, CHECK_OFFSET_SECONDS)
                 .unwrap();
-
-            let expiry_delta = default_tx_expiry_delta(BranchId::for_height(st.network(), exp_birthday));
-            let exp_first_end = exp_birthday + expiry_delta + 1;
-            let tip = exp_first_end + 1;
-            st.wallet_mut().update_chain_tip(tip).unwrap();
-            let exp_time = st.wallet_mut().schedule_next_check(&receiver, 30).unwrap();
             prop_assert!(exp_time.is_some());
 
             let requests = pq_history(&st);
+
             prop_assert_eq!(requests.len(), 1);
-            let first = requests[0].clone();
+            let first = &requests[0];
             prop_assert_eq!(first.address(), receiver);
-            prop_assert_eq!(first.block_range_start(), exp_birthday);
-            prop_assert_eq!(first.block_range_end(), Some(exp_first_end));
+            prop_assert_eq!(first.block_range_start(), birthday);
+            prop_assert_eq!(first.block_range_end(), Some(first_end));
             prop_assert_eq!(first.request_at(), exp_time);
             prop_assert_eq!(first.tx_status_filter(), &TransactionStatusFilter::Mined);
             prop_assert_eq!(first.output_status_filter(), &OutputStatusFilter::All);
             prop_assert_eq!(exposure_height(&st, account_id, KeyScope::PqExternal, 0), None);
             prop_assert_eq!(coin_count(&st), 0);
+        }
 
-            for network in [Network::MainNetwork, Network::TestNetwork] {
-                let encoded = first.lookup_address(&network).encode();
-                let (actual_network, revision, ua) = AddressContainer::decode(&encoded).unwrap();
-                prop_assert_eq!(actual_network, network.network_type());
-                prop_assert_eq!(revision, Revision::R2);
-                let exp_items = [Uitem::Data(Receiver::PqP2sh(receivers[0]))];
-                prop_assert_eq!(ua.items_as_parsed(), &exp_items);
-            }
+        #[test]
+        fn pq_history_advances_only_after_a_complete_contiguous_range(
+            receivers in arb_distinct_pq_p2sh_receivers(),
+        ) {
+            let WatchedReceiver { mut st, receiver, birthday, first_end, tip, .. } =
+                watched_receiver(&receivers);
+            let first = pq_history(&st).remove(0);
 
-            let result = st.wallet_mut().notify_address_checked(first.clone(), exp_first_end - 2);
-            assert_matches!(result, Err(SqliteClientError::NotificationMismatch { .. }));
+            // A notification must cover the whole requested range.
+            let result = st.wallet_mut().notify_address_checked(first.clone(), first_end - 2);
+            let mismatched = matches!(result, Err(SqliteClientError::NotificationMismatch { .. }));
+            prop_assert!(mismatched);
             prop_assert_eq!(pq_history(&st), vec![first.clone()]);
 
             // A complete range that starts after the first unchecked block does not establish
             // the missing history from the birthday.
-            let later = history_request(receiver, exp_birthday + 1, exp_first_end, TransactionStatusFilter::Mined, OutputStatusFilter::All);
+            let later = history_request(
+                receiver, birthday + 1, first_end, TransactionStatusFilter::Mined, OutputStatusFilter::All,
+            );
             complete_request(&mut st, later);
             prop_assert_eq!(pq_history(&st), vec![first.clone()]);
 
@@ -2490,51 +2580,64 @@ mod tests {
                 (TransactionStatusFilter::All, OutputStatusFilter::All),
                 (TransactionStatusFilter::All, OutputStatusFilter::Unspent),
             ] {
-                let filtered = history_request(receiver, exp_birthday, exp_first_end, tx_filter, output_filter);
-                let result = st.wallet_mut().notify_address_checked(filtered, exp_first_end - 1);
+                let filtered = history_request(receiver, birthday, first_end, tx_filter, output_filter);
+                let result = st.wallet_mut().notify_address_checked(filtered, first_end - 1);
                 prop_assert!(matches!(result, Err(SqliteClientError::PqHistoryFilterMismatch)));
                 prop_assert_eq!(pq_history(&st), vec![first.clone()]);
             }
 
+            // Completing the first range requests the next one, to the chain tip. Repeating a
+            // completed range changes nothing.
             complete_request(&mut st, first.clone());
-            let requests = pq_history(&st);
-            prop_assert_eq!(requests.len(), 1);
-            let next = requests[0].clone();
-            prop_assert_eq!(next.block_range_start(), exp_first_end);
+            let next = pq_history(&st).remove(0);
+            prop_assert_eq!(next.block_range_start(), first_end);
             prop_assert_eq!(next.block_range_end(), Some(tip + 1));
             complete_request(&mut st, next);
             complete_request(&mut st, first);
             prop_assert!(pq_history(&st).is_empty());
+        }
 
-            // Rewinding and then advancing the tip must re-request only the discarded range.
-            // The rewind and its history update roll back together on error.
+        #[test]
+        fn a_failed_truncation_keeps_pq_history(receivers in arb_distinct_pq_p2sh_receivers()) {
+            let WatchedReceiver { mut st, birthday, tip, .. } = watched_receiver(&receivers);
+            complete_all_history(&mut st);
+
             let result = st.wallet_mut().db_mut().transactionally(|wdb| {
-                wdb.truncate_to_height(exp_birthday)?;
+                wdb.truncate_to_height(birthday)?;
                 Err::<(), _>(SqliteClientError::CorruptedData("forced rollback".into()))
             });
+
             prop_assert!(matches!(result, Err(SqliteClientError::CorruptedData(_))));
             prop_assert_eq!(st.wallet().chain_height().unwrap(), Some(tip));
             prop_assert!(pq_history(&st).is_empty());
+        }
+
+        #[test]
+        fn rewinding_requests_only_the_discarded_pq_history(
+            receivers in arb_distinct_pq_p2sh_receivers(),
+        ) {
+            let WatchedReceiver { mut st, birthday, tip, .. } = watched_receiver(&receivers);
+            complete_all_history(&mut st);
+            let exp_start = birthday + 1;
 
             let chain_state = st.latest_cached_block().unwrap().chain_state().clone();
             st.wallet_mut().rewind_to_chain_state(chain_state, Default::default()).unwrap();
-            let requests = pq_history(&st);
-            prop_assert_eq!(requests.len(), 1);
-            prop_assert_eq!(requests[0].block_range_start(), exp_birthday + 1);
 
-            st.truncate_to_height(exp_birthday);
-            st.wallet_mut().update_chain_tip(tip).unwrap();
             let requests = pq_history(&st);
             prop_assert_eq!(requests.len(), 1);
-            prop_assert_eq!(requests[0].block_range_start(), exp_birthday + 1);
+            prop_assert_eq!(requests[0].block_range_start(), exp_start);
+
+            st.truncate_to_height(birthday);
+            st.wallet_mut().update_chain_tip(tip).unwrap();
+
+            let requests = pq_history(&st);
+            prop_assert_eq!(requests.len(), 1);
+            prop_assert_eq!(requests[0].block_range_start(), exp_start);
         }
 
         #[test]
         fn pq_history_watches_the_entire_imported_list_from_its_account_birthday(
-            receivers in arb_distinct_pq_p2sh_receivers().prop_filter(
-                "the imported list extends past the default window",
-                |receivers| receivers.len() > 1,
-            ),
+            receivers in arb_several_distinct_pq_p2sh_receivers(),
         ) {
             let mut st = setup();
             let chain_state = st.latest_cached_block().unwrap().chain_state().clone();
@@ -2889,11 +2992,26 @@ mod tests {
     }
 
     #[cfg(feature = "pq-transparent-tests")]
-    #[test]
-    fn restore_pq_receipts_and_spend_from_seed_and_address_history() {
-        // Two non-dust payments funded by outputs outside the wallet.
+    proptest! {
+        // Each case builds two wallets and derives post-quantum keys.
+        #![proptest_config(ProptestConfig::with_cases(4))]
+
+        #[test]
+        fn restore_pq_receipts_and_spend_from_seed_and_address_history(
+            external_txid in any::<[u8; 32]>(),
+            outside_receiver in arb_pq_p2sh_receiver(),
+        ) {
+            restore_pq_receipts_and_spend(external_txid, outside_receiver);
+        }
+    }
+
+    /// Restores a wallet from its seed and the address history of its PQ receivers. Two
+    /// payments, funded by outputs of the transaction `external_txid` outside the wallet, pay
+    /// two receivers of the wallet; the second is spent to `outside_receiver` in its own block.
+    #[cfg(feature = "pq-transparent-tests")]
+    fn restore_pq_receipts_and_spend(external_txid: [u8; 32], outside_receiver: PqP2shReceiver) {
+        // A non-dust payment.
         const PAYMENT: Zatoshis = Zatoshis::const_from_u64(100_000);
-        const EXTERNAL_TXID: [u8; 32] = [1; 32];
 
         let mut original = setup();
         let account = original.test_account().unwrap();
@@ -2910,7 +3028,7 @@ mod tests {
             .unwrap();
         assert_eq!(issued.pq_p2sh(), Some(&first));
 
-        let first_prevout = OutPoint::new(EXTERNAL_TXID, 0);
+        let first_prevout = OutPoint::new(external_txid, 0);
         let receipt0 = pq_payment(
             first_prevout,
             receiver_output(&first, PAYMENT),
@@ -2928,7 +3046,7 @@ mod tests {
         assert_eq!(issued.pq_p2sh(), Some(&second));
         assert_eq!(stored_receivers(&original, account_id), vec![first, second]);
 
-        let second_prevout = OutPoint::new(EXTERNAL_TXID, 1);
+        let second_prevout = OutPoint::new(external_txid, 1);
         let receipt1 = pq_payment(
             second_prevout,
             receiver_output(&second, PAYMENT),
@@ -2937,7 +3055,6 @@ mod tests {
         let exp_first_outpoint = OutPoint::new(receipt0.txid().into(), 0);
         let exp_second_outpoint = OutPoint::new(receipt1.txid().into(), 0);
         // The second payment and its spend are in the same block, in dependency order.
-        let outside_receiver = receiver(255);
         let spend = pq_payment(
             exp_second_outpoint.clone(),
             receiver_output(&outside_receiver, PAYMENT),
