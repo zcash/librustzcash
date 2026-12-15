@@ -23,6 +23,10 @@
 //! - the derivation of Bonsai keys from a seed, as ZIP 333 specifies
 //!   (`keys::transparent::pq`). The `zcash_transparent` crate defines the Bonsai key
 //!   types;
+//! - the key batches and the wallet policies of post-quantum threshold wallets, and the
+//!   check of a cosigner's own keys in a policy, as the draft Revision 1 of ZIP 48
+//!   specifies (`keys::transparent::pq::zip48`). The `zcash_transparent` crate defines
+//!   the threshold body;
 //! - BIP 44 gap limits, and the key index windows that ZIP 333 specifies
 //!   (`keys::transparent`). A wallet uses these rules to issue transparent addresses;
 //! - the key formats that zcashd uses.

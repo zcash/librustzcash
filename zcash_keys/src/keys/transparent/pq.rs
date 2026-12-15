@@ -43,6 +43,8 @@ use {
 
 pub use transparent::bundle::pq::PqKeyIndex;
 
+pub mod zip48;
+
 /// The context string of both key trees, as specified in ZIP 333.
 #[cfg(feature = "pq-transparent")]
 const CONTEXT_STRING: &[u8] = b"Zcash PQ transparent keys";
@@ -51,9 +53,11 @@ const ZIP_333_NUMBER: u16 = 333;
 /// The ZIP number of the key tree of the draft Revision 1 of ZIP 48: the path element
 /// after `m_pq`.
 const ZIP_48_NUMBER: u16 = 48;
-/// `PQScriptType` of the draft Revision 1 of ZIP 48: the path element after the account in
-/// the key tree of ZIP 48.
-const ZIP_48_PQ_SCRIPT_TYPE: u32 = 133_273;
+/// `PQScriptType` of the draft Revision 1 of [ZIP 48]: the path element after the account in
+/// the key tree of ZIP 48, and the script type of a key batch of a threshold wallet.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+pub const ZIP_48_PQ_SCRIPT_TYPE: u32 = 133_273;
 /// The size of the cryptovalue that ZIP 32 registered key derivation gives.
 #[cfg(feature = "pq-transparent")]
 const CRYPTOVALUE_BYTES: usize = 64;
@@ -642,6 +646,12 @@ impl SeedPqSigner {
         }
     }
 
+    /// Returns the ZIP 32 fingerprint of the seed of this signer.
+    pub(crate) fn seed_fingerprint(&self) -> SeedFingerprint {
+        SeedFingerprint::from_seed(self.seed.expose_secret())
+            .expect("`new` accepts only a seed of a length that has a fingerprint")
+    }
+
     /// Derives the key of `origin`, and returns its public key.
     ///
     /// # Errors
@@ -703,8 +713,7 @@ impl SeedPqSigner {
         network: NetworkType,
         key_origins: &BTreeMap<[u8; PUBLIC_KEY_BYTES], transparent::pczt::PqKeyOrigin>,
     ) -> Result<Vec<PublicKey>, PqSignError> {
-        let seed_fingerprint = SeedFingerprint::from_seed(self.seed.expose_secret())
-            .expect("`new` accepts only a seed of a length that has a fingerprint");
+        let seed_fingerprint = self.seed_fingerprint();
         let own_entries = key_origins
             .iter()
             .filter_map(|(public_key, origin)| {
