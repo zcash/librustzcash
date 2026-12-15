@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use transparent::bundle::pq::{
-    Commitment, Scheme,
+    Scheme, SpendBody,
     bonsai::{KeyMode, PublicKey},
 };
 use zcash_address::unified::{PqP2shReceiver, PqScheme};
@@ -549,10 +549,32 @@ fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, P
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333#receiver-derivation
 pub fn pq_receiver(public_key: &PublicKey) -> PqP2shReceiver {
-    PqP2shReceiver::from_parts(
-        PqScheme::BONSAI,
-        *Commitment::from_body(&public_key.single_key_body()).as_bytes(),
-    )
+    let body = SpendBody::SingleKey(*public_key);
+    spend_body_receiver(&body)
+}
+
+/// Returns the post-quantum P2SH receiver of `body`, as specified in [ZIP 273]: the Bonsai
+/// scheme and the format 0 commitment to `body`.
+///
+/// For a threshold body, the commitment covers the keys in the order of the body, sorted or
+/// not. The draft Revision 1 of [ZIP 48] requires that a threshold wallet address commit to
+/// a body with sorted keys. A ZIP 48 signer refuses to sign for a body with unsorted keys.
+/// [`ThresholdBody::new`] sorts the keys. [`ThresholdBody::parse`] keeps the key order of
+/// the parsed script, and [`ThresholdBody::has_sorted_keys`] returns whether that order is
+/// sorted.
+///
+/// [`UnifiedAddress::from_pq_p2sh_receiver`] produces the Unified Address of the receiver.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273#pq-outputs
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+/// [`ThresholdBody::new`]: transparent::bundle::pq::threshold::ThresholdBody::new
+/// [`ThresholdBody::parse`]: transparent::bundle::pq::threshold::ThresholdBody::parse
+/// [`ThresholdBody::has_sorted_keys`]: transparent::bundle::pq::threshold::ThresholdBody::has_sorted_keys
+/// [`UnifiedAddress::from_pq_p2sh_receiver`]: crate::address::UnifiedAddress::from_pq_p2sh_receiver
+pub fn spend_body_receiver(body: &SpendBody) -> PqP2shReceiver {
+    let commitment = body.commitment();
+    let commitment_bytes = *commitment.as_bytes();
+    PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment_bytes)
 }
 
 /// An error of a [`SeedPqSigner`].
@@ -844,15 +866,17 @@ mod tests {
 
     use proptest::{collection::btree_set, prelude::*};
     use transparent::bundle::pq::{
-        Scheme,
+        Scheme, SpendBody,
         bonsai::{KeyMode, PublicKey},
+        threshold::testing::arb_threshold_body,
     };
+    use zcash_address::unified::PqScheme;
     use zcash_protocol::consensus::NetworkType;
     use zip32::{AccountId, Scope};
 
     use super::{
         PqKeyIndex, PqKeyOrigin, PqKeyPathError, PqKeyTree, pq_receiver, scope_index,
-        testing::arb_pq_key_index,
+        spend_body_receiver, testing::arb_pq_key_index,
     };
     use crate::keys::transparent::{
         NonHardenedChildIndex,
@@ -1114,6 +1138,21 @@ mod tests {
             hex::encode(receiver.commitment()),
             "40ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303"
         );
+    }
+
+    proptest! {
+        #[test]
+        fn receiver_of_a_threshold_body_commits_to_the_body(
+            threshold_body in arb_threshold_body(),
+        ) {
+            let exp_commitment = threshold_body.commitment();
+            let body = SpendBody::Threshold(threshold_body);
+
+            let receiver = spend_body_receiver(&body);
+
+            prop_assert_eq!(receiver.scheme(), PqScheme::BONSAI);
+            prop_assert_eq!(receiver.commitment(), exp_commitment.as_bytes());
+        }
     }
 
     #[test]
