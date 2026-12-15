@@ -153,6 +153,7 @@ migration_modules!(
     orchard_shardtree,
     pq_address_history,
     pq_external_addresses,
+    pq_spending_keys,
     pq_transparent_coins,
     received_notes_nullable_nf,
     receiving_key_scopes,
@@ -497,6 +498,7 @@ pub(super) fn all_migrations<
         Box::new(pq_transparent_coins::Migration),
         Box::new(v_transactions_pq::Migration),
         Box::new(pq_address_history::Migration),
+        Box::new(pq_spending_keys::Migration),
     ]
 }
 

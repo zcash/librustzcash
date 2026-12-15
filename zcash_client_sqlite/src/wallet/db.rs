@@ -253,6 +253,12 @@ CREATE TABLE "addresses" (
     cached_pq_p2sh_receiver BLOB,
     pq_history_end INTEGER
         CHECK (pq_history_end IS NULL OR pq_key_index IS NOT NULL),
+    pq_public_key BLOB CHECK (pq_public_key IS NULL OR (
+        pq_key_index IS NOT NULL AND typeof(pq_public_key) = 'blob'
+        AND length(pq_public_key) = 40
+    )),
+    pq_key_mode INTEGER CHECK ((pq_key_mode IS NULL) = (pq_public_key IS NULL)
+        AND (pq_key_mode IS NULL OR pq_key_mode IN (0, 1))),
     UNIQUE (account_id, key_scope, diversifier_index_be),
     UNIQUE (imported_transparent_receiver_pubkey),
     UNIQUE (imported_transparent_receiver_script),
