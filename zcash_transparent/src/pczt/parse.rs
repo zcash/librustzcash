@@ -65,8 +65,19 @@ fn check_pq_format(format: u8, scheme: u8) -> Result<(pq::Format, pq::Scheme), P
     Ok((pq::Format::V0, pq::Scheme::BONSAI))
 }
 
+/// Checks that `commitment` is the commitment to `body`, when the PCZT holds the body.
+fn check_pq_body(commitment: &pq::Commitment, body: Option<&[u8]>) -> Result<(), ParseError> {
+    match body {
+        Some(body) if pq::Commitment::from_body(body) != *commitment => {
+            Err(ParseError::WrongPqBody)
+        }
+        Some(_) | None => Ok(()),
+    }
+}
+
 impl<V: TryFrom<u64>> PqInput<V> {
-    /// Parses a PQ input, rejecting invalid value, format, scheme, or lock times.
+    /// Parses a PQ input, rejecting an invalid value, format, scheme or lock time, and a
+    /// body whose commitment is not `commitment`.
     #[allow(clippy::too_many_arguments)]
     pub fn parse(
         prevout_txid: [u8; 32],
@@ -86,6 +97,8 @@ impl<V: TryFrom<u64>> PqInput<V> {
     ) -> Result<Self, ParseError> {
         check_lock_times(required_time_lock_time, required_height_lock_time)?;
         let (format, scheme) = check_pq_format(format, scheme)?;
+        let commitment = pq::Commitment::from_bytes(commitment);
+        check_pq_body(&commitment, body.as_deref())?;
         Ok(Self {
             prevout_txid,
             prevout_index,
@@ -96,7 +109,7 @@ impl<V: TryFrom<u64>> PqInput<V> {
             value: V::try_from(value).map_err(|_| ParseError::InvalidValue)?,
             format,
             scheme,
-            commitment: pq::Commitment::from_bytes(commitment),
+            commitment,
             body,
             partial_signatures,
             key_origins,
@@ -106,7 +119,8 @@ impl<V: TryFrom<u64>> PqInput<V> {
 }
 
 impl<V: TryFrom<u64>> PqOutput<V> {
-    /// Parses a PQ output, rejecting an invalid value, format, or scheme.
+    /// Parses a PQ output, rejecting an invalid value, format or scheme, and a body whose
+    /// commitment is not `commitment`.
     #[allow(clippy::too_many_arguments)]
     pub fn parse(
         value: u64,
@@ -119,11 +133,13 @@ impl<V: TryFrom<u64>> PqOutput<V> {
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
         let (format, scheme) = check_pq_format(format, scheme)?;
+        let commitment = pq::Commitment::from_bytes(commitment);
+        check_pq_body(&commitment, body.as_deref())?;
         Ok(Self {
             value: V::try_from(value).map_err(|_| ParseError::InvalidValue)?,
             format,
             scheme,
-            commitment: pq::Commitment::from_bytes(commitment),
+            commitment,
             body,
             key_origins,
             user_address,
@@ -304,6 +320,9 @@ pub enum ParseError {
     InvalidPqFormat,
     /// The PQ coin's scheme is not supported by PCZT v3.
     InvalidPqScheme,
+    /// The PQ coin's body is present, and the coin's commitment is not the commitment to
+    /// the body.
+    WrongPqBody,
     /// An invalid `sighash_type` was provided.
     InvalidSighashType,
     /// An invalid `value` was provided.
@@ -323,6 +342,7 @@ impl core::fmt::Display for ParseError {
             }
             Self::InvalidPqFormat => "invalid PQ format",
             Self::InvalidPqScheme => "invalid PQ scheme",
+            Self::WrongPqBody => "the PQ body does not match the commitment of its coin",
             Self::InvalidSighashType => "invalid `sighash_type`",
             Self::InvalidValue => "invalid `value`",
         })
@@ -335,10 +355,13 @@ impl core::error::Error for ParseError {}
 mod tests {
     use alloc::collections::BTreeMap;
     use alloc::vec;
+    use alloc::vec::Vec;
 
+    use proptest::{collection::vec, prelude::*};
     use zcash_script::script::Evaluable;
 
     use crate::address::TransparentAddress;
+    use crate::bundle::pq::{Commitment, Format, Scheme};
     use crate::sighash::SIGHASH_ALL;
 
     use super::{Input, LOCKTIME_THRESHOLD, ParseError, PqInput, PqOutput};
@@ -485,5 +508,98 @@ mod tests {
         assert!(output(0, 1).is_ok());
         assert!(matches!(output(1, 1), Err(ParseError::InvalidPqFormat)));
         assert!(matches!(output(0, 0), Err(ParseError::InvalidPqScheme)));
+    }
+
+    /// The largest body that the body tests generate.
+    const MAX_TEST_BODY_BYTES: usize = 64;
+
+    /// The fields of a PQ input and a PQ output that the body tests do not depend on.
+    #[derive(Debug)]
+    struct PqCoinFields {
+        prevout_txid: [u8; 32],
+        prevout_index: u32,
+        input_value: u64,
+        output_value: u64,
+    }
+
+    prop_compose! {
+        fn arb_pq_coin_fields()(
+            prevout_txid in any::<[u8; 32]>(),
+            prevout_index in any::<u32>(),
+            input_value in any::<u64>(),
+            output_value in any::<u64>(),
+        ) -> PqCoinFields {
+            PqCoinFields { prevout_txid, prevout_index, input_value, output_value }
+        }
+    }
+
+    /// Parses a PQ input and a PQ output with the fields `fields`, which commit to
+    /// `committed_body` and hold `body`.
+    fn parse_pq_coins(
+        fields: &PqCoinFields,
+        committed_body: &[u8],
+        body: Option<Vec<u8>>,
+    ) -> (
+        Result<PqInput<u64>, ParseError>,
+        Result<PqOutput<u64>, ParseError>,
+    ) {
+        let commitment = *Commitment::from_body(committed_body).as_bytes();
+        let input = PqInput::<u64>::parse(
+            fields.prevout_txid,
+            fields.prevout_index,
+            None,
+            None,
+            None,
+            None,
+            fields.input_value,
+            Format::V0.to_byte(),
+            Scheme::BONSAI.to_byte(),
+            commitment,
+            body.clone(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+        let output = PqOutput::<u64>::parse(
+            fields.output_value,
+            Format::V0.to_byte(),
+            Scheme::BONSAI.to_byte(),
+            commitment,
+            body,
+            BTreeMap::new(),
+            None,
+            BTreeMap::new(),
+        );
+        (input, output)
+    }
+
+    proptest! {
+        #[test]
+        fn pq_coin_parse_accepts_its_own_body_or_none(
+            fields in arb_pq_coin_fields(),
+            body in vec(any::<u8>(), 0..=MAX_TEST_BODY_BYTES),
+            holds_body in any::<bool>(),
+        ) {
+            let held = holds_body.then(|| body.clone());
+
+            let (input, output) = parse_pq_coins(&fields, &body, held);
+
+            prop_assert!(input.is_ok());
+            prop_assert!(output.is_ok());
+        }
+
+        #[test]
+        fn pq_coin_parse_rejects_a_body_of_another_commitment(
+            fields in arb_pq_coin_fields(),
+            (committed_body, body) in (
+                vec(any::<u8>(), 0..=MAX_TEST_BODY_BYTES),
+                vec(any::<u8>(), 0..=MAX_TEST_BODY_BYTES),
+            ).prop_filter("the bodies differ", |(committed, held)| committed != held),
+        ) {
+            let (input, output) = parse_pq_coins(&fields, &committed_body, Some(body));
+
+            prop_assert!(matches!(input, Err(ParseError::WrongPqBody)));
+            prop_assert!(matches!(output, Err(ParseError::WrongPqBody)));
+        }
     }
 }
