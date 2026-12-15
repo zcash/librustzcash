@@ -14,7 +14,7 @@ use crate::{
     roles::combiner::{merge_map, merge_optional},
 };
 
-const GROTH_PROOF_SIZE: usize = 48 + 96 + 48;
+pub(crate) const GROTH_PROOF_SIZE: usize = 48 + 96 + 48;
 
 /// PCZT fields that are specific to producing the transaction's Sapling bundle (if any).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Getters)]
@@ -320,6 +320,19 @@ impl Bundle {
             anchor,
             bsk,
         } = other;
+
+        // The proof of a spend is made against the anchor of its own copy. A copy without
+        // an anchor does not say which anchor its spend proofs are for, so they are not
+        // combined with the other copy's anchor. They are dropped, and the Prover can make
+        // them again. Output proofs do not depend on the anchor.
+        match (&self.anchor, &anchor) {
+            (Some(_), None) => spends.iter_mut().for_each(|spend| spend.zkproof = None),
+            (None, Some(_)) => self
+                .spends
+                .iter_mut()
+                .for_each(|spend| spend.zkproof = None),
+            (Some(_), Some(_)) | (None, None) => (),
+        }
 
         // If `bsk` is set on either bundle, the IO Finalizer has run, which means we
         // cannot have differing numbers of spends or outputs, and the value balances must

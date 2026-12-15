@@ -1893,6 +1893,18 @@ impl Bundle {
             },
         }
 
+        // A proof is made against the anchor of its own copy. A copy without an anchor does
+        // not say which anchor its proof is for, so its proof is not combined with the
+        // other copy's anchor. It is dropped, and the Prover can make it again.
+        let zkproof = match (&self.anchor, &anchor) {
+            (Some(_), None) => None,
+            (None, Some(_)) => {
+                self.zkproof = None;
+                zkproof
+            }
+            (Some(_), Some(_)) | (None, None) => zkproof,
+        };
+
         if !merge_optional(&mut self.anchor, anchor) {
             return None;
         }

@@ -262,6 +262,83 @@ mod tests {
         }
     }
 
+    /// The anchor of the copy that holds the proof, and the anchor that another copy sets.
+    const PROVEN_ANCHOR: [u8; 32] = [7; 32];
+    const OTHER_ANCHOR: [u8; 32] = [8; 32];
+
+    #[test]
+    fn a_sapling_spend_proof_without_its_anchor_is_not_combined_with_another_anchor() {
+        let proof = Some([9; sapling::GROTH_PROOF_SIZE]);
+        let with = |anchor, zkproof| {
+            let mut pczt = empty();
+            let mut spend = sapling_spend();
+            spend.zkproof = zkproof;
+            pczt.sapling.spends.push(spend);
+            pczt.sapling.anchor = anchor;
+            pczt
+        };
+        // The proof was made against `PROVEN_ANCHOR`, which was redacted from this copy.
+        let redacted = with(None, proof);
+        let reanchored = with(Some(OTHER_ANCHOR), None);
+        let original = with(Some(PROVEN_ANCHOR), proof);
+
+        for pczts in [
+            vec![redacted.clone(), reanchored.clone()],
+            vec![reanchored, redacted.clone()],
+        ] {
+            let combined = combine(pczts).unwrap();
+            assert_eq!(combined.sapling.anchor, Some(OTHER_ANCHOR));
+            assert_eq!(combined.sapling.spends[0].zkproof, None);
+        }
+        for pczts in [
+            vec![redacted.clone(), original.clone()],
+            vec![original, redacted],
+        ] {
+            let combined = combine(pczts).unwrap();
+            assert_eq!(combined.sapling.anchor, Some(PROVEN_ANCHOR));
+            assert_eq!(combined.sapling.spends[0].zkproof, proof);
+        }
+    }
+
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
+    #[test]
+    fn an_orchard_proof_without_its_anchor_is_not_combined_with_another_anchor() {
+        let proof = Some(vec![9; 4]);
+        let with = |anchor, zkproof: Option<Vec<u8>>| {
+            let mut pczt = empty();
+            pczt.orchard
+                .actions
+                .push(crate::orchard::testing::dummy_action());
+            pczt.orchard.anchor = anchor;
+            pczt.orchard.zkproof = zkproof;
+            pczt
+        };
+        // The proof was made against `PROVEN_ANCHOR`, which was redacted from this copy.
+        let redacted = with(None, proof.clone());
+        let reanchored = with(Some(OTHER_ANCHOR), None);
+        let original = with(Some(PROVEN_ANCHOR), proof.clone());
+
+        for pczts in [
+            vec![redacted.clone(), reanchored.clone()],
+            vec![reanchored, redacted.clone()],
+        ] {
+            let combined = combine(pczts).unwrap();
+            assert_eq!(combined.orchard.anchor, Some(OTHER_ANCHOR));
+            assert_eq!(combined.orchard.zkproof, None);
+        }
+        for pczts in [
+            vec![redacted.clone(), original.clone()],
+            vec![original, redacted],
+        ] {
+            let combined = combine(pczts).unwrap();
+            assert_eq!(combined.orchard.anchor, Some(PROVEN_ANCHOR));
+            assert_eq!(combined.orchard.zkproof, proof);
+        }
+    }
+
     /// The largest Orchard value sum that the tests generate.
     #[cfg(all(
         feature = "orchard",
