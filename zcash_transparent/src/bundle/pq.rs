@@ -348,6 +348,15 @@ impl SpendBody {
         }
     }
 
+    /// Returns the format-0 commitment to the body script, with its keys in the order of
+    /// the body.
+    pub fn commitment(&self) -> Commitment {
+        match self {
+            Self::SingleKey(key) => Commitment::from_body(&key.single_key_body()),
+            Self::Threshold(threshold) => threshold.commitment(),
+        }
+    }
+
     /// Returns the keys of the body, in the order of the body.
     pub fn keys(&self) -> &[bonsai::PublicKey] {
         match self {
@@ -630,6 +639,16 @@ mod tests {
             let body = SpendBody::parse(&exp_body).unwrap().to_body();
 
             prop_assert_eq!(body.0, exp_body.0);
+        }
+
+        #[test]
+        fn a_spend_body_commits_to_its_script(script in arb_spend_body_script()) {
+            let exp_commitment = Commitment::from_body(&script.0);
+            let body = SpendBody::parse(&script).unwrap();
+
+            let commitment = body.commitment();
+
+            prop_assert_eq!(commitment, exp_commitment);
         }
     }
 

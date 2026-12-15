@@ -371,6 +371,37 @@ impl ThresholdBody {
     }
 }
 
+/// Strategies for threshold bodies.
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing {
+    use alloc::vec::Vec;
+
+    use proptest::{collection, prelude::*};
+
+    use super::{MAX_KEYS, MIN_KEYS, PUBLIC_KEY_BYTES, PublicKey, ThresholdBody};
+
+    /// Generates a threshold body with from [`MIN_KEYS`] to [`MAX_KEYS`] distinct keys and
+    /// a threshold from 1 to the number of keys.
+    ///
+    /// The key bytes are not checked to be the output of key generation.
+    pub fn arb_threshold_body() -> impl Strategy<Value = ThresholdBody> {
+        collection::btree_set(any::<[u8; PUBLIC_KEY_BYTES]>(), MIN_KEYS..=MAX_KEYS)
+            .prop_flat_map(|key_bytes| {
+                let key_count =
+                    u8::try_from(key_bytes.len()).expect("`MAX_KEYS` is at most `u8::MAX`");
+                (1..=key_count, Just(key_bytes))
+            })
+            .prop_map(|(required, key_bytes)| {
+                let keys = key_bytes
+                    .into_iter()
+                    .map(PublicKey::from_array)
+                    .collect::<Vec<_>>();
+                ThresholdBody::new(required, keys)
+                    .expect("the keys are distinct, and their count and the threshold are valid")
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::{vec, vec::Vec};
