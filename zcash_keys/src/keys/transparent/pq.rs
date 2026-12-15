@@ -647,7 +647,7 @@ impl SeedPqSigner {
     }
 
     /// Returns the ZIP 32 fingerprint of the seed of this signer.
-    pub(crate) fn seed_fingerprint(&self) -> SeedFingerprint {
+    pub fn seed_fingerprint(&self) -> SeedFingerprint {
         SeedFingerprint::from_seed(self.seed.expose_secret())
             .expect("`new` accepts only a seed of a length that has a fingerprint")
     }

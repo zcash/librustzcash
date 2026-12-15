@@ -16,18 +16,14 @@ use core::fmt;
 
 use nonempty::NonEmpty;
 use transparent::bundle::pq::{
-    Commitment, PqKeyIndex,
+    Commitment, PqKeyIndex, Scheme,
     bonsai::{KeyMode, PublicKey},
     threshold::{MAX_KEYS, MIN_KEYS, ThresholdBody},
 };
+use zcash_protocol::consensus::NetworkType;
 use zip32::{AccountId, fingerprint::SeedFingerprint};
 
-#[cfg(feature = "pq-transparent")]
-use {
-    super::{PqDerivationError, PqKeyOrigin, SeedPqSigner},
-    transparent::bundle::pq::Scheme,
-    zcash_protocol::consensus::NetworkType,
-};
+use super::PqKeyOrigin;
 
 /// The fewest cosigners of a policy. A wallet with one key uses the single-key body of
 /// ZIP 273 instead.
@@ -347,47 +343,65 @@ impl PqWalletPolicy {
                 })
     }
 
-    /// Checks the keys of the cosigners of `signer`'s seed, as ZIP 48 requires before a
+    /// Checks the keys of the cosigners of a wallet's seed, as ZIP 48 requires before the
     /// wallet accepts a policy or an update.
     ///
-    /// - Preconditions: if `previous` is given, this wallet accepted `previous` after this
-    ///   method returned `Ok` for it, with the same seed and network. This method does not
-    ///   check the keys of `previous` again, so a `previous` that the wallet did not check
-    ///   lets wrong keys pass.
-    /// - Inputs: `signer` holds the seed of this wallet. `network` is the network of the
-    ///   policy. `previous` is the policy that this wallet accepted before, if this policy
-    ///   is an update of it, and `None` otherwise.
-    /// - Outputs: `Ok(())` if, for each cosigner of the seed, each key that this policy has
-    ///   and `previous` does not equals the key that the seed derives at its key index. The
-    ///   check covers the keys at key indices at which the policy defines no address yet.
-    ///   The errors are:
+    /// - Preconditions:
+    ///   - `derive_key` returns the public key that the seed of `seed_fingerprint` has at
+    ///     the origin that `derive_key` receives.
+    ///   - If `previous` is given, the wallet accepted `previous` after this method returned
+    ///     `Ok` for it, with the same seed and network. This method does not check the keys
+    ///     of `previous` again, so a `previous` that the wallet did not check lets wrong
+    ///     keys pass.
+    /// - Inputs: `seed_fingerprint` is the fingerprint of the wallet's seed. `network` is
+    ///   the network of the policy. `previous` is the policy that the wallet accepted
+    ///   before, if this policy is an update of it, and `None` otherwise. `derive_key`
+    ///   derives a public key of the seed: a wallet with a [`SeedPqSigner`] passes a call
+    ///   of [`SeedPqSigner::public_key`], and a wallet whose seed is in a hardware signer
+    ///   passes a function that asks that signer.
+    /// - Outputs: the identities of the cosigners of the seed, in the order of the policy,
+    ///   if each of their keys that this policy has and `previous` does not equals the key
+    ///   that `derive_key` returns for its origin. The check covers the keys at key indices
+    ///   at which the policy defines no address yet. The errors are:
     ///   - [`OwnKeyError::NotAnUpdate`] if `previous` is given and this policy does not
     ///     [extend](Self::extends) it;
     ///   - [`OwnKeyError::NotACosigner`] if no cosigner of this policy has the fingerprint
-    ///     of the seed;
-    ///   - [`OwnKeyError::Derivation`] if the signer cannot derive a key;
+    ///     `seed_fingerprint`;
+    ///   - [`OwnKeyError::Derivation`] with the error of `derive_key`, if `derive_key`
+    ///     fails;
     ///   - [`OwnKeyError::KeyMismatch`] if a derived key differs from the policy's key.
-    /// - Side effects: none. The signer registers no key.
-    #[cfg(feature = "pq-transparent")]
-    pub fn check_own_keys(
+    /// - Side effects: one call of `derive_key` for each key that the method checks.
+    #[cfg_attr(
+        feature = "pq-transparent",
+        doc = "",
+        doc = "[`SeedPqSigner`]: super::SeedPqSigner",
+        doc = "[`SeedPqSigner::public_key`]: super::SeedPqSigner::public_key"
+    )]
+    #[cfg_attr(
+        not(feature = "pq-transparent"),
+        doc = "",
+        doc = "[`SeedPqSigner`]: super",
+        doc = "[`SeedPqSigner::public_key`]: super"
+    )]
+    pub fn check_own_keys<E>(
         &self,
-        signer: &SeedPqSigner,
+        seed_fingerprint: &SeedFingerprint,
         network: NetworkType,
         previous: Option<&PqWalletPolicy>,
-    ) -> Result<(), OwnKeyError> {
+        mut derive_key: impl FnMut(&PqKeyOrigin) -> Result<PublicKey, E>,
+    ) -> Result<Vec<CosignerId>, OwnKeyError<E>> {
         if previous.is_some_and(|previous| !self.extends(previous)) {
             return Err(OwnKeyError::NotAnUpdate);
         }
-        let seed_fingerprint = signer.seed_fingerprint();
         let own = self
             .cosigners
             .iter()
-            .filter(|cosigner| cosigner.id.seed_fingerprint == seed_fingerprint)
+            .filter(|cosigner| cosigner.id.seed_fingerprint == *seed_fingerprint)
             .collect::<Vec<_>>();
         if own.is_empty() {
             return Err(OwnKeyError::NotACosigner);
         }
-        for cosigner in own {
+        for cosigner in &own {
             let checked_count = previous
                 .and_then(|previous| previous.cosigner(&cosigner.id))
                 .map_or(0, |earlier| earlier.keys.len());
@@ -404,9 +418,7 @@ impl PqWalletPolicy {
                     Scheme::BONSAI,
                     cosigner.id.mode,
                 );
-                let derived = signer
-                    .public_key(&origin)
-                    .map_err(OwnKeyError::Derivation)?;
+                let derived = derive_key(&origin).map_err(OwnKeyError::Derivation)?;
                 if cosigner.key(key_index) != Some(&derived) {
                     return Err(OwnKeyError::KeyMismatch {
                         cosigner: cosigner.id,
@@ -415,7 +427,7 @@ impl PqWalletPolicy {
                 }
             }
         }
-        Ok(())
+        Ok(own.into_iter().map(|cosigner| cosigner.id).collect())
     }
 }
 
@@ -487,17 +499,16 @@ impl fmt::Display for PolicyError {
 
 impl core::error::Error for PolicyError {}
 
-/// An error of [`PqWalletPolicy::check_own_keys`].
-#[cfg(feature = "pq-transparent")]
+/// An error of [`PqWalletPolicy::check_own_keys`], whose key derivation fails with `E`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum OwnKeyError {
+pub enum OwnKeyError<E> {
     /// The policy is not an update of the policy that the wallet accepted before.
     NotAnUpdate,
     /// No cosigner of the policy has the fingerprint of the wallet's seed.
     NotACosigner,
-    /// The signer cannot derive a key of the wallet's cosigner.
-    Derivation(PqDerivationError),
+    /// The derivation of a key of the wallet's cosigner failed.
+    Derivation(E),
     /// The key that the seed derives differs from the policy's key.
     KeyMismatch {
         /// The cosigner whose key differs.
@@ -507,8 +518,7 @@ pub enum OwnKeyError {
     },
 }
 
-#[cfg(feature = "pq-transparent")]
-impl fmt::Display for OwnKeyError {
+impl<E: fmt::Display> fmt::Display for OwnKeyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAnUpdate => {
@@ -525,8 +535,7 @@ impl fmt::Display for OwnKeyError {
     }
 }
 
-#[cfg(feature = "pq-transparent")]
-impl core::error::Error for OwnKeyError {
+impl<E: core::error::Error + 'static> core::error::Error for OwnKeyError<E> {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Derivation(e) => Some(e),
@@ -946,7 +955,7 @@ mod tests {
 
         use super::super::{CosignerId, OwnKeyError, PqWalletPolicy};
         use super::{key_batch, key_index};
-        use crate::keys::transparent::pq::{PqKeyOrigin, SeedPqSigner};
+        use crate::keys::transparent::pq::{PqDerivationError, PqKeyOrigin, SeedPqSigner};
 
         /// The seed of the wallet under test.
         const OWN_SEED: [u8; 32] = [7; 32];
@@ -960,17 +969,23 @@ mod tests {
             SeedPqSigner::new(SecretVec::new(seed.to_vec())).unwrap()
         }
 
-        fn id(seed: [u8; 32]) -> CosignerId {
+        /// The identity of the cosigner of `seed` with the account 0 and the key mode `mode`.
+        fn id_with_mode(seed: [u8; 32], mode: KeyMode) -> CosignerId {
             CosignerId::new(
                 SeedFingerprint::from_seed(&seed).unwrap(),
                 AccountId::ZERO,
-                KeyMode::Regular,
+                mode,
             )
         }
 
-        /// The keys that `seed` derives for its cosigner, at the key indices below
-        /// `KEY_COUNT`.
-        fn derived_keys(seed: [u8; 32]) -> Vec<PublicKey> {
+        /// The identity of the cosigner of `seed` with the account 0 and regular keys.
+        fn id(seed: [u8; 32]) -> CosignerId {
+            id_with_mode(seed, KeyMode::Regular)
+        }
+
+        /// The keys that `seed` derives for its cosigner with the key mode `mode`, at the
+        /// key indices below `KEY_COUNT`.
+        fn derived_keys_with_mode(seed: [u8; 32], mode: KeyMode) -> Vec<PublicKey> {
             (0..KEY_COUNT)
                 .map(|index| {
                     let origin = PqKeyOrigin::zip48_threshold(
@@ -978,11 +993,33 @@ mod tests {
                         AccountId::ZERO,
                         key_index(index),
                         Scheme::BONSAI,
-                        KeyMode::Regular,
+                        mode,
                     );
                     signer(seed).public_key(&origin).unwrap()
                 })
                 .collect()
+        }
+
+        /// The keys that `seed` derives for its cosigner with regular keys, at the key
+        /// indices below `KEY_COUNT`.
+        fn derived_keys(seed: [u8; 32]) -> Vec<PublicKey> {
+            derived_keys_with_mode(seed, KeyMode::Regular)
+        }
+
+        /// Checks the own keys of `policy` for the wallet of `seed`, with the keys that a
+        /// signer of `seed` derives.
+        fn check(
+            policy: &PqWalletPolicy,
+            seed: [u8; 32],
+            previous: Option<&PqWalletPolicy>,
+        ) -> Result<Vec<CosignerId>, OwnKeyError<PqDerivationError>> {
+            let signer = signer(seed);
+            policy.check_own_keys(
+                &signer.seed_fingerprint(),
+                NetworkType::Test,
+                previous,
+                |origin| signer.public_key(origin),
+            )
         }
 
         /// The policy of the own and the other cosigner with the keys `own` and `other`.
@@ -1001,9 +1038,9 @@ mod tests {
         fn a_policy_with_the_derived_keys_passes() {
             let policy = policy(&derived_keys(OWN_SEED), &derived_keys(OTHER_SEED));
 
-            let result = policy.check_own_keys(&signer(OWN_SEED), NetworkType::Test, None);
+            let result = check(&policy, OWN_SEED, None);
 
-            assert_eq!(result, Ok(()));
+            assert_eq!(result, Ok(vec![id(OWN_SEED)]));
         }
 
         #[test]
@@ -1013,7 +1050,7 @@ mod tests {
             let other = [derived_keys(OTHER_SEED)[1], PublicKey::from_array([5; 40])];
             let policy = policy(&own, &other);
 
-            let result = policy.check_own_keys(&signer(OWN_SEED), NetworkType::Test, None);
+            let result = check(&policy, OWN_SEED, None);
 
             assert_eq!(
                 result,
@@ -1032,7 +1069,7 @@ mod tests {
             // wrong.
             let policy = policy(&[own[0], other[1]], &[other[0]]);
 
-            let result = policy.check_own_keys(&signer(OWN_SEED), NetworkType::Test, None);
+            let result = check(&policy, OWN_SEED, None);
 
             assert_eq!(
                 result,
@@ -1052,8 +1089,7 @@ mod tests {
                 .extend(&[key_batch(id(OWN_SEED), 1, &[other[1]])])
                 .unwrap();
 
-            let result =
-                updated.check_own_keys(&signer(OWN_SEED), NetworkType::Test, Some(&previous));
+            let result = check(&updated, OWN_SEED, Some(&previous));
 
             assert_eq!(
                 result,
@@ -1078,10 +1114,9 @@ mod tests {
                 ])
                 .unwrap();
 
-            let result =
-                updated.check_own_keys(&signer(OWN_SEED), NetworkType::Test, Some(&previous));
+            let result = check(&updated, OWN_SEED, Some(&previous));
 
-            assert_eq!(result, Ok(()));
+            assert_eq!(result, Ok(vec![id(OWN_SEED)]));
         }
 
         #[test]
@@ -1098,8 +1133,7 @@ mod tests {
             )
             .unwrap();
 
-            let result =
-                changed.check_own_keys(&signer(OWN_SEED), NetworkType::Test, Some(&previous));
+            let result = check(&changed, OWN_SEED, Some(&previous));
 
             assert_eq!(result, Err(OwnKeyError::NotAnUpdate));
         }
@@ -1108,9 +1142,51 @@ mod tests {
         fn a_seed_of_no_cosigner_fails() {
             let policy = policy(&derived_keys(OWN_SEED), &derived_keys(OTHER_SEED));
 
-            let result = policy.check_own_keys(&signer([3; 32]), NetworkType::Test, None);
+            let result = check(&policy, [3; 32], None);
 
             assert_eq!(result, Err(OwnKeyError::NotACosigner));
+        }
+
+        /// The policy of the own seed with two cosigners, one with regular keys and one
+        /// with high-volume keys, and the other cosigner. The high-volume cosigner has the
+        /// keys `high_volume`.
+        fn two_seat_policy(high_volume: &[PublicKey]) -> PqWalletPolicy {
+            PqWalletPolicy::new(
+                2,
+                &[
+                    key_batch(id(OWN_SEED), 0, &derived_keys(OWN_SEED)),
+                    key_batch(id_with_mode(OWN_SEED, KeyMode::HighVolume), 0, high_volume),
+                    key_batch(id(OTHER_SEED), 0, &derived_keys(OTHER_SEED)),
+                ],
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn a_seed_with_two_cosigners_returns_both() {
+            let policy = two_seat_policy(&derived_keys_with_mode(OWN_SEED, KeyMode::HighVolume));
+            let exp_own = vec![id(OWN_SEED), id_with_mode(OWN_SEED, KeyMode::HighVolume)];
+
+            let result = check(&policy, OWN_SEED, None);
+
+            assert_eq!(result, Ok(exp_own));
+        }
+
+        #[test]
+        fn a_seed_with_two_cosigners_checks_the_keys_of_both() {
+            let mut high_volume = derived_keys_with_mode(OWN_SEED, KeyMode::HighVolume);
+            high_volume[1] = derived_keys_with_mode(OTHER_SEED, KeyMode::HighVolume)[1];
+            let policy = two_seat_policy(&high_volume);
+
+            let result = check(&policy, OWN_SEED, None);
+
+            assert_eq!(
+                result,
+                Err(OwnKeyError::KeyMismatch {
+                    cosigner: id_with_mode(OWN_SEED, KeyMode::HighVolume),
+                    index: key_index(1),
+                })
+            );
         }
     }
 }
