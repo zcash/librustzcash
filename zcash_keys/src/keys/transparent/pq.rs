@@ -27,7 +27,7 @@ use super::window::BoundedIndex;
 
 #[cfg(feature = "pq-transparent")]
 use {
-    alloc::collections::BTreeMap,
+    alloc::collections::{BTreeMap, BTreeSet},
     secrecy::{ExposeSecret, SecretVec, zeroize::Zeroizing},
     transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
@@ -816,18 +816,19 @@ impl PqSigner for SeedPqSigner {
     /// `candidates`, each one once. The signer derives no key here: [`Self::sign`] checks
     /// each registered origin when it signs.
     fn held_keys(&self, candidates: &[PublicKey]) -> Result<Vec<PublicKey>, PqSignError> {
-        Ok(candidates
+        let registered = self
+            .keys
             .iter()
-            .enumerate()
-            .filter(|(position, candidate)| {
-                !candidates[..*position].contains(candidate)
-                    && self
-                        .keys
-                        .iter()
-                        .any(|(registered, _)| registered == *candidate)
-            })
-            .map(|(_, candidate)| *candidate)
-            .collect())
+            .map(|(public_key, _)| *public_key.as_bytes())
+            .collect::<BTreeSet<_>>();
+        let mut seen = BTreeSet::new();
+        let mut held = Vec::new();
+        for candidate in candidates {
+            if registered.contains(candidate.as_bytes()) && seen.insert(*candidate.as_bytes()) {
+                held.push(*candidate);
+            }
+        }
+        Ok(held)
     }
 }
 
