@@ -826,6 +826,111 @@ pub(crate) mod tests {
         testing::pool::proposal_to_pq_p2sh_only_address_is_unsupported()
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    mod pq_transfer {
+        use zcash_client_backend::data_api::testing::pool::pq_p2sh::transfer;
+        use zcash_protocol::PoolType;
+
+        use crate::testing::{BlockCache, db::TestDbFactory};
+
+        #[test]
+        fn legacy_alone() {
+            transfer::transfer_to_account_pq(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                &[PoolType::TRANSPARENT],
+                false,
+            );
+        }
+
+        #[test]
+        fn sapling_alone() {
+            transfer::transfer_to_account_pq(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                &[PoolType::SAPLING],
+                false,
+            );
+        }
+
+        #[test]
+        fn orchard_alone() {
+            transfer::transfer_to_account_pq(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                &[PoolType::ORCHARD],
+                false,
+            );
+        }
+
+        #[test]
+        fn ironwood_alone() {
+            transfer::transfer_to_account_pq(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                &[PoolType::IRONWOOD],
+                false,
+            );
+        }
+
+        #[test]
+        fn all_four_pools() {
+            transfer::transfer_to_account_pq(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                &[
+                    PoolType::TRANSPARENT,
+                    PoolType::SAPLING,
+                    PoolType::ORCHARD,
+                    PoolType::IRONWOOD,
+                ],
+                false,
+            );
+        }
+
+        #[test]
+        fn exact_with_ironwood_change() {
+            transfer::transfer_to_account_pq(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                &[PoolType::SAPLING],
+                true,
+            );
+        }
+
+        #[test]
+        fn selection_errors() {
+            transfer::transfer_to_account_pq_selection_errors(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            );
+        }
+
+        #[test]
+        fn before_nu8() {
+            transfer::transfer_to_account_pq_before_nu8(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            );
+        }
+
+        #[test]
+        fn without_ironwood() {
+            transfer::transfer_to_account_pq_without_ironwood(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            );
+        }
+
+        #[test]
+        fn combined_size_cap() {
+            transfer::transfer_to_account_pq_combined_size_cap(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            );
+        }
+    }
+
     #[test]
     fn create_to_address_respects_recipient_expiry() {
         testing::pool::create_to_address_respects_recipient_expiry::<OrchardPoolTester>()
