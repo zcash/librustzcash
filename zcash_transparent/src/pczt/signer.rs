@@ -517,7 +517,7 @@ impl core::fmt::Display for SignatureStatusError {
                 f,
                 "the partial signature by pubkey {pubkey:?} that the Spend Finalizer would use is not valid"
             ),
-            SignatureStatusError::Unsignable(e) => write!(f, "the input cannot be signed: {e:?}"),
+            SignatureStatusError::Unsignable(e) => write!(f, "the input cannot be signed: {e}"),
             SignatureStatusError::Unfinalizable(e) => {
                 write!(f, "the Spend Finalizer cannot finalize the input: {e}")
             }
@@ -528,8 +528,9 @@ impl core::fmt::Display for SignatureStatusError {
 impl core::error::Error for SignatureStatusError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
+            SignatureStatusError::Unsignable(e) => Some(e),
             SignatureStatusError::Unfinalizable(e) => Some(e),
-            SignatureStatusError::InvalidSignature(_) | SignatureStatusError::Unsignable(_) => None,
+            SignatureStatusError::InvalidSignature(_) => None,
         }
     }
 }
@@ -551,6 +552,44 @@ pub enum SignerError {
     /// The provided `sk` does not match any pubkey involved with spend control of the
     /// input's spent coin.
     WrongSpendingKey,
+}
+
+impl core::fmt::Display for SignerError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            SignerError::DisallowedSighashType(sighash_type) => write!(
+                f,
+                "the sighash policy does not permit sighash type {:#04x}",
+                sighash_type.encode()
+            ),
+            SignerError::InvalidExternalSignature => f.write_str(
+                "the external signature is not valid for any pubkey that controls the spent coin",
+            ),
+            SignerError::InvalidInput(e) => write!(f, "the input is invalid: {e}"),
+            SignerError::MissingPreimage => {
+                f.write_str("a required entry of a preimage map is missing")
+            }
+            SignerError::UnsupportedPubkey => {
+                f.write_str("a pubkey of the input uses an unsupported format")
+            }
+            SignerError::WrongSpendingKey => {
+                f.write_str("the spending key matches no pubkey that controls the spent coin")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SignerError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            SignerError::InvalidInput(e) => Some(e),
+            SignerError::DisallowedSighashType(_)
+            | SignerError::InvalidExternalSignature
+            | SignerError::MissingPreimage
+            | SignerError::UnsupportedPubkey
+            | SignerError::WrongSpendingKey => None,
+        }
+    }
 }
 
 #[cfg(test)]
