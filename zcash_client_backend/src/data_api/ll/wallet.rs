@@ -1019,10 +1019,24 @@ where
             |address| wallet_db.find_account_for_transparent_address(address),
         )?;
 
+    // `detect_wallet_transparent_outputs` does not detect PQ outputs. If the wallet already holds
+    // a PQ output of this transaction, for example from `put_received_transparent_utxo`, then the
+    // wallet received an output of this transaction and stores the transaction.
+    #[cfg(feature = "transparent-inputs")]
+    let has_recorded_pq_output = {
+        let pq_outpoints = pq_output_outpoints(d_tx.tx());
+        !wallet_db
+            .detect_accounts_transparent(pq_outpoints.iter())?
+            .is_empty()
+    };
+    #[cfg(not(feature = "transparent-inputs"))]
+    let has_recorded_pq_output = false;
+
     // If there is no wallet involvement, we don't need to store the transaction, so just return
     // here.
     if funding_account.is_none()
         && wallet_transparent_outputs.is_empty()
+        && !has_recorded_pq_output
         && !d_tx.has_decrypted_outputs()
     {
         wallet_db.delete_retrieval_queue_entries(d_tx.tx().txid())?;
@@ -1122,6 +1136,7 @@ where
         // - Even if we know the funding account, we don't know that we have
         //   information for all of the transparent inputs to the transaction.
         tx_has_wallet_outputs |= !wallet_transparent_outputs.is_empty();
+        tx_has_wallet_outputs |= has_recorded_pq_output;
     }
 
     // The set of account/scope pairs for which to update the gap limit.
@@ -1355,6 +1370,29 @@ where
     }
 
     Ok(result)
+}
+
+/// Returns the outpoints of the PQ outputs of `tx`.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `tx`: the transaction.
+///
+/// Outputs: one outpoint for each PQ output of `tx`, in the order of the PQ output list. Each
+/// outpoint has the index of its output among the legacy and PQ outputs of `tx`. The result is
+/// empty if `tx` has no PQ output.
+///
+/// Side effects: None.
+#[cfg(feature = "transparent-inputs")]
+fn pq_output_outpoints(tx: &Transaction) -> Vec<OutPoint> {
+    let txid_bytes = <[u8; 32]>::from(tx.txid());
+    tx.transparent_bundle()
+        .iter()
+        .flat_map(|bundle| bundle.outputs_with_index())
+        .filter(|(_, output)| output.pq().is_some())
+        .map(|(output_index, _)| OutPoint::new(txid_bytes, output_index))
+        .collect()
 }
 
 fn mark_notes_spent<'a, DbT>(

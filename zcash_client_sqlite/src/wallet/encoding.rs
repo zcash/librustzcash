@@ -184,19 +184,55 @@ impl KeyScope {
         }
     }
 
-    /// Returns the origin of a transparent key in this scope, or `None` for
-    /// [`KeyScope::PqExternal`], which has no [`TransparentKeyOrigin`].
+    /// Returns the origin of a transparent key in this scope.
     #[cfg(feature = "transparent-inputs")]
-    pub(crate) fn as_key_origin(&self) -> Option<TransparentKeyOrigin> {
+    pub(crate) fn as_key_origin(&self) -> TransparentKeyOrigin {
         match self {
-            KeyScope::Zip32(scope) => Some(TransparentKeyOrigin::Derived {
+            KeyScope::Zip32(scope) => TransparentKeyOrigin::Derived {
                 scope: TransparentKeyScope::from(*scope),
-            }),
-            KeyScope::Ephemeral => Some(TransparentKeyOrigin::Derived {
-                scope: TransparentKeyScope::custom(2).expect("valid scope"),
-            }),
-            KeyScope::Foreign => Some(TransparentKeyOrigin::Imported),
-            KeyScope::PqExternal => None,
+            },
+            KeyScope::Ephemeral => TransparentKeyOrigin::Derived {
+                scope: TransparentKeyScope::EPHEMERAL,
+            },
+            KeyScope::Foreign => TransparentKeyOrigin::Imported,
+            KeyScope::PqExternal => TransparentKeyOrigin::Pq {
+                scope: zip32::Scope::External,
+            },
+        }
+    }
+}
+
+/// The kind of a coin that `transparent_received_outputs` holds. The kind determines the
+/// contents of the `script` column.
+#[cfg(feature = "transparent-inputs")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TransparentCoinKind {
+    /// A legacy transparent output. `script` holds its `scriptPubKey`.
+    Legacy,
+    /// A post-quantum output. `script` holds the encoding of the post-quantum P2SH receiver
+    /// that the output pays: the scheme byte followed by the 32-byte commitment.
+    PqP2sh,
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl TransparentCoinKind {
+    /// Returns the code that the wallet database stores for this kind.
+    pub(crate) fn encode(self) -> i64 {
+        match self {
+            TransparentCoinKind::Legacy => 0i64,
+            TransparentCoinKind::PqP2sh => 1i64,
+        }
+    }
+
+    /// Returns the kind that the wallet database stores as `code`, or
+    /// [`SqliteClientError::CorruptedData`] if no kind has that code.
+    pub(crate) fn decode(code: i64) -> Result<Self, SqliteClientError> {
+        match code {
+            0i64 => Ok(TransparentCoinKind::Legacy),
+            1i64 => Ok(TransparentCoinKind::PqP2sh),
+            other => Err(SqliteClientError::CorruptedData(format!(
+                "Invalid transparent coin kind code: {other}"
+            ))),
         }
     }
 }
@@ -440,7 +476,49 @@ mod tests {
     use super::{KeyScope, ReceiverFlags, parse_pool_code, pool_code};
 
     #[cfg(feature = "transparent-inputs")]
-    use zcash_keys::keys::transparent::TransparentKeyScope;
+    use {
+        super::TransparentCoinKind, proptest::prelude::*,
+        zcash_client_backend::data_api::TransparentKeyOrigin,
+        zcash_keys::keys::transparent::TransparentKeyScope,
+    };
+
+    #[cfg(feature = "transparent-inputs")]
+    fn arb_transparent_coin_kind() -> impl Strategy<Value = TransparentCoinKind> {
+        prop_oneof![
+            Just(TransparentCoinKind::Legacy),
+            Just(TransparentCoinKind::PqP2sh),
+        ]
+    }
+
+    /// Generates codes near the codes that the wallet database stores, which often decode,
+    /// and codes from the whole range of the column.
+    #[cfg(feature = "transparent-inputs")]
+    fn arb_coin_kind_code() -> impl Strategy<Value = i64> {
+        let near_valid_code = (arb_transparent_coin_kind(), -1i64..=1)
+            .prop_map(|(kind, offset)| kind.encode() + offset);
+        prop_oneof![near_valid_code, any::<i64>()]
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    proptest! {
+        #[test]
+        fn transparent_coin_kind_round_trips(exp_kind in arb_transparent_coin_kind()) {
+            let code = exp_kind.encode();
+
+            let kind = TransparentCoinKind::decode(code).unwrap();
+
+            prop_assert_eq!(kind, exp_kind);
+        }
+
+        #[test]
+        fn decoded_transparent_coin_kind_encodes_to_its_code(exp_code in arb_coin_kind_code()) {
+            if let Ok(kind) = TransparentCoinKind::decode(exp_code) {
+                let code = kind.encode();
+
+                prop_assert_eq!(code, exp_code);
+            }
+        }
+    }
 
     const KEY_SCOPES: [KeyScope; 5] = [
         KeyScope::EXTERNAL,
@@ -460,7 +538,12 @@ mod tests {
         #[cfg(feature = "transparent-inputs")]
         {
             assert_eq!(KeyScope::PqExternal.as_transparent(), None);
-            assert_eq!(KeyScope::PqExternal.as_key_origin(), None);
+            assert_eq!(
+                KeyScope::PqExternal.as_key_origin(),
+                TransparentKeyOrigin::Pq {
+                    scope: zip32::Scope::External
+                }
+            );
         }
     }
 

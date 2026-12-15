@@ -2364,9 +2364,7 @@ impl UnifiedIncomingViewingKey {
         }
 
         match (&other.pq_p2sh, &self.pq_p2sh) {
-            // Every encoded receiver has the same length, so a prefix of the encoding is a
-            // prefix of the list.
-            (Some(e), Some(n)) if !n.as_bytes().starts_with(e.as_bytes()) => {
+            (Some(e), Some(n)) if !e.is_prefix_of(n) => {
                 return false;
             }
             (Some(_), None) => return false,

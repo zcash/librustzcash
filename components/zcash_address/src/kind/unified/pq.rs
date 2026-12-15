@@ -201,6 +201,23 @@ impl PqP2shReceivers {
         &self.0
     }
 
+    /// Returns whether this list is a prefix of another list.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `other`: the list to compare with.
+    ///
+    /// Outputs: `true` if `other` holds every receiver of this list at the same index, and
+    /// `false` otherwise. A list is a prefix of itself.
+    ///
+    /// Side effects: None.
+    pub fn is_prefix_of(&self, other: &PqP2shReceivers) -> bool {
+        // Every encoded receiver has the same length, so a prefix of the encoding is a
+        // prefix of the list.
+        other.0.starts_with(&self.0)
+    }
+
     /// Returns the receiver for a Unified Address at the given index.
     ///
     /// Preconditions: None.
@@ -252,7 +269,42 @@ impl fmt::Debug for PqP2shReceivers {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
+    use proptest::prelude::*;
+
     use super::{PqP2shReceiver, PqP2shReceivers, PqScheme};
+    use crate::kind::unified::address::testing::arb_pq_p2sh_receivers;
+
+    proptest! {
+        #[test]
+        fn receiver_list_prefix_is_the_list_order_on_receivers(
+            first in arb_pq_p2sh_receivers(),
+            second in arb_pq_p2sh_receivers(),
+        ) {
+            let first_receivers: Vec<_> = first.receivers().collect();
+            let second_receivers: Vec<_> = second.receivers().collect();
+            prop_assert_eq!(
+                first.is_prefix_of(&second),
+                second_receivers.starts_with(&first_receivers)
+            );
+
+            // Every non-empty prefix of a list, and the list itself, is a prefix.
+            for len in 1..=first_receivers.len() {
+                let prefix = PqP2shReceivers::from_receivers(&first_receivers[..len]).unwrap();
+                prop_assert!(prefix.is_prefix_of(&first));
+            }
+
+            // A list is a prefix of its extension, and an extension by at least one
+            // receiver is not a prefix of the list.
+            let extended = PqP2shReceivers::from_receivers(
+                &[first_receivers.as_slice(), second_receivers.as_slice()].concat(),
+            )
+            .unwrap();
+            prop_assert!(first.is_prefix_of(&extended));
+            prop_assert!(!extended.is_prefix_of(&first));
+        }
+    }
 
     #[test]
     fn receiver_parts_survive_construction() {

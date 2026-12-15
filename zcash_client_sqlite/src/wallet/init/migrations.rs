@@ -152,6 +152,7 @@ migration_modules!(
     orchard_received_notes,
     orchard_shardtree,
     pq_external_addresses,
+    pq_transparent_coins,
     received_notes_nullable_nf,
     receiving_key_scopes,
     repair_funding_attribution,
@@ -343,6 +344,8 @@ pub(super) fn all_migrations<
     //                                                                                                                  address_reservation_expiry
     //                                                                                                                               |
     //                                                                                                                     pq_external_addresses
+    //                                                                                                                               |
+    //                                                                                                                      pq_transparent_coins
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
@@ -486,6 +489,7 @@ pub(super) fn all_migrations<
         Box::new(transparent_utxo_queue_backfill::Migration),
         Box::new(address_reservation_expiry::Migration),
         Box::new(pq_external_addresses::Migration),
+        Box::new(pq_transparent_coins::Migration),
     ]
 }
 
