@@ -444,13 +444,14 @@ mod tests {
     use transparent::{
         address::Script,
         bundle::{
-            Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, pq,
+            Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, TxOut, pq,
             testing::arb_outpoint,
         },
     };
     use zcash_address::unified::{
         Encoding as _, Ivk, MetadataItem, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision,
-        Typecode, Uitem, Uivk, testing::arb_pq_p2sh_receivers,
+        Typecode, Uitem, Uivk,
+        testing::{arb_pq_p2sh_receiver, arb_pq_p2sh_receivers},
     };
     use zcash_client_backend::{
         data_api::{
@@ -476,7 +477,7 @@ mod tests {
     };
     use zcash_primitives::{
         block::BlockHash,
-        transaction::{Transaction, TransactionData, TxVersion},
+        transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
     };
     use zcash_protocol::{
         TxId,
@@ -1655,8 +1656,8 @@ mod tests {
         TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1)
     }
 
-    /// The balance of `receiver`, with the origin of its key, counting coins with one
-    /// confirmation as spendable.
+    /// The balance of `receiver`, with the origin of its key, under the minimum
+    /// confirmations policy.
     fn receiver_balance(
         st: &TestStateT,
         account: AccountUuid,
@@ -1679,6 +1680,12 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap()
+    }
+
+    fn pq_coin(receiver: PqP2shReceiver, value: Zatoshis) -> pq::Output<Zatoshis> {
+        let scheme = pq::Scheme::from_byte(receiver.scheme().to_u8());
+        let commitment = pq::Commitment::from_bytes(*receiver.commitment());
+        pq::Output::new(value, scheme, commitment)
     }
 
     proptest! {
@@ -1744,7 +1751,11 @@ mod tests {
 
         #[test]
         fn received_pq_coin_is_counted_but_not_spendable(
-            generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+            generated in arb_pq_wallet_output::<u32>(prop_oneof![
+                Just(Zatoshis::ZERO),
+                Just(Zatoshis::const_from_u64(1)),
+                arb_zatoshis(),
+            ]),
         ) {
             let mut st = setup();
             let exp_account = st.test_account().unwrap().id();
@@ -1776,6 +1787,12 @@ mod tests {
             prop_assert_eq!(stored.mined_height(), output.mined_height());
 
             // The balances of the receiver and of the account.
+            let threshold = zip317::marginal_fee(st.network(), target_height.into());
+            let (exp_pending, exp_uneconomic) = if exp_value <= threshold {
+                (Zatoshis::ZERO, exp_value)
+            } else {
+                (exp_value, Zatoshis::ZERO)
+            };
             let balance = receiver_balance(&st, exp_account, receiver);
             if exp_value == Zatoshis::ZERO {
                 prop_assert_eq!(balance, None);
@@ -1787,16 +1804,21 @@ mod tests {
                         scope: zip32::Scope::External
                     }
                 );
-                prop_assert_eq!((balance.total() + balance.uneconomic_value()).unwrap(), exp_value);
+                prop_assert_eq!(balance.spendable_value(), Zatoshis::ZERO);
+                prop_assert_eq!(balance.value_pending_spendability(), exp_pending);
+                prop_assert_eq!(balance.uneconomic_value(), exp_uneconomic);
             }
             let summary = st
                 .wallet()
                 .get_wallet_summary(ConfirmationsPolicy::MIN)
                 .unwrap()
                 .unwrap();
-            let unshielded = summary.account_balances()[&exp_account].unshielded_balance();
-            let counted = (unshielded.total() + unshielded.uneconomic_value()).unwrap();
-            prop_assert_eq!(counted, exp_value);
+            let balance = &summary.account_balances()[&exp_account];
+            prop_assert_eq!(balance.unshielded_balance(), Balance::ZERO);
+            prop_assert_eq!(balance.pq_balance().spendable_value(), Zatoshis::ZERO);
+            prop_assert_eq!(balance.pq_balance().value_pending_spendability(), exp_pending);
+            prop_assert_eq!(balance.total(), exp_pending);
+            prop_assert_eq!(balance.uneconomic_value(), exp_uneconomic);
 
             // The transaction history.
             let exp_address = Address::from(exp_receiver).encode(st.network());
@@ -1831,6 +1853,65 @@ mod tests {
                 )
                 .unwrap();
             prop_assert_eq!(selected, vec![]);
+        }
+
+        #[test]
+        fn mixed_transparent_balances_keep_legacy_and_pq_separate(
+            receiver in arb_pq_p2sh_receiver(),
+            pq_outpoint in arb_outpoint(),
+            legacy_outpoint in arb_outpoint(),
+        ) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+                .unwrap();
+            let target_height = next_height(&st);
+            let fee = zip317::marginal_fee(st.network(), target_height.into());
+            let exp_pq_value = (fee + fee).unwrap();
+            let coin = pq_coin(receiver, exp_pq_value);
+            let mined_height = st.wallet().chain_height().unwrap();
+            let output = WalletTransparentOutput::from_pq_parts(
+                pq_outpoint, coin, receiver, mined_height, None, None, None,
+            )
+            .unwrap();
+            st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+
+            let legacy_address = st.wallet()
+                .get_transparent_receivers(account, false, false)
+                .unwrap()
+                .keys()
+                .find_map(|receiver| receiver.legacy().copied())
+                .unwrap();
+            let exp_legacy_value = (fee + fee).unwrap();
+            let legacy_coin = TxOut::new(exp_legacy_value, legacy_address.script().into());
+            let legacy = WalletTransparentOutput::from_parts(
+                legacy_outpoint, legacy_coin, output.mined_height(), Some(account), None, None,
+            )
+            .unwrap();
+            st.wallet_mut().put_received_transparent_utxo(&legacy).unwrap();
+
+            let require_two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+            for (policy, exp_legacy_spendable, exp_legacy_pending) in [
+                (ConfirmationsPolicy::MIN, exp_legacy_value, Zatoshis::ZERO),
+                (require_two_confirmations, Zatoshis::ZERO, exp_legacy_value),
+            ] {
+                let summary = st.wallet().get_wallet_summary(policy).unwrap().unwrap();
+                let balance = &summary.account_balances()[&account];
+                prop_assert_eq!(balance.unshielded_balance().spendable_value(), exp_legacy_spendable);
+                prop_assert_eq!(
+                    balance.unshielded_balance().value_pending_spendability(), exp_legacy_pending
+                );
+                prop_assert_eq!(balance.pq_balance().spendable_value(), Zatoshis::ZERO);
+                prop_assert_eq!(balance.pq_balance().value_pending_spendability(), exp_pq_value);
+                prop_assert_eq!(Some(balance.total()), exp_legacy_value + exp_pq_value);
+
+                let per_receiver = st.wallet()
+                    .get_transparent_balances(account, target_height, policy)
+                    .unwrap();
+                let (_, pq_balance) = per_receiver[&TransparentReceiver::from(receiver)];
+                prop_assert_eq!(&pq_balance, balance.pq_balance());
+            }
         }
 
         #[test]

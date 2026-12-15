@@ -377,6 +377,7 @@ pub struct AccountBalance {
     ironwood_balance: Balance,
     unshielded_regular_balance: Balance,
     unshielded_coinbase_balance: Balance,
+    pq_balance: Balance,
 }
 
 impl AccountBalance {
@@ -387,6 +388,7 @@ impl AccountBalance {
         ironwood_balance: Balance::ZERO,
         unshielded_regular_balance: Balance::ZERO,
         unshielded_coinbase_balance: Balance::ZERO,
+        pq_balance: Balance::ZERO,
     };
 
     fn check_total(&self) -> Result<Zatoshis, BalanceError> {
@@ -394,7 +396,8 @@ impl AccountBalance {
             + self.orchard_balance.total()
             + self.ironwood_balance.total()
             + self.unshielded_regular_balance.total()
-            + self.unshielded_coinbase_balance.total())
+            + self.unshielded_coinbase_balance.total()
+            + self.pq_balance.total())
         .ok_or(BalanceError::Overflow)
     }
 
@@ -449,7 +452,7 @@ impl AccountBalance {
         Ok(result)
     }
 
-    /// Returns the total value of unspent transparent transaction outputs belonging to the wallet.
+    /// Returns the total value of unspent legacy transparent outputs belonging to the account.
     #[deprecated(
         note = "this function is deprecated. Please use [`AccountBalance::unshielded_regular_balance`] and [`AccountBalance::unshielded_coinbase_balance`] instead."
     )]
@@ -458,8 +461,8 @@ impl AccountBalance {
             .expect("Account balance cannot overflow MAX_MONEY")
     }
 
-    /// Returns the combined [`Balance`] of unshielded funds in the account, computed as the sum
-    /// of the [`unshielded_regular_balance`] and the [`unshielded_coinbase_balance`].
+    /// Returns the combined [`Balance`] of legacy transparent funds in the account, computed as
+    /// the sum of the [`unshielded_regular_balance`] and the [`unshielded_coinbase_balance`].
     ///
     /// The [`spendable_value`] field of the returned [`Balance`] contains funds that may be spent
     /// in a shielding transaction: transparent funds that satisfy the wallet's confirmation
@@ -481,7 +484,7 @@ impl AccountBalance {
             .expect("Account balance cannot overflow MAX_MONEY")
     }
 
-    /// Returns the [`Balance`] of regular (non-coinbase) transparent funds in the account.
+    /// Returns the [`Balance`] of regular (non-coinbase) legacy transparent funds in the account.
     ///
     /// Transparent outputs whose containing transaction's index within its block is unknown are
     /// classified as regular (non-coinbase) funds, consistent with the treatment described for
@@ -490,7 +493,7 @@ impl AccountBalance {
         &self.unshielded_regular_balance
     }
 
-    /// Provides a mutable reference to the [`Balance`] of regular (non-coinbase) transparent
+    /// Provides a mutable reference to the [`Balance`] of regular (non-coinbase) legacy transparent
     /// funds in the account to the specified callback, checking invariants after the callback's
     /// action has been evaluated.
     pub fn with_unshielded_regular_balance_mut<A, E: From<BalanceError>>(
@@ -502,7 +505,7 @@ impl AccountBalance {
         Ok(result)
     }
 
-    /// Returns the [`Balance`] of funds in coinbase transparent outputs belonging to the
+    /// Returns the [`Balance`] of funds in legacy transparent coinbase outputs belonging to the
     /// account.
     ///
     /// Coinbase outputs may only be spent by shielding them, and only once they have reached
@@ -517,7 +520,7 @@ impl AccountBalance {
         &self.unshielded_coinbase_balance
     }
 
-    /// Provides a mutable reference to the [`Balance`] of transparent coinbase funds in the
+    /// Provides a mutable reference to the [`Balance`] of legacy transparent coinbase funds in the
     /// account to the specified callback, checking invariants after the callback's action has
     /// been evaluated.
     pub fn with_unshielded_coinbase_balance_mut<A, E: From<BalanceError>>(
@@ -529,14 +532,27 @@ impl AccountBalance {
         Ok(result)
     }
 
+    /// Returns the [`Balance`] of post-quantum transparent funds in the account.
+    pub fn pq_balance(&self) -> &Balance {
+        &self.pq_balance
+    }
+
+    /// Provides a mutable reference to the [`Balance`] of post-quantum transparent funds
+    /// in the account. Returns the callback's error, or an error if the resulting account
+    /// total exceeds the monetary range.
+    pub fn with_pq_balance_mut<A, E: From<BalanceError>>(
+        &mut self,
+        f: impl FnOnce(&mut Balance) -> Result<A, E>,
+    ) -> Result<A, E> {
+        let result = f(&mut self.pq_balance)?;
+        self.check_total()?;
+        Ok(result)
+    }
+
     /// Returns the total value of economically relevant notes and UTXOs belonging to the account.
     pub fn total(&self) -> Zatoshis {
-        (self.sapling_balance.total()
-            + self.orchard_balance.total()
-            + self.ironwood_balance.total()
-            + self.unshielded_regular_balance.total()
-            + self.unshielded_coinbase_balance.total())
-        .expect("Account balance cannot overflow MAX_MONEY")
+        self.check_total()
+            .expect("Account balance cannot overflow MAX_MONEY")
     }
 
     /// Returns the total value of shielded (Sapling, Orchard, and Ironwood) funds that may
@@ -555,7 +571,8 @@ impl AccountBalance {
             + self.orchard_balance.locked_value()
             + self.ironwood_balance.locked_value()
             + self.unshielded_regular_balance.locked_value()
-            + self.unshielded_coinbase_balance.locked_value())
+            + self.unshielded_coinbase_balance.locked_value()
+            + self.pq_balance.locked_value())
         .expect("Account balance cannot overflow MAX_MONEY")
     }
 
@@ -584,7 +601,8 @@ impl AccountBalance {
             + self.orchard_balance.uneconomic_value
             + self.ironwood_balance.uneconomic_value
             + self.unshielded_regular_balance.uneconomic_value
-            + self.unshielded_coinbase_balance.uneconomic_value)
+            + self.unshielded_coinbase_balance.uneconomic_value
+            + self.pq_balance.uneconomic_value)
             .expect("Account balance cannot overflow MAX_MONEY")
     }
 }

@@ -2839,11 +2839,10 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
 }
 
 /// Returns a mapping from each transparent receiver associated with the specified account
-/// to its not-yet-shielded UTXO balance, including only the effects of transactions mined
-/// at a block height less than or equal to `summary_height`.
+/// to its not-yet-shielded UTXO balance at `target_height`.
 ///
-/// Only non-ephemeral transparent receivers with a non-zero balance at the summary height
-/// will be included.
+/// Wallet-internal ephemeral outputs are excluded. Unlocked, economically relevant PQ coins
+/// are pending spendability regardless of their confirmations.
 pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -2888,6 +2887,7 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
 
     while let Some(row) = rows.next()? {
         let receiver = decode_coin_receiver(params, row)?;
+        let is_pq = matches!(receiver, TransparentReceiver::PqP2sh(_));
         let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
         let lock_expiry_height: Option<u32> = row.get("lock_expiry_height")?;
         let key_origin = KeyScope::decode(row.get("key_scope")?)?.as_key_origin();
@@ -2899,6 +2899,8 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
             entry.1.add_uneconomic_value(value)?;
         } else if is_locked_at(lock_expiry_height, target_height) {
             entry.1.add_locked_value(value)?;
+        } else if is_pq {
+            entry.1.add_pending_spendable_value(value)?;
         } else {
             entry.1.add_spendable_value(value)?;
         }
@@ -2908,13 +2910,13 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     //
     // Pending spendable balance for transparent UTXOs is only relevant for min_confirmations > 0;
     // with min_confirmations == 0, zero-conf spends are allowed and therefore the value will
-    // appear in the spendable balance and we don't want to also count it as pending.
+    // already be counted above.
     //
-    // For pending value, we can ignore locking considerations until the balance is no longer
-    // pending, so we don't check locking here.
+    // For legacy outputs, this branch does not consider locks.
     if min_confirmations > 0 {
         let mut stmt_address_balances = conn.prepare(&format!(
-            "SELECT u.address, u.script, u.coin_kind, u.value_zat, addresses.key_scope
+            "SELECT u.address, u.script, u.coin_kind, u.value_zat, u.lock_expiry_height,
+                    addresses.key_scope
              FROM transparent_received_outputs u
              JOIN accounts ON accounts.id = u.account_id
              JOIN transactions t ON t.id_tx = u.transaction_id
@@ -2948,6 +2950,7 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
 
         while let Some(row) = rows.next()? {
             let receiver = decode_coin_receiver(params, row)?;
+            let is_pq = matches!(receiver, TransparentReceiver::PqP2sh(_));
             let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
             let key_origin = KeyScope::decode(row.get("key_scope")?)?.as_key_origin();
 
@@ -2956,6 +2959,13 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
                 .or_insert((key_origin, Balance::ZERO));
             if value <= uneconomic_threshold {
                 entry.1.add_uneconomic_value(value)?;
+            } else if is_pq {
+                let lock_expiry_height = row.get("lock_expiry_height")?;
+                if is_locked_at(lock_expiry_height, target_height) {
+                    entry.1.add_locked_value(value)?;
+                } else {
+                    entry.1.add_pending_spendable_value(value)?;
+                }
             } else {
                 entry.1.add_spendable_value(value)?;
             }
@@ -2982,9 +2992,14 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
     };
 
     let uneconomic_threshold = zip317::marginal_fee(params, target_height.into());
+    let pq_coin_kind = TransparentCoinKind::PqP2sh.encode();
+    let threshold_zat = i64::from(ZatBalance::from(uneconomic_threshold));
 
+    // Group PQ coins by their individual fee status, as in the receiver balances.
+    // Legacy balances retain their existing aggregate fee classification.
     let mut stmt_account_spendable_balances = conn.prepare(&format!(
         "SELECT accounts.uuid, u.lock_expiry_height, SUM(u.value_zat),
+            u.coin_kind, (u.coin_kind = {pq_coin_kind} AND u.value_zat <= :threshold) AS pq_dust,
             (IFNULL(t.tx_index, 1) == 0) AS is_coinbase,
             (t.mined_height IS NOT NULL
              AND :target_height - t.mined_height >= {COINBASE_MATURITY_BLOCKS}) AS is_mature
@@ -2995,7 +3010,7 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
          WHERE ({}) -- the transaction is mined or unexpired with minconf 0
          AND u.id NOT IN ({}) -- and the received txo is unspent
          AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
-         GROUP BY accounts.uuid, lock_expiry_height, is_coinbase, is_mature",
+         GROUP BY accounts.uuid, u.coin_kind, pq_dust, lock_expiry_height, is_coinbase, is_mature",
         tx_unexpired_condition_minconf_0("t"),
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
@@ -3004,6 +3019,7 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
     let mut rows = stmt_account_spendable_balances.query(named_params![
         ":target_height": u32::from(target_height),
         ":min_confirmations": min_confirmations,
+        ":threshold": threshold_zat,
     ])?;
 
     while let Some(row) = rows.next()? {
@@ -3015,11 +3031,23 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
         })?;
         let is_coinbase: bool = row.get("is_coinbase")?;
         let is_mature: bool = row.get("is_mature")?;
+        let kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
 
         let balance = account_balances
             .entry(account)
             .or_insert(AccountBalance::ZERO);
-        if is_coinbase {
+        if kind == TransparentCoinKind::PqP2sh {
+            let pq_dust: bool = row.get("pq_dust")?;
+            balance.with_pq_balance_mut(|bal| {
+                if pq_dust {
+                    bal.add_uneconomic_value(value)
+                } else if is_locked_at(lock_expiry_height, target_height) {
+                    bal.add_locked_value(value)
+                } else {
+                    bal.add_pending_spendable_value(value)
+                }
+            })?;
+        } else if is_coinbase {
             balance.with_unshielded_coinbase_balance_mut(|bal| {
                 if value <= uneconomic_threshold {
                     bal.add_uneconomic_value(value)
@@ -3051,11 +3079,12 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
 
     // Pending spendable balance for transparent UTXOs is only relevant for min_confirmations > 0;
     // with min_confirmations == 0, zero-conf spends are allowed and therefore the value will
-    // appear in the spendable balance and we don't want to double-count it.
+    // already be counted above.
     // TODO (#1592): Ability to distinguish between Transparent pending change and pending non-change
     if min_confirmations > 0 {
         let mut stmt_account_unconfirmed_balances = conn.prepare(&format!(
             "SELECT accounts.uuid, u.lock_expiry_height, SUM(u.value_zat),
+                u.coin_kind, (u.coin_kind = {pq_coin_kind} AND u.value_zat <= :threshold) AS pq_dust,
                 (IFNULL(t.tx_index, 1) == 0) AS is_coinbase
              FROM transparent_received_outputs u
              JOIN accounts ON accounts.id = u.account_id
@@ -3075,7 +3104,7 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
              )
              AND u.id NOT IN ({}) -- and the received txo is unspent
              AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
-             GROUP BY accounts.uuid, lock_expiry_height, is_coinbase",
+              GROUP BY accounts.uuid, u.coin_kind, pq_dust, lock_expiry_height, is_coinbase",
             spent_utxos_clause(params),
             excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
         ))?;
@@ -3083,6 +3112,7 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
         let mut rows = stmt_account_unconfirmed_balances.query(named_params![
             ":target_height": u32::from(target_height),
             ":min_confirmations": min_confirmations,
+            ":threshold": threshold_zat,
         ])?;
 
         while let Some(row) = rows.next()? {
@@ -3093,9 +3123,14 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
                 SqliteClientError::CorruptedData(format!("Negative UTXO value {raw_value:?}"))
             })?;
             let is_coinbase: bool = row.get("is_coinbase")?;
+            let kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
+            let is_uneconomic = match kind {
+                TransparentCoinKind::Legacy => value <= uneconomic_threshold,
+                TransparentCoinKind::PqP2sh => row.get("pq_dust")?,
+            };
 
             let add_pending = |bal: &mut Balance| {
-                if value <= uneconomic_threshold {
+                if is_uneconomic {
                     bal.add_uneconomic_value(value)
                 } else if is_locked_at(lock_expiry_height, target_height) {
                     bal.add_locked_value(value)
@@ -3106,7 +3141,9 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
             let balance = account_balances
                 .entry(account)
                 .or_insert(AccountBalance::ZERO);
-            if is_coinbase {
+            if kind == TransparentCoinKind::PqP2sh {
+                balance.with_pq_balance_mut(add_pending)?;
+            } else if is_coinbase {
                 balance.with_unshielded_coinbase_balance_mut(add_pending)?;
             } else {
                 balance.with_unshielded_regular_balance_mut(add_pending)?;
