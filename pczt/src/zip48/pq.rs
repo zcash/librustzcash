@@ -14,7 +14,7 @@ use core::fmt;
 use getset::Getters;
 use transparent::{
     bundle::pq::{Commitment, PqKeyIndex, bonsai::PublicKey},
-    pczt::{Bundle, ParseError, PqInput, VerifyError as BundleVerifyError},
+    pczt::{Bundle, ParseError, PqInput},
 };
 use zcash_keys::keys::transparent::pq::{
     PqKeyOrigin, PqKeyTree,
@@ -96,8 +96,8 @@ pub fn verify_pq_policy(
 ///     ZIP 48 with the seed fingerprint, the account and the mode of `own`;
 ///   - the policy defines an address at the key index of that origin, and the entry's key
 ///     is the policy's key of `own` at that index;
-///   - its coin has the commitment of that address, and its body is the body of that
-///     address.
+///   - its coin has the commitment of that address, and its body is the threshold body of
+///     that address, byte for byte.
 ///
 ///   A PQ output is [`PqPolicyOutput::Change`] only if its format, scheme and commitment
 ///   are those of a PQ coin that the transaction spends, which is then an address of the
@@ -115,7 +115,9 @@ pub fn verify_pq_policy(
 ///   - [`PqPolicyError::OwnKeyMismatch`] if the entry's key is not the policy's key;
 ///   - [`PqPolicyError::CoinNotPolicyAddress`] if the coin is not the address at that
 ///     index;
-///   - [`PqPolicyError::InputBody`] if the body is missing or does not match the coin.
+///   - [`PqPolicyError::MissingBody`] if the input has no body;
+///   - [`PqPolicyError::BodyNotPolicyBody`] if the body is not the threshold body of the
+///     address.
 /// - Side effects: none.
 ///
 /// This check does not cover the inputs and outputs of the other pools, or the fee.
@@ -223,11 +225,13 @@ fn verify_input(
     if *pq_input.commitment() != commitment {
         return Err(PqPolicyError::CoinNotPolicyAddress { input, index });
     }
-    // The body must be present, and its commitment is the coin's, so it is the body of the
-    // address.
-    pq_input
-        .spend_body()
-        .map_err(|error| PqPolicyError::InputBody { input, error })?;
+    match pq_input.body() {
+        None => return Err(PqPolicyError::MissingBody { input }),
+        Some(input_body) if input_body[..] != body.to_body().0[..] => {
+            return Err(PqPolicyError::BodyNotPolicyBody { input });
+        }
+        Some(_) => {}
+    }
     Ok(PolicyInput {
         index,
         own_key: key,
@@ -285,12 +289,16 @@ pub enum PqPolicyError {
         /// The key index of the entry.
         index: PqKeyIndex,
     },
-    /// The body of the input is missing, or does not match the coin.
-    InputBody {
+    /// The input has no body.
+    MissingBody {
         /// The position of the input.
         input: usize,
-        /// The reason.
-        error: BundleVerifyError,
+    },
+    /// The body of the input is not the threshold body of the address of the policy at the
+    /// key index of the input's own entry.
+    BodyNotPolicyBody {
+        /// The position of the input.
+        input: usize,
     },
 }
 
@@ -326,12 +334,11 @@ impl fmt::Display for PqPolicyError {
                 "post-quantum input {input} does not spend the address of the policy at key index {}",
                 index.to_u32()
             ),
-            Self::InputBody { input, error } => {
-                write!(
-                    f,
-                    "post-quantum input {input} has an invalid body: {error:?}"
-                )
-            }
+            Self::MissingBody { input } => write!(f, "post-quantum input {input} has no body"),
+            Self::BodyNotPolicyBody { input } => write!(
+                f,
+                "post-quantum input {input} has a body that is not the policy's threshold body"
+            ),
         }
     }
 }
@@ -623,7 +630,22 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(result, Err(PqPolicyError::InputBody { input: 0, .. })));
+            assert!(matches!(result, Err(PqPolicyError::MissingBody { input: 0 })));
+        }
+
+        #[test]
+        fn an_input_with_another_body_fails(
+            (policy, own, indices) in arb_spend(),
+            extra in any::<u8>(),
+        ) {
+            let id = *policy.cosigners()[own].id();
+            let mut inputs = inputs(&policy, &indices);
+            // The body still pushes the policy's keys, but has a trailing byte.
+            inputs[0].body.as_mut().unwrap().push(extra);
+
+            let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
+
+            assert!(matches!(result, Err(PqPolicyError::BodyNotPolicyBody { input: 0 })));
         }
 
         #[test]
