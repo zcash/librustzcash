@@ -44,7 +44,8 @@ pub enum PqPolicyOutput {
 pub struct PolicySpend {
     /// The key index of the address.
     index: PqKeyIndex,
-    /// The wallet's key at that key index, which the input's own key-origin entry names.
+    /// The wallet's key at that key index, which the input's entry for the wallet's cosigner
+    /// names.
     own_key: PublicKey,
     /// The origin of `own_key`, as a signer registers it with `SeedPqSigner::register`.
     own_origin: PqKeyOrigin,
@@ -128,28 +129,30 @@ pub fn verify_pq_policy(
 ///   holds, and `own` is the wallet's cosigner in it.
 /// - Outputs: on success, what each PQ input and each PQ output is, and the fee.
 ///
-///   An own entry of a PQ input is an entry of its key-origin map with an origin in the key
-///   tree of ZIP 48, with the seed fingerprint, the account and the key mode of `own`. A PQ
-///   input without an own entry is [`PqPolicyInput::Other`] if its coin is not the coin of
-///   an address of the policy. The check reads only the commitment of the coin of such an
-///   input. A PQ input with an own entry is [`PqPolicyInput::Policy`] if:
-///   - it has exactly one own entry;
+///   An entry for the wallet's cosigner is an entry of the key-origin map of a PQ input
+///   whose origin is in the key tree of ZIP 48, and has the seed fingerprint, the account
+///   and the key mode of `own`. A PQ input without an entry for the wallet's cosigner is
+///   [`PqPolicyInput::Other`] if its coin is not the coin of an address of the policy. The
+///   check reads only the commitment of the coin of such an input. A PQ input with an entry
+///   for the wallet's cosigner is [`PqPolicyInput::Policy`] if:
+///   - it has exactly one entry for the wallet's cosigner;
 ///   - the policy defines an address at the key index of that entry, and the entry's key is
 ///     the policy's key of `own` at that index;
 ///   - its coin has the commitment of that address, and its body is the threshold body of
 ///     that address, byte for byte.
 ///
-///   Three conditions of this check add to the draft of ZIP 48 in zcash/zips#1542. The
-///   draft asks for an entry with the signer's seed fingerprint. The check requires exactly
-///   one own entry, and it compares the account and the key mode of the entry with those of
-///   `own`. The draft states its conditions for each input. The check fails for the whole
-///   PCZT if a PQ input without an own entry spends the coin of an address of the policy.
-///   All three can only make the check fail.
+///   Three conditions of this check add to the draft of ZIP 48 in zcash/zips#1542. The draft
+///   asks for an entry with the signer's seed fingerprint. The check requires exactly one
+///   entry for the wallet's cosigner, and it compares the account and the key mode of the
+///   entry with those of `own`. The draft states its conditions for each input. The check
+///   fails for the whole PCZT if a PQ input without an entry for the wallet's cosigner
+///   spends the coin of an address of the policy. All three can only make the check fail.
 ///
-///   The party that builds a PCZT chooses the key origins that each signer receives.
-///   Without the third condition, that party could remove the own entry of a coin of the
-///   policy. The signer would then report that coin as the coin of another wallet, and a
-///   caller would show its user a smaller amount than the policy spends.
+///   The party that builds a PCZT chooses the key origins that each signer receives. Without
+///   the third condition, that party could remove the entry for the wallet's cosigner from
+///   an input that spends a coin of the policy. The signer would then report that coin as
+///   the coin of another wallet, and a caller would show its user a smaller amount than the
+///   policy spends.
 ///
 ///   A PQ output is [`PqPolicyOutput::Change`] only if its commitment is that of a coin of
 ///   the policy that a PQ input spends. Every other PQ output is
@@ -159,14 +162,16 @@ pub fn verify_pq_policy(
 ///   - [`PqPolicyError::WrongCoinType`] if the coin type of the PCZT is not that of
 ///     `network`;
 ///   - [`PqPolicyError::NotACosigner`] if `own` is not a cosigner of `policy`;
-///   - [`PqPolicyError::MissingOwnOrigin`] if a PQ input without an own entry spends the
-///     coin of an address of the policy;
-///   - [`PqPolicyError::AmbiguousOwnOrigin`] if a PQ input has more than one own entry;
-///   - [`PqPolicyError::IndexNotDefined`] if the policy defines no address at the key
-///     index of an own entry;
-///   - [`PqPolicyError::OwnKeyMismatch`] if the key of an own entry is not the policy's key;
-///   - [`PqPolicyError::CoinNotPolicyAddress`] if the coin of an input with an own entry is
-///     not the address at the entry's key index;
+///   - [`PqPolicyError::MissingOwnOrigin`] if a PQ input without an entry for the wallet's
+///     cosigner spends the coin of an address of the policy;
+///   - [`PqPolicyError::AmbiguousOwnOrigin`] if a PQ input has more than one entry for the
+///     wallet's cosigner;
+///   - [`PqPolicyError::IndexNotDefined`] if the policy defines no address at the key index
+///     of an entry for the wallet's cosigner;
+///   - [`PqPolicyError::OwnKeyMismatch`] if the key of an entry for the wallet's cosigner is
+///     not the policy's key;
+///   - [`PqPolicyError::CoinNotPolicyAddress`] if the coin of an input with an entry for the
+///     wallet's cosigner is not the address at the entry's key index;
 ///   - [`PqPolicyError::MissingBody`] if such an input has no body;
 ///   - [`PqPolicyError::BodyNotPolicyBody`] if the body of such an input is not the
 ///     threshold body of the address;
@@ -174,8 +179,8 @@ pub fn verify_pq_policy(
 /// - Side effects: none.
 ///
 /// The check reads no legacy transparent input, and no input or output of the other pools.
-/// It computes the commitment of each address of the policy only if a PQ input has no own
-/// entry.
+/// It computes the commitment of each address of the policy only if a PQ input has no entry
+/// for the wallet's cosigner.
 pub fn verify_pq_policy_bundle(
     global: &Global,
     bundle: &Bundle<Zatoshis>,
@@ -240,8 +245,9 @@ pub fn verify_pq_policy_bundle(
 /// - Preconditions: `own_cosigner` is a cosigner of `policy`.
 /// - Inputs: `input` is the position of `pq_input` in the PQ inputs. `network` is the
 ///   network of the wallet.
-/// - Outputs: `None` if the input has no own entry. Otherwise the spend of the input and the
-///   commitment of its coin, or one of the input errors of [`verify_pq_policy_bundle`].
+/// - Outputs: `None` if the input has no entry for the wallet's cosigner. Otherwise the
+///   spend of the input and the commitment of its coin, or one of the input errors of
+///   [`verify_pq_policy_bundle`].
 /// - Side effects: none.
 fn verify_input(
     input: usize,
@@ -295,13 +301,15 @@ fn verify_input(
     Ok(Some((spend, commitment)))
 }
 
-/// Checks that no PQ input without an own entry spends the coin of an address of `policy`.
+/// Checks that no PQ input without an entry for the wallet's cosigner spends the coin of an
+/// address of `policy`.
 ///
 /// - Preconditions: `checked` holds the result of [`verify_input`] for each input of
 ///   `pq_inputs`, in the same order.
 /// - Inputs: `pq_inputs` are the PQ inputs of the bundle.
-/// - Outputs: `Ok(())`, or [`PqPolicyError::MissingOwnOrigin`] for one input without an own
-///   entry whose coin has the commitment of an address of `policy`.
+/// - Outputs: `Ok(())`, or [`PqPolicyError::MissingOwnOrigin`] for one input without an
+///   entry for the wallet's cosigner whose coin has the commitment of an address of
+///   `policy`.
 /// - Side effects: none.
 fn check_inputs_without_own_entry(
     pq_inputs: &[PqInput<Zatoshis>],
@@ -365,21 +373,22 @@ pub enum PqPolicyError {
         /// The position of the input.
         input: usize,
     },
-    /// The policy defines no address at the key index of the input's own entry.
+    /// The policy defines no address at the key index of the input's entry for the wallet's
+    /// cosigner.
     IndexNotDefined {
         /// The position of the input.
         input: usize,
         /// The key index of the entry.
         index: PqKeyIndex,
     },
-    /// The key of the input's own entry is not the policy's key of the wallet's cosigner
-    /// at the entry's key index.
+    /// The key of the input's entry for the wallet's cosigner is not the policy's key of the
+    /// wallet's cosigner at the entry's key index.
     OwnKeyMismatch {
         /// The position of the input.
         input: usize,
     },
     /// The coin of the input is not the address of the policy at the key index of the
-    /// input's own entry.
+    /// input's entry for the wallet's cosigner.
     CoinNotPolicyAddress {
         /// The position of the input.
         input: usize,
@@ -392,7 +401,7 @@ pub enum PqPolicyError {
         input: usize,
     },
     /// The body of the input is not the threshold body of the address of the policy at the
-    /// key index of the input's own entry.
+    /// key index of the input's entry for the wallet's cosigner.
     BodyNotPolicyBody {
         /// The position of the input.
         input: usize,
@@ -739,11 +748,15 @@ mod tests {
 
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
-            assert!(matches!(
-                result,
-                Err(PqPolicyError::MissingOwnOrigin { input, index })
-                    if input == stripped && index == indices[stripped]
-            ));
+            prop_assert!(
+                matches!(
+                    result,
+                    Err(PqPolicyError::MissingOwnOrigin { input, index })
+                        if input == stripped && index == indices[stripped]
+                ),
+                "unexpected result: {:?}",
+                result
+            );
         }
 
         #[test]
@@ -806,8 +819,8 @@ mod tests {
             let id = *policy.cosigners()[own].id();
             let (spent, other) = (key_index(0), key_index(1));
             let mut inputs = inputs(&policy, &[spent]);
-            // The own entry names the key and the origin of `other`, but the coin and the
-            // body are those of `spent`.
+            // The entry for the wallet's cosigner names the key and the origin of `other`, but
+            // the coin and the body are those of `spent`.
             let key = *own_key(&policy, own, spent).as_bytes();
             inputs[0].key_origins.remove(&key);
             inputs[0]
