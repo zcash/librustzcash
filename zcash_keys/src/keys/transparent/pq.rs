@@ -584,8 +584,19 @@ pub fn spend_body_receiver(body: &SpendBody) -> PqP2shReceiver {
 /// Returns the post-quantum P2SH receiver that `output` pays: the receiver with the output's
 /// scheme and commitment.
 pub fn output_receiver<V>(output: &Output<V>) -> PqP2shReceiver {
-    let scheme = PqScheme::from_u8(output.scheme().to_byte());
-    let commitment = *output.commitment().as_bytes();
+    receiver_of(output.scheme(), output.commitment())
+}
+
+/// Returns the post-quantum P2SH receiver that a PQ output of a PCZT pays: the receiver with
+/// the output's scheme and commitment.
+pub fn pczt_output_receiver<V>(output: &transparent::pczt::PqOutput<V>) -> PqP2shReceiver {
+    receiver_of(*output.scheme(), output.commitment())
+}
+
+/// Returns the post-quantum P2SH receiver with the given scheme and commitment.
+fn receiver_of(scheme: Scheme, commitment: &Commitment) -> PqP2shReceiver {
+    let scheme = PqScheme::from_u8(scheme.to_byte());
+    let commitment = *commitment.as_bytes();
     PqP2shReceiver::from_parts(scheme, commitment)
 }
 
@@ -910,20 +921,25 @@ mod tests {
     use alloc::collections::BTreeSet;
     use core::num::NonZeroU32;
 
-    use proptest::{collection::btree_set, prelude::*};
-    use transparent::bundle::pq::{
-        Scheme, SpendBody,
-        bonsai::{KeyMode, PublicKey},
-        testing::arb_output,
-        threshold::testing::arb_threshold_body,
+    use alloc::collections::BTreeMap;
+
+    use proptest::{array::uniform32, collection::btree_set, prelude::*};
+    use transparent::{
+        bundle::pq::{
+            Format, Scheme, SpendBody,
+            bonsai::{KeyMode, PublicKey},
+            testing::arb_output,
+            threshold::testing::arb_threshold_body,
+        },
+        pczt::PqOutput,
     };
-    use zcash_address::unified::{PqScheme, testing::arb_pq_p2sh_receiver};
-    use zcash_protocol::consensus::NetworkType;
+    use zcash_address::unified::{PqP2shReceiver, PqScheme, testing::arb_pq_p2sh_receiver};
+    use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
     use zip32::{AccountId, Scope};
 
     use super::{
-        PqKeyIndex, PqKeyOrigin, PqKeyPathError, PqKeyTree, output_receiver, pq_receiver,
-        receiver_output, scope_index, spend_body_receiver, testing::arb_pq_key_index,
+        PqKeyIndex, PqKeyOrigin, PqKeyPathError, PqKeyTree, output_receiver, pczt_output_receiver,
+        pq_receiver, receiver_output, scope_index, spend_body_receiver, testing::arb_pq_key_index,
     };
     use crate::keys::transparent::{
         NonHardenedChildIndex,
@@ -1140,6 +1156,29 @@ mod tests {
         }
 
         #[test]
+        fn a_pczt_output_pays_the_receiver_of_its_scheme_and_commitment(
+            commitment in uniform32(any::<u8>()),
+            value in any::<u64>(),
+        ) {
+            let output = PqOutput::<u64>::parse(
+                value,
+                Format::V0.to_byte(),
+                Scheme::BONSAI.to_byte(),
+                commitment,
+                None,
+                BTreeMap::new(),
+                None,
+                BTreeMap::new(),
+            )
+            .unwrap();
+
+            let receiver = pczt_output_receiver(&output);
+
+            let exp_receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            prop_assert_eq!(receiver, exp_receiver);
+        }
+
+        #[test]
         fn an_output_is_the_output_paying_its_receiver(exp_output in arb_output(any::<u64>())) {
             let receiver = output_receiver(&exp_output);
 
@@ -1159,11 +1198,7 @@ mod tests {
                 Just(Some(Scope::External)),
                 Just(Some(Scope::Internal)),
             ],
-            network in prop_oneof![
-                Just(NetworkType::Main),
-                Just(NetworkType::Test),
-                Just(NetworkType::Regtest),
-            ],
+            network in arb_network_type(),
             account in UNHARDENED,
             index in UNHARDENED,
             scheme in any::<u8>(),

@@ -89,6 +89,7 @@ secp256k1.workspace = true
 transparent = { workspace = true, features = ["test-dependencies"] }
 zeroize.workspace = true
 zcash_address = { workspace = true, features = ["test-dependencies"] }
+zcash_protocol = { workspace = true, features = ["test-dependencies"] }
 zcash_script.workspace = true
 
 [features]
