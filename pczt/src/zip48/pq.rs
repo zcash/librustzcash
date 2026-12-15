@@ -138,8 +138,9 @@ pub fn verify_pq_policy(
 ///   - it has exactly one entry for the wallet's cosigner;
 ///   - the policy defines an address at the key index of that entry, and the entry's key is
 ///     the policy's key of `own` at that index;
-///   - its coin has the commitment of that address, and its body is the threshold body of
-///     that address, byte for byte.
+///   - its coin has the commitment of that address, and it holds a body. A PQ input of
+///     `bundle` holds only a body of its commitment, so that body is the threshold body
+///     of the address.
 ///
 ///   Three conditions of this check add to the draft of ZIP 48 in zcash/zips#1542. The draft
 ///   asks for an entry with the signer's seed fingerprint. The check requires exactly one
@@ -173,8 +174,6 @@ pub fn verify_pq_policy(
 ///   - [`PqPolicyError::CoinNotPolicyAddress`] if the coin of an input with an entry for the
 ///     wallet's cosigner is not the address at the entry's key index;
 ///   - [`PqPolicyError::MissingBody`] if such an input has no body;
-///   - [`PqPolicyError::BodyNotPolicyBody`] if the body of such an input is not the
-///     threshold body of the address;
 ///   - [`PqPolicyError::NoPolicyInputs`] if no PQ input spends a coin of the policy.
 /// - Side effects: none.
 ///
@@ -286,12 +285,8 @@ fn verify_input(
     if *pq_input.commitment() != commitment {
         return Err(PqPolicyError::CoinNotPolicyAddress { input, index });
     }
-    match pq_input.body() {
-        None => return Err(PqPolicyError::MissingBody { input }),
-        Some(input_body) if input_body[..] != body.to_body().0[..] => {
-            return Err(PqPolicyError::BodyNotPolicyBody { input });
-        }
-        Some(_) => {}
+    if pq_input.body().is_none() {
+        return Err(PqPolicyError::MissingBody { input });
     }
     let spend = PolicySpend {
         index,
@@ -400,12 +395,6 @@ pub enum PqPolicyError {
         /// The position of the input.
         input: usize,
     },
-    /// The body of the input is not the threshold body of the address of the policy at the
-    /// key index of the input's entry for the wallet's cosigner.
-    BodyNotPolicyBody {
-        /// The position of the input.
-        input: usize,
-    },
 }
 
 impl fmt::Display for PqPolicyError {
@@ -444,10 +433,6 @@ impl fmt::Display for PqPolicyError {
                 index.to_u32()
             ),
             Self::MissingBody { input } => write!(f, "post-quantum input {input} has no body"),
-            Self::BodyNotPolicyBody { input } => write!(
-                f,
-                "post-quantum input {input} has a body that is not the policy's threshold body"
-            ),
         }
     }
 }
@@ -474,7 +459,9 @@ mod tests {
         value::testing::arb_zatoshis,
     };
 
-    use super::{PolicySpend, PqPolicyError, PqPolicyInput, PqPolicyOutput, verify_pq_policy};
+    use super::{
+        ParseError, PolicySpend, PqPolicyError, PqPolicyInput, PqPolicyOutput, verify_pq_policy,
+    };
     use crate::{
         Pczt,
         roles::creator::Creator,
@@ -867,7 +854,7 @@ mod tests {
         }
 
         #[test]
-        fn an_input_with_another_body_fails(
+        fn an_input_with_a_body_of_another_commitment_fails_to_parse(
             (policy, own, indices) in arb_spend(),
             extra in any::<u8>(),
         ) {
@@ -879,7 +866,7 @@ mod tests {
             let result = verify_pq_policy(&pczt(inputs, vec![]), NETWORK, &policy, &id);
 
             prop_assert!(
-                matches!(result, Err(PqPolicyError::BodyNotPolicyBody { input: 0 })),
+                matches!(result, Err(PqPolicyError::Parser(ParseError::WrongPqBody))),
                 "unexpected result: {:?}",
                 result
             );
