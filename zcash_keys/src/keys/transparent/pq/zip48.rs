@@ -91,13 +91,13 @@ impl KeyBatch {
     ///
     /// # Errors
     ///
-    /// [`PolicyError::BatchIndexOverflow`] if the batch would cover a key index of
+    /// [`KeyBatchError::IndexOverflow`] if the batch would cover a key index of
     /// 2<sup>31</sup> or more.
     pub fn new(
         cosigner: CosignerId,
         start: PqKeyIndex,
         keys: NonEmpty<PublicKey>,
-    ) -> Result<Self, PolicyError> {
+    ) -> Result<Self, KeyBatchError> {
         let last = u32::try_from(keys.len() - 1)
             .ok()
             .and_then(|offset| start.to_u32().checked_add(offset))
@@ -108,7 +108,7 @@ impl KeyBatch {
                 start,
                 keys,
             }),
-            None => Err(PolicyError::BatchIndexOverflow),
+            None => Err(KeyBatchError::IndexOverflow),
         }
     }
 
@@ -257,11 +257,15 @@ impl PqWalletPolicy {
                     }
                 },
             };
-            let expected = self.cosigners[position].keys.len();
-            if usize::try_from(batch.start.to_u32()).ok() != Some(expected) {
+            let key_count = self.cosigners[position].keys.len();
+            if usize::try_from(batch.start.to_u32()).ok() != Some(key_count) {
                 return Err(PolicyError::BatchStart {
                     cosigner: batch.cosigner,
                     start: batch.start,
+                    // `KeyBatch::new` keeps every key index below 2^31, so a key list
+                    // holds at most 2^31 keys.
+                    key_count: u32::try_from(key_count)
+                        .expect("a key list holds at most 2^31 keys"),
                 });
             }
             for key in batch.keys.iter() {
@@ -445,19 +449,39 @@ enum NewCosigners {
     Refuse,
 }
 
-/// An error in building or updating a [`KeyBatch`] or a [`PqWalletPolicy`].
+/// An error in building a [`KeyBatch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyBatchError {
+    /// The batch would cover a key index of 2<sup>31</sup> or more.
+    IndexOverflow,
+}
+
+impl fmt::Display for KeyBatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IndexOverflow => f.write_str("a key batch reaches key index 2^31"),
+        }
+    }
+}
+
+impl core::error::Error for KeyBatchError {}
+
+/// An error in building or updating a [`PqWalletPolicy`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PolicyError {
-    /// A batch would cover a key index of 2<sup>31</sup> or more.
-    BatchIndexOverflow,
-    /// A batch does not start at the first key index that its cosigner has no key for yet:
-    /// it leaves a gap, or it overlaps keys that the cosigner gave before.
+    /// A batch does not start at the first key index that its cosigner has no key for yet.
+    /// The batch leaves a gap if `start` is greater than `key_count`, and overlaps keys
+    /// that the cosigner gave before if `start` is less.
     BatchStart {
         /// The cosigner of the batch.
         cosigner: CosignerId,
         /// The key index at which the batch starts.
         start: PqKeyIndex,
+        /// The number of keys that the cosigner has before the batch. A batch of the
+        /// cosigner must start at this key index.
+        key_count: u32,
     },
     /// A public key occurs twice.
     DuplicateKey(PublicKey),
@@ -479,10 +503,12 @@ pub enum PolicyError {
 impl fmt::Display for PolicyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BatchIndexOverflow => f.write_str("a key batch reaches key index 2^31"),
-            Self::BatchStart { start, .. } => write!(
+            Self::BatchStart {
+                start, key_count, ..
+            } => write!(
                 f,
-                "a key batch starts at key index {}, which leaves a gap or overlaps keys",
+                "a key batch starts at key index {}, but its cosigner has {key_count} keys, \
+                 so the batch must start at key index {key_count}",
                 start.to_u32()
             ),
             Self::DuplicateKey(_) => f.write_str("a public key occurs twice in the policy"),
@@ -679,7 +705,7 @@ mod tests {
     };
 
     use super::{
-        CosignerId, MAX_COSIGNERS, MIN_COSIGNERS, PolicyError, PqWalletPolicy,
+        CosignerId, KeyBatchError, MAX_COSIGNERS, MIN_COSIGNERS, PolicyError, PqWalletPolicy,
         testing::{
             KeyLists, MAX_GENERATED_KEYS, arb_cosigner_id, arb_key_lists, arb_pq_wallet_policy,
             key_batch,
@@ -830,6 +856,7 @@ mod tests {
                 Err(PolicyError::BatchStart {
                     cosigner: *cosigner.id(),
                     start: key_index(u32::try_from(start).unwrap()),
+                    key_count: u32::try_from(len).unwrap(),
                 })
             );
         }
@@ -944,7 +971,7 @@ mod tests {
             if keys.len() == 1 {
                 prop_assert!(result.is_ok());
             } else {
-                prop_assert_eq!(result, Err(PolicyError::BatchIndexOverflow));
+                prop_assert_eq!(result, Err(KeyBatchError::IndexOverflow));
             }
         }
     }
