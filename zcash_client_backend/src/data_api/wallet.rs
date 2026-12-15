@@ -1422,32 +1422,14 @@ where
         .copied()
         .map(TransparentReceiver::from)
         .collect::<Vec<_>>();
-    let mut candidate_utxos = wallet_db
-        .get_spendable_transparent_outputs_for_addresses(
-            &from_receivers,
-            target_height,
-            ConfirmationsPolicy::MIN,
-            output_filter,
-            LockFilter::Unfiltered,
-        )
-        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?;
-    candidate_utxos.extend(
-        wallet_db
-            .get_immature_coinbase_outputs_for_addresses(
-                &from_receivers,
-                target_height,
-                output_filter,
-            )
-            .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?,
-    );
-    if let Some(foreign) = candidate_utxos.iter().find(|utxo| {
-        utxo.recipient_account()
-            .is_some_and(|recipient| *recipient != account)
-    }) {
-        return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
-            foreign.recipient(),
-        )));
-    }
+    let candidate_utxos = transparent_spend_candidates(
+        wallet_db,
+        &from_receivers,
+        target_height,
+        &account,
+        output_filter,
+        ConfirmationsPolicy::MIN,
+    )?;
 
     // The wallet only drops outputs worth no more than the standard marginal fee, but the change
     // strategy also leaves out those worth no more than `fee_rule`'s, which cost more to spend
@@ -1469,10 +1451,6 @@ where
                 output_filter,
             )
             .map_err(Error::from)?;
-        let selectable = selectable
-            .iter()
-            .map(|utxo| utxo.outpoint())
-            .collect::<BTreeSet<_>>();
         check_shielding_complete(&candidate_utxos, &selectable, marginal_fee)?;
     }
 
@@ -1498,13 +1476,17 @@ where
         )
         .map_err(Error::from)?;
 
-    // The ownership check above read the outputs before selection, so an output recorded at
-    // `from_addrs` since then may have been selected without being checked.
-    let checked = candidate_utxos
+    let spent_inputs = proposal
+        .steps()
         .iter()
-        .map(|utxo| utxo.outpoint())
-        .collect::<BTreeSet<_>>();
-    check_shielding_inputs_owned(wallet_db, &proposal, &checked, &account, target_height)?;
+        .flat_map(|step| step.transparent_inputs());
+    check_shielding_inputs_owned(
+        wallet_db,
+        &candidate_utxos,
+        spent_inputs,
+        &account,
+        target_height,
+    )?;
 
     // The change strategy only prefers `to_pool`: it falls back to another pool when the
     // account cannot receive in `to_pool`, so the outcome is checked here, as the single
@@ -1542,10 +1524,8 @@ where
         let spent = proposal
             .steps()
             .iter()
-            .flat_map(|step| step.transparent_inputs())
-            .map(|utxo| utxo.outpoint())
-            .collect::<BTreeSet<_>>();
-        check_shielding_complete(&candidate_utxos, &spent, marginal_fee)?;
+            .flat_map(|step| step.transparent_inputs());
+        check_shielding_complete(&candidate_utxos, spent, marginal_fee)?;
     }
 
     proposal.check_transaction_size(params)?;
@@ -1558,22 +1538,72 @@ where
     Ok(proposal)
 }
 
+/// Reads and validates ownership of the transparent outputs against which completeness is judged.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+fn transparent_spend_candidates<
+    DbT,
+    CommitmentTreeErrT,
+    SelectionErrT,
+    FeeErrT,
+    ChangeErrT,
+    NoteRefT,
+>(
+    wallet_db: &DbT,
+    receivers: &[TransparentReceiver],
+    target_height: TargetHeight,
+    account: &DbT::AccountId,
+    output_filter: CoinbaseFilter,
+    confirmations_policy: ConfirmationsPolicy,
+) -> Result<
+    Vec<WalletTransparentOutput<DbT::AccountId>>,
+    Error<DbT::Error, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, NoteRefT>,
+>
+where
+    DbT: InputSource,
+{
+    let mut candidates = wallet_db
+        .get_spendable_transparent_outputs_for_addresses(
+            receivers,
+            target_height,
+            confirmations_policy,
+            output_filter,
+            LockFilter::Unfiltered,
+        )
+        .map_err(Error::DataSource)?;
+    candidates.extend(
+        wallet_db
+            .get_immature_coinbase_outputs_for_addresses(receivers, target_height, output_filter)
+            .map_err(Error::DataSource)?,
+    );
+    if let Some(foreign) = candidates.iter().find(|utxo| {
+        utxo.recipient_account()
+            .is_some_and(|recipient| recipient != account)
+    }) {
+        return Err(ProposalError::ShieldingSourceNotOwned(foreign.recipient()).into());
+    }
+    Ok(candidates)
+}
+
 /// Returns [`ProposalError::ShieldingIncomplete`] if any of `candidates` that is not in
-/// `covered` is worth more than `marginal_fee`, reporting the total value of those outputs.
+/// `inputs` is worth more than `marginal_fee`, reporting the total value of those outputs.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::type_complexity)]
 pub(crate) fn check_shielding_complete<
+    'a,
     AccountId,
     DbErrT,
     CommitmentTreeErrT,
     SelectionErrT,
     FeeErrT,
     ChangeErrT,
+    NoteRefT,
 >(
     candidates: &[WalletTransparentOutput<AccountId>],
-    covered: &BTreeSet<&OutPoint>,
+    inputs: impl IntoIterator<Item = &'a WalletTransparentOutput<()>>,
     marginal_fee: Zatoshis,
-) -> Result<(), Error<DbErrT, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, Infallible>> {
+) -> Result<(), Error<DbErrT, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, NoteRefT>> {
+    let covered: BTreeSet<_> = inputs.into_iter().map(|input| input.outpoint()).collect();
     let value_left = candidates
         .iter()
         .filter(|utxo| !covered.contains(utxo.outpoint()))
@@ -1590,22 +1620,23 @@ pub(crate) fn check_shielding_complete<
     }
 }
 
-/// Returns [`ProposalError::ShieldingSourceNotOwned`] if `proposal` spends a transparent
-/// output that is not in `checked` and that the wallet does not record as received by
-/// `account` and spendable at `target_height`. The outputs in `checked` are not looked up.
+/// Returns [`ProposalError::ShieldingSourceNotOwned`] if `inputs` contains a transparent
+/// output that the wallet does not record as received by `account` and spendable at
+/// `target_height`. Only candidates explicitly attributed to `account` skip the lookup.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::type_complexity)]
 pub(crate) fn check_shielding_inputs_owned<
+    'a,
     DbT,
-    FeeRuleT,
     CommitmentTreeErrT,
     SelectionErrT,
     FeeErrT,
     ChangeErrT,
+    NoteRefT,
 >(
     wallet_db: &DbT,
-    proposal: &Proposal<FeeRuleT, Infallible>,
-    checked: &BTreeSet<&OutPoint>,
+    candidates: &[WalletTransparentOutput<DbT::AccountId>],
+    inputs: impl IntoIterator<Item = &'a WalletTransparentOutput<()>>,
     account: &<DbT as InputSource>::AccountId,
     target_height: TargetHeight,
 ) -> Result<
@@ -1616,16 +1647,19 @@ pub(crate) fn check_shielding_inputs_owned<
         SelectionErrT,
         FeeErrT,
         ChangeErrT,
-        Infallible,
+        NoteRefT,
     >,
 >
 where
     DbT: InputSource,
 {
-    for input in proposal
-        .steps()
+    let checked: BTreeSet<_> = candidates
         .iter()
-        .flat_map(|step| step.transparent_inputs())
+        .filter(|utxo| utxo.recipient_account() == Some(account))
+        .map(|utxo| utxo.outpoint())
+        .collect();
+    for input in inputs
+        .into_iter()
         .filter(|input| !checked.contains(input.outpoint()))
     {
         // An output's account never changes once recorded, so reading it after selection

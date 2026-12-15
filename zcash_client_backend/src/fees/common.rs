@@ -285,7 +285,7 @@ impl OutputManifest {
     }
 
     /// A manifest placing `count` change outputs in `pool` and none elsewhere.
-    fn for_pool(pool: ShieldedPool, count: usize) -> Self {
+    pub(crate) fn for_pool(pool: ShieldedPool, count: usize) -> Self {
         Self {
             transparent: 0,
             sapling: if pool == ShieldedPool::Sapling {

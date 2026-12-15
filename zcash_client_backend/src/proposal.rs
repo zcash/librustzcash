@@ -654,48 +654,10 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         let steps = self.steps();
         let version = self.effective_version(params);
         for step in steps.iter() {
-            let estimated_size = step.estimated_serialized_size(version, &|s_ref| {
+            step.size_estimate(version, &|s_ref| {
                 Self::resolve_prior_output_pool(steps, s_ref)
-            });
-            if estimated_size > MAX_BLOCK_BYTES {
-                // Count per-pool shielded inputs (both the step's own and prior-step)
-                // so the counts match what the estimate charged.
-                let sapling_input_count = step.input_count_in_pool(PoolType::SAPLING)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::SAPLING
-                        })
-                        .count();
-                #[cfg(feature = "orchard")]
-                let orchard_input_count = step.input_count_in_pool(PoolType::ORCHARD)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::ORCHARD
-                        })
-                        .count();
-                #[cfg(feature = "orchard")]
-                let ironwood_input_count = step.input_count_in_pool(PoolType::IRONWOOD)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::IRONWOOD
-                        })
-                        .count();
-                return Err(ProposalError::TransactionTooLarge {
-                    estimated_size,
-                    limit: MAX_BLOCK_BYTES,
-                    sapling_input_count,
-                    #[cfg(feature = "orchard")]
-                    orchard_input_count,
-                    #[cfg(feature = "orchard")]
-                    ironwood_input_count,
-                });
-            }
+            })
+            .remaining_block_bytes(version)?;
         }
         Ok(())
     }
@@ -1383,10 +1345,15 @@ impl<NoteRef> Step<NoteRef> {
         version: TxVersion,
         resolve_prior_pool: &impl Fn(&StepOutput) -> PoolType,
     ) -> usize {
-        // The maximum padding the default Orchard/Ironwood bundle type applies.
-        #[cfg(feature = "orchard")]
-        const ORCHARD_PADDING_ACTIONS: usize = 2;
+        self.size_estimate(version, resolve_prior_pool)
+            .serialized_size(version)
+    }
 
+    fn size_estimate(
+        &self,
+        version: TxVersion,
+        resolve_prior_pool: &impl Fn(&StepOutput) -> PoolType,
+    ) -> TransactionSizeEstimate {
         // Single-pass tally of shielded inputs by pool, counting both the step's own
         // shielded inputs and prior-step inputs that spend shielded outputs.
         let mut sapling_spends = 0usize;
@@ -1435,15 +1402,7 @@ impl<NoteRef> Step<NoteRef> {
         let transparent_input_bytes = self
             .transparent_inputs()
             .iter()
-            .map(
-                |input| match transparent_fees::InputView::serialized_size(input, version) {
-                    transparent_fees::InputSize::Legacy(size) => size,
-                    transparent_fees::InputSize::Pq(size) => size,
-                    transparent_fees::InputSize::Unknown(_) => {
-                        transparent_fees::max_legacy_input_size(version)
-                    }
-                },
-            )
+            .map(|input| estimated_transparent_input_bytes(input, version))
             .sum::<usize>();
 
         // Transparent outputs. A transparent payment may be to a legacy address or to a
@@ -1482,14 +1441,97 @@ impl<NoteRef> Step<NoteRef> {
         // beyond the default `spends + outputs + 2` floor; the estimate must charge for
         // them so a nonzero dummy count is never under-counted.
         let dummy = self.balance().dummy_outputs();
+        #[cfg(not(feature = "orchard"))]
+        let _ = (orchard_spends, ironwood_spends);
+
+        TransactionSizeEstimate {
+            transparent_input_bytes: transparent_input_bytes + prior_transparent_input_bytes,
+            transparent_output_bytes: transparent_payment_outputs + transparent_change_outputs,
+            transparent_present,
+            sapling: BundleSizeEstimate {
+                spends: sapling_spends,
+                outputs: self.output_count_in_pool(PoolType::SAPLING)
+                    + self.change_count_in_pool(PoolType::SAPLING),
+                dummy: dummy.map_or(0, |d| d.sapling()),
+            },
+            #[cfg(feature = "orchard")]
+            orchard: BundleSizeEstimate {
+                spends: orchard_spends,
+                outputs: self.output_count_in_pool(PoolType::ORCHARD)
+                    + self.change_count_in_pool(PoolType::ORCHARD),
+                dummy: dummy.map_or(0, |d| d.orchard()),
+            },
+            #[cfg(feature = "orchard")]
+            ironwood: BundleSizeEstimate {
+                spends: ironwood_spends,
+                outputs: self.output_count_in_pool(PoolType::IRONWOOD)
+                    + self.change_count_in_pool(PoolType::IRONWOOD),
+                dummy: dummy.map_or(0, |d| d.ironwood()),
+            },
+        }
+    }
+}
+
+/// Returns the input's known size, or the consensus maximum for an unknown legacy input.
+pub(crate) fn estimated_transparent_input_bytes(
+    input: &impl transparent_fees::InputView,
+    version: TxVersion,
+) -> usize {
+    match input.serialized_size(version) {
+        transparent_fees::InputSize::Legacy(size) | transparent_fees::InputSize::Pq(size) => size,
+        transparent_fees::InputSize::Unknown(_) => transparent_fees::max_legacy_input_size(version),
+    }
+}
+
+/// The counts needed to estimate a shielded bundle's size.
+pub(crate) struct BundleSizeEstimate {
+    pub(crate) spends: usize,
+    pub(crate) outputs: usize,
+    pub(crate) dummy: usize,
+}
+
+/// The shape needed to bound a transaction's serialized size before constructing it.
+pub(crate) struct TransactionSizeEstimate {
+    pub(crate) transparent_input_bytes: usize,
+    pub(crate) transparent_output_bytes: usize,
+    pub(crate) transparent_present: bool,
+    pub(crate) sapling: BundleSizeEstimate,
+    #[cfg(feature = "orchard")]
+    pub(crate) orchard: BundleSizeEstimate,
+    #[cfg(feature = "orchard")]
+    pub(crate) ironwood: BundleSizeEstimate,
+}
+
+impl TransactionSizeEstimate {
+    pub(crate) fn remaining_block_bytes(&self, version: TxVersion) -> Result<usize, ProposalError> {
+        let estimated_size = self.serialized_size(version);
+        MAX_BLOCK_BYTES
+            .checked_sub(estimated_size)
+            .ok_or(ProposalError::TransactionTooLarge {
+                estimated_size,
+                limit: MAX_BLOCK_BYTES,
+                sapling_input_count: self.sapling.spends,
+                #[cfg(feature = "orchard")]
+                orchard_input_count: self.orchard.spends,
+                #[cfg(feature = "orchard")]
+                ironwood_input_count: self.ironwood.spends,
+            })
+    }
+
+    fn serialized_size(&self, version: TxVersion) -> usize {
+        // The maximum padding the default Orchard/Ironwood bundle type applies.
+        #[cfg(feature = "orchard")]
+        const ORCHARD_PADDING_ACTIONS: usize = 2;
 
         // Sapling spends and outputs. The default bundle type pads to at least two
         // outputs when there are any spends or outputs; adding 2 to each count covers
         // the padding floor. If the change strategy recorded dummy Sapling outputs,
         // charge for those too.
-        let sapling_outputs = self.output_count_in_pool(PoolType::SAPLING)
-            + self.change_count_in_pool(PoolType::SAPLING);
-        let sapling_dummy = dummy.map_or(0, |d| d.sapling());
+        let BundleSizeEstimate {
+            spends: sapling_spends,
+            outputs: sapling_outputs,
+            dummy: sapling_dummy,
+        } = self.sapling;
         let sapling_bundle_present = sapling_spends > 0 || sapling_outputs > 0 || sapling_dummy > 0;
         let sapling_spend_bytes = if sapling_bundle_present {
             (sapling_spends + 2) * SPEND_DESCRIPTION_SIZE
@@ -1508,25 +1550,20 @@ impl<NoteRef> Step<NoteRef> {
         // share), computed via the orchard crate's own `pub const fn`.
         #[cfg(feature = "orchard")]
         let orchard_actions = orchard_style_action_count(
-            orchard_spends,
-            self.output_count_in_pool(PoolType::ORCHARD)
-                + self.change_count_in_pool(PoolType::ORCHARD),
-            dummy.map_or(0, |d| d.orchard()),
+            self.orchard.spends,
+            self.orchard.outputs,
+            self.orchard.dummy,
             ORCHARD_PADDING_ACTIONS,
         );
         #[cfg(feature = "orchard")]
         let ironwood_actions = orchard_style_action_count(
-            ironwood_spends,
-            self.output_count_in_pool(PoolType::IRONWOOD)
-                + self.change_count_in_pool(PoolType::IRONWOOD),
-            dummy.map_or(0, |d| d.ironwood()),
+            self.ironwood.spends,
+            self.ironwood.outputs,
+            self.ironwood.dummy,
             ORCHARD_PADDING_ACTIONS,
         );
         #[cfg(not(feature = "orchard"))]
-        let (orchard_actions, ironwood_actions) = {
-            let _ = (orchard_spends, ironwood_spends);
-            (0usize, 0usize)
-        };
+        let (orchard_actions, ironwood_actions) = (0usize, 0usize);
         #[cfg(feature = "orchard")]
         let (orchard_bundle_bytes, ironwood_bundle_bytes) = (
             orchard_style_bundle_bytes(orchard_actions),
@@ -1541,11 +1578,11 @@ impl<NoteRef> Step<NoteRef> {
         let v7_framing = v7_framing_bytes(
             version,
             V7FramingShape {
-                bundles: usize::from(transparent_present)
+                bundles: usize::from(self.transparent_present)
                     + usize::from(sapling_bundle_present)
                     + usize::from(orchard_actions > 0)
                     + usize::from(ironwood_actions > 0),
-                transparent: transparent_present,
+                transparent: self.transparent_present,
                 shielded_signatures: binding_signature(if sapling_bundle_present {
                     sapling_spends + 2
                 } else {
@@ -1556,11 +1593,9 @@ impl<NoteRef> Step<NoteRef> {
         );
 
         TX_HEADER_SIZE
-            + (transparent_present as usize) * TRANSPARENT_BUNDLE_OVERHEAD
-            + transparent_input_bytes
-            + prior_transparent_input_bytes
-            + transparent_payment_outputs
-            + transparent_change_outputs
+            + usize::from(self.transparent_present) * TRANSPARENT_BUNDLE_OVERHEAD
+            + self.transparent_input_bytes
+            + self.transparent_output_bytes
             + (sapling_bundle_present as usize) * SAPLING_BUNDLE_OVERHEAD
             + sapling_spend_bytes
             + sapling_output_bytes
