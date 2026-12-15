@@ -121,6 +121,7 @@ use {
         bundle::TxOut,
     },
     zcash_address::unified::PqP2shReceiver,
+    zcash_keys::keys::transparent::pq::PqKeyIndex,
 };
 
 #[cfg(any(feature = "transparent-key-import", feature = "pczt"))]
@@ -3209,7 +3210,7 @@ where
 
         if !transparent_change_outputs.is_empty() && !builder.transparent_pq_inputs().is_empty() {
             let receiver = wallet_db
-                .get_pq_change_receiver(account_id)
+                .get_pq_receiver_for_index(account_id, PqKeyIndex::ZERO)
                 .map_err(Error::DataSource)?
                 .ok_or(Error::PqChangeReceiverUnavailable)?;
             for (_, change) in transparent_change_outputs {
@@ -5299,7 +5300,7 @@ where
                 (PcztRecipient::InternalTransparent { receiving_account }, None) => {
                     let receiver = output_receiver(coin);
                     let expected_receiver = wallet_db
-                        .get_pq_change_receiver(receiving_account)
+                        .get_pq_receiver_for_index(receiving_account, PqKeyIndex::ZERO)
                         .map_err(Error::DataSource)?;
                     if receiving_account != proposal_info.from_account
                         || expected_receiver != Some(receiver)

@@ -1693,11 +1693,12 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
     }
 
     #[cfg(feature = "transparent-inputs")]
-    fn get_pq_change_receiver(
+    fn get_pq_receiver_for_index(
         &self,
         account: Self::AccountId,
+        index: PqKeyIndex,
     ) -> Result<Option<PqP2shReceiver>, Self::Error> {
-        wallet::transparent::pq::change_receiver(self.conn.borrow(), account)
+        wallet::transparent::pq::receiver_for_index(self.conn.borrow(), account, index)
     }
 
     #[cfg(feature = "transparent-inputs")]

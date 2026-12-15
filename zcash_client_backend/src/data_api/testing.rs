@@ -3648,6 +3648,15 @@ impl WalletRead for MockWalletDb {
     }
 
     #[cfg(feature = "transparent-inputs")]
+    fn get_pq_receiver_for_index(
+        &self,
+        _account: Self::AccountId,
+        _index: PqKeyIndex,
+    ) -> Result<Option<PqP2shReceiver>, Self::Error> {
+        Ok(None)
+    }
+
+    #[cfg(feature = "transparent-inputs")]
     fn get_transparent_balances(
         &self,
         _account: Self::AccountId,

@@ -4300,7 +4300,9 @@ pub(crate) fn store_transaction_to_be_sent<P: consensus::Parameters>(
                             "ZIP 333 change metadata has no corresponding PQ output".to_string(),
                         )
                     })?;
-                if transparent::pq::change_receiver(conn, *receiving_account)? != Some(*receiver) {
+                if transparent::pq::receiver_for_index(conn, *receiving_account, PqKeyIndex::ZERO)?
+                    != Some(*receiver)
+                {
                     return Err(SqliteClientError::CorruptedData(
                         "ZIP 333 change does not pay the account's first receiver".to_string(),
                     ));

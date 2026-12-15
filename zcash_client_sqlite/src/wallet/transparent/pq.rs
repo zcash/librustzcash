@@ -380,16 +380,23 @@ pub(crate) fn account_for_first_receiver(
     Ok(account_id)
 }
 
-pub(crate) fn change_receiver(
+pub(crate) fn receiver_for_index(
     conn: &rusqlite::Connection,
     account: AccountUuid,
+    index: PqKeyIndex,
 ) -> Result<Option<PqP2shReceiver>, SqliteClientError> {
     let encoded: Option<Vec<u8>> = conn
         .query_row(
             "SELECT addresses.cached_pq_p2sh_receiver FROM addresses
              JOIN accounts ON accounts.id = addresses.account_id
-             WHERE accounts.uuid = :account AND addresses.pq_key_index = :index",
-            named_params![":account": account.0, ":index": PqKeyIndex::ZERO.to_u32()],
+             WHERE accounts.uuid = :account
+             AND addresses.key_scope = :key_scope
+             AND addresses.pq_key_index = :index",
+            named_params![
+                ":account": account.0,
+                ":key_scope": KeyScope::PqExternal.encode(),
+                ":index": index.to_u32(),
+            ],
             |row| row.get(0),
         )
         .optional()?;
@@ -2587,6 +2594,31 @@ mod tests {
     proptest! {
         // Each case builds a wallet database.
         #![proptest_config(ProptestConfig::with_cases(16))]
+
+        #[test]
+        fn pq_receiver_lookup_uses_the_requested_index(receivers in arb_distinct_receivers()) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            let [exp_first, exp_second, _] = receivers;
+            let second_index = index(1);
+            let unprovisioned_index = index(2);
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[exp_first, exp_second])
+                .unwrap();
+
+            let wallet = st.wallet();
+            let first = wallet
+                .get_pq_receiver_for_index(account, PqKeyIndex::ZERO)
+                .unwrap();
+            let second = wallet.get_pq_receiver_for_index(account, second_index).unwrap();
+            let unprovisioned = wallet
+                .get_pq_receiver_for_index(account, unprovisioned_index)
+                .unwrap();
+
+            prop_assert_eq!(first, Some(exp_first));
+            prop_assert_eq!(second, Some(exp_second));
+            prop_assert_eq!(unprovisioned, None);
+        }
 
         #[test]
         fn reimport_of_a_prefix_of_the_list_is_accepted(
