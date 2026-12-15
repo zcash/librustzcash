@@ -4582,7 +4582,7 @@ mod tests {
         crate::{GapLimits, wallet::transparent::transaction_data_requests},
         ::transparent::{
             address::TransparentAddress,
-            bundle::{OutPoint, TxOut, pq},
+            bundle::{OutPoint, TxOut},
         },
         proptest::prelude::*,
         rusqlite::named_params,
@@ -4592,6 +4592,7 @@ mod tests {
         zcash_client_backend::{data_api::TransactionDataRequest, wallet::WalletTransparentOutput},
         zcash_keys::keys::transparent::{
             TransparentKeyScope,
+            pq::receiver_output,
             zip48::{P2shFullViewingKey, P2shKey},
         },
         zcash_primitives::block::testing::arb_block_hash,
@@ -6077,15 +6078,11 @@ mod tests {
             st.scan_cached_blocks(scanned_height, 1);
             let exp_tip = st.wallet().chain_height().unwrap();
             let mined_height = scanned_height + 1;
-            let coin = pq::Output::new(
-                value,
-                pq::Scheme::from_byte(pq.scheme().to_u8()),
-                pq::Commitment::from_bytes(*pq.commitment()),
-            );
+            let coin = receiver_output(&pq, value);
             let outpoint = OutPoint::fake();
-            let output = WalletTransparentOutput::from_pq_parts(
-                outpoint, coin, pq, Some(mined_height), None, None, None,
-            ).unwrap();
+            let output = WalletTransparentOutput::from_pq_coin(
+                outpoint, coin, Some(mined_height), None, None, None,
+            );
             let result = st.wallet_mut().put_received_transparent_utxo(&output);
             let exp_receiver = TransparentReceiver::from(pq);
             prop_assert!(matches!(

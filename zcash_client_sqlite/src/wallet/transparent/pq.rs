@@ -475,7 +475,10 @@ mod tests {
         keys::{
             AddressGenerationError, ReceiverRequirement, ReceiverRequirements,
             UnifiedAddressRequest, UnifiedIncomingViewingKey, UnifiedSpendingKey,
-            transparent::{pq::PqKeyIndex, window::SETTLEMENT_DEPTH},
+            transparent::{
+                pq::{PqKeyIndex, receiver_output},
+                window::SETTLEMENT_DEPTH,
+            },
         },
     };
     use zcash_primitives::{
@@ -1696,12 +1699,6 @@ mod tests {
             .unwrap()
     }
 
-    fn pq_coin(receiver: PqP2shReceiver, value: Zatoshis) -> pq::Output<Zatoshis> {
-        let scheme = pq::Scheme::from_byte(receiver.scheme().to_u8());
-        let commitment = pq::Commitment::from_bytes(*receiver.commitment());
-        pq::Output::new(value, scheme, commitment)
-    }
-
     proptest! {
         // Each case builds a wallet database.
         #![proptest_config(ProptestConfig::with_cases(16))]
@@ -1883,7 +1880,7 @@ mod tests {
             let target_height = next_height(&st);
             let fee = zip317::marginal_fee(st.network(), target_height.into());
             let exp_pq_value = (fee + fee).unwrap();
-            let coin = pq_coin(receiver, exp_pq_value);
+            let coin = receiver_output(&receiver, exp_pq_value);
             let mined_height = st.wallet().chain_height().unwrap();
             let output = WalletTransparentOutput::from_pq_parts(
                 pq_outpoint, coin, receiver, mined_height, None, None, None,
@@ -1963,7 +1960,7 @@ mod tests {
             st.wallet_mut().put_received_transparent_utxo(&input).unwrap();
 
             let legacy_output = TxOut::new(output_value, legacy_script.into());
-            let pq_outputs = receivers.map(|receiver| pq_coin(receiver, output_value));
+            let pq_outputs = receivers.map(|receiver| receiver_output(&receiver, output_value));
             let legacy_input = TxIn::from_parts(prevout.clone(), Script::default(), FINAL_SEQUENCE);
             let bundle = TransparentBundle::from_parts(
                 vec![legacy_input],

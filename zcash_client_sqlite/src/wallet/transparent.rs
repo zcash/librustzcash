@@ -16,7 +16,7 @@ use tracing::{debug, warn};
 
 use transparent::{
     address::{Script, TransparentAddress},
-    bundle::{OutPoint, TxOut, pq as pq_bundle},
+    bundle::{OutPoint, TxOut},
 };
 use zcash_address::unified::{Ivk, Uivk};
 use zcash_client_backend::{
@@ -38,7 +38,7 @@ use zcash_keys::{
         transparent::{
             IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::{GapLimits, ReconcileOutcome, generate_address_list},
-            pq::PqKeyIndex,
+            pq::{PqKeyIndex, receiver_output},
             window::{BoundedIndex, SETTLEMENT_DEPTH, Window},
             zip48::P2shFullViewingKey,
         },
@@ -2052,23 +2052,15 @@ fn to_unspent_transparent_output(
         }
         TransparentCoinKind::PqP2sh => {
             let receiver = pq::decode_receiver(&script)?;
-            let scheme = pq_bundle::Scheme::from_byte(receiver.scheme().to_u8());
-            let commitment = pq_bundle::Commitment::from_bytes(*receiver.commitment());
-            let coin = pq_bundle::Output::new(value, scheme, commitment);
-            WalletTransparentOutput::from_pq_parts(
+            let coin = receiver_output(&receiver, value);
+            Ok(WalletTransparentOutput::from_pq_coin(
                 outpoint,
                 coin,
-                receiver,
                 mined_height,
                 Some(account_id),
                 key_scope,
                 funding_account,
-            )
-            .ok_or_else(|| {
-                SqliteClientError::CorruptedData(
-                    "Post-quantum coin did not match its receiver".to_string(),
-                )
-            })
+            ))
         }
     }
 }

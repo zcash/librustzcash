@@ -167,7 +167,6 @@ use {
     },
     rusqlite::types::Value,
     std::rc::Rc,
-    zcash_address::unified::{PqP2shReceiver, PqScheme},
     zcash_client_backend::{
         data_api::DecryptedTransaction,
         wallet::{WalletTransparentOutput, transparent_address_observations},
@@ -4236,29 +4235,28 @@ pub(crate) fn store_transaction_to_be_sent<P: consensus::Parameters>(
     // for their outpoint indices, which follow the legacy outputs.
     #[cfg(feature = "transparent-inputs")]
     if let Some(bundle) = sent_tx.tx().transparent_bundle() {
+        let txid = <[u8; 32]>::from(sent_tx.tx().txid());
+        let funding_account = Some(*sent_tx.funding_account());
+        let observation_height = BlockHeight::from(sent_tx.target_height());
         for (output_index, output) in bundle.outputs_with_index() {
             let Some(coin) = output.pq() else {
                 continue;
             };
-            let scheme = PqScheme::from_u8(coin.scheme().to_byte());
-            let receiver = PqP2shReceiver::from_parts(scheme, *coin.commitment().as_bytes());
-            let outpoint = OutPoint::new(<[u8; 32]>::from(sent_tx.tx().txid()), output_index);
-            let output = WalletTransparentOutput::from_pq_parts(
+            let outpoint = OutPoint::new(txid, output_index);
+            let output = WalletTransparentOutput::from_pq_coin(
                 outpoint,
                 coin.clone(),
-                receiver,
                 None,
                 None,
                 None,
-                Some(*sent_tx.funding_account()),
-            )
-            .expect("the receiver was constructed from this coin's scheme and commitment");
+                funding_account,
+            );
             let stored = transparent::put_transparent_output_if_known(
                 conn,
                 params,
                 gap_limits,
                 &output,
-                sent_tx.target_height().into(),
+                observation_height,
                 false,
                 transparent::GapAdvance::Immediate,
             )?;
