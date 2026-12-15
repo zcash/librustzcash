@@ -320,7 +320,10 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         | SqliteClientError::PqReceiverMismatch(_)
         | SqliteClientError::PqReceiverConflict(_)
         | SqliteClientError::PqReceiversNotProvisioned(_)
-        | SqliteClientError::PqWindowFull(_)) => WalletMigrationError::Other(Box::new(e)),
+        | SqliteClientError::PqWindowFull(_)
+        | SqliteClientError::PqKeyIndexNotAdmissible { .. }) => {
+            WalletMigrationError::Other(Box::new(e))
+        }
     }
 }
 

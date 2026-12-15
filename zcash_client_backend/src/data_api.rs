@@ -2929,7 +2929,9 @@ pub trait WalletRead {
     /// Side effects: None. The wallet computes the request from its stored receivers and the
     /// watch window on each call, so repeated calls return the same request until the stored
     /// receivers or the watch window change. The application answers the request with
-    /// [`WalletWrite::store_pq_p2sh_receivers`].
+    /// [`WalletWrite::store_pq_p2sh_receivers`]. An application that keeps the account on key
+    /// index 0, as the initial restrictions of [ZIP 333] require, may leave a request for
+    /// higher key indices unanswered.
     ///
     /// [ZIP 333]: https://zips.z.cash/zip-0333
     #[cfg(feature = "transparent-inputs")]
@@ -4409,6 +4411,16 @@ pub trait WalletWrite:
     /// diversifier index and the given request produced an address having different receivers than
     /// what was originally exposed.
     ///
+    /// With the `transparent-inputs` feature, a request that requires a post-quantum P2SH
+    /// receiver, which the account's UIVK lacks at `diversifier_index`, gives out the receiver
+    /// stored with [`WalletWrite::store_pq_p2sh_receivers`] at the key index equal to
+    /// `diversifier_index`, in a post-quantum-only address. The implementation admits key index
+    /// 0 at any time, also after it has issued that receiver or after a payment has moved the
+    /// issue window. An application can therefore keep an account on key index 0, as the
+    /// initial restrictions of [ZIP 333] require. The implementation admits any other key index
+    /// only within the issue window of [`WalletWrite::get_next_available_address`], and records
+    /// the receiver as issued.
+    ///
     /// # WARNINGS
     /// If an address generated using this method has a transparent receiver and the
     /// chosen diversifier index would be outside the wallet's internally-configured gap limit,
@@ -4419,6 +4431,12 @@ pub trait WalletWrite:
     /// addresses are recoverable after a loss of wallet data.
     ///
     /// [`ReceiverRequirement::Require`]: zcash_keys::keys::ReceiverRequirement::Require
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    #[cfg_attr(
+        not(feature = "transparent-inputs"),
+        doc = "",
+        doc = "[`WalletWrite::store_pq_p2sh_receivers`]: WalletWrite"
+    )]
     fn get_address_for_index(
         &mut self,
         account: <Self as WalletRead>::AccountId,

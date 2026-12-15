@@ -71,8 +71,8 @@ impl GapLimits {
     /// - `external`: the gap limit for external-scoped addresses.
     /// - `internal`: the gap limit for internal-scoped addresses.
     /// - `ephemeral`: the gap limit for ephemeral-scoped addresses.
-    /// - `pq_external`: the window size of the external scope of post-quantum keys. [ZIP 333]
-    ///   "Initial restrictions" currently requires this size to be 1.
+    /// - `pq_external`: the window size of the external scope of post-quantum keys. The default,
+    ///   1, is the window size of the initial restrictions of [ZIP 333].
     ///
     /// This constructor is available under the `unstable` or `test-dependencies` feature, as it
     /// is not recommended for general use.
@@ -108,8 +108,9 @@ impl GapLimits {
         self.ephemeral
     }
 
-    /// Returns the window size for the external scope of post-quantum keys. [ZIP 333]
-    /// "Initial restrictions" currently requires this size to be 1.
+    /// Returns the window size for the external scope of post-quantum keys. The default, 1, is
+    /// the window size of the initial restrictions of [ZIP 333]. A wallet application, not the
+    /// window, keeps an account on key index 0 when it enforces those restrictions.
     ///
     /// [ZIP 333]: https://zips.z.cash/zip-0333
     pub fn pq_external(&self) -> NonZeroU32 {

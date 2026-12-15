@@ -2693,6 +2693,22 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
                 #[cfg(feature = "transparent-inputs")]
                 Err(InvalidTransparentChildIndex(_)) => Ok(None),
                 Err(InvalidSaplingDiversifierIndex(_)) => Ok(None),
+                // The UIVK lacks the post-quantum P2SH receiver that the request requires. The
+                // wallet then gives out the receiver that it stores at the key index equal to
+                // `diversifier_index`, which a signer may have provisioned.
+                #[cfg(feature = "transparent-inputs")]
+                Err(e) => match wallet::pq_requirements(&account, request) {
+                    Some(requirements) => wallet::expose_stored_pq_address(
+                        self.conn.0,
+                        &self.params,
+                        &self.gap_limits,
+                        &account,
+                        diversifier_index,
+                        requirements,
+                    ),
+                    None => Err(SqliteClientError::AddressGeneration(e)),
+                },
+                #[cfg(not(feature = "transparent-inputs"))]
                 Err(e) => Err(SqliteClientError::AddressGeneration(e)),
             }
         } else {

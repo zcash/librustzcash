@@ -171,9 +171,12 @@ use {
         data_api::DecryptedTransaction,
         wallet::{WalletTransparentOutput, transparent_address_observations},
     },
-    zcash_keys::keys::ReceiverRequirement::*,
-    zcash_keys::keys::transparent::{
-        IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope,
+    zcash_keys::keys::{
+        ReceiverRequirement::*,
+        ReceiverRequirements,
+        transparent::{
+            IncomingViewingKey as _, NonHardenedChildIndex, TransparentKeyScope, pq::PqKeyIndex,
+        },
     },
 };
 
@@ -1274,6 +1277,72 @@ pub(crate) fn import_standalone_transparent_script<P: consensus::Parameters>(
     Ok(())
 }
 
+/// Returns the receiver requirements of `request` for `account`, if they require a
+/// post-quantum P2SH receiver.
+///
+/// The post-quantum receivers of an account are the rows that the wallet stores, which a signer
+/// may have provisioned after the wallet imported the account's UIVK, so the wallet does not
+/// check a [`UnifiedAddressRequest::Custom`] request against the UIVK.
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn pq_requirements(
+    account: &Account,
+    request: UnifiedAddressRequest,
+) -> Option<ReceiverRequirements> {
+    let requirements = match request {
+        UnifiedAddressRequest::Custom(requirements) => Some(requirements),
+        UnifiedAddressRequest::AllAvailableKeys => {
+            account.uivk().receiver_requirements(request).ok()
+        }
+    };
+    requirements.filter(|requirements| requirements.pq_p2sh() == Require)
+}
+
+/// Gives out the post-quantum-only Unified Address at `diversifier_index`, from the receivers
+/// that the wallet stores for `account`.
+///
+/// Preconditions: `requirements` require a post-quantum P2SH receiver.
+///
+/// Inputs: `params`: the network parameters used to encode the address. `gap_limits`: the gap
+/// limits of the wallet. `account`, `diversifier_index`: the account and the diversifier index.
+/// `requirements`: the receiver requirements of the request.
+///
+/// Outputs: `Ok(None)` if `diversifier_index` is not a post-quantum key index. Otherwise the
+/// result of [`transparent::pq::expose_stored_address`] at the key index equal to
+/// `diversifier_index`, or an [`AddressGenerationError::ReceiverTypeNotSupported`] error for
+/// [`Typecode::ORCHARD`] if `requirements` require an Orchard receiver, because the wallet
+/// gives out post-quantum-only addresses.
+///
+/// Side effects: those of [`transparent::pq::expose_stored_address`].
+///
+/// [`Typecode::ORCHARD`]: zcash_address::unified::Typecode::ORCHARD
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn expose_stored_pq_address<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    gap_limits: &GapLimits,
+    account: &Account,
+    diversifier_index: DiversifierIndex,
+    requirements: ReceiverRequirements,
+) -> Result<Option<UnifiedAddress>, SqliteClientError> {
+    if requirements.orchard() == Require {
+        return Err(SqliteClientError::AddressGeneration(
+            AddressGenerationError::ReceiverTypeNotSupported(
+                zcash_address::unified::Typecode::ORCHARD,
+            ),
+        ));
+    }
+    match u32::try_from(diversifier_index)
+        .ok()
+        .and_then(PqKeyIndex::from_u32)
+    {
+        Some(key_index) => {
+            transparent::pq::expose_stored_address(conn, params, gap_limits, account, key_index)
+                .map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
 pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
     conn: &rusqlite::Transaction,
     params: &P,
@@ -1289,20 +1358,8 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
         }
     };
 
-    // The post-quantum receivers of an account are the rows that the wallet stores, which a
-    // signer may have provisioned after the wallet imported the account's UIVK, so the wallet
-    // does not check a post-quantum request against the UIVK.
     #[cfg(feature = "transparent-inputs")]
-    let pq_requirements = match request {
-        UnifiedAddressRequest::Custom(req) => Some(req),
-        UnifiedAddressRequest::AllAvailableKeys => {
-            account.uivk().receiver_requirements(request).ok()
-        }
-    };
-    #[cfg(feature = "transparent-inputs")]
-    if let Some(req) = pq_requirements
-        && req.pq_p2sh() == Require
-    {
+    if let Some(req) = pq_requirements(&account, request) {
         // `ReceiverRequirements::with_pq_p2sh` admits only an Orchard receiver beside a
         // post-quantum receiver. The wallet issues post-quantum-only addresses, so it rejects a
         // request that requires an Orchard receiver and satisfies one that allows it.
