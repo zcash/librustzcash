@@ -519,13 +519,20 @@ impl core::fmt::Display for SignatureStatusError {
             ),
             SignatureStatusError::Unsignable(e) => write!(f, "the input cannot be signed: {e:?}"),
             SignatureStatusError::Unfinalizable(e) => {
-                write!(f, "the Spend Finalizer cannot finalize the input: {e:?}")
+                write!(f, "the Spend Finalizer cannot finalize the input: {e}")
             }
         }
     }
 }
 
-impl core::error::Error for SignatureStatusError {}
+impl core::error::Error for SignatureStatusError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            SignatureStatusError::Unfinalizable(e) => Some(e),
+            SignatureStatusError::InvalidSignature(_) | SignatureStatusError::Unsignable(_) => None,
+        }
+    }
+}
 
 /// Errors that can occur while signing a transparent input in a PCZT.
 #[derive(Debug)]

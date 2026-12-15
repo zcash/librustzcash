@@ -466,6 +466,94 @@ pub enum SpendFinalizerError {
     UnsupportedRedeemScript,
 }
 
+impl core::fmt::Display for SpendFinalizerError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            #[cfg(feature = "pq-verification")]
+            SpendFinalizerError::InvalidPqDigestCount => {
+                f.write_str("the number of signature digests differs from the number of PQ inputs")
+            }
+            #[cfg(feature = "pq-verification")]
+            SpendFinalizerError::InvalidPqBody(e) => write!(f, "the PQ body is invalid: {e}"),
+            #[cfg(feature = "pq-verification")]
+            SpendFinalizerError::InvalidPqInputScript(e) => {
+                write!(f, "the PQ input script is invalid: {e}")
+            }
+            #[cfg(feature = "pq-verification")]
+            SpendFinalizerError::InvalidPqSignature { input_index, key } => write!(
+                f,
+                "the signature of PQ input {input_index} by key {key:?} does not verify"
+            ),
+            #[cfg(feature = "pq-verification")]
+            SpendFinalizerError::MissingPqSignatures {
+                input_index,
+                found,
+                required,
+            } => write!(
+                f,
+                "PQ input {input_index} has {found} signatures, and its body requires {required}"
+            ),
+            SpendFinalizerError::DisallowedSighashType(sighash_type) => write!(
+                f,
+                "the sighash policy does not permit sighash type {:#04x}",
+                sighash_type.encode()
+            ),
+            SpendFinalizerError::MismatchedSighashType => f.write_str(
+                "the sighash type of a partial signature differs from that of its input",
+            ),
+            SpendFinalizerError::MissingRedeemScript => {
+                f.write_str("the script pubkey is P2SH, but the redeem script is not set")
+            }
+            SpendFinalizerError::RedeemScriptTooLong => {
+                f.write_str("the redeem script is too long for a push")
+            }
+            SpendFinalizerError::MissingSignature => {
+                f.write_str("the input has too few partial signatures")
+            }
+            SpendFinalizerError::InvalidSignature => {
+                f.write_str("the input has an invalid partial signature")
+            }
+            SpendFinalizerError::UncompressedPubkeyInScript => {
+                f.write_str("the redeem script contains an uncompressed public key")
+            }
+            SpendFinalizerError::UnexpectedSignatures => {
+                f.write_str("the input has unexpected partial signatures")
+            }
+            SpendFinalizerError::UnsupportedScriptPubkey => {
+                f.write_str("the kind of the script pubkey is unsupported")
+            }
+            SpendFinalizerError::UnsupportedRedeemScript => {
+                f.write_str("the kind of the redeem script is unsupported")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SpendFinalizerError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            #[cfg(feature = "pq-verification")]
+            SpendFinalizerError::InvalidPqBody(e) => Some(e),
+            #[cfg(feature = "pq-verification")]
+            SpendFinalizerError::InvalidPqInputScript(e) => Some(e),
+            #[cfg(feature = "pq-verification")]
+            SpendFinalizerError::InvalidPqDigestCount
+            | SpendFinalizerError::InvalidPqSignature { .. }
+            | SpendFinalizerError::MissingPqSignatures { .. } => None,
+            SpendFinalizerError::DisallowedSighashType(_)
+            | SpendFinalizerError::MismatchedSighashType
+            | SpendFinalizerError::MissingRedeemScript
+            | SpendFinalizerError::RedeemScriptTooLong
+            | SpendFinalizerError::MissingSignature
+            | SpendFinalizerError::InvalidSignature
+            | SpendFinalizerError::UncompressedPubkeyInScript
+            | SpendFinalizerError::UnexpectedSignatures
+            | SpendFinalizerError::UnsupportedScriptPubkey
+            | SpendFinalizerError::UnsupportedRedeemScript => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::collections::BTreeMap;

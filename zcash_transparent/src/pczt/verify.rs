@@ -319,3 +319,62 @@ pub enum VerifyError {
     #[cfg(feature = "pq-verification")]
     UnsortedThresholdKeys,
 }
+
+impl core::fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            VerifyError::NotP2sh => {
+                f.write_str("a redeem script is set on a coin that is not P2SH")
+            }
+            VerifyError::UnsupportedScriptPubkey => {
+                f.write_str("the kind of the script pubkey is unsupported")
+            }
+            VerifyError::WrongRedeemScript => {
+                f.write_str("the redeem script does not match the script pubkey of the input")
+            }
+            #[cfg(feature = "pq-verification")]
+            VerifyError::UnsupportedPqCoin => {
+                f.write_str("the PQ coin does not use commitment format 0 and the Bonsai scheme")
+            }
+            #[cfg(feature = "pq-verification")]
+            VerifyError::WrongPqBody => {
+                f.write_str("the hash of the PQ body differs from the commitment of the spent coin")
+            }
+            #[cfg(feature = "pq-verification")]
+            VerifyError::MissingPqBody => f.write_str("the PQ input has no body"),
+            #[cfg(feature = "pq-verification")]
+            VerifyError::UnsupportedPqBody => f.write_str(
+                "the PQ body is neither a single-key body nor a script of the threshold template",
+            ),
+            #[cfg(feature = "pq-verification")]
+            VerifyError::InvalidThresholdBody(e) => write!(f, "the threshold body is invalid: {e}"),
+            #[cfg(feature = "pq-verification")]
+            VerifyError::PqBodyHasSeveralKeys => {
+                f.write_str("the PQ body is a threshold body, but the operation takes no key")
+            }
+            #[cfg(feature = "pq-verification")]
+            VerifyError::UnsortedThresholdKeys => {
+                f.write_str("the keys of the threshold body are not sorted")
+            }
+        }
+    }
+}
+
+impl core::error::Error for VerifyError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            #[cfg(feature = "pq-verification")]
+            VerifyError::InvalidThresholdBody(e) => Some(e),
+            VerifyError::NotP2sh
+            | VerifyError::UnsupportedScriptPubkey
+            | VerifyError::WrongRedeemScript => None,
+            #[cfg(feature = "pq-verification")]
+            VerifyError::UnsupportedPqCoin
+            | VerifyError::WrongPqBody
+            | VerifyError::MissingPqBody
+            | VerifyError::UnsupportedPqBody
+            | VerifyError::PqBodyHasSeveralKeys
+            | VerifyError::UnsortedThresholdKeys => None,
+        }
+    }
+}
