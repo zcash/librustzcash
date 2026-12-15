@@ -36,8 +36,8 @@
 //!
 //! Such an output carries explicit `recipient`, `value`, and `rseed` fields but no
 //! `user_address`, so a Signer reads a value of zero and recovers nothing from the
-//! ciphertext. The note and its commitment are unaffected, so `cmx` is derived and
-//! checked as for any other output.
+//! ciphertext. The note and its commitment are unaffected: a role that parses the PCZT
+//! derives an omitted `cmx` from these fields, as for any other output.
 //!
 //! # Signing before the anchor and witnesses are known
 //!
