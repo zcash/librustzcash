@@ -114,7 +114,7 @@ use {
         address::TransparentAddress,
         bundle::{OutPoint, TxOut},
     },
-    zcash_address::unified::PqP2shReceiver,
+    zcash_address::{ZcashAddress, unified::PqP2shReceiver},
     zcash_keys::{
         address::TransparentReceiver,
         keys::transparent::{TransparentKeyScope, pq::PqKeyIndex},
@@ -1391,12 +1391,12 @@ pub struct TransactionsInvolvingAddress {
 
 #[cfg(feature = "transparent-inputs")]
 impl TransactionsInvolvingAddress {
-    /// Encodes the lookup address for this request on the given network.
+    /// Returns the address to look up for this request on the given network.
     ///
     /// For a legacy receiver, this is a t-address. For a post-quantum receiver, this is a
     /// Revision 2 Unified Address containing only that receiver, without metadata.
-    pub fn lookup_address<P: consensus::Parameters>(&self, params: &P) -> String {
-        Address::from(self.address).encode(params)
+    pub fn lookup_address<P: consensus::Parameters>(&self, params: &P) -> ZcashAddress {
+        Address::from(self.address).to_zcash_address(params)
     }
 }
 
@@ -1443,7 +1443,7 @@ pub enum TransactionDataRequest {
     /// A PQ request asks for the receiver's complete mined history in that range, including
     /// spends of outputs created before the range. With lightwalletd, use
     /// [light wallet protocol bindings] that expose `LightdInfo.pqTransparentSupport` to
-    /// check `GetLightdInfo`, then send [`TransactionsInvolvingAddress::lookup_address`] to
+    /// check `GetLightdInfo`, then send the encoding of [`TransactionsInvolvingAddress::lookup_address`] to
     /// `GetTaddressTransactions`. The deprecated `GetTaddressTxids` alias also returns full
     /// transactions. For an exclusive request end height, use `end - 1` for the RPC's inclusive
     /// end. The server learns each receiver sent to it.

@@ -2440,7 +2440,7 @@ mod tests {
             prop_assert_eq!(coin_count(&st), 0);
 
             for network in [Network::MainNetwork, Network::TestNetwork] {
-                let encoded = first.lookup_address(&network);
+                let encoded = first.lookup_address(&network).encode();
                 let (actual_network, revision, ua) = AddressContainer::decode(&encoded).unwrap();
                 prop_assert_eq!(actual_network, network.network_type());
                 prop_assert_eq!(revision, Revision::R2);
