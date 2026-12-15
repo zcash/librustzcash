@@ -5312,6 +5312,9 @@ pub(crate) fn rewind_to_chain_state<P: consensus::Parameters>(
     if let Some(chain_tip) = chain_tip
         && target_height < chain_tip
     {
+        // PQ history can run ahead of the scanned blocks. Invalidate it even when no
+        // scanned blocks were truncated.
+        truncate_pq_history_to(conn, target_height).map_err(RewindError::DataSource)?;
         let rescan_range = new_birthday..(chain_tip + 1);
         replace_queue_entries::<SqliteClientError>(
             conn,
@@ -5330,6 +5333,19 @@ pub(crate) fn rewind_to_chain_state<P: consensus::Parameters>(
         scanning::mark_anchor_priority_window(conn).map_err(RewindError::DataSource)?;
     }
 
+    Ok(())
+}
+
+/// Invalidates PQ receiver history progress above the retained block height.
+pub(crate) fn truncate_pq_history_to(
+    conn: &rusqlite::Transaction,
+    height: BlockHeight,
+) -> Result<(), SqliteClientError> {
+    let end = height + 1;
+    conn.execute(
+        "UPDATE addresses SET pq_history_end = :end WHERE pq_history_end > :end",
+        named_params![":end": u32::from(end)],
+    )?;
     Ok(())
 }
 
