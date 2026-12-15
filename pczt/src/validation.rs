@@ -1,7 +1,7 @@
 //! Checks of the rules for the whole transaction in a PCZT.
 //!
 //! The functions in this module read the global fields and the bundle structs of a PCZT.
-//! One function calls a protocol crate: with the `unstable-pczt-v3` feature,
+//! One function calls a protocol crate: with the `transparent` feature,
 //! `Pczt::validate` passes the fields of each PQ input and each PQ output to
 //! `zcash_transparent::pczt::verify_pq_metadata`. Every other check that needs the types
 //! of a protocol crate belongs in that crate. The "Scope" section of the crate
@@ -18,7 +18,7 @@ use zcash_protocol::{
 
 use crate::{Pczt, common::MAX_V7_SIGNATURE_COUNT};
 
-#[cfg(feature = "unstable-pczt-v3")]
+#[cfg(feature = "transparent")]
 use ::transparent::{
     bundle::pq::{Commitment, Format, Scheme},
     pczt::{PqMetadataError, verify_pq_metadata},
@@ -201,7 +201,9 @@ impl Pczt {
                 return Err(ValidationError::MismatchedSaplingWitnessPosition(index));
             }
         }
-        #[cfg(feature = "unstable-pczt-v3")]
+        // Only the `transparent` feature lets a PCZT hold PQ inputs or outputs: v1 and v2
+        // reject them, and the v3 encoding and the Constructor need that feature.
+        #[cfg(feature = "transparent")]
         {
             for (index, input) in self.transparent.pq_inputs.iter().enumerate() {
                 verify_pq_metadata(
@@ -279,7 +281,6 @@ impl Pczt {
     }
 
     /// Checks the stored V7 accounting without constructing or normalizing bundles.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub(crate) fn validate_v7_balance(&self) -> Result<(), ValidationError> {
         if !self.global.is_v7() {
             return Ok(());
@@ -356,13 +357,7 @@ impl Pczt {
             })?;
             #[cfg(feature = "transparent")]
             self.validate_v7_sighashes()?;
-            // Without `unstable-pczt-v3` a PCZT stores no fee, and the fee is the
-            // balance of its deltas, as for the high-level Signer.
-            self.validate_empty_balances()?;
-            #[cfg(not(feature = "unstable-pczt-v3"))]
-            self.validate_v7_shielded_deltas()?;
         }
-        #[cfg(feature = "unstable-pczt-v3")]
         self.validate_v7_balance()?;
         Ok(())
     }
@@ -459,7 +454,7 @@ mod tests {
         transparent::{PqInput, PqOutput},
     };
 
-    #[cfg(feature = "unstable-pczt-v3")]
+    #[cfg(feature = "transparent")]
     use {
         crate::transparent::PqKeyOrigin,
         ::transparent::{
@@ -507,7 +502,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "unstable-pczt-v3")]
+    #[cfg(feature = "transparent")]
     #[test]
     fn wire_origin_constraints_cover_both_pq_maps() {
         let origin = PqKeyOrigin {
@@ -617,7 +612,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "unstable-pczt-v3")]
+    #[cfg(feature = "transparent")]
     #[test]
     fn imported_pq_origins_must_name_keys_in_present_bodies() {
         let key = bonsai::PublicKey::from_array([4; 40]);
@@ -689,7 +684,7 @@ mod tests {
         assert_eq!(pczt.validate(), Ok(()));
     }
 
-    #[cfg(feature = "unstable-pczt-v3")]
+    #[cfg(feature = "transparent")]
     #[test]
     fn pq_origin_key_inside_another_push_is_not_direct() {
         let key = bonsai::PublicKey::from_array([4; 40]);
@@ -786,7 +781,6 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "unstable-pczt-v3",
         feature = "orchard",
         any(feature = "io-finalizer", feature = "prover", feature = "signer")
     ))]

@@ -56,8 +56,8 @@
 //!   method calls the protocol crate's code to check that argument.
 //!
 //! The optional `zip48` module checks a [ZIP 48] multisig policy that a PCZT stores in
-//! its proprietary fields. With `unstable-pczt-v3`, its `pq` submodule checks a PCZT
-//! against the post-quantum wallet policy of ZIP 48 Revision 1, which the signer holds.
+//! its proprietary fields. Its `pq` submodule checks a PCZT against the post-quantum
+//! wallet policy of ZIP 48 Revision 1, which the signer holds.
 //! The module uses `zcash_keys` to derive keys and scripts, to read key origins, and for
 //! the policy type, and does not implement any of them itself.
 //!
@@ -126,10 +126,7 @@ use {
     zcash_protocol::{TxId, value::Zatoshis},
 };
 
-#[cfg(all(
-    feature = "unstable-pczt-v3",
-    any(feature = "io-finalizer", feature = "signer")
-))]
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
 use ::transparent::pczt::PqInput as TransparentPqInput;
 
 #[cfg(any(feature = "io-finalizer", feature = "signer"))]
@@ -141,37 +138,25 @@ pub mod common;
 pub mod orchard;
 #[cfg(feature = "pq-key-request")]
 pub mod pq_key_request;
-#[cfg(all(
-    feature = "unstable-pczt-v3",
-    any(feature = "io-finalizer", feature = "signer")
-))]
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
 mod pq_signature_status;
 pub mod sapling;
 pub mod transparent;
 
-#[cfg(all(
-    feature = "unstable-pczt-v3",
-    any(feature = "io-finalizer", feature = "signer")
-))]
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub use pq_signature_status::PqSignatureStatusError;
 
 mod validation;
 pub use validation::ValidationError;
 
-/// Fixtures and proptest strategies shared by the tests of several roles. Gated on
-/// the union of its users: the Creator's legacy-feature test and the v3 role tests.
+/// Fixtures and proptest strategies shared by the tests of several roles.
 #[cfg(all(
     test,
     feature = "zcp-builder",
-    any(
-        not(feature = "unstable-pczt-v3"),
-        all(
-            feature = "io-finalizer",
-            feature = "signer",
-            feature = "spend-finalizer",
-            feature = "tx-extractor"
-        )
-    )
+    feature = "io-finalizer",
+    feature = "signer",
+    feature = "spend-finalizer",
+    feature = "tx-extractor"
 ))]
 pub(crate) mod testing {
     use core::convert::Infallible;
@@ -298,7 +283,7 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(feature = "unstable-pczt-v3")]
+#[cfg(feature = "transparent")]
 pub mod v3;
 
 #[cfg(feature = "zip-48")]
@@ -307,7 +292,7 @@ pub mod zip48;
 pub(crate) const MAGIC_BYTES: &[u8; 4] = b"PCZT";
 pub(crate) const PCZT_VERSION_1: u32 = 1;
 pub(crate) const PCZT_VERSION_2: u32 = 2;
-#[cfg(any(test, feature = "unstable-pczt-v3"))]
+#[cfg(feature = "transparent")]
 pub(crate) const PCZT_VERSION_3: u32 = 3;
 
 const VERSIONED_HEADER_LEN: usize = 8;
@@ -710,7 +695,6 @@ pub enum EncodingError {
     InvalidV3PqCoin,
     /// The v3 encoding requires Orchard-protocol commitments or ciphertext that
     /// cannot be resolved from the available fields and enabled protocol features.
-    #[cfg(feature = "unstable-pczt-v3")]
     UnresolvedOrchardFields,
 }
 
@@ -723,7 +707,6 @@ pub enum EncodingVersion {
     /// The version 2 encoding, produced by [`v2::Pczt::serialize`].
     V2,
     /// The unstable version 3 encoding.
-    #[cfg(feature = "unstable-pczt-v3")]
     V3,
 }
 
@@ -761,7 +744,7 @@ impl Pczt {
             PCZT_VERSION_2 => postcard::from_bytes::<v2::Pczt>(body)
                 .map_err(ParseError::Invalid)
                 .and_then(v2::Pczt::into_logical),
-            #[cfg(feature = "unstable-pczt-v3")]
+            #[cfg(feature = "transparent")]
             PCZT_VERSION_3 => v3::parse_body(body),
             _ => Err(ParseError::UnknownVersion(version)),
         }
@@ -771,7 +754,7 @@ impl Pczt {
     /// representing its content: the v1 encoding whenever the PCZT is
     /// representable in it (maximizing compatibility with receivers that
     /// predate the v2 encoding), and the v2 encoding otherwise for V5/V6.
-    /// V7 requires the `unstable-pczt-v3` feature and always uses v3.
+    /// V7 requires the `transparent` feature and always uses v3.
     ///
     /// To force a specific PCZT version, use [`v1::Pczt`] or [`v2::Pczt`]
     /// directly. To learn the encoding version that was used, use
@@ -792,7 +775,7 @@ impl Pczt {
     /// represented in any encoding version.
     pub fn serialize_with_version(self) -> Result<(EncodingVersion, Vec<u8>), EncodingError> {
         // Each encoding's conversion validates the PCZT.
-        #[cfg(feature = "unstable-pczt-v3")]
+        #[cfg(feature = "transparent")]
         if self.global.is_v7() {
             return Ok((EncodingVersion::V3, v3::Pczt::try_from(self)?.serialize()));
         }
@@ -1002,24 +985,6 @@ impl Pczt {
                 orchard_bundle,
                 ironwood_bundle,
             ),
-            #[cfg(not(feature = "unstable-pczt-v3"))]
-            TxVersion::V7 => TransactionData::from_parts_v7_balanced(
-                consensus_branch_id,
-                lock_time,
-                global.expiry_height.into(),
-                transparent_delta,
-                |prevout| {
-                    let (txid, index, value) = prevouts.next()?;
-                    (txid == *prevout.hash() && index == prevout.n()).then_some(value)
-                },
-                zcash_protocol::value::Zatoshis::ZERO,
-                transparent_bundle,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
-            )
-            .map_err(ExtractError::TransactionBalance)?,
-            #[cfg(feature = "unstable-pczt-v3")]
             TxVersion::V7 => TransactionData::from_parts_v7(
                 consensus_branch_id,
                 lock_time,
@@ -1146,10 +1111,7 @@ impl Pczt {
     ///
     /// The legacy transparent spends can be finalized once every status is complete.
     /// A PCZT without legacy transparent spends has no statuses.
-    #[cfg_attr(
-        feature = "unstable-pczt-v3",
-        doc = "Use [`Self::pq_signature_status`] for PQ transparent spends."
-    )]
+    /// Use [`Self::pq_signature_status`] for PQ transparent spends.
     ///
     /// Returns an error if the transaction's effects cannot be extracted from this PCZT, or
     /// if the status of a transparent spend cannot be determined; see
@@ -1359,10 +1321,7 @@ pub(crate) fn precompute_sighash_data(
 
 /// An error that prevents the computation of the signature digests of the PQ inputs of a
 /// PCZT.
-#[cfg(all(
-    feature = "unstable-pczt-v3",
-    any(feature = "io-finalizer", feature = "signer")
-))]
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub(crate) enum PqDigestError {
     /// The signature digest data of the transaction cannot be prepared.
     Extract(ExtractError),
@@ -1379,10 +1338,7 @@ pub(crate) enum PqDigestError {
 }
 
 /// A PQ input of a PCZT, with the version 7 signature digest that it signs.
-#[cfg(all(
-    feature = "unstable-pczt-v3",
-    any(feature = "io-finalizer", feature = "signer")
-))]
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub(crate) struct PqInputDigest<'a> {
     pub(crate) input: &'a TransparentPqInput<Zatoshis>,
     pub(crate) digest: [u8; 32],
@@ -1396,10 +1352,7 @@ pub(crate) struct PqInputDigest<'a> {
 /// Returns [`PqDigestError::Extract`] if the digest data cannot be prepared,
 /// [`PqDigestError::NotV7`] if the transaction is not a version 7 transaction, or
 /// [`PqDigestError::Sighash`] if the digest of a PQ input cannot be computed.
-#[cfg(all(
-    feature = "unstable-pczt-v3",
-    any(feature = "io-finalizer", feature = "signer")
-))]
+#[cfg(any(feature = "io-finalizer", feature = "signer"))]
 pub(crate) fn pq_signature_digests<'a>(
     global: &Global,
     tx_data: TransactionData<EffectsOnly>,
@@ -1491,7 +1444,6 @@ pub enum ExtractError {
     /// A V7 PCZT has a reserved flag or the Has SIGHASH_SINGLE flag set.
     InvalidV7Flags,
     /// The V7 PCZT has no explicit fee.
-    #[cfg(feature = "unstable-pczt-v3")]
     MissingExplicitFee,
     /// A transaction bundle digest could not be resolved.
     Digest(V7DigestError),
@@ -1558,7 +1510,6 @@ impl core::fmt::Display for ExtractError {
         match self {
             ExtractError::InvalidPczt(error) => write!(f, "invalid PCZT: {error}"),
             ExtractError::InvalidV7Flags => write!(f, "invalid V7 transaction modification flags"),
-            #[cfg(feature = "unstable-pczt-v3")]
             ExtractError::MissingExplicitFee => write!(f, "V7 PCZT is missing its explicit fee"),
             ExtractError::Digest(error) => {
                 write!(f, "could not compute transaction digests: {error}")
@@ -1937,7 +1888,7 @@ mod extraction_tests {
         #[cfg(feature = "tx-extractor")]
         use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
 
-        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "tx-extractor")]
         use {
             proptest::{
                 strategy::{Strategy, ValueTree},
@@ -1962,19 +1913,12 @@ mod extraction_tests {
         }
 
         fn imported(pczt: Pczt) -> Pczt {
-            #[cfg(feature = "unstable-pczt-v3")]
-            {
-                let (version, bytes) = pczt.serialize_with_version().unwrap();
-                assert_eq!(version, crate::EncodingVersion::V3);
-                assert_eq!(&bytes[..8], b"PCZT\x03\x00\x00\x00");
-                let imported = Pczt::parse(&bytes).unwrap();
-                assert_eq!(imported.clone().serialize().unwrap(), bytes);
-                imported
-            }
-            #[cfg(not(feature = "unstable-pczt-v3"))]
-            {
-                pczt
-            }
+            let (version, bytes) = pczt.serialize_with_version().unwrap();
+            assert_eq!(version, crate::EncodingVersion::V3);
+            assert_eq!(&bytes[..8], b"PCZT\x03\x00\x00\x00");
+            let imported = Pczt::parse(&bytes).unwrap();
+            assert_eq!(imported.clone().serialize().unwrap(), bytes);
+            imported
         }
 
         fn input(value: Zatoshis) -> Input {
@@ -2117,10 +2061,7 @@ mod extraction_tests {
                 .outputs
                 .push(output(Zatoshis::const_from_u64(3)));
             assert!(pczt.has_data_in_pool(PoolType::TRANSPARENT));
-            #[cfg(feature = "unstable-pczt-v3")]
-            {
-                pczt.global.fee = Some(Zatoshis::const_from_u64(2));
-            }
+            pczt.global.fee = Some(Zatoshis::const_from_u64(2));
             let effects = pczt.into_effects().unwrap();
             let bundle = effects.transparent_bundle().unwrap();
             assert_eq!(bundle.vin().len(), 1);
@@ -2147,10 +2088,7 @@ mod extraction_tests {
             pczt.transparent
                 .outputs
                 .push(output(Zatoshis::const_from_u64(4)));
-            #[cfg(feature = "unstable-pczt-v3")]
-            {
-                pczt.global.fee = Some(Zatoshis::const_from_u64(1));
-            }
+            pczt.global.fee = Some(Zatoshis::const_from_u64(1));
             let original = pczt.transparent_signing_context().unwrap();
             assert_eq!(original.spent_outputs().len(), 1);
             assert_eq!(original.spent_pq_outputs().len(), 1);
@@ -2179,10 +2117,7 @@ mod extraction_tests {
             pczt.transparent
                 .pq_outputs
                 .push(pq_output(Zatoshis::const_from_u64(1)));
-            #[cfg(feature = "unstable-pczt-v3")]
-            {
-                pczt.global.fee = Some(Zatoshis::const_from_u64(1));
-            }
+            pczt.global.fee = Some(Zatoshis::const_from_u64(1));
             assert_eq!(pczt.into_effects().unwrap().lock_time(), 19);
         }
 
@@ -2197,10 +2132,7 @@ mod extraction_tests {
             pczt.transparent
                 .pq_outputs
                 .push(pq_output(Zatoshis::const_from_u64(1)));
-            #[cfg(feature = "unstable-pczt-v3")]
-            {
-                pczt.global.fee = Some(Zatoshis::const_from_u64(1));
-            }
+            pczt.global.fee = Some(Zatoshis::const_from_u64(1));
             let error = crate::roles::tx_extractor::TransactionExtractor::new(pczt)
                 .extract(ChaCha20Rng::from_seed(RNG_SEED))
                 .unwrap_err();
@@ -2254,35 +2186,7 @@ mod extraction_tests {
             }
         }
 
-        /// Without `unstable-pczt-v3`, extraction derives the fee from the value
-        /// balances, so outputs worth more than the inputs give a negative fee.
-        #[cfg(all(feature = "tx-extractor", not(feature = "unstable-pczt-v3")))]
-        #[test]
-        fn v7_extraction_classifies_a_negative_derived_fee_as_a_consensus_violation() {
-            let mut pczt = empty();
-            pczt.sapling.bsk = Some(crate::common::SecretKeyBytes::new([0; 32]));
-            let mut funding = input(Zatoshis::const_from_u64(7));
-            funding.script_sig = Some(vec![]);
-            pczt.transparent.inputs.push(funding);
-            pczt.transparent
-                .outputs
-                .push(output(Zatoshis::const_from_u64(10)));
-            let error = crate::roles::tx_extractor::TransactionExtractor::new(imported(pczt))
-                .extract(ChaCha20Rng::from_seed(RNG_SEED))
-                .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    crate::roles::tx_extractor::Error::Extract(ExtractError::TransactionBalance(
-                        zcash_primitives::transaction::TransactionBalanceError::FeeOutOfRange(_)
-                    ))
-                ),
-                "{error:?}"
-            );
-            assert!(error.is_v7_consensus_violation());
-        }
-
-        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "tx-extractor")]
         #[test]
         fn v7_extraction_rejects_imported_negative_sapling_balance() {
             const VALUE: Zatoshis = Zatoshis::const_from_u64(7);
@@ -2333,7 +2237,7 @@ mod extraction_tests {
             assert!(error.is_v7_consensus_violation());
         }
 
-        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "tx-extractor")]
         #[test]
         fn v7_extraction_distinguishes_negative_orchard_balance_from_invalid_signature() {
             const VALUE: Zatoshis = Zatoshis::const_from_u64(7);
@@ -2389,7 +2293,7 @@ mod extraction_tests {
             assert!(!error.is_v7_consensus_violation());
         }
 
-        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "tx-extractor")]
         #[test]
         fn v7_extraction_does_not_classify_missing_authorization_as_a_consensus_violation() {
             let mut pczt = empty();
@@ -2413,7 +2317,7 @@ mod extraction_tests {
             assert!(!error.is_v7_consensus_violation());
         }
 
-        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "tx-extractor")]
         #[test]
         fn v7_extraction_rejects_imported_missing_sides() {
             let mut output_only = empty();
@@ -2669,11 +2573,8 @@ mod extraction_tests {
                 } else {
                     0
                 };
-                #[cfg(feature = "unstable-pczt-v3")]
-                {
-                    pczt.global.fee =
-                        Some(Zatoshis::from_nonnegative_i64(expected + shielded_credit).unwrap());
-                }
+                pczt.global.fee =
+                    Some(Zatoshis::from_nonnegative_i64(expected + shielded_credit).unwrap());
                 let effects = pczt.into_effects().unwrap();
                 assert_eq!(
                     effects
@@ -2725,7 +2626,7 @@ mod extraction_tests {
             }
         }
 
-        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "tx-extractor")]
         #[test]
         fn v7_import_classifies_transparent_output_totals() {
             let max = Zatoshis::const_from_u64(MAX_MONEY);
@@ -2762,7 +2663,7 @@ mod extraction_tests {
             }
         }
 
-        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "tx-extractor")]
         #[test]
         fn v7_import_reports_the_output_total_when_the_inputs_are_also_out_of_range() {
             let max = Zatoshis::const_from_u64(MAX_MONEY);
@@ -2785,7 +2686,7 @@ mod extraction_tests {
             assert!(error.is_v7_consensus_violation());
         }
 
-        #[cfg(all(feature = "tx-extractor", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "tx-extractor")]
         #[test]
         fn v7_import_does_not_classify_invalid_spent_coin_values_as_consensus() {
             let max = Zatoshis::const_from_u64(MAX_MONEY);
@@ -2843,7 +2744,6 @@ mod extraction_tests {
             }
         }
 
-        #[cfg(feature = "unstable-pczt-v3")]
         #[test]
         fn v7_import_accepts_transparent_output_total_at_max_money() {
             let max = Zatoshis::const_from_u64(MAX_MONEY);
@@ -2914,17 +2814,13 @@ mod serialize_tests {
         .unwrap();
         assert_negative_zero_decodes_as_zero(zero);
 
-        #[cfg(feature = "unstable-pczt-v3")]
-        {
-            let consensus_branch_id = BranchId::Nu8;
-            let expiry_height = BlockHeight::from_u32(expiry_height);
-            assert_negative_zero_decodes_as_zero(
-                Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
-                    .unwrap()
-                    .build()
-                    .unwrap(),
-            );
-        }
+        let v7_branch_id = BranchId::Nu8;
+        let v7_expiry_height = BlockHeight::from_u32(expiry_height);
+        let v7_zero = Creator::new_v7(v7_branch_id, v7_expiry_height, coin_type)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_negative_zero_decodes_as_zero(v7_zero);
     }
 
     /// Writes both Orchard-protocol value sums of an IO-finalized copy of `zero` as a
@@ -2959,11 +2855,6 @@ mod serialize_tests {
             crate::v2::Pczt::try_from(pczt.clone()),
             Err(crate::EncodingError::UnsupportedTxVersion)
         ));
-        #[cfg(not(feature = "unstable-pczt-v3"))]
-        assert!(matches!(
-            pczt.serialize(),
-            Err(crate::EncodingError::UnsupportedTxVersion)
-        ));
         for branch in [BranchId::Nu6, BranchId::Nu6_3] {
             let consensus_branch_id = branch.into();
             let expiry_height = EXPIRY_DISABLED;
@@ -2987,16 +2878,6 @@ mod serialize_tests {
                 assert!(crate::Pczt::parse(&encoded).is_err());
             }
         }
-    }
-
-    #[test]
-    #[cfg(not(feature = "unstable-pczt-v3"))]
-    fn v3_is_not_parsed_without_the_unstable_feature() {
-        let bytes = crate::serialize_header(crate::MAGIC_BYTES, crate::PCZT_VERSION_3);
-        assert!(matches!(
-            crate::Pczt::parse(&bytes),
-            Err(crate::ParseError::UnknownVersion(crate::PCZT_VERSION_3))
-        ));
     }
 
     #[test]

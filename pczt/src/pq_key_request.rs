@@ -533,7 +533,6 @@ mod tests {
         transparent::PqKeyOrigin,
     };
 
-    #[cfg(feature = "unstable-pczt-v3")]
     use zcash_protocol::consensus::BlockHeight;
 
     /// The first hardened ZIP 32 child number. An account and a key index are below it.
@@ -939,7 +938,7 @@ mod tests {
             receiver_commitment.as_bytes(),
             Commitment::from_body(&answered_keys(&pczt).unwrap()[0].1.single_key_body()).as_bytes()
         );
-        #[cfg(all(feature = "internal-tests", feature = "unstable-pczt-v3"))]
+        #[cfg(feature = "internal-tests")]
         {
             let receiver = zcash_keys::keys::transparent::pq::pq_receiver(&key);
             assert_eq!(receiver.commitment(), receiver_commitment.as_bytes());
@@ -1373,7 +1372,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "unstable-pczt-v3")]
     #[test]
     fn v3_roundtrip_without_pq_transaction_data() {
         let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 1)

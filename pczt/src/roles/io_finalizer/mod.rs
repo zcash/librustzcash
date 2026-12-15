@@ -22,8 +22,8 @@ impl IoFinalizer {
     ///
     /// `rng` provides the randomness for the signatures of any dummy shielded spends.
     ///
-    /// With `unstable-pczt-v3`, a positive V7 ZIP 233 amount satisfies the output
-    /// requirement even if there are no ordinary outputs.
+    /// A positive V7 ZIP 233 amount satisfies the output requirement even if there are
+    /// no ordinary outputs.
     ///
     /// Returns [`Error::Extract`] if a shielded delta of a V7 transaction is outside the
     /// range that ZIP 248 permits for its pool.
@@ -38,22 +38,13 @@ impl IoFinalizer {
         let has_shielded_spends = has_sapling_spends || has_orchard_actions || has_ironwood_actions;
         let has_shielded_outputs =
             !(pczt.sapling.outputs.is_empty() && !has_orchard_actions && !has_ironwood_actions);
-        #[cfg(feature = "unstable-pczt-v3")]
         let has_zip233_output = pczt.global.is_v7()
             && pczt.global.zip233_amount > zcash_protocol::value::Zatoshis::ZERO;
-        #[cfg(not(feature = "unstable-pczt-v3"))]
-        let has_zip233_output = false;
 
         // We can't build a transaction that has no spends or outputs.
         // However, we don't attempt to reject an entirely dummy transaction.
-        #[cfg(feature = "unstable-pczt-v3")]
         let has_pq_spends = !pczt.transparent.pq_inputs.is_empty();
-        #[cfg(not(feature = "unstable-pczt-v3"))]
-        let has_pq_spends = false;
-        #[cfg(feature = "unstable-pczt-v3")]
         let has_pq_outputs = !pczt.transparent.pq_outputs.is_empty();
-        #[cfg(not(feature = "unstable-pczt-v3"))]
-        let has_pq_outputs = false;
         if pczt.transparent.inputs.is_empty() && !has_pq_spends && !has_shielded_spends {
             return Err(Error::NoSpends);
         }

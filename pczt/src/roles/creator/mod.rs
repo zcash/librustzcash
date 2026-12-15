@@ -30,7 +30,6 @@ use {
 #[cfg(feature = "orchard")]
 use crate::orchard::bundle_version_for_revision;
 
-#[cfg(feature = "unstable-pczt-v3")]
 use zcash_protocol::value::Zatoshis;
 
 /// Initial flags allowing any modification.
@@ -39,7 +38,6 @@ const INITIAL_TX_MODIFIABLE: u8 = FLAG_TRANSPARENT_INPUTS_MODIFIABLE
     | FLAG_SHIELDED_MODIFIABLE;
 
 /// The global fee field: stated for a V7 transaction, absent for earlier versions.
-#[cfg(feature = "unstable-pczt-v3")]
 fn explicit_fee(tx_version: u32, fee: Zatoshis) -> Option<Zatoshis> {
     (tx_version == V7_TX_VERSION).then_some(fee)
 }
@@ -89,7 +87,6 @@ pub enum Error {
     /// The v7 expiry height exceeds the maximum permitted by ZIP 248.
     InvalidExpiryHeight,
     /// Explicit fee and ZIP 233 amounts require a V7 transaction.
-    #[cfg(feature = "unstable-pczt-v3")]
     V7Required,
     /// The consensus branch ID does not correspond to any known network upgrade.
     UnknownConsensusBranchId,
@@ -130,9 +127,7 @@ pub struct Creator {
     consensus_branch_id: BranchId,
     fallback_lock_time: Option<u32>,
     expiry_height: u32,
-    #[cfg(feature = "unstable-pczt-v3")]
     fee: Zatoshis,
-    #[cfg(feature = "unstable-pczt-v3")]
     zip233_amount: Zatoshis,
     coin_type: u32,
     orchard_flags: u8,
@@ -192,9 +187,7 @@ impl Creator {
             consensus_branch_id: branch_id,
             fallback_lock_time: None,
             expiry_height,
-            #[cfg(feature = "unstable-pczt-v3")]
             fee: Zatoshis::ZERO,
-            #[cfg(feature = "unstable-pczt-v3")]
             zip233_amount: Zatoshis::ZERO,
             coin_type,
             orchard_flags: ORCHARD_SPENDS_AND_OUTPUTS_ENABLED,
@@ -209,8 +202,6 @@ impl Creator {
     /// and ZIP 44 coin type. Shielded anchors are initially absent.
     ///
     /// Checks no activation height; use [`Self::new_v7_at`] when it is known.
-    /// Serializing the resulting PCZT requires `unstable-pczt-v3`; see
-    /// [`Pczt::serialize`](crate::Pczt::serialize).
     ///
     /// Returns [`Error::UnsupportedConsensusBranchId`] for a branch before V5,
     /// [`Error::V7NotActivated`] for any other incompatible branch, or
@@ -243,8 +234,6 @@ impl Creator {
     ///
     /// Selects the consensus branch at `target_height` and requires V7 activation
     /// there. The coin type comes from `params`, and shielded anchors are initially absent.
-    /// Serializing the resulting PCZT requires `unstable-pczt-v3`; see
-    /// [`Pczt::serialize`](crate::Pczt::serialize).
     ///
     /// Returns [`Error::V7NotActivated`] if V7 is unavailable at `target_height`,
     /// or [`Error::InvalidExpiryHeight`] if the expiry height exceeds the ZIP 248 limit.
@@ -292,7 +281,6 @@ impl Creator {
     /// Returns [`Error::V7Required`] unless this Creator creates a V7 transaction.
     /// The amounts default to zero. The IO Finalizer checks their balance against
     /// the completed bundles.
-    #[cfg(feature = "unstable-pczt-v3")]
     pub fn with_v7_amounts(
         mut self,
         fee: Zatoshis,
@@ -416,9 +404,7 @@ impl Creator {
                 consensus_branch_id: self.consensus_branch_id.into(),
                 fallback_lock_time: self.fallback_lock_time,
                 expiry_height: self.expiry_height,
-                #[cfg(feature = "unstable-pczt-v3")]
                 fee: explicit_fee(self.tx_version, self.fee),
-                #[cfg(feature = "unstable-pczt-v3")]
                 zip233_amount: self.zip233_amount,
                 coin_type: self.coin_type,
                 tx_modifiable: INITIAL_TX_MODIFIABLE,
@@ -455,8 +441,7 @@ impl Creator {
     ) -> Result<Pczt, Error> {
         // Only the v3 encoding of a V7 transaction carries explicit amounts.
         if parts.has_nonzero_explicit_amounts()
-            && (cfg!(not(feature = "unstable-pczt-v3"))
-                || parts.version != zcash_primitives::transaction::TxVersion::V7)
+            && parts.version != zcash_primitives::transaction::TxVersion::V7
         {
             return Err(Error::UnrepresentableAmounts);
         }
@@ -512,7 +497,6 @@ impl Creator {
         }) {
             tx_modifiable |= FLAG_HAS_SIGHASH_SINGLE;
         }
-        #[cfg(feature = "unstable-pczt-v3")]
         let (fee, zip233_amount) = (parts.fee(), parts.zip233_amount());
         let pczt = Pczt {
             global: crate::common::Global {
@@ -521,9 +505,7 @@ impl Creator {
                 consensus_branch_id: parts.consensus_branch_id.into(),
                 fallback_lock_time: Some(parts.lock_time),
                 expiry_height: parts.expiry_height.into(),
-                #[cfg(feature = "unstable-pczt-v3")]
                 fee: explicit_fee(tx_version, fee),
-                #[cfg(feature = "unstable-pczt-v3")]
                 zip233_amount,
                 coin_type: parts.params.network_type().coin_type(),
                 tx_modifiable,
@@ -573,43 +555,11 @@ mod tests {
             builder::{PqInputInfo, TransparentBuilder},
             bundle::{OutPoint, pq},
         },
+        proptest::prelude::*,
         zcash_primitives::transaction::{TxVersion, builder::PcztParts},
-        zcash_protocol::value::Zatoshis,
+        zcash_protocol::value::{Zatoshis, testing::arb_zatoshis},
         zcash_script::script,
     };
-
-    #[cfg(all(feature = "zcp-builder", not(feature = "unstable-pczt-v3")))]
-    use {
-        crate::testing::arb_funding,
-        proptest::prelude::*,
-        zcash_primitives::transaction::{builder::Error as BuilderError, fees::zip317},
-    };
-
-    #[cfg(all(feature = "zcp-builder", not(feature = "unstable-pczt-v3")))]
-    proptest! {
-        /// With only the primitives-side feature, nonzero explicit amounts either never
-        /// reach the Creator or are refused by it; they are never dropped.
-        #[test]
-        fn independent_primitives_feature_cannot_drop_explicit_amounts(
-            funding in arb_funding(),
-        ) {
-            match funding
-                .builder(false)
-                .build_for_pczt(funding.rng(), &zip317::FeeRule::standard())
-            {
-                // The primitives-side feature can be enabled independently of this crate.
-                Ok(result) => {
-                    prop_assert!(result.pczt_parts.has_nonzero_explicit_amounts());
-                    prop_assert!(matches!(
-                        Creator::build_from_parts(result.pczt_parts),
-                        Err(Error::UnrepresentableAmounts)
-                    ));
-                }
-                Err(BuilderError::Zip233UnsupportedByPczt) => {}
-                result => prop_assert!(false, "unexpected builder result: {result:?}"),
-            }
-        }
-    }
 
     #[test]
     fn tx_version_follows_branch() {
@@ -851,6 +801,43 @@ mod tests {
         .build()
         .unwrap();
         assert_eq!(pczt.ironwood.anchor, Some([1; 32]));
+    }
+
+    /// The transaction versions before V7 that a PCZT represents.
+    #[cfg(feature = "zcp-builder")]
+    const PRE_V7_VERSIONS: [TxVersion; 2] = [TxVersion::V5, TxVersion::V6];
+
+    #[cfg(feature = "zcp-builder")]
+    proptest! {
+        #[test]
+        fn build_from_parts_refuses_nonzero_explicit_amounts_before_v7(
+            version in proptest::sample::select(&PRE_V7_VERSIONS[..]),
+            (fee, zip233_amount) in (arb_zatoshis(), arb_zatoshis())
+                .prop_filter("an explicit amount is nonzero", |(fee, zip233_amount)| {
+                    *fee != Zatoshis::ZERO || *zip233_amount != Zatoshis::ZERO
+                }),
+            lock_time in any::<u32>(),
+            expiry_height in any::<u32>(),
+        ) {
+            let branch = BranchId::Nu6_3;
+            let params = LocalNetwork::new(&[]).expect("no upgrade is scheduled");
+            let parts = PcztParts::from_parts(
+                params,
+                version,
+                branch,
+                lock_time,
+                BlockHeight::from_u32(expiry_height),
+                None,
+                None,
+                None,
+                None,
+            )
+            .with_v7_amounts(fee, zip233_amount);
+
+            let result = Creator::build_from_parts(parts);
+
+            prop_assert!(matches!(result, Err(Error::UnrepresentableAmounts)));
+        }
     }
 
     #[cfg(feature = "zcp-builder")]

@@ -5,7 +5,6 @@ use ::transparent::{
     bundle as transparent,
     sighash::{SighashPolicy, SighashType},
 };
-#[cfg(feature = "unstable-pczt-v3")]
 use ::transparent::{
     builder::PqInputInfo,
     bundle::pq::{self, verification::BonsaiSignatureChecker},
@@ -52,7 +51,6 @@ use zcash_protocol::{
 };
 use zcash_script::script::{self, Evaluable};
 
-#[cfg(feature = "unstable-pczt-v3")]
 use {
     ::transparent::builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
     ::transparent::pczt::{PqSignatureStatus, SpendFinalizerError, VerifyError},
@@ -70,8 +68,7 @@ use {
     zpq_blake2_160::{KeyMode, SigningKey},
 };
 
-/// The PCZT magic followed by the little-endian V3 encoding version.
-#[cfg(all(feature = "zip-48", feature = "unstable-pczt-v3"))]
+#[cfg(feature = "zip-48")]
 use {
     ::transparent::pczt::PqKeyOrigin as PcztPqKeyOrigin,
     pczt::zip48::pq::{PqPolicyInput, PqPolicyOutput, verify_pq_policy},
@@ -83,7 +80,7 @@ use {
     zip32::{AccountId, fingerprint::SeedFingerprint},
 };
 
-#[cfg(feature = "unstable-pczt-v3")]
+/// The PCZT magic followed by the little-endian V3 encoding version.
 const V3_HEADER: &[u8; 8] = b"PCZT\x03\x00\x00\x00";
 
 static ORCHARD_PROVING_KEY: OnceLock<orchard::circuit::ProvingKey> = OnceLock::new();
@@ -539,7 +536,6 @@ fn transparent_p2sh_multisig_to_orchard() {
 }
 
 #[test]
-#[cfg(feature = "unstable-pczt-v3")]
 fn v7_extractor_rejects_oversized_import() {
     const OUTPUT_COUNT: usize = 60_000;
     /// A P2PKH output has an eight-byte value, one-byte script length, and 25-byte script.
@@ -692,9 +688,7 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
             MemoBytes::empty(),
         )
         .unwrap();
-    #[cfg(feature = "unstable-pczt-v3")]
     let pq_recipient = pq::bonsai::PublicKey::from_array([3; pq::bonsai::PUBLIC_KEY_BYTES]);
-    #[cfg(feature = "unstable-pczt-v3")]
     builder.add_transparent_pq_output(pq::Output::new(
         Zatoshis::const_from_u64(50_000),
         pq::Scheme::BONSAI,
@@ -706,15 +700,7 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
         .add_ironwood_output::<zip317::FeeRule>(
             Some(ironwood_fvk.to_ovk(zip32::Scope::Internal)),
             recipient,
-            (Zatoshis::const_from_u64(
-                900_000
-                    - if cfg!(feature = "unstable-pczt-v3") {
-                        50_000
-                    } else {
-                        0
-                    },
-            ) - fee)
-                .unwrap(),
+            (Zatoshis::const_from_u64(900_000 - 50_000) - fee).unwrap(),
             MemoBytes::empty(),
         )
         .unwrap();
@@ -724,18 +710,14 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
 
     // Create the base PCZT.
     let pczt = Creator::build_from_parts(pczt_parts).unwrap();
-    #[cfg(feature = "unstable-pczt-v3")]
-    {
-        check_v3_round_trip(&pczt);
-        assert_eq!(pczt.transparent().pq_outputs().len(), 1);
-    }
+    check_v3_round_trip(&pczt);
+    assert_eq!(pczt.transparent().pq_outputs().len(), 1);
     let txid = pczt.txid().unwrap();
 
     // Finalize the I/O.
     let pczt = IoFinalizer::new(pczt)
         .finalize_io(UnwrapErr(SysRng))
         .unwrap();
-    #[cfg(feature = "unstable-pczt-v3")]
     check_v3_round_trip(&pczt);
 
     // Create proofs.
@@ -744,7 +726,6 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
         .create_ironwood_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
         .unwrap()
         .finish();
-    #[cfg(feature = "unstable-pczt-v3")]
     check_v3_round_trip(&pczt);
 
     // If we only sign with one of the signers, we can't finalize spends.
@@ -773,7 +754,6 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
         signer.sign_transparent(0, sk).unwrap();
     }
     let pczt = signer.finish();
-    #[cfg(feature = "unstable-pczt-v3")]
     check_v3_round_trip(&pczt);
 
     // Low-level signing rejects non-ALL v7 metadata returned by a callback.
@@ -800,7 +780,6 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
 
     // Finalize spends. This will pick 2 of the signatures to use in the P2SH scriptSig.
     let pczt = SpendFinalizer::new(pczt).finalize_spends().unwrap();
-    #[cfg(feature = "unstable-pczt-v3")]
     check_v3_round_trip(&pczt);
 
     // Grab the transaction's effects here, as it's easier.
@@ -823,14 +802,11 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
 
     // Validate the transaction.
     let bundle = tx.transparent_bundle().unwrap();
-    #[cfg(feature = "unstable-pczt-v3")]
-    {
-        assert_eq!(bundle.pq_outputs().len(), 1);
-        assert_eq!(
-            *bundle.pq_outputs()[0].commitment(),
-            pq::Commitment::from_body(&pq_recipient.single_key_body())
-        );
-    }
+    assert_eq!(bundle.pq_outputs().len(), 1);
+    assert_eq!(
+        *bundle.pq_outputs()[0].commitment(),
+        pq::Commitment::from_body(&pq_recipient.single_key_body())
+    );
     assert_eq!(bundle.vin().len(), 1);
     let txin = bundle.vin().first().unwrap();
     // The scriptSig is OP_0, the two signatures the Finalizer chose, then the
@@ -875,7 +851,6 @@ fn v7_transparent_p2sh_multisig_to_ironwood() {
 }
 
 #[test]
-#[cfg(feature = "unstable-pczt-v3")]
 fn v7_mixed_input_lock_time_uses_both_lists() {
     struct Requirement {
         height: Option<u32>,
@@ -906,7 +881,6 @@ fn v7_mixed_input_lock_time_uses_both_lists() {
 }
 
 #[test]
-#[cfg(feature = "unstable-pczt-v3")]
 fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
     let params = nu8_test_network();
     let account_sk =
@@ -1159,10 +1133,8 @@ fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
 }
 
 /// A [`PqSigner`] that holds one Bonsai signing key in memory.
-#[cfg(feature = "unstable-pczt-v3")]
 struct OneKeyPqSigner(SigningKey);
 
-#[cfg(feature = "unstable-pczt-v3")]
 impl PqSigner for OneKeyPqSigner {
     type Error = Infallible;
 
@@ -1185,7 +1157,6 @@ impl PqSigner for OneKeyPqSigner {
 /// A 2-of-3 threshold coin over the Bonsai keys of three members. Two members sign separate
 /// copies of the PCZT, and the combined PCZT finalizes into a spend that verifies.
 #[test]
-#[cfg(feature = "unstable-pczt-v3")]
 fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
     let params = nu8_test_network();
     let member = |id: u8| {
@@ -1340,7 +1311,7 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
 /// each cosigner's key; each cosigner checks the encoded PCZT against the policy and signs the
 /// selections that the check returns; the combined PCZT finalizes.
 #[test]
-#[cfg(all(feature = "zip-48", feature = "unstable-pczt-v3"))]
+#[cfg(feature = "zip-48")]
 fn v7_pq_policy_spend_checked_and_signed_by_each_cosigner_finalizes() {
     let params = nu8_test_network();
     let network = params.network_type();
@@ -2057,7 +2028,6 @@ fn check_v2_round_trip(pczt: &Pczt) {
 }
 
 /// Checks the V7-only V3 header and lossless transport.
-#[cfg(feature = "unstable-pczt-v3")]
 fn check_v3_round_trip(pczt: &Pczt) {
     assert!(v1::Pczt::try_from(pczt.clone()).is_err());
     assert!(v2::Pczt::try_from(pczt.clone()).is_err());
@@ -2690,7 +2660,6 @@ fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
         .expect("the activation heights are in activation order")
 }
 
-#[cfg(feature = "unstable-pczt-v3")]
 #[test]
 fn v7_zip233_only_output_can_be_finalized_signed_and_extracted() {
     let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
@@ -3027,7 +2996,6 @@ fn v7_pczt_signs_each_action_and_binding_over_its_own_digest() {
         .unwrap()
         .finish();
     let pczt = SpendFinalizer::new(pczt).finalize_spends().unwrap();
-    #[cfg(feature = "unstable-pczt-v3")]
     check_v3_round_trip(&pczt);
 
     let tx = TransactionExtractor::new(pczt).extract(rng).unwrap();
@@ -3958,7 +3926,7 @@ fn builder_can_defer_anchors_until_proving() {
 }
 
 #[test]
-#[cfg(all(feature = "unstable-pczt-v3", zcash_unstable = "nutachyon"))]
+#[cfg(zcash_unstable = "nutachyon")]
 fn v7_builder_preserves_explicit_fee_with_deferred_anchors() {
     let tx = check_deferred_anchor_workflow(
         nu8_test_network()
@@ -3976,7 +3944,6 @@ fn check_deferred_anchor_workflow(
     params: zcash_protocol::local_consensus::LocalNetwork,
 ) -> zcash_primitives::transaction::Transaction {
     let transport = |pczt: Pczt| {
-        #[cfg(feature = "unstable-pczt-v3")]
         if *pczt.global().tx_version() == zcash_protocol::constants::V7_TX_VERSION {
             check_v3_round_trip(&pczt);
             return Pczt::parse(&pczt.serialize().unwrap()).unwrap();
@@ -4083,7 +4050,6 @@ fn check_deferred_anchor_workflow(
     } = builder
         .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
         .unwrap();
-    #[cfg(feature = "unstable-pczt-v3")]
     if pczt_parts.version == zcash_primitives::transaction::TxVersion::V7 {
         assert_eq!(pczt_parts.fee(), expected_fee);
         assert_eq!(pczt_parts.zip233_amount(), Zatoshis::ZERO);
@@ -4164,7 +4130,6 @@ fn check_deferred_anchor_workflow(
         .extract(UnwrapErr(SysRng))
         .unwrap();
     assert_eq!(tx.expiry_height(), expected_expiry_height);
-    #[cfg(feature = "unstable-pczt-v3")]
     if tx.version() == zcash_primitives::transaction::TxVersion::V7 {
         assert_eq!(tx.fee_amount(), Some(expected_fee));
         assert_eq!(tx.zip233_amount(), Zatoshis::ZERO);
