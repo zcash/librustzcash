@@ -295,120 +295,62 @@ mod pq_policy_tests {
         pczt::SpendFinalizerError,
         sighash::{SighashPolicy, SighashType},
     };
+    use proptest::prelude::*;
     use zcash_protocol::{
         PoolType,
         consensus::{BlockHeight, BranchId},
+        constants::testnet::COIN_TYPE,
+        value::MAX_MONEY,
     };
     use zpq_blake2_160::{KeyMode, SigningKey};
 
     use super::{Error, SpendFinalizer};
     use crate::{
-        ExtractError, PqSignatureStatusError, ValidationError,
+        ExtractError, Pczt, PqSignatureStatusError, ValidationError,
         orchard::testing::dummy_action,
         roles::{creator::Creator, signer::Signer},
         transparent::PqInput,
     };
 
-    #[test]
-    fn pq_finalization_rejects_a_negative_v7_shielded_delta() {
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
-            .unwrap()
-            .build()
-            .unwrap();
-        pczt.transparent.pq_inputs.push(PqInput {
-            prevout_txid: [1; 32],
-            prevout_index: 0,
-            sequence: None,
-            required_time_lock_time: None,
-            required_height_lock_time: None,
-            input_script: None,
-            value: 0,
-            format: 0,
-            scheme: 1,
-            commitment: [2; 32],
-            body: None,
-            partial_signatures: BTreeMap::new(),
-            key_origins: BTreeMap::new(),
-            proprietary: BTreeMap::new(),
-        });
-        pczt.orchard.actions.push(dummy_action());
-        pczt.orchard.value_sum = (1, true);
-        assert!(matches!(
-            pczt.pq_signature_status(),
-            Err(PqSignatureStatusError::Extract(ExtractError::InvalidPczt(
-                ValidationError::NegativeShieldedBalance(PoolType::ORCHARD)
-            )))
-        ));
-        assert!(matches!(
-            SpendFinalizer::new(pczt).finalize_spends(),
-            Err(Error::InvalidPczt(
-                ValidationError::NegativeShieldedBalance(PoolType::ORCHARD)
-            ))
-        ));
+    /// The expiry height that means that the transaction does not expire.
+    const NO_EXPIRY: BlockHeight = BlockHeight::from_u32(0);
+
+    /// The number of signatures that the threshold body of the surplus test requires, of
+    /// its three keys.
+    const REQUIRED_SIGNATURES: u8 = 2;
+
+    /// Bytes that are not a valid Bonsai signature for any key and digest.
+    const INVALID_SIGNATURE: [u8; bonsai::SIGNATURE_BYTES] = [0; bonsai::SIGNATURE_BYTES];
+
+    /// Generates the secret and the public seed of a Bonsai signing key.
+    fn arb_key_seed()
+    -> impl Strategy<Value = ([u8; bonsai::SECRET_BYTES], [u8; bonsai::PUBLIC_SEED_BYTES])> {
+        (
+            any::<[u8; bonsai::SECRET_BYTES]>(),
+            any::<[u8; bonsai::PUBLIC_SEED_BYTES]>(),
+        )
     }
 
-    #[test]
-    fn pq_finalization_respects_sighash_policy() {
-        let key = SigningKey::from_seed(KeyMode::Regular, &mut [3; 40], [4; 20]);
-        let body = bonsai::PublicKey::from_array(key.public_key()).single_key_body();
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
-            .unwrap()
-            .build()
-            .unwrap();
-        pczt.transparent.pq_inputs.push(pq_input(0, body.to_vec()));
-        let status = pczt.pq_signature_status().unwrap();
-        assert_eq!(status.len(), 1);
-        assert_eq!(status[0].required(), 1);
-        assert!(status[0].signed_keys().is_empty());
-        assert_eq!(
-            status[0].missing_keys(),
-            &[bonsai::PublicKey::from_array(key.public_key())]
-        );
-        assert!(!status[0].is_complete());
-
-        let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(0).unwrap();
-        let signature = key.sign(&digest, SIGNING_CONTEXT).unwrap();
-        pczt.transparent.pq_inputs[0]
-            .partial_signatures
-            .insert(key.public_key(), signature);
-        for policy in [
-            SighashPolicy::EMPTY,
-            SighashPolicy::EMPTY.permitting(SighashType::NONE),
-        ] {
-            assert!(matches!(
-                SpendFinalizer::new(pczt.clone())
-                    .with_sighash_policy(policy)
-                    .finalize_spends(),
-                Err(Error::TransparentFinalize(
-                    ::transparent::pczt::SpendFinalizerError::DisallowedSighashType(
-                        SighashType::ALL
-                    )
-                ))
-            ));
-        }
-        let status = pczt.pq_signature_status().unwrap();
-        assert_eq!(
-            status[0].signed_keys(),
-            &[bonsai::PublicKey::from_array(key.public_key())]
-        );
-        assert!(status[0].missing_keys().is_empty());
-        assert!(status[0].is_complete());
-        assert!(
-            SpendFinalizer::new(pczt)
-                .with_sighash_policy(SighashPolicy::ANY)
-                .finalize_spends()
-                .unwrap()
-                .transparent
-                .pq_inputs[0]
-                .input_script
-                .is_some()
-        );
+    /// Returns the signing key with the given secret and public seed.
+    fn signing_key(
+        (mut secret, public_seed): ([u8; bonsai::SECRET_BYTES], [u8; bonsai::PUBLIC_SEED_BYTES]),
+    ) -> SigningKey {
+        SigningKey::from_seed(KeyMode::Regular, &mut secret, public_seed)
     }
 
-    /// A zero-valued PQ input. The index distinguishes outpoints in multi-input tests.
-    fn pq_input(prevout_index: u32, body: Vec<u8>) -> PqInput {
+    /// Returns an empty version 7 PCZT for the testnet.
+    fn empty_v7_pczt() -> Pczt {
+        Creator::new_v7(BranchId::Nu8, NO_EXPIRY, COIN_TYPE)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    /// A zero-valued PQ input with the body `body`. The index distinguishes outpoints in
+    /// multi-input tests.
+    fn pq_input(prevout_txid: [u8; 32], prevout_index: u32, body: Vec<u8>) -> PqInput {
         PqInput {
-            prevout_txid: [1; 32],
+            prevout_txid,
             prevout_index,
             sequence: None,
             required_time_lock_time: None,
@@ -425,107 +367,213 @@ mod pq_policy_tests {
         }
     }
 
+    proptest! {
+        #[test]
+        fn pq_finalization_rejects_a_negative_v7_shielded_delta(
+            prevout_txid in any::<[u8; 32]>(),
+            commitment in any::<[u8; 32]>(),
+            orchard_deficit in 1..=MAX_MONEY,
+        ) {
+            let mut pczt = empty_v7_pczt();
+            pczt.transparent.pq_inputs.push(PqInput {
+                prevout_txid,
+                prevout_index: 0,
+                sequence: None,
+                required_time_lock_time: None,
+                required_height_lock_time: None,
+                input_script: None,
+                value: 0,
+                format: Format::V0.to_byte(),
+                scheme: Scheme::BONSAI.to_byte(),
+                commitment,
+                body: None,
+                partial_signatures: BTreeMap::new(),
+                key_origins: BTreeMap::new(),
+                proprietary: BTreeMap::new(),
+            });
+            pczt.orchard.actions.push(dummy_action());
+            pczt.orchard.value_sum = (orchard_deficit, true);
+
+            let status = pczt.pq_signature_status();
+            let finalized = SpendFinalizer::new(pczt).finalize_spends();
+
+            prop_assert!(matches!(
+                status,
+                Err(PqSignatureStatusError::Extract(ExtractError::InvalidPczt(
+                    ValidationError::NegativeShieldedBalance(PoolType::ORCHARD)
+                )))
+            ));
+            prop_assert!(matches!(
+                finalized,
+                Err(Error::InvalidPczt(
+                    ValidationError::NegativeShieldedBalance(PoolType::ORCHARD)
+                ))
+            ));
+        }
+
+        #[test]
+        fn pq_finalization_respects_sighash_policy(
+            key_seed in arb_key_seed(),
+            prevout_txid in any::<[u8; 32]>(),
+        ) {
+            let key = signing_key(key_seed);
+            let exp_key = bonsai::PublicKey::from_array(key.public_key());
+            let body = exp_key.single_key_body();
+            let mut pczt = empty_v7_pczt();
+            pczt.transparent.pq_inputs.push(pq_input(prevout_txid, 0, body.to_vec()));
+
+            let unsigned = pczt.pq_signature_status().unwrap();
+
+            prop_assert_eq!(unsigned.len(), 1);
+            prop_assert_eq!(unsigned[0].required(), 1);
+            prop_assert!(unsigned[0].signed_keys().is_empty());
+            prop_assert_eq!(unsigned[0].missing_keys(), &[exp_key]);
+            prop_assert!(!unsigned[0].is_complete());
+
+            let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(0).unwrap();
+            let signature = key.sign(&digest, SIGNING_CONTEXT).unwrap();
+            pczt.transparent.pq_inputs[0]
+                .partial_signatures
+                .insert(key.public_key(), signature);
+            for policy in [
+                SighashPolicy::EMPTY,
+                SighashPolicy::EMPTY.permitting(SighashType::NONE),
+            ] {
+                let finalized = SpendFinalizer::new(pczt.clone())
+                    .with_sighash_policy(policy)
+                    .finalize_spends();
+                prop_assert!(matches!(
+                    finalized,
+                    Err(Error::TransparentFinalize(
+                        SpendFinalizerError::DisallowedSighashType(SighashType::ALL)
+                    ))
+                ));
+            }
+
+            let signed = pczt.pq_signature_status().unwrap();
+            let finalized = SpendFinalizer::new(pczt)
+                .with_sighash_policy(SighashPolicy::ANY)
+                .finalize_spends()
+                .unwrap();
+
+            prop_assert_eq!(signed[0].signed_keys(), &[exp_key]);
+            prop_assert!(signed[0].missing_keys().is_empty());
+            prop_assert!(signed[0].is_complete());
+            prop_assert!(finalized.transparent.pq_inputs[0].input_script.is_some());
+        }
+
+        #[test]
+        fn pq_signature_status_verifies_surplus_signatures_for_each_input(
+            member_seeds in [arb_key_seed(), arb_key_seed(), arb_key_seed()],
+            outsider_seed in arb_key_seed(),
+            prevout_txid in any::<[u8; 32]>(),
+        ) {
+            let members = member_seeds.map(signing_key);
+            let member_keys = members
+                .iter()
+                .map(|key| bonsai::PublicKey::from_array(key.public_key()))
+                .collect::<Vec<_>>();
+            let threshold = ThresholdBody::new(REQUIRED_SIGNATURES, member_keys);
+            // Two equal keys among the three random ones are vanishingly rare.
+            prop_assume!(threshold.is_ok());
+            let threshold = threshold.unwrap();
+            let outsider = signing_key(outsider_seed);
+            let [_, _, surplus_key] = *threshold.keys() else {
+                unreachable!("the body has three keys");
+            };
+            let mut pczt = empty_v7_pczt();
+            pczt.transparent.pq_inputs = vec![
+                pq_input(prevout_txid, 0, surplus_key.single_key_body().to_vec()),
+                pq_input(prevout_txid, 1, threshold.to_body().0),
+            ];
+            let signer = Signer::new(pczt.clone()).unwrap();
+            let first_digest = signer.pq_sighash(0).unwrap();
+            let second_digest = signer.pq_sighash(1).unwrap();
+            prop_assert_ne!(first_digest, second_digest);
+            for key in &members {
+                pczt.transparent.pq_inputs[1].partial_signatures.insert(
+                    key.public_key(),
+                    key.sign(&second_digest, SIGNING_CONTEXT).unwrap(),
+                );
+            }
+            let surplus_signer = members
+                .iter()
+                .find(|key| &key.public_key() == surplus_key.as_bytes())
+                .unwrap();
+            let first_signature = surplus_signer.sign(&first_digest, SIGNING_CONTEXT).unwrap();
+            pczt.transparent.pq_inputs[0]
+                .partial_signatures
+                .insert(*surplus_key.as_bytes(), first_signature);
+            // An unrelated signature, even one that fails verification, does not count.
+            pczt.transparent.pq_inputs[1]
+                .partial_signatures
+                .insert(outsider.public_key(), INVALID_SIGNATURE);
+
+            let statuses = pczt.pq_signature_status().unwrap();
+            let finalized = SpendFinalizer::new(pczt.clone()).finalize_spends();
+
+            prop_assert_eq!(statuses.len(), 2);
+            prop_assert_eq!(statuses[0].required(), 1);
+            prop_assert_eq!(statuses[0].signed_keys(), &[surplus_key]);
+            prop_assert!(statuses[0].is_complete());
+            prop_assert_eq!(statuses[1].required(), REQUIRED_SIGNATURES);
+            prop_assert_eq!(statuses[1].signed_keys(), threshold.keys());
+            prop_assert!(statuses[1].missing_keys().is_empty());
+            prop_assert!(statuses[1].is_complete());
+            prop_assert!(finalized.is_ok());
+
+            // The last key supplies a genuine signature, but for the first input's digest.
+            pczt.transparent.pq_inputs[1]
+                .partial_signatures
+                .insert(*surplus_key.as_bytes(), first_signature);
+
+            let status = pczt.pq_signature_status();
+            let finalized = SpendFinalizer::new(pczt).finalize_spends();
+
+            prop_assert!(matches!(
+                status,
+                Err(PqSignatureStatusError::Input {
+                    index: 1,
+                    error: SpendFinalizerError::InvalidPqSignature { input_index: 1, key },
+                }) if key == surplus_key
+            ),
+                "{:?}",
+                status
+            );
+            prop_assert!(matches!(
+                finalized,
+                Err(Error::TransparentFinalize(
+                    SpendFinalizerError::InvalidPqSignature { input_index: 1, key }
+                )) if key == surplus_key
+            ),
+                "{:?}",
+                finalized
+            );
+        }
+    }
+
     #[test]
     fn pq_signature_status_checks_effects_without_pq_inputs() {
-        let coin_type = zcash_protocol::constants::testnet::COIN_TYPE;
-        let mut pczt = Creator::new(BranchId::Nu8.into(), 0, coin_type, None, None)
+        let expiry_height = u32::from(NO_EXPIRY);
+        let mut pczt = Creator::new(BranchId::Nu8.into(), expiry_height, COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();
+
         let status = pczt.pq_signature_status().unwrap();
+
         assert!(status.is_empty());
 
         const INVALID_VERSION_GROUP_ID: u32 = 0;
         pczt.global.version_group_id = INVALID_VERSION_GROUP_ID;
+
+        let status = pczt.pq_signature_status();
+
         assert!(matches!(
-            pczt.pq_signature_status(),
+            status,
             Err(PqSignatureStatusError::Extract(
                 ExtractError::UnsupportedTxVersion { .. }
             ))
-        ));
-    }
-
-    #[test]
-    fn pq_signature_status_verifies_surplus_signatures_for_each_input() {
-        let signing_key = |id| {
-            SigningKey::from_seed(
-                KeyMode::Regular,
-                &mut [id; bonsai::SECRET_BYTES],
-                [id; bonsai::PUBLIC_SEED_BYTES],
-            )
-        };
-        let members = [signing_key(1), signing_key(2), signing_key(3)];
-        let outsider = signing_key(4);
-        let threshold = ThresholdBody::new(
-            2,
-            members
-                .iter()
-                .map(|key| bonsai::PublicKey::from_array(key.public_key()))
-                .collect(),
-        )
-        .unwrap();
-        let [_, _, surplus_key] = *threshold.keys() else {
-            unreachable!("the body has three keys");
-        };
-        let coin_type = zcash_protocol::constants::testnet::COIN_TYPE;
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), coin_type)
-            .unwrap()
-            .build()
-            .unwrap();
-        pczt.transparent.pq_inputs = vec![
-            pq_input(0, surplus_key.single_key_body().to_vec()),
-            pq_input(1, threshold.to_body().0),
-        ];
-        let signer = Signer::new(pczt.clone()).unwrap();
-        let first_digest = signer.pq_sighash(0).unwrap();
-        let second_digest = signer.pq_sighash(1).unwrap();
-        assert_ne!(first_digest, second_digest);
-        for key in &members {
-            pczt.transparent.pq_inputs[1].partial_signatures.insert(
-                key.public_key(),
-                key.sign(&second_digest, SIGNING_CONTEXT).unwrap(),
-            );
-        }
-        let surplus_signer = members
-            .iter()
-            .find(|key| &key.public_key() == surplus_key.as_bytes())
-            .unwrap();
-        let first_signature = surplus_signer.sign(&first_digest, SIGNING_CONTEXT).unwrap();
-        pczt.transparent.pq_inputs[0]
-            .partial_signatures
-            .insert(*surplus_key.as_bytes(), first_signature);
-        // An unrelated signature, even one that fails verification, does not count.
-        pczt.transparent.pq_inputs[1]
-            .partial_signatures
-            .insert(outsider.public_key(), [0; bonsai::SIGNATURE_BYTES]);
-
-        let statuses = pczt.pq_signature_status().unwrap();
-        assert_eq!(statuses.len(), 2);
-        assert_eq!(statuses[0].required(), 1);
-        assert_eq!(statuses[0].signed_keys(), &[surplus_key]);
-        assert!(statuses[0].is_complete());
-        assert_eq!(statuses[1].required(), 2);
-        assert_eq!(statuses[1].signed_keys(), threshold.keys());
-        assert!(statuses[1].missing_keys().is_empty());
-        assert!(statuses[1].is_complete());
-        assert!(SpendFinalizer::new(pczt.clone()).finalize_spends().is_ok());
-
-        // The last key supplies a genuine signature, but for the first input's digest.
-        pczt.transparent.pq_inputs[1]
-            .partial_signatures
-            .insert(*surplus_key.as_bytes(), first_signature);
-        assert!(matches!(
-            pczt.pq_signature_status(),
-            Err(PqSignatureStatusError::Input {
-                index: 1,
-                error: SpendFinalizerError::InvalidPqSignature { input_index: 1, key },
-            }) if key == surplus_key
-        ));
-        assert!(matches!(
-            SpendFinalizer::new(pczt).finalize_spends(),
-            Err(Error::TransparentFinalize(
-                SpendFinalizerError::InvalidPqSignature { input_index: 1, key }
-            )) if key == surplus_key
         ));
     }
 }
