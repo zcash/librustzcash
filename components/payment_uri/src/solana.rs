@@ -113,6 +113,10 @@ impl SolanaTransactionRequest {
 ///   unescaped `?` is ambiguous with the outer URI's own query string, so it must be
 ///   percent-encoded as above instead)
 /// - a `recipient`, `spl-token`, or `reference` value that isn't a well-formed base58 public key
+/// - an `amount` that no native-SOL or SPL transfer amount can carry: more than nine decimal
+///   places for native SOL (lamports are the smallest unit), or a value that exceeds a `u64`
+///   in base units at its own precision for an SPL token (whose mint decimals are not in the
+///   URI)
 pub(crate) fn parse(input: &str) -> Result<SolanaRequest, Error> {
     let (_, payload) = input.split_once(':').ok_or(Error::MissingScheme)?;
     let decoded_payload = decode(payload)?;
@@ -161,11 +165,19 @@ pub(crate) fn parse(input: &str) -> Result<SolanaRequest, Error> {
         }
     }
 
-    if let Some(amount) = amount.as_ref()
-        && spl_token.is_none()
-        && amount.atomic_value(SOL_DECIMAL_PLACES).is_none()
-    {
-        return Err(Error::InvalidAmount(amount.to_string()));
+    if let Some(amount) = amount.as_ref() {
+        // Native SOL has a fixed precision of nine decimal places (lamports). An SPL
+        // token's mint decimals are not part of the URI, so instead bound the amount to
+        // what a `u64` base-unit transfer amount can carry at some precision (see
+        // `DecimalAmount::fits_u64_base_units`).
+        let representable = if spl_token.is_some() {
+            amount.fits_u64_base_units()
+        } else {
+            amount.atomic_value(SOL_DECIMAL_PLACES).is_some()
+        };
+        if !representable {
+            return Err(Error::InvalidAmount(amount.to_string()));
+        }
     }
 
     Ok(SolanaRequest::Transfer(SolanaTransferRequest {
