@@ -228,6 +228,7 @@ pub fn transfer_to_account_pq(
             &decoded,
         )
         .unwrap()[0];
+    assert_eq!(st.wallet().get_tx_height(txid).unwrap(), None);
     let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
     assert_eq!(tx.version(), TxVersion::V7);
     let transparent = tx.transparent_bundle().unwrap();
@@ -235,6 +236,12 @@ pub fn transfer_to_account_pq(
     assert!(transparent.pq_inputs().is_empty());
     let exp_output = receiver_output(&pq_receiver(), exp_paid);
     assert_eq!(transparent.pq_outputs(), &[exp_output]);
+
+    // An unmined payment counts as issuance.
+    let next_address = st
+        .wallet_mut()
+        .get_next_available_address(account.id(), UnifiedAddressRequest::PQ_P2SH_ONLY);
+    assert!(next_address.is_err(), "the PQ issue window should be full");
 }
 
 /// Checks missing-receiver, exact-source, fee shortfall, and locked transparent input errors.
