@@ -22,17 +22,13 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use zcash_script::{
-    Opcode, op,
-    opcode::{Bad, PossiblyBad, PushValue, push_value::LargeValue},
-    pattern::push_num,
-    pq::{OP_CHECKPQSIG, OP_CHECKPQSIGADD, Push},
-    pv,
-    script::{self, Evaluable},
+    pq::{BodyError, BodyParseError, Push, parse_threshold_body, threshold_body},
+    script,
 };
 
 use super::{
     Commitment,
-    bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES, SIGNATURE_PUSH_BYTES},
+    bonsai::{PublicKey, SIGNATURE_BYTES, SIGNATURE_PUSH_BYTES, SIZES},
 };
 
 /// The most keys that a threshold body can have: `MaxCosigners` of the draft Revision 1 of
@@ -135,22 +131,33 @@ impl fmt::Display for ThresholdBodyError {
 
 impl core::error::Error for ThresholdBodyError {}
 
-// A key fits in a push of `zcash_script`, so `push_key` cannot fail.
-const _: () = assert!(PUBLIC_KEY_BYTES <= LargeValue::MAX_SIZE);
-
-/// Returns the shortest push of `key`: a direct push of its 40 bytes.
-fn push_key(key: &PublicKey) -> PossiblyBad {
-    let push = pv::push_value(key.as_bytes()).expect("a key fits in a push, as asserted above");
-    PossiblyBad::from(push)
+/// The script of the threshold template with the threshold `required` and the keys `keys`,
+/// in the order given.
+fn template_in_order(required: u8, keys: &[PublicKey]) -> Result<script::Code, BodyError> {
+    let keys: Vec<_> = keys.iter().map(PublicKey::as_bytes).collect();
+    threshold_body(required, &keys, SIZES)
 }
 
-/// Returns the check opcode of the key entry at `position` in a threshold body:
-/// `OP_CHECKPQSIG` for the first key, and `OP_CHECKPQSIGADD` for each other key.
-fn check_opcode(position: usize) -> u8 {
-    if position == 0 {
-        OP_CHECKPQSIG
-    } else {
-        OP_CHECKPQSIGADD
+/// Returns the [`ThresholdBodyError`] for the error of reading a threshold body.
+///
+/// The key count is checked before the threshold, as [`ThresholdBody::new`] checks it.
+fn parse_error(error: BodyParseError) -> ThresholdBodyError {
+    match error {
+        BodyParseError::Refused(
+            BodyError::TooFewKeys { count } | BodyError::TooManyKeys { count },
+        ) => ThresholdBodyError::KeyCount(count),
+        BodyParseError::Refused(BodyError::Threshold { keys, .. })
+            if !(MIN_KEYS..=MAX_KEYS).contains(&keys) =>
+        {
+            ThresholdBodyError::KeyCount(keys)
+        }
+        BodyParseError::Refused(BodyError::Threshold { threshold, keys }) => {
+            ThresholdBodyError::Required {
+                required: threshold,
+                keys,
+            }
+        }
+        _ => ThresholdBodyError::NotThresholdBody,
     }
 }
 
@@ -200,13 +207,15 @@ impl ThresholdBody {
     /// # Errors
     ///
     /// - [`ThresholdBodyError::NotThresholdBody`] if `body` does not follow the template
-    ///   exactly, with the shortest push of the threshold and no other bytes.
-    /// - [`ThresholdBodyError::NotThresholdBody`] also if the threshold is 0 or more than
-    ///   [`MAX_KEYS`].
+    ///   exactly, with Bonsai keys, the shortest push of the threshold and no other bytes,
+    ///   or if it is longer than [`MAX_BODY_BYTES`].
     /// - [`ThresholdBodyError::KeyCount`] if `body` holds fewer than [`MIN_KEYS`] keys or
     ///   more than [`MAX_KEYS`] keys.
     /// - [`ThresholdBodyError::DuplicateKey`] if a key occurs twice.
-    /// - [`ThresholdBodyError::Required`] if the threshold is more than the number of keys.
+    /// - [`ThresholdBodyError::Required`] if the threshold is 0 or more than the number of
+    ///   keys.
+    ///
+    /// [`MAX_BODY_BYTES`]: zcash_script::pq::MAX_BODY_BYTES
     pub fn parse(body: &script::Code) -> Result<Self, ThresholdBodyError> {
         Self::parse_bytes(&body.0)
     }
@@ -214,68 +223,14 @@ impl ThresholdBody {
     /// Parses the script with the bytes `body` as a threshold body, as [`Self::parse`]
     /// does. A caller that holds the body as bytes uses this to parse it without a copy.
     pub(crate) fn parse_bytes(body: &[u8]) -> Result<Self, ThresholdBodyError> {
-        let not_threshold = ThresholdBodyError::NotThresholdBody;
-        let mut unparsed = body;
-        let mut opcodes = core::iter::from_fn(move || {
-            (!unparsed.is_empty()).then(|| {
-                let (opcode, rest) = PossiblyBad::parse(unparsed);
-                unparsed = rest;
-                opcode
-            })
-        });
-        // `body` can hold any number of key entries. The function counts them all, but it
-        // keeps at most `MAX_KEYS` keys, so the memory that it uses does not grow with
-        // `body`.
-        let mut keys = Vec::new();
-        let mut key_count = 0usize;
-        // Each key entry is a push and a check opcode. The threshold is a push followed by
-        // `OP_NUMEQUAL`, which ends the body.
-        let threshold = loop {
-            let push = match opcodes.next() {
-                Some(Ok(PossiblyBad::Good(Opcode::PushValue(push)))) => push,
-                _ => return Err(not_threshold),
-            };
-            match opcodes.next() {
-                Some(Ok(PossiblyBad::Bad(Bad::Unknown(check))))
-                    if check == check_opcode(key_count) =>
-                {
-                    // A key entry pushes the key directly, the shortest push of 40 bytes.
-                    let PushValue::LargeValue(LargeValue::PushdataBytelength(key)) = push else {
-                        return Err(not_threshold);
-                    };
-                    // Every key entry is checked, also past `MAX_KEYS` keys, so a malformed
-                    // entry is never reported as a key count.
-                    let key = PublicKey::from_bytes(key.as_slice()).map_err(|_| not_threshold)?;
-                    if key_count < MAX_KEYS {
-                        keys.push(key);
-                    }
-                    key_count += 1;
-                }
-                Some(Ok(PossiblyBad::Good(op::NUMEQUAL))) => break push,
-                _ => return Err(not_threshold),
-            }
-        };
-        if opcodes.next().is_some() {
-            return Err(not_threshold);
-        }
-        // The threshold is from 1 to `MAX_KEYS`, with its shortest push.
-        let required = threshold
-            .to_num()
-            .ok()
-            .and_then(|number| u8::try_from(number).ok())
-            .filter(|required| {
-                (1..=MAX_KEYS).contains(&usize::from(*required))
-                    && push_num(i64::from(*required)) == threshold
-            })
-            .ok_or(not_threshold)?;
-        // The template begins with a key entry.
-        if key_count == 0 {
-            return Err(not_threshold);
-        }
-        if key_count > MAX_KEYS {
-            return Err(ThresholdBodyError::KeyCount(key_count));
-        }
-        Self::checked(required, keys)
+        let parsed = parse_threshold_body(body, SIZES).map_err(parse_error)?;
+        let keys = parsed
+            .public_keys()
+            .iter()
+            .map(|key| PublicKey::from_bytes(key))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ThresholdBodyError::NotThresholdBody)?;
+        Self::checked(parsed.threshold(), keys)
     }
 
     /// Returns the number of signatures that a spend requires.
@@ -301,18 +256,10 @@ impl ThresholdBody {
 
     /// Returns the body script.
     pub fn to_body(&self) -> script::Code {
-        let key_entries = self.keys.iter().enumerate().flat_map(|(position, key)| {
-            [
-                push_key(key),
-                // `zcash_script` decodes the PQ check opcodes as unknown opcodes.
-                PossiblyBad::from(Bad::Unknown(check_opcode(position))),
-            ]
-        });
-        let threshold = [
-            PossiblyBad::from(push_num(i64::from(self.required))),
-            PossiblyBad::from(op::NUMEQUAL),
-        ];
-        script::Code(script::Component(key_entries.chain(threshold).collect::<Vec<_>>()).to_bytes())
+        template_in_order(self.required, &self.keys).expect(
+            "the keys are Bonsai keys, and their count and the threshold are within the limits \
+             of `zcash_script`'s template",
+        )
     }
 
     /// Returns the format-0 commitment to the body.
@@ -376,9 +323,27 @@ pub mod testing {
 
     use proptest::{collection, prelude::*};
 
+    use zcash_script::script;
+
     use super::{
-        MAX_KEYS, MIN_KEYS, PUBLIC_KEY_BYTES, PublicKey, ThresholdBody, ThresholdBodyError,
+        MAX_KEYS, MIN_KEYS, PublicKey, ThresholdBody, ThresholdBodyError, template_in_order,
     };
+    use crate::bundle::pq::bonsai::PUBLIC_KEY_BYTES;
+
+    /// Returns the threshold body that requires `required` signatures from `keys`, with the
+    /// keys in the order given.
+    ///
+    /// [`ThresholdBody::new`] sorts the keys, as the draft Revision 1 of ZIP 48 requires.
+    /// This builds the bodies with other key orders, which the consensus rules accept and a
+    /// ZIP 48 signer refuses.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `keys` and `required` are not a threshold body under the consensus rules:
+    /// from 2 to 200 keys, and a threshold from 1 to the smaller of the number of keys and 20.
+    pub fn threshold_body_in_order(required: u8, keys: &[PublicKey]) -> script::Code {
+        template_in_order(required, keys).expect("the caller passes a valid threshold body")
+    }
 
     /// Generates a threshold body with from [`MIN_KEYS`] to [`MAX_KEYS`] distinct keys and
     /// a threshold from 1 to the number of keys.
@@ -415,11 +380,14 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use alloc::{vec, vec::Vec};
 
-    use zcash_script::script;
+    use zcash_script::{pq::MAX_BODY_BYTES, script};
 
-    use super::{MAX_KEYS, NotEnoughSignatures, ThresholdBody, ThresholdBodyError};
+    use super::{
+        MAX_KEYS, NotEnoughSignatures, ThresholdBody, ThresholdBodyError,
+        testing::threshold_body_in_order,
+    };
     use crate::bundle::pq::bonsai::{PUBLIC_KEY_BYTES, PublicKey, SIGNATURE_BYTES};
 
     fn key(id: u8) -> PublicKey {
@@ -461,11 +429,7 @@ mod tests {
     #[test]
     fn parsing_keeps_the_order_of_the_body() {
         let sorted = ThresholdBody::new(1, vec![key(1), key(2)]).unwrap();
-        let mut bytes = sorted.to_body().0;
-        // Swap the two keys, keeping each entry's checking opcode in place.
-        bytes[1..=PUBLIC_KEY_BYTES].copy_from_slice(&[2; PUBLIC_KEY_BYTES]);
-        bytes[PUBLIC_KEY_BYTES + 3..2 * PUBLIC_KEY_BYTES + 3]
-            .copy_from_slice(&[1; PUBLIC_KEY_BYTES]);
+        let bytes = threshold_body_in_order(1, &[key(2), key(1)]).0;
         let parsed = parse(&bytes).unwrap();
         assert_eq!(parsed.keys(), [key(2), key(1)]);
         assert!(sorted.has_sorted_keys());
@@ -518,11 +482,20 @@ mod tests {
             parse(&malformed_last),
             Err(ThresholdBodyError::NotThresholdBody)
         );
-        // A script with thousands of entries gives the count of all its entries.
-        let far_too_many = vec![key(1); 5_000];
+        // A script with as many entries as a body can hold gives the count of its entries.
+        // An entry is a push of a key and a check opcode.
+        let entry_bytes = PUBLIC_KEY_BYTES + 2;
+        let most_entries = (MAX_BODY_BYTES - one.len() - 1) / entry_bytes;
+        let repeated = vec![key(1); most_entries];
+        assert_eq!(
+            parse(&template(&repeated, &one)),
+            Err(ThresholdBodyError::KeyCount(most_entries))
+        );
+        // A script longer than a body can be is not read.
+        let far_too_many = vec![key(1); most_entries + 1];
         assert_eq!(
             parse(&template(&far_too_many, &one)),
-            Err(ThresholdBodyError::KeyCount(5_000))
+            Err(ThresholdBodyError::NotThresholdBody)
         );
         assert_eq!(
             parse(&template(&[key(1), key(1)], &one)),
@@ -559,7 +532,13 @@ mod tests {
         assert_eq!(parse(&long_push), not);
         let mut zero = bytes[..bytes.len() - 2].to_vec();
         zero.extend_from_slice(&[0x00, 0x9c]);
-        assert_eq!(parse(&zero), not);
+        assert_eq!(
+            parse(&zero),
+            Err(ThresholdBodyError::Required {
+                required: 0,
+                keys: 3
+            })
+        );
         // `OP_1 OP_NUMEQUAL`: a threshold with no key entry.
         assert_eq!(parse(&[0x51, 0x9c]), not);
         // The first key pushed with `OP_PUSHDATA1` instead of its direct push.
