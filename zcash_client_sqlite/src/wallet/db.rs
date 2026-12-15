@@ -1637,7 +1637,9 @@ SELECT v_transactions.account_uuid           AS account_uuid,
        v_transactions.is_shielding           AS is_shielding,
        v_transactions.pool_crossing_value    AS pool_crossing_value,
        v_transactions.trust_status           AS trust_status,
-       v_transactions.zip318_kind            AS zip318_kind
+       v_transactions.zip318_kind            AS zip318_kind,
+       v_transactions.pq_spent               AS pq_spent,
+       v_transactions.pq_received            AS pq_received
 FROM v_transactions
 UNION ALL
 SELECT vmt.account_uuid          AS account_uuid,
@@ -1661,7 +1663,9 @@ SELECT vmt.account_uuid          AS account_uuid,
        0                         AS is_shielding,
        vmt.pool_crossing_value   AS pool_crossing_value,
        NULL                      AS trust_status,
-       vmt.zip318_kind           AS zip318_kind
+       vmt.zip318_kind           AS zip318_kind,
+       0                         AS pq_spent,
+       0                         AS pq_received
 FROM v_migration_transactions vmt";
 
 /// The history of transactions that affect the balance of each account in the wallet. The parent
@@ -1829,7 +1833,19 @@ SELECT accounts.uuid                AS account_uuid,
        -- exactly when this column is non-NULL.
        pool_crossings.crossing_value AS pool_crossing_value,
        transactions.trust_status,
-       transactions.zip318_kind
+       transactions.zip318_kind,
+       -- The transparent_received_outputs schema assigns coin_kind 1 to PQ coins.
+       (SELECT COALESCE(SUM(tro.value_zat), 0)
+        FROM transparent_received_output_spends tros
+        JOIN transparent_received_outputs tro ON tro.id = tros.transparent_received_output_id
+        WHERE tros.transaction_id = notes.transaction_id
+          AND tro.account_id = notes.account_id
+          AND tro.coin_kind = 1) AS pq_spent,
+       (SELECT COALESCE(SUM(tro.value_zat), 0)
+        FROM transparent_received_outputs tro
+        WHERE tro.transaction_id = notes.transaction_id
+          AND tro.account_id = notes.account_id
+          AND tro.coin_kind = 1) AS pq_received
 FROM notes
 JOIN accounts ON accounts.id = notes.account_id
 JOIN transactions ON transactions.id_tx = notes.transaction_id

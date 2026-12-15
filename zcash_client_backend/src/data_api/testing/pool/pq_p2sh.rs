@@ -6,12 +6,12 @@
 use std::convert::Infallible;
 
 use assert_matches::assert_matches;
-use transparent::{address::TransparentAddress, bundle::pq};
+use transparent::address::TransparentAddress;
 use zcash_address::{
     ZcashAddress,
     unified::{self, Encoding as _, PqP2shReceiver, PqScheme, Receiver, Revision, Uitem},
 };
-use zcash_keys::address::Address;
+use zcash_keys::{address::Address, keys::transparent::pq::receiver_output};
 use zcash_primitives::{block::BlockHash, transaction::TxVersion};
 use zcash_protocol::{
     ShieldedPool,
@@ -157,11 +157,7 @@ pub fn pay_pq_p2sh_only_address(dsf: impl DataStoreFactory, cache: impl TestCach
     assert_eq!(tx.version(), TxVersion::V7);
     let bundle = tx.transparent_bundle().unwrap();
     assert!(bundle.vout().is_empty());
-    let expected = pq::Output::new(
-        PAYMENT,
-        pq::Scheme::from_byte(pq_receiver().scheme().to_u8()),
-        pq::Commitment::from_bytes(*pq_receiver().commitment()),
-    );
+    let expected = receiver_output(&pq_receiver(), PAYMENT);
     assert_eq!(bundle.pq_outputs(), &[expected][..]);
 
     let recipient = pq_only_address(st.network());

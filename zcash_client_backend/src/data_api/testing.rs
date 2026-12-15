@@ -191,6 +191,8 @@ pub struct TransactionSummary<AccountId> {
     account_value_delta: ZatBalance,
     total_spent: Zatoshis,
     total_received: Zatoshis,
+    pq_spent: Zatoshis,
+    pq_received: Zatoshis,
     fee_paid: Option<Zatoshis>,
     spent_note_count: usize,
     has_change: bool,
@@ -203,7 +205,7 @@ pub struct TransactionSummary<AccountId> {
 }
 
 impl<AccountId> TransactionSummary<AccountId> {
-    /// Constructs a `TransactionSummary` from its parts.
+    /// Constructs a `TransactionSummary` from its parts, with zero PQ amounts.
     ///
     /// See the documentation for each getter method below to determine how each method
     /// argument should be prepared.
@@ -234,6 +236,8 @@ impl<AccountId> TransactionSummary<AccountId> {
             account_value_delta,
             total_spent,
             total_received,
+            pq_spent: Zatoshis::ZERO,
+            pq_received: Zatoshis::ZERO,
             fee_paid,
             spent_note_count,
             has_change,
@@ -244,6 +248,13 @@ impl<AccountId> TransactionSummary<AccountId> {
             is_shielding,
             pool_crossing_value,
         }
+    }
+
+    /// Sets the gross amounts the account spent and received in post-quantum coins.
+    pub fn with_pq_amounts(mut self, spent: Zatoshis, received: Zatoshis) -> Self {
+        self.pq_spent = spent;
+        self.pq_received = received;
+        self
     }
 
     /// Returns the wallet-internal ID for the account that this transaction was received
@@ -287,6 +298,16 @@ impl<AccountId> TransactionSummary<AccountId> {
     /// Returns the total value of notes received by the account in this transaction.
     pub fn total_received(&self) -> Zatoshis {
         self.total_received
+    }
+
+    /// Returns the gross value of post-quantum coins spent by the account.
+    pub fn pq_spent(&self) -> Zatoshis {
+        self.pq_spent
+    }
+
+    /// Returns the gross value of post-quantum coins received by the account.
+    pub fn pq_received(&self) -> Zatoshis {
+        self.pq_received
     }
 
     /// Returns the fee paid by this transaction, if known.

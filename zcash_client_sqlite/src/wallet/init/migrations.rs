@@ -184,6 +184,7 @@ migration_modules!(
     v_transactions_net,
     v_transactions_note_uniqueness,
     v_transactions_pool_crossing,
+    v_transactions_pq,
     v_transactions_shielding_balance,
     v_transactions_transparent_history,
     v_migration_transactions,
@@ -346,6 +347,8 @@ pub(super) fn all_migrations<
     //                                                                                                                     pq_external_addresses
     //                                                                                                                               |
     //                                                                                                                      pq_transparent_coins
+    //                                                                                                                               |
+    //                                                                                                                        v_transactions_pq
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
@@ -490,6 +493,7 @@ pub(super) fn all_migrations<
         Box::new(address_reservation_expiry::Migration),
         Box::new(pq_external_addresses::Migration),
         Box::new(pq_transparent_coins::Migration),
+        Box::new(v_transactions_pq::Migration),
     ]
 }
 

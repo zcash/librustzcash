@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use transparent::bundle::pq::{
-    Scheme, SpendBody,
+    Commitment, Output, Scheme, SpendBody,
     bonsai::{KeyMode, PublicKey},
 };
 use zcash_address::unified::{PqP2shReceiver, PqScheme};
@@ -577,6 +577,24 @@ pub fn spend_body_receiver(body: &SpendBody) -> PqP2shReceiver {
     PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment_bytes)
 }
 
+/// Returns the post-quantum P2SH receiver that `output` pays: the receiver with the output's
+/// scheme and commitment.
+pub fn output_receiver<V>(output: &Output<V>) -> PqP2shReceiver {
+    let scheme = PqScheme::from_u8(output.scheme().to_byte());
+    let commitment = *output.commitment().as_bytes();
+    PqP2shReceiver::from_parts(scheme, commitment)
+}
+
+/// Returns the post-quantum output that pays `value` to `receiver`, with the receiver's
+/// scheme and commitment, whether or not the scheme is assigned.
+///
+/// [`output_receiver`] of the output is `receiver`.
+pub fn receiver_output<V>(receiver: &PqP2shReceiver, value: V) -> Output<V> {
+    let scheme = Scheme::from_byte(receiver.scheme().to_u8());
+    let commitment = Commitment::from_bytes(*receiver.commitment());
+    Output::new(value, scheme, commitment)
+}
+
 /// An error of a [`SeedPqSigner`].
 #[cfg(feature = "pq-transparent")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -887,15 +905,16 @@ mod tests {
     use transparent::bundle::pq::{
         Scheme, SpendBody,
         bonsai::{KeyMode, PublicKey},
+        testing::arb_output,
         threshold::testing::arb_threshold_body,
     };
-    use zcash_address::unified::PqScheme;
+    use zcash_address::unified::{PqScheme, testing::arb_pq_p2sh_receiver};
     use zcash_protocol::consensus::NetworkType;
     use zip32::{AccountId, Scope};
 
     use super::{
-        PqKeyIndex, PqKeyOrigin, PqKeyPathError, PqKeyTree, pq_receiver, scope_index,
-        spend_body_receiver, testing::arb_pq_key_index,
+        PqKeyIndex, PqKeyOrigin, PqKeyPathError, PqKeyTree, output_receiver, pq_receiver,
+        receiver_output, scope_index, spend_body_receiver, testing::arb_pq_key_index,
     };
     use crate::keys::transparent::{
         NonHardenedChildIndex,
@@ -1097,6 +1116,29 @@ mod tests {
 
     /// The child indices below 2^31, which ZIP 32 can harden.
     const UNHARDENED: core::ops::Range<u32> = 0..(1 << 31);
+
+    proptest! {
+        #[test]
+        fn receiver_output_pays_its_receiver(
+            exp_receiver in arb_pq_p2sh_receiver(),
+            value in any::<u64>(),
+        ) {
+            let output = receiver_output(&exp_receiver, value);
+
+            let receiver = output_receiver(&output);
+
+            prop_assert_eq!(receiver, exp_receiver);
+        }
+
+        #[test]
+        fn an_output_is_the_output_paying_its_receiver(exp_output in arb_output(any::<u64>())) {
+            let receiver = output_receiver(&exp_output);
+
+            let output = receiver_output(&receiver, exp_output.value());
+
+            prop_assert_eq!(output, exp_output);
+        }
+    }
 
     proptest! {
         #[test]
