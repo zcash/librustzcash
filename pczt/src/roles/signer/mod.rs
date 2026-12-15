@@ -369,8 +369,10 @@ impl Signer {
                 selection_positions.push(position);
             }
         }
-        // `sign_pq_keys` reports the position of a selection, which is less than the
-        // number of selections; this maps it to the position of its input in `indices`.
+        // Each position that `sign_pq_keys` reports is the position of a selection, so it is
+        // less than the number of selections: `sign_pq_keys` returns `MissingKeyOutOfRange`,
+        // which `map_position` keeps, for a position that the signer reported out of range.
+        // This maps each position to the position of its input in `indices`.
         self.sign_pq_keys(&selections, signer)
             .map_err(|e| e.map_position(|selection| selection_positions[selection]))
     }
@@ -408,6 +410,8 @@ impl Signer {
     ///   digest of a selected input cannot be computed.
     /// - [`PqSigningError::Signer`] if `signer` returns an error.
     /// - [`PqSigningError::MissingKey`] if the signer does not hold the key of a pair.
+    /// - [`PqSigningError::MissingKeyOutOfRange`] if the signer reports a missing key at a
+    ///   position that is not the position of a pair.
     /// - [`PqSigningError::WrongSignatureCount`] if the signer returns a number of
     ///   signatures other than the number of pairs.
     /// - [`PqSigningError::InvalidSignature`] if a returned signature does not verify.
@@ -451,7 +455,12 @@ impl Signer {
                 signatures
             }
             PqSigningOutcome::Signed(_) => return Err(PqSigningError::WrongSignatureCount),
-            PqSigningOutcome::MissingKey(index) => return Err(PqSigningError::MissingKey(index)),
+            PqSigningOutcome::MissingKey(position) if position < requests.len() => {
+                return Err(PqSigningError::MissingKey(position));
+            }
+            PqSigningOutcome::MissingKey(position) => {
+                return Err(PqSigningError::MissingKeyOutOfRange(position));
+            }
         };
         for (position, (request, signature)) in requests.iter().zip(&signatures).enumerate() {
             if !request
@@ -1121,6 +1130,9 @@ pub enum PqSigningError<E> {
     MissingKey(usize),
     /// The signer returned the wrong number of signatures.
     WrongSignatureCount,
+    /// The signer reported a missing key at a position that is not the position of a
+    /// request. Holds the position that the signer reported.
+    MissingKeyOutOfRange(usize),
     /// The signature for a selected pair does not verify. Holds the position of the pair in
     /// the list that the caller gave.
     InvalidSignature(usize),
@@ -1143,7 +1155,8 @@ impl<E> PqSigningError<E> {
             | Self::InvalidBody(_)
             | Self::Pczt(_)
             | Self::Signer(_)
-            | Self::WrongSignatureCount => self,
+            | Self::WrongSignatureCount
+            | Self::MissingKeyOutOfRange(_) => self,
         }
     }
 }
@@ -2113,6 +2126,34 @@ mod pq_security_tests {
         let result = signer.sign_pq_indices(&[1, 0], &holder);
 
         assert!(matches!(result, Err(super::PqSigningError::MissingKey(1))));
+    }
+
+    #[test]
+    fn a_missing_key_position_past_the_requests_is_a_typed_error() {
+        /// A signer that reports a missing key one position past the last request.
+        struct MissingPastTheEnd;
+
+        impl PqSigner for MissingPastTheEnd {
+            type Error = core::convert::Infallible;
+
+            fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+                Ok(PqSigningOutcome::MissingKey(requests.len()))
+            }
+        }
+
+        let (pczt, _, _) = pczt();
+        let mut signer = Signer::new(pczt.clone()).unwrap();
+
+        let result = signer.sign_pq_indices(&[0], &MissingPastTheEnd);
+
+        assert!(matches!(
+            result,
+            Err(super::PqSigningError::MissingKeyOutOfRange(1))
+        ));
+        assert_eq!(
+            signer.finish().serialize().unwrap(),
+            pczt.serialize().unwrap()
+        );
     }
 
     #[test]
