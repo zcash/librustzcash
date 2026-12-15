@@ -41,6 +41,9 @@ impl Pczt {
         if inputs.is_empty() {
             return Ok(Vec::new());
         }
+        // Every digest is computed before any input's status, so a digest error at one input
+        // takes precedence over a status error at an earlier input. On effects-only data, a
+        // PQ digest fails only when its index exceeds `u16::MAX`.
         let digests = pq_signature_digests(&parsed.global, parsed.tx_data, &parsed.transparent)
             .map_err(|error| match error {
                 PqDigestError::Extract(error) => PqSignatureStatusError::Extract(error),
