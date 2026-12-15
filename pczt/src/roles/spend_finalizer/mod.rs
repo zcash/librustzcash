@@ -3,12 +3,14 @@
 //! - Combines partial transparent signatures into `script_sig`s.
 
 use ::transparent::sighash::SighashPolicy;
-#[cfg(feature = "unstable-pczt-v3")]
-use ::transparent::sighash::SighashType;
 
 use crate::Pczt;
+
 #[cfg(feature = "unstable-pczt-v3")]
-use crate::{ExtractError, ParsedPczt, PqDigestError, pq_signature_digests};
+use {
+    crate::{ExtractError, ParsedPczt, PqDigestError, pq_signature_digests},
+    ::transparent::sighash::SighashType,
+};
 
 pub struct SpendFinalizer {
     pczt: Pczt,
