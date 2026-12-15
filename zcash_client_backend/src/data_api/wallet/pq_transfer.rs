@@ -8,9 +8,10 @@ use std::{
 use nonempty::NonEmpty;
 use sapling::builder::BundleType;
 use transparent::bundle::pq;
+use zcash_address::unified::PqP2shReceiver;
 use zcash_keys::{
-    address::TransparentReceiver,
-    keys::{UnifiedAddressRequest, transparent::pq::PqKeyIndex},
+    address::{Receiver, TransparentReceiver},
+    keys::transparent::pq::PqKeyIndex,
 };
 use zcash_primitives::transaction::{
     TxVersion,
@@ -27,7 +28,7 @@ use zip321::{Payment, TransactionRequest};
 use crate::{
     data_api::{
         CoinbaseFilter, InputSource, MaxSpendMode, ReceivedNotes, SimpleNoteRetention, TargetValue,
-        WalletRead, WalletWrite, error::Error,
+        WalletRead, error::Error,
     },
     fees::{
         ChangeError, StandardFeeRule, TransactionBalance,
@@ -104,7 +105,8 @@ impl PqTransferSources {
 /// Errors from selecting, pricing, or proposing a transfer to an account's post-quantum receiver.
 pub type PqTransferError<DbT> = ProposeSendMaxErrT<DbT, Infallible, StandardFeeRule>;
 
-/// Proposes one version 7 transaction that pays an unused post-quantum P2SH receiver of `account`.
+/// Proposes one version 7 transaction that pays the post-quantum P2SH receiver at external key
+/// index zero of `account`.
 ///
 /// Each selected shielded pool supplies its requested amount independently. Excess note value
 /// from exact requests is returned in one internal Ironwood note. The fee is deducted from the
@@ -114,27 +116,25 @@ pub type PqTransferError<DbT> = ProposeSendMaxErrT<DbT, Infallible, StandardFeeR
 /// non-coinbase. Locked inputs are excluded. Transparent inputs are selected highest-value first
 /// within the shielding input cap and the space left by the shielded bundles. Spending from
 /// multiple transparent addresses links them on chain. An ephemeral address cannot be combined
-/// with another address or with shielded inputs. The proposal issues one receiver but does not
-/// lock inputs.
+/// with another address or with shielded inputs. The proposal does not modify the wallet.
 ///
 /// # Errors
 ///
 /// Returns [`ProposalError::IncompatibleTxVersion`] before NU8,
-/// [`ProposalError::PqTransferNoReceiver`] if no post-quantum receiver has been provisioned, and
+/// [`ProposalError::PqTransferNoReceiver`] if the receiver at index zero is not provisioned, and
 /// [`ProposalError::PqTransferNoIronwoodReceiver`] if there is change but no Ironwood receiver.
 /// See [`quote_move_to_pq_receiver`] for selection errors. Insufficient value to cover the fee and
 /// make a positive payment returns [`Error::InsufficientFunds`]; a positive payment below the
-/// relay dust threshold returns [`ProposalError::PqPaymentBelowDustThreshold`]. Failure to issue
-/// a receiver from the account's issue window returns the backend's error.
+/// relay dust threshold returns [`ProposalError::PqPaymentBelowDustThreshold`].
 pub fn propose_move_to_pq_receiver<DbT>(
-    wallet_db: &mut DbT,
+    wallet_db: &DbT,
     params: &impl Parameters,
     account: <DbT as InputSource>::AccountId,
     sources: PqTransferSources,
     confirmations_policy: ConfirmationsPolicy,
 ) -> Result<Proposal<StandardFeeRule, DbT::NoteRef>, PqTransferError<DbT>>
 where
-    DbT: WalletWrite
+    DbT: WalletRead
         + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
 {
     let selection = select_pq_transfer(wallet_db, params, account, sources, confirmations_policy)?;
@@ -163,19 +163,7 @@ where
     let shielded_inputs =
         NonEmpty::from_vec(selection.shielded.into_vec(&retention)).map(ShieldedInputs::from_parts);
 
-    // Issuance consumes a slot in the account's issue window. Only request an address after
-    // selection, size and balance checks, and preserve any expiry metadata on the issued address.
-    let (receiver, _) = wallet_db
-        .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
-        .map_err(Error::DataSource)?
-        .ok_or(Error::AccountIdNotRecognized)?;
-    if !receiver.has_pq_p2sh() {
-        return Err(ProposalError::PqTransferNoReceiver.into());
-    }
-    if receiver.has_sapling() || receiver.has_orchard() {
-        return Err(Error::ProposalNotSupported);
-    }
-    let recipient = receiver.to_zcash_address(params.network_type());
+    let recipient = Receiver::PqP2sh(selection.receiver).to_zcash_address(params.network_type());
     let payment = Payment::without_memo(recipient, payment_amount);
     let request = TransactionRequest::new(vec![payment]).map_err(ProposalError::Zip321)?;
     let payment_pools = BTreeMap::from([(0, PoolType::TRANSPARENT)]);
@@ -196,11 +184,10 @@ where
     Ok(proposal.with_proposed_version(Some(VERSION)))
 }
 
-/// Quotes the fee for [`propose_move_to_pq_receiver`] without issuing a receiver or locking any
-/// inputs.
+/// Quotes the fee for [`propose_move_to_pq_receiver`] without modifying the wallet.
 ///
 /// The quote is returned even if the selected value would pay only fees or result in a dust
-/// payment. It does not guarantee that the account's issue window has an unused receiver.
+/// payment.
 ///
 /// # Errors
 ///
@@ -227,6 +214,7 @@ where
 }
 
 struct PqTransferSelection<NoteRef> {
+    receiver: PqP2shReceiver,
     transparent: Vec<WalletTransparentOutput<()>>,
     shielded: ReceivedNotes<NoteRef>,
     target_height: TargetHeight,
@@ -266,13 +254,10 @@ where
             ProposalError::IncompatibleTxVersion(BranchId::for_height(params, height)).into(),
         );
     }
-    if wallet_db
-        .pq_p2sh_receiver_request(account)
+    let receiver = wallet_db
+        .get_pq_receiver_for_index(account, PqKeyIndex::ZERO)
         .map_err(Error::DataSource)?
-        .is_some_and(|request| *request.indices().start() == PqKeyIndex::ZERO)
-    {
-        return Err(ProposalError::PqTransferNoReceiver.into());
-    }
+        .ok_or(ProposalError::PqTransferNoReceiver)?;
 
     let marginal_fee = FEE_RULE.marginal_fee(params, target_height);
     let select_pool = |pool, amount| {
@@ -392,6 +377,7 @@ where
     let requested_value =
         (input_total - change).ok_or(Error::BalanceError(BalanceError::Underflow))?;
     Ok(PqTransferSelection {
+        receiver,
         transparent,
         shielded,
         target_height,

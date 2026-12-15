@@ -128,7 +128,7 @@ pub enum ProposalError {
         /// The total value of the outputs the proposal would leave unspent.
         value_left: Zatoshis,
     },
-    /// The account has no provisioned post-quantum P2SH receiver.
+    /// The account's post-quantum P2SH receiver at external key index zero is not provisioned.
     #[cfg(feature = "transparent-inputs")]
     PqTransferNoReceiver,
     /// The account has no internal Ironwood receiver for the change this transfer requires.
@@ -342,7 +342,7 @@ impl Display for ProposalError {
             ProposalError::PqTransferNoReceiver => {
                 write!(
                     f,
-                    "The account has no provisioned post-quantum P2SH receiver."
+                    "The account's post-quantum P2SH receiver at external key index zero is not provisioned."
                 )
             }
             #[cfg(feature = "transparent-inputs")]

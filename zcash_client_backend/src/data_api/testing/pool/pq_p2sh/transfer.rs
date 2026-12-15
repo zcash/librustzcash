@@ -177,8 +177,17 @@ pub fn transfer_to_account_pq(
     );
 
     let proposal =
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account.id(), sources, policy)
-            .unwrap();
+        propose_move_to_pq_receiver(st.wallet(), &chain, account.id(), sources, policy).unwrap();
+    assert_eq!(
+        st.wallet().list_addresses(account.id()).unwrap().len(),
+        exp_addr_count
+    );
+    assert!(
+        st.wallet()
+            .get_locked_outputs(account.id())
+            .unwrap()
+            .is_empty()
+    );
     let encoded = EncodedProposal::from_standard_proposal(&proposal).encode_to_vec();
     let decoded = EncodedProposal::decode(encoded.as_slice())
         .unwrap()
@@ -235,7 +244,11 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let chain = *st.network();
     let policy = ConfirmationsPolicy::MIN;
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, SAPLING_ALL, policy),
+        quote_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy),
+        Err(Error::Proposal(ProposalError::PqTransferNoReceiver))
+    );
+    assert_matches!(
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy),
         Err(Error::Proposal(ProposalError::PqTransferNoReceiver))
     );
     provision(st.wallet_mut(), account);
@@ -243,7 +256,7 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let exact = |value| Some(PqTransferAmount::Exact(value));
     let exact_legacy = PqTransferSources::new(exact(NOTE_VALUE), None, None, None);
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, exact_legacy, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, exact_legacy, policy),
         Err(Error::Proposal(
             ProposalError::PqTransferExactLegacyUnsupported
         ))
@@ -264,7 +277,7 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let fee = quote_move_to_pq_receiver(st.wallet(), &chain, account, small, policy).unwrap();
     let exp_required = (fee + below_fee).unwrap();
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, small, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, small, policy),
         Err(Error::InsufficientFunds { available, required }) if available == below_fee && required == exp_required
     );
     let fee_only = PqTransferSources::new(None, exact(fee), None, None);
@@ -273,13 +286,13 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
         fee
     );
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, fee_only, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, fee_only, policy),
         Err(Error::InsufficientFunds { available, required }) if available == fee && required == exp_required
     );
     let exp_dust = (PQ_OUTPUT_DUST_THRESHOLD - below_fee).unwrap();
     let dust = PqTransferSources::new(None, exact((fee + exp_dust).unwrap()), None, None);
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, dust, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, dust, policy),
         Err(Error::Proposal(ProposalError::PqPaymentBelowDustThreshold { value, .. })) if value == exp_dust
     );
     assert_eq!(
@@ -293,7 +306,7 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
         .lock_outputs(&[legacy_output], LockOwner::new([0; 32]), lock_expiry)
         .unwrap();
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, LEGACY_ALL, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, LEGACY_ALL, policy),
         Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left })) if value_left == NOTE_VALUE
     );
     let target_height = TargetHeight::from(height + 1);
@@ -315,18 +328,34 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let legacy_spendable = Some(PqTransferAmount::All(MaxSpendMode::MaxSpendable));
     let mixed = PqTransferSources::new(legacy_spendable, ALL, None, None);
     let proposal =
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, mixed, policy).unwrap();
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, mixed, policy).unwrap();
     assert!(proposal.steps().first().transparent_inputs().is_empty());
     assert_eq!(
         st.wallet().get_locked_outputs(account).unwrap(),
         vec![legacy_output]
     );
-    // The issued receiver fills the default ZIP 333 window. A quote remains read-only and
-    // a second proposal reports the backend's issuance error.
-    assert!(quote_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy).is_ok());
-    assert_matches!(
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, SAPLING_ALL, policy),
-        Err(Error::DataSource(_))
+    assert_eq!(
+        st.wallet().list_addresses(account).unwrap().len(),
+        exp_addr_count
+    );
+
+    // The proposal leaves index zero available for issuance. Once issued, it is still the
+    // destination for a second proposal.
+    let (issued, _) = st
+        .wallet_mut()
+        .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
+        .unwrap()
+        .unwrap();
+    let exp_recipient = pq_only_address(&chain);
+    assert_eq!(issued.to_zcash_address(chain.network_type()), exp_recipient);
+    let second = propose_move_to_pq_receiver(st.wallet(), &chain, account, mixed, policy).unwrap();
+    for proposal in [&proposal, &second] {
+        let request = proposal.steps().first().transaction_request();
+        assert_eq!(request.payments()[&0].recipient_address(), &exp_recipient);
+    }
+    assert_eq!(
+        quote_move_to_pq_receiver(st.wallet(), &chain, account, mixed, policy).unwrap(),
+        second.steps().first().balance().fee_required()
     );
 
     let notes = st
@@ -364,7 +393,7 @@ pub fn transfer_to_account_pq_before_nu8(dsf: impl DataStoreFactory, cache: impl
     provision(st.wallet_mut(), account);
     assert_matches!(
         propose_move_to_pq_receiver(
-            st.wallet_mut(),
+            st.wallet(),
             &chain,
             account,
             SAPLING_ALL,
@@ -413,11 +442,11 @@ pub fn transfer_to_account_pq_without_ironwood(dsf: impl DataStoreFactory, cache
     let spend = PqTransferSources::new(None, Some(PqTransferAmount::Exact(PAYMENT)), None, None);
     let policy = ConfirmationsPolicy::MIN;
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, spend, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, spend, policy),
         Err(Error::Proposal(ProposalError::PqTransferNoIronwoodReceiver))
     );
     let proposal =
-        propose_move_to_pq_receiver(st.wallet_mut(), &chain, account, SAPLING_ALL, policy).unwrap();
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy).unwrap();
     assert!(
         proposal
             .steps()
@@ -465,7 +494,7 @@ pub fn transfer_to_account_pq_combined_size_cap(dsf: impl DataStoreFactory, cach
     let policy = ConfirmationsPolicy::MIN;
     let snapshots =
         std::iter::repeat_n(legacy_candidates, 2).chain(std::iter::repeat_n(mixed_candidates, 4));
-    let mut snapshots = InputSnapshots::new(st.wallet_mut(), snapshots);
+    let snapshots = InputSnapshots::new(st.wallet_mut(), snapshots);
     assert!(quote_move_to_pq_receiver(&snapshots, &chain, account, LEGACY_ALL, policy).is_ok());
     let mixed_all = PqTransferSources::new(ALL, ALL, None, None);
     assert_matches!(
@@ -475,8 +504,7 @@ pub fn transfer_to_account_pq_combined_size_cap(dsf: impl DataStoreFactory, cach
     let legacy_spendable = Some(PqTransferAmount::All(MaxSpendMode::MaxSpendable));
     let mixed_spendable = PqTransferSources::new(legacy_spendable, ALL, None, None);
     let proposal =
-        propose_move_to_pq_receiver(&mut snapshots, &chain, account, mixed_spendable, policy)
-            .unwrap();
+        propose_move_to_pq_receiver(&snapshots, &chain, account, mixed_spendable, policy).unwrap();
     assert_matches!(
         proposal.steps().first().transparent_inputs(), [first, second]
             if first.outpoint() == high.outpoint() && second.outpoint() == small.outpoint()
