@@ -67,7 +67,7 @@ use bip0039::{
     Mnemonic, Portuguese, Spanish,
 };
 use rand::Rng;
-use secrecy::{ExposeSecret, SecretVec};
+use secrecy::{ExposeSecret, SecretString, SecretVec};
 use zcash_client_backend::{
     data_api::{
         Account as _, AccountBirthday, AccountPurpose, WalletRead, WalletWrite, Zip32Derivation,
@@ -77,7 +77,10 @@ use zcash_client_backend::{
 };
 use zcash_keys::{
     encoding::AddressCodec,
-    keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::TransparentKeyScope},
+    keys::{
+        UnifiedFullViewingKey, UnifiedSpendingKey,
+        transparent::{Key, TransparentKeyScope},
+    },
 };
 use zcash_primitives::{block::BlockHash, transaction::Transaction};
 use zcash_protocol::{
@@ -1038,20 +1041,6 @@ struct TransparentAddressRecords {
     redeem_scripts: Vec<(AccountUuid, Vec<u8>)>,
 }
 
-/// Decodes a WIF-encoded transparent spending key, accepting both the
-/// uncompressed and the compressed (`0x01`-suffixed) payload forms.
-fn decode_wif(expected_prefix: u8, wif: &str) -> Option<secp256k1::SecretKey> {
-    let payload = bs58::decode(wif).with_check(None).into_vec().ok()?;
-    let key_data = match payload.as_slice() {
-        [prefix, key_data @ ..] if *prefix == expected_prefix && key_data.len() == 32 => key_data,
-        [prefix, key_data @ .., 0x01] if *prefix == expected_prefix && key_data.len() == 32 => {
-            key_data
-        }
-        _ => return None,
-    };
-    secp256k1::SecretKey::from_secret_bytes(key_data.try_into().ok()?).ok()
-}
-
 /// Registers the secret store's standalone transparent spending keys with the
 /// accounts that record their addresses, and the recorded P2SH redeem scripts
 /// with the accounts that carry them.
@@ -1067,11 +1056,6 @@ where
     P: consensus::Parameters,
     S: std::error::Error,
 {
-    let wif_prefix = match params.network_type() {
-        NetworkType::Main => 0x80,
-        NetworkType::Test | NetworkType::Regtest => 0xEF,
-    };
-
     for entry in store.map_or(&[][..], |s| s.transparent_keys()) {
         if !entry.pubkey().is_compressed() {
             report.skipped_transparent_keys.push(SkippedTransparentKey {
@@ -1085,13 +1069,13 @@ where
         let address = TransparentAddress::from_pubkey(&pubkey).encode(params);
 
         // Verify that the spending key corresponds to the recorded public key.
-        let secret_key =
-            decode_wif(wif_prefix, entry.spending_key().encoding()).ok_or_else(|| {
-                ZewifImportError::InvalidTransparentKeyEncoding {
-                    address: address.clone(),
-                }
-            })?;
-        if secret_key.public_key() != pubkey {
+        let encoded = SecretString::new(entry.spending_key().encoding().to_owned());
+        let key = Key::decode_base58(params.network_type(), &encoded).map_err(|_| {
+            ZewifImportError::InvalidTransparentKeyEncoding {
+                address: address.clone(),
+            }
+        })?;
+        if key.pubkey() != pubkey {
             return Err(ZewifImportError::TransparentKeyMismatch { address });
         }
 
@@ -2102,10 +2086,10 @@ mod tests {
 
         let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
         let pubkey = secret_key.public_key();
-        let mut wif_payload = vec![0xEF];
-        wif_payload.extend_from_slice(&secret_key.to_secret_bytes());
-        wif_payload.push(0x01);
-        let wif = bs58::encode(wif_payload).with_check().into_string();
+        let wif = Key::new(secret_key, true)
+            .encode_base58(NetworkType::Test)
+            .expose_secret()
+            .to_owned();
 
         let mut store = ::zewif::SecretStore::new();
         store.add_seed(seed_entry(&ts));
@@ -2152,10 +2136,10 @@ mod tests {
         let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
         let pubkey = secret_key.public_key();
         let address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
-        let mut wif_payload = vec![0xEF];
-        wif_payload.extend_from_slice(&secret_key.to_secret_bytes());
-        wif_payload.push(0x01);
-        let wif = bs58::encode(wif_payload).with_check().into_string();
+        let wif = Key::new(secret_key, true)
+            .encode_base58(NetworkType::Test)
+            .expose_secret()
+            .to_owned();
 
         let mut store = ::zewif::SecretStore::new();
         store.add_seed(seed_entry(&ts));
@@ -2212,10 +2196,10 @@ mod tests {
         let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
         let pubkey = secret_key.public_key();
         let address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
-        let mut wif_payload = vec![0xEF];
-        wif_payload.extend_from_slice(&secret_key.to_secret_bytes());
-        wif_payload.push(0x01);
-        let wif = bs58::encode(wif_payload).with_check().into_string();
+        let wif = Key::new(secret_key, true)
+            .encode_base58(NetworkType::Test)
+            .expose_secret()
+            .to_owned();
 
         let mut store = ::zewif::SecretStore::new();
         store.add_seed(seed_entry(&ts));
@@ -2260,6 +2244,71 @@ mod tests {
         assert_eq!(report.addresses_marked_exposed, 0);
         assert_eq!(report.addresses_not_recognized, 0);
         assert_eq!(report.addresses_never_exposed, 1);
+    }
+
+    #[test]
+    fn invalid_transparent_key_encoding_is_rejected() {
+        let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
+        let pubkey = secret_key.public_key();
+        let expected_address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
+
+        let mainnet_wif = Key::new(secret_key, true)
+            .encode_base58(NetworkType::Main)
+            .expose_secret()
+            .to_owned();
+
+        for bad_wif in [mainnet_wif, "not-valid-base58!!!".to_owned()] {
+            let (_file, mut wdb) = test_wallet_db();
+            let mut store = ::zewif::SecretStore::new();
+            store.add_transparent_key(::zewif::TransparentKeyEntry::new(
+                ::zewif::transparent::TransparentPubKey::from_bytes(pubkey.serialize().to_vec())
+                    .unwrap(),
+                ::zewif::transparent::TransparentSpendingKey::new(bad_wif),
+            ));
+
+            let (mut doc, wallet) = document(::zewif::Network::Testnet);
+            doc.add_wallet(wallet);
+            doc.set_secrets(::zewif::Secrets::Plain(store));
+
+            let err = import_wallet(&mut wdb, &doc, &mut RecordingSink::default()).unwrap_err();
+            assert_matches!(
+                err,
+                ZewifImportError::InvalidTransparentKeyEncoding { address }
+                    if address == expected_address
+            );
+        }
+    }
+
+    #[test]
+    fn mismatched_transparent_key_is_rejected() {
+        let (_file, mut wdb) = test_wallet_db();
+
+        let recorded_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
+        let other_key = secp256k1::SecretKey::from_secret_bytes([0x43; 32]).unwrap();
+        let pubkey = recorded_key.public_key();
+        let expected_address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
+        let wif = Key::new(other_key, true)
+            .encode_base58(NetworkType::Test)
+            .expose_secret()
+            .to_owned();
+
+        let mut store = ::zewif::SecretStore::new();
+        store.add_transparent_key(::zewif::TransparentKeyEntry::new(
+            ::zewif::transparent::TransparentPubKey::from_bytes(pubkey.serialize().to_vec())
+                .unwrap(),
+            ::zewif::transparent::TransparentSpendingKey::new(wif),
+        ));
+
+        let (mut doc, wallet) = document(::zewif::Network::Testnet);
+        doc.add_wallet(wallet);
+        doc.set_secrets(::zewif::Secrets::Plain(store));
+
+        let err = import_wallet(&mut wdb, &doc, &mut RecordingSink::default()).unwrap_err();
+        assert_matches!(
+            err,
+            ZewifImportError::TransparentKeyMismatch { address }
+                if address == expected_address
+        );
     }
 
     /// Transparent addresses are handed out in child index order, so an address

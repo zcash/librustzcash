@@ -222,6 +222,7 @@ zewif = [
   "transparent-inputs",
   "transparent-key-import",
   "zcashd-compat",
+  "zcash_keys/transparent-key-encoding",
   "zcash_keys/unstable",
 ]
 
