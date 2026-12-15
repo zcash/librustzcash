@@ -54,6 +54,8 @@ impl Pczt {
                     PqSignatureStatusError::Sighash { index, error }
                 }
             })?;
+        // `zip` stops at the shorter list, so a length mismatch would drop inputs silently.
+        debug_assert_eq!(digests.len(), inputs.len());
 
         inputs
             .iter()
