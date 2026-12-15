@@ -20,9 +20,12 @@ use zcash_keys::keys::transparent::pq::{
     PqKeyOrigin, PqKeyTree,
     zip48::{Cosigner, CosignerId, PqWalletPolicy},
 };
-use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
+use zcash_protocol::{
+    consensus::{NetworkConstants, NetworkType},
+    value::Zatoshis,
+};
 
-use crate::Pczt;
+use crate::{Pczt, common::Global};
 
 /// What a PQ output of a verified PCZT is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +79,7 @@ pub fn verify_pq_policy(
         .clone()
         .into_parsed()
         .map_err(PqPolicyError::Parser)?;
-    verify_pq_policy_bundle(&bundle, network, policy, own)
+    verify_pq_policy_bundle(&pczt.global, &bundle, network, policy, own)
 }
 
 /// Checks the PQ inputs and outputs of `bundle` against `policy`, for the cosigner `own`.
@@ -84,9 +87,9 @@ pub fn verify_pq_policy(
 /// - Preconditions: the wallet accepted `policy` after
 ///   `PqWalletPolicy::check_own_keys`, so the policy's keys of `own` are the keys that the
 ///   wallet's seed derives.
-/// - Inputs: `bundle` is the transparent bundle of a PCZT. `network` is its network.
-///   `policy` is the policy that the wallet holds, and `own` is the wallet's cosigner in
-///   it.
+/// - Inputs: `global` and `bundle` are the global fields and the transparent bundle of a
+///   PCZT. `network` is the network of the wallet. `policy` is the policy that the wallet
+///   holds, and `own` is the wallet's cosigner in it.
 /// - Outputs: on success, every PQ input spends the coin of an address of `policy`, and
 ///   the signer may sign it with the returned selection. A PQ input passes if:
 ///   - its key-origin map has exactly one entry for `own`: an origin in the key tree of
@@ -101,6 +104,8 @@ pub fn verify_pq_policy(
 ///   policy. Every other PQ output is [`PqPolicyOutput::Payment`].
 ///
 ///   The errors are:
+///   - [`PqPolicyError::WrongCoinType`] if the coin type of the PCZT is not that of
+///     `network`;
 ///   - [`PqPolicyError::NotACosigner`] if `own` is not a cosigner of `policy`;
 ///   - [`PqPolicyError::NoPqInputs`] if `bundle` has no PQ input;
 ///   - [`PqPolicyError::MissingOwnOrigin`] or [`PqPolicyError::AmbiguousOwnOrigin`] if a
@@ -115,11 +120,18 @@ pub fn verify_pq_policy(
 ///
 /// This check does not cover the inputs and outputs of the other pools, or the fee.
 pub fn verify_pq_policy_bundle(
+    global: &Global,
     bundle: &Bundle<Zatoshis>,
     network: NetworkType,
     policy: &PqWalletPolicy,
     own: &CosignerId,
 ) -> Result<PqPolicyVerification, PqPolicyError> {
+    if *global.coin_type() != network.coin_type() {
+        return Err(PqPolicyError::WrongCoinType {
+            global: *global.coin_type(),
+            network: network.coin_type(),
+        });
+    }
     let own_cosigner = policy.cosigner(own).ok_or(PqPolicyError::NotACosigner)?;
     if bundle.pq_inputs().is_empty() {
         return Err(PqPolicyError::NoPqInputs);
@@ -231,6 +243,13 @@ fn verify_input(
 pub enum PqPolicyError {
     /// The transparent bundle could not be parsed.
     Parser(ParseError),
+    /// The coin type of the PCZT is not the coin type of the wallet's network.
+    WrongCoinType {
+        /// The coin type in the global fields of the PCZT.
+        global: u32,
+        /// The coin type of the wallet's network.
+        network: u32,
+    },
     /// The wallet's cosigner is not a cosigner of the policy.
     NotACosigner,
     /// The bundle has no PQ input.
@@ -279,6 +298,10 @@ impl fmt::Display for PqPolicyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Parser(e) => write!(f, "the transparent bundle cannot be parsed: {e:?}"),
+            Self::WrongCoinType { global, network } => write!(
+                f,
+                "the PCZT has coin type {global}, but the wallet's network has coin type {network}"
+            ),
             Self::NotACosigner => f.write_str("the wallet is not a cosigner of the policy"),
             Self::NoPqInputs => f.write_str("the PCZT has no post-quantum input"),
             Self::MissingOwnOrigin { input } => write!(
@@ -614,6 +637,22 @@ mod tests {
             let result = verify_pq_policy(&pczt, NETWORK, &policy, &stranger);
 
             assert!(matches!(result, Err(PqPolicyError::NotACosigner)));
+        }
+
+        #[test]
+        fn a_pczt_of_another_network_fails((policy, own, indices) in arb_spend()) {
+            let id = *policy.cosigners()[own].id();
+            let mut pczt = pczt(inputs(&policy, &indices), vec![]);
+            pczt.global.coin_type = NetworkType::Main.coin_type();
+
+            let result = verify_pq_policy(&pczt, NETWORK, &policy, &id);
+
+            assert!(matches!(
+                result,
+                Err(PqPolicyError::WrongCoinType { global, network })
+                    if global == NetworkType::Main.coin_type()
+                        && network == NETWORK.coin_type()
+            ));
         }
 
         #[test]
