@@ -321,6 +321,7 @@ mod tests {
                 nu6_2: None,
                 nu6_3: Some(activation),
                 nu7: None,
+                nu8: None,
                 #[cfg(zcash_unstable = "nutachyon")]
                 nu_tachyon: None,
             },

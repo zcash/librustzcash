@@ -212,6 +212,17 @@ fn freeze_rejects_nonzero_zip233_in_v5_and_v6() {
     }
 }
 #[test]
+fn nu8_transaction_versions() {
+    assert_eq!(
+        TxVersion::suggested_for_branch(BranchId::Nu8),
+        TxVersion::V6
+    );
+    assert!(!TxVersion::V4.valid_in_branch(BranchId::Nu8));
+    assert!(TxVersion::V5.valid_in_branch(BranchId::Nu8));
+    assert!(TxVersion::V6.valid_in_branch(BranchId::Nu8));
+}
+
+#[test]
 fn tx_read_write() {
     let data = &self::data::tx_read_write::TX_READ_WRITE;
     let tx = Transaction::read(&data[..], BranchId::Canopy).unwrap();

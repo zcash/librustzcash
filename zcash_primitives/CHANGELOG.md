@@ -10,6 +10,11 @@ workspace.
 
 ## [Unreleased]
 
+### Changed
+- `TxVersion::suggested_for_branch` returns `TxVersion::V6` for
+  `BranchId::Nu8`. `TxVersion::V5` and `TxVersion::V6` are valid in
+  `BranchId::Nu8`; `TxVersion::V4` is not.
+
 ## [0.31.0] - 2026-10-21
 
 ### Added

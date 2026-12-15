@@ -276,6 +276,7 @@ where
             nu6_2: Some(sapling_activation),
             nu6_3: Some(sapling_activation),
             nu7: Some(nu7_activation),
+            nu8: None,
             ..TestBuilder::<(), ()>::DEFAULT_NETWORK
         })
         .with_data_store_factory(dsf)

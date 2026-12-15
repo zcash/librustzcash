@@ -10,6 +10,10 @@ workspace.
 
 ## [Unreleased]
 
+### Changed
+- `pczt::roles::creator::Creator` creates V6 PCZTs for `BranchId::Nu8`, and
+  `pczt::roles::updater::Updater` supports anchor updates under it.
+
 ## [0.10.0] - 2026-10-21
 
 ### Added
