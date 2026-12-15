@@ -6,7 +6,7 @@
 //! [ZIP 273]: https://zips.z.cash/zip-0273
 //! [ZIP 274]: https://zips.z.cash/zip-0274
 
-use core::{fmt, num::NonZeroUsize};
+use core::fmt;
 
 use zcash_script::{
     interpreter::{self, CallbackTransactionSignatureChecker},
@@ -21,13 +21,6 @@ use crate::address::Script;
 /// `OP_CHECKLOCKTIMEVERIFY` for it.
 const SEQUENCE_FINAL: u32 = u32::MAX;
 
-/// The key and signature sizes of Bonsai, ZIP 273's `PublicKeyBytes` and `SignatureBytes`.
-const BONSAI_SIZES: SchemeSizes = SchemeSizes {
-    public_key_bytes: bonsai::PUBLIC_KEY_BYTES,
-    signature_bytes: NonZeroUsize::new(bonsai::SIGNATURE_BYTES)
-        .expect("a Bonsai signature is not empty"),
-};
-
 // The evaluator bounds every argument of an input script by the largest signature of a
 // defined scheme. Bonsai is the only one, so the bound must be exactly its signature size.
 const _: () = assert!(pq::MAX_ARGUMENT_BYTES == bonsai::SIGNATURE_BYTES);
@@ -35,7 +28,7 @@ const _: () = assert!(pq::MAX_ARGUMENT_BYTES == bonsai::SIGNATURE_BYTES);
 /// Returns the key and signature sizes of `scheme` within format 0, or `None` if format 0
 /// defines no such scheme.
 fn scheme_sizes(scheme: Scheme) -> Option<SchemeSizes> {
-    (scheme == Scheme::BONSAI).then_some(BONSAI_SIZES)
+    (scheme == Scheme::BONSAI).then_some(bonsai::SIZES)
 }
 
 /// Checks the Bonsai signatures and absolute lock times of one PQ input, as specified in

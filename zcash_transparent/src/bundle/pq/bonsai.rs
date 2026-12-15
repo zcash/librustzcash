@@ -12,7 +12,7 @@
 use alloc::boxed::Box;
 use core::fmt;
 
-use zcash_script::pq::{OP_CHECKPQSIG, Push};
+use zcash_script::pq::{self, Push, SchemeSizes};
 
 #[cfg(feature = "pq-verification")]
 use super::{SIGNATURE_DIGEST_BYTES, SIGNING_CONTEXT};
@@ -35,20 +35,20 @@ pub const SECRET_BYTES: usize = 40;
 /// The size of the public seed `S` from which a key is generated.
 pub const PUBLIC_SEED_BYTES: usize = 20;
 
+/// The key and signature sizes of Bonsai, ZIP 273's `PublicKeyBytes` and `SignatureBytes`.
+pub(crate) const SIZES: SchemeSizes =
+    SchemeSizes::new(PUBLIC_KEY_BYTES, SIGNATURE_BYTES).expect("a Bonsai signature is not empty");
+
 /// The size of the shortest push of a Bonsai signature.
 pub(crate) const SIGNATURE_PUSH_BYTES: usize = Push::encoded_len_of(&[0; SIGNATURE_BYTES]);
 /// The size of the shortest push of a single-key body.
 pub(crate) const SINGLE_KEY_BODY_PUSH_BYTES: usize =
     Push::encoded_len_of(&[0; SINGLE_KEY_BODY_BYTES]);
 
-/// The longest item that a single opcode byte pushes directly; the opcode is its length.
-const MAX_DIRECT_PUSH: usize = 0x4b;
-
-// A direct push's opcode is the length it pushes, and this bound keeps the cast in
-// `PUSH_PUBLIC_KEY` from truncating.
-const _: () = assert!(PUBLIC_KEY_BYTES <= MAX_DIRECT_PUSH);
-/// The opcode that pushes a public key directly.
-const PUSH_PUBLIC_KEY: u8 = PUBLIC_KEY_BYTES as u8;
+// `SIZES` gives every key the size of a Bonsai key, and zcash_script refuses a single-key body
+// only for a key of another size or a signature longer than an argument can be, so building
+// the body of a Bonsai key cannot fail.
+const _: () = assert!(SIGNATURE_BYTES <= pq::MAX_ARGUMENT_BYTES);
 
 #[cfg(feature = "pq-verification")]
 const _: () = {
@@ -139,11 +139,12 @@ impl PublicKey {
     /// [ZIP 273]: https://zips.z.cash/zip-0273#single-key-body
     /// [`Commitment::from_body`]: super::Commitment::from_body
     pub fn single_key_body(&self) -> [u8; SINGLE_KEY_BODY_BYTES] {
-        let mut body = [0; SINGLE_KEY_BODY_BYTES];
-        body[0] = PUSH_PUBLIC_KEY;
-        body[1..=PUBLIC_KEY_BYTES].copy_from_slice(&self.0);
-        body[SINGLE_KEY_BODY_BYTES - 1] = OP_CHECKPQSIG;
-        body
+        let body = pq::single_key_body(&self.0, SIZES).expect(
+            "the key has the size of a Bonsai key, and a Bonsai signature fits an argument",
+        );
+        body.0
+            .try_into()
+            .expect("a single-key body is a direct push of the key, then one opcode")
     }
 
     /// Returns whether `signature` is this key's signature of `signature_digest` under
@@ -163,10 +164,9 @@ impl PublicKey {
 /// Returns the encoded key if `body` is the single-key body of a Bonsai key, as
 /// [`PublicKey::single_key_body`] produces it, or `None` otherwise.
 pub(crate) fn parse_single_key_body(body: &[u8]) -> Option<&[u8; PUBLIC_KEY_BYTES]> {
-    match body {
-        [PUSH_PUBLIC_KEY, key @ .., OP_CHECKPQSIG] => key.try_into().ok(),
-        _ => None,
-    }
+    pq::parse_single_key_body(body, SIZES)
+        .ok()
+        .and_then(|key| key.try_into().ok())
 }
 
 /// Returns whether `signature` is the signature of `signature_digest` under `public_key`
