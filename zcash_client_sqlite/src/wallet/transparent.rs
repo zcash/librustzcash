@@ -18,7 +18,7 @@ use transparent::{
     address::{Script, TransparentAddress},
     bundle::{OutPoint, TxOut},
 };
-use zcash_address::unified::{Ivk, Uivk};
+use zcash_address::unified::{Ivk, PqP2shReceiver, Uivk};
 use zcash_client_backend::{
     data_api::{
         Account, AccountBalance, Balance, CoinbaseFilter, OutputStatusFilter, TargetValue,
@@ -3419,10 +3419,8 @@ pub(crate) fn schedule_next_check<P: consensus::Parameters, C: Clock, R: Rng>(
     receiver: TransparentReceiver,
     offset_seconds: u32,
 ) -> Result<Option<SystemTime>, SqliteClientError> {
-    let (legacy_address, pq_receiver) = match receiver {
-        TransparentReceiver::Legacy(address) => (Some(address.encode(params)), None),
-        TransparentReceiver::PqP2sh(receiver) => (None, Some(receiver.to_bytes())),
-    };
+    let legacy_address = receiver.legacy().map(|address| address.encode(params));
+    let pq_receiver = receiver.pq_p2sh().map(PqP2shReceiver::to_bytes);
     let now = clock.now();
     let next_check = next_check_time(&mut rng, now, offset_seconds)?;
     let scheduled_next_check = conn
