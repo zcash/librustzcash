@@ -533,6 +533,14 @@ impl AccountBalance {
     }
 
     /// Returns the [`Balance`] of post-quantum transparent funds in the account.
+    ///
+    /// The wallet does not yet select post-quantum coins as inputs, so the
+    /// [`spendable_value`] of this balance is zero. Its [`value_pending_spendability`]
+    /// includes the value of confirmed coins, which waiting for more confirmations does not
+    /// make spendable.
+    ///
+    /// [`spendable_value`]: Balance::spendable_value
+    /// [`value_pending_spendability`]: Balance::value_pending_spendability
     pub fn pq_balance(&self) -> &Balance {
         &self.pq_balance
     }
