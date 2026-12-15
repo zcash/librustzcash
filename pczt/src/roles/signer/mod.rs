@@ -71,11 +71,14 @@ use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE,
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 #[cfg(feature = "unstable-pczt-v3")]
-use ::transparent::{
-    builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-    bundle::pq::bonsai,
-    pczt::VerifyError as PqVerifyError,
-    sighash::SighashType,
+use {
+    ::transparent::{
+        builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
+        bundle::pq::{SpendBody, bonsai},
+        pczt::VerifyError as PqVerifyError,
+        sighash::SighashType,
+    },
+    alloc::collections::BTreeSet,
 };
 
 use crate::{
@@ -260,10 +263,8 @@ impl Signer {
 
     /// Signs every PQ input in one atomic batch with a [`PqSigner`].
     ///
-    /// Every PQ input must have a single-key body. A threshold body has several keys, so
-    /// this method returns [`PqSigningError::InvalidBody`] with
-    /// `VerifyError::PqBodyHasSeveralKeys` for it. Use [`Self::sign_pq_keys`] to sign a
-    /// threshold body with a named key.
+    /// A single-key input is signed with its key. A threshold input is signed with each key
+    /// of its body that [`PqSigner::held_keys`] returns.
     ///
     /// An empty PQ input list is an error, not a successful signing. A missing
     /// key is an error for this all-input operation. Use
@@ -284,6 +285,10 @@ impl Signer {
     /// A missing key, incorrect signature count, or invalid signature rejects
     /// the entire batch without storing any signatures.
     ///
+    /// A single-key input is signed with its key. A threshold input is signed with each key
+    /// of its body that [`PqSigner::held_keys`] returns. The signer answers that question
+    /// once, for the keys of every selected threshold input.
+    ///
     /// # Errors
     ///
     /// Each error that holds a position holds the position in `indices`.
@@ -291,17 +296,22 @@ impl Signer {
     /// - [`PqSigningError::DuplicateInput`] if an index occurs twice.
     /// - [`PqSigningError::Pczt`] with [`Error::InvalidIndex`] if there is no PQ input at an
     ///   index.
-    /// - [`PqSigningError::InvalidBody`] if the body of a selected input is not a
-    ///   single-key body. These are the errors of `PqInput::single_key`.
-    /// - The errors of [`Self::sign_pq_keys`], for the key of each selected input.
+    /// - [`PqSigningError::InvalidBody`] if the body of a selected input is missing, does
+    ///   not match its coin, or is neither a single-key nor a threshold body.
+    /// - [`PqSigningError::UnsortedKeys`] if the body of a selected input is a threshold body
+    ///   whose keys are not sorted.
+    /// - [`PqSigningError::Signer`] if [`PqSigner::held_keys`] returns an error.
+    /// - [`PqSigningError::MissingKey`] if the signer holds no key of a selected threshold
+    ///   input.
+    /// - The errors of [`Self::sign_pq_keys`], for the keys of each selected input.
     #[cfg(feature = "unstable-pczt-v3")]
     pub fn sign_pq_indices<S: PqSigner>(
         &mut self,
         indices: &[usize],
         signer: &S,
     ) -> Result<(), PqSigningError<S::Error>> {
-        let mut selections = Vec::with_capacity(indices.len());
-        let mut seen = alloc::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut bodies = Vec::with_capacity(indices.len());
         for (position, &index) in indices.iter().enumerate() {
             if !seen.insert(index) {
                 return Err(PqSigningError::DuplicateInput(position));
@@ -311,10 +321,58 @@ impl Signer {
                 .pq_inputs()
                 .get(index)
                 .ok_or(PqSigningError::Pczt(Error::InvalidIndex))?;
-            let key = input.single_key().map_err(PqSigningError::InvalidBody)?;
-            selections.push((index, key));
+            let body = match input.signer_body() {
+                Ok(body) => body,
+                Err(PqVerifyError::UnsortedThresholdKeys) => {
+                    return Err(PqSigningError::UnsortedKeys(position));
+                }
+                Err(e) => return Err(PqSigningError::InvalidBody(e)),
+            };
+            bodies.push((index, body));
         }
+
+        let candidates = bodies
+            .iter()
+            .flat_map(|(_, body)| match body {
+                SpendBody::SingleKey(_) => &[][..],
+                SpendBody::Threshold(threshold) => threshold.keys(),
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        let held = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            signer
+                .held_keys(&candidates)
+                .map_err(PqSigningError::Signer)?
+        };
+
+        // Each selection is a pair of an input and a key. `selection_positions` holds, for
+        // each selection, the position of its input in `indices`.
+        let mut selections = Vec::with_capacity(bodies.len());
+        let mut selection_positions = Vec::with_capacity(bodies.len());
+        for (position, (index, body)) in bodies.iter().enumerate() {
+            let keys = match body {
+                SpendBody::SingleKey(key) => vec![*key],
+                SpendBody::Threshold(threshold) => threshold
+                    .keys()
+                    .iter()
+                    .filter(|key| held.contains(key))
+                    .copied()
+                    .collect(),
+            };
+            if keys.is_empty() {
+                return Err(PqSigningError::MissingKey(position));
+            }
+            for key in keys {
+                selections.push((*index, key));
+                selection_positions.push(position);
+            }
+        }
+        // `sign_pq_keys` reports the position of a selection, which is less than the
+        // number of selections; this maps it to the position of its input in `indices`.
         self.sign_pq_keys(&selections, signer)
+            .map_err(|e| e.map_position(|selection| selection_positions[selection]))
     }
 
     /// Signs the selected PQ inputs in one atomic batch, each with a selected key of its
@@ -1068,6 +1126,28 @@ pub enum PqSigningError<E> {
     InvalidSignature(usize),
 }
 
+#[cfg(feature = "unstable-pczt-v3")]
+impl<E> PqSigningError<E> {
+    /// Returns this error with each position that it holds replaced by `position` of it.
+    ///
+    /// A method that builds the list of pairs for [`Signer::sign_pq_keys`] from its own
+    /// list uses this to report the positions in its own list.
+    fn map_position(self, position: impl Fn(usize) -> usize) -> Self {
+        match self {
+            Self::DuplicateInput(p) => Self::DuplicateInput(position(p)),
+            Self::KeyNotInBody(p) => Self::KeyNotInBody(position(p)),
+            Self::UnsortedKeys(p) => Self::UnsortedKeys(position(p)),
+            Self::MissingKey(p) => Self::MissingKey(position(p)),
+            Self::InvalidSignature(p) => Self::InvalidSignature(position(p)),
+            Self::NoInputsSelected
+            | Self::InvalidBody(_)
+            | Self::Pczt(_)
+            | Self::Signer(_)
+            | Self::WrongSignatureCount => self,
+        }
+    }
+}
+
 impl From<crate::ExtractError> for Error {
     fn from(e: crate::ExtractError) -> Self {
         Error::Extract(e)
@@ -1737,7 +1817,7 @@ mod v7_policy_tests {
 
 #[cfg(all(test, feature = "unstable-pczt-v3"))]
 mod pq_security_tests {
-    use alloc::{collections::BTreeMap, vec};
+    use alloc::{collections::BTreeMap, vec, vec::Vec};
 
     use ::transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
@@ -1933,6 +2013,106 @@ mod pq_security_tests {
         input.commitment = *Commitment::from_body(&body).as_bytes();
         input.body = Some(body);
         pczt
+    }
+
+    /// A signer that holds `keys`, and says so through `held_keys`.
+    struct Holds(Vec<SigningKey>);
+
+    impl Holds {
+        fn holds(&self, public_key: &bonsai::PublicKey) -> Option<&SigningKey> {
+            self.0
+                .iter()
+                .find(|key| key.public_key() == *public_key.as_bytes())
+        }
+    }
+
+    impl PqSigner for Holds {
+        type Error = core::convert::Infallible;
+
+        fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+            if let Some(position) = requests
+                .iter()
+                .position(|request| self.holds(request.public_key()).is_none())
+            {
+                return Ok(PqSigningOutcome::MissingKey(position));
+            }
+            Ok(PqSigningOutcome::Signed(
+                requests
+                    .iter()
+                    .map(|request| {
+                        let key = self.holds(request.public_key()).unwrap();
+                        let signature = key
+                            .sign(request.signature_digest(), SIGNING_CONTEXT)
+                            .unwrap();
+                        bonsai::Signature::from_bytes(&signature).unwrap()
+                    })
+                    .collect(),
+            ))
+        }
+
+        fn held_keys(
+            &self,
+            candidates: &[bonsai::PublicKey],
+        ) -> Result<Vec<bonsai::PublicKey>, Self::Error> {
+            Ok(candidates
+                .iter()
+                .filter(|candidate| self.holds(candidate).is_some())
+                .copied()
+                .collect())
+        }
+    }
+
+    #[test]
+    fn a_threshold_input_is_signed_with_each_key_that_the_signer_holds() {
+        let (pczt, first, second) = pczt();
+        let pczt = with_threshold_input(pczt, &first, &second, true);
+        let exp_keys = [first.public_key(), second.public_key()];
+        let holder = Holds(vec![first, second]);
+        let mut signer = Signer::new(pczt).unwrap();
+
+        signer.sign_pq_indices(&[1], &holder).unwrap();
+
+        let signed = signer.finish();
+        let signed_keys = signed.transparent.pq_inputs[1]
+            .partial_signatures
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        let mut exp_keys = exp_keys.to_vec();
+        exp_keys.sort();
+        assert_eq!(signed_keys, exp_keys);
+    }
+
+    #[test]
+    fn a_signer_that_names_no_held_key_cannot_sign_a_threshold_input() {
+        let (pczt, first, second) = pczt();
+        let pczt = with_threshold_input(pczt, &first, &second, true);
+        // `OnlySecond` keeps the default `held_keys`, which returns no key.
+        let holder = OnlySecond(second);
+        let mut signer = Signer::new(pczt.clone()).unwrap();
+
+        let result = signer.sign_pq_indices(&[0, 1], &holder);
+
+        assert!(matches!(result, Err(super::PqSigningError::MissingKey(1))));
+        assert_eq!(
+            signer.finish().serialize().unwrap(),
+            pczt.serialize().unwrap()
+        );
+    }
+
+    #[test]
+    fn an_error_after_a_threshold_input_names_the_position_of_its_input() {
+        let (mut pczt, first, second) = pczt();
+        // Input 0 has a key that the signer does not hold.
+        pczt.transparent.pq_inputs[0] = input(0, &key(7));
+        let pczt = with_threshold_input(pczt, &first, &second, true);
+        let holder = Holds(vec![first, second]);
+        let mut signer = Signer::new(pczt).unwrap();
+
+        // Input 1 gives two pairs, one for each held key, and input 0 gives the third.
+        let result = signer.sign_pq_indices(&[1, 0], &holder);
+
+        assert!(matches!(result, Err(super::PqSigningError::MissingKey(1))));
     }
 
     #[test]
