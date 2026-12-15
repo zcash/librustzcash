@@ -334,7 +334,7 @@ mod pq_policy_tests {
         pczt.orchard.actions.push(dummy_action());
         pczt.orchard.value_sum = (1, true);
         assert!(matches!(
-            pczt.pq_signature_status(SighashPolicy::ALL_ONLY),
+            pczt.pq_signature_status(),
             Err(PqSignatureStatusError::Extract(ExtractError::InvalidPczt(
                 ValidationError::NegativeShieldedBalance(PoolType::ORCHARD)
             )))
@@ -356,7 +356,7 @@ mod pq_policy_tests {
             .build()
             .unwrap();
         pczt.transparent.pq_inputs.push(pq_input(0, body.to_vec()));
-        let status = pczt.pq_signature_status(SighashPolicy::ALL_ONLY).unwrap();
+        let status = pczt.pq_signature_status().unwrap();
         assert_eq!(status.len(), 1);
         assert_eq!(status[0].required(), 1);
         assert!(status[0].signed_keys().is_empty());
@@ -376,10 +376,6 @@ mod pq_policy_tests {
             SighashPolicy::EMPTY.permitting(SighashType::NONE),
         ] {
             assert!(matches!(
-                pczt.pq_signature_status(policy),
-                Err(PqSignatureStatusError::DisallowedSighashAll)
-            ));
-            assert!(matches!(
                 SpendFinalizer::new(pczt.clone())
                     .with_sighash_policy(policy)
                     .finalize_spends(),
@@ -390,7 +386,7 @@ mod pq_policy_tests {
                 ))
             ));
         }
-        let status = pczt.pq_signature_status(SighashPolicy::ANY).unwrap();
+        let status = pczt.pq_signature_status().unwrap();
         assert_eq!(
             status[0].signed_keys(),
             &[bonsai::PublicKey::from_array(key.public_key())]
@@ -436,13 +432,13 @@ mod pq_policy_tests {
             .unwrap()
             .build()
             .unwrap();
-        let status = pczt.pq_signature_status(SighashPolicy::EMPTY).unwrap();
+        let status = pczt.pq_signature_status().unwrap();
         assert!(status.is_empty());
 
         const INVALID_VERSION_GROUP_ID: u32 = 0;
         pczt.global.version_group_id = INVALID_VERSION_GROUP_ID;
         assert!(matches!(
-            pczt.pq_signature_status(SighashPolicy::EMPTY),
+            pczt.pq_signature_status(),
             Err(PqSignatureStatusError::Extract(
                 ExtractError::UnsupportedTxVersion { .. }
             ))
@@ -503,7 +499,7 @@ mod pq_policy_tests {
             .partial_signatures
             .insert(outsider.public_key(), [0; bonsai::SIGNATURE_BYTES]);
 
-        let statuses = pczt.pq_signature_status(SighashPolicy::ALL_ONLY).unwrap();
+        let statuses = pczt.pq_signature_status().unwrap();
         assert_eq!(statuses.len(), 2);
         assert_eq!(statuses[0].required(), 1);
         assert_eq!(statuses[0].signed_keys(), &[surplus_key]);
@@ -519,7 +515,7 @@ mod pq_policy_tests {
             .partial_signatures
             .insert(*surplus_key.as_bytes(), first_signature);
         assert!(matches!(
-            pczt.pq_signature_status(SighashPolicy::ALL_ONLY),
+            pczt.pq_signature_status(),
             Err(PqSignatureStatusError::Input {
                 index: 1,
                 error: SpendFinalizerError::InvalidPqSignature { input_index: 1, key },

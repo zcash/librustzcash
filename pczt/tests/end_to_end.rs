@@ -1234,11 +1234,8 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
     check_v3_round_trip(&pczt);
 
     let status = |pczt: &Pczt| {
-        let [status]: [PqSignatureStatus; 1] = pczt
-            .pq_signature_status(SighashPolicy::ALL_ONLY)
-            .unwrap()
-            .try_into()
-            .unwrap();
+        let [status]: [PqSignatureStatus; 1] =
+            pczt.pq_signature_status().unwrap().try_into().unwrap();
         status
     };
     let sign = |pczt: Pczt, (signer, key): &(OneKeyPqSigner, pq::bonsai::PublicKey)| {
@@ -1297,7 +1294,7 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
 
     let finalized = SpendFinalizer::new(combined).finalize_spends().unwrap();
     assert!(matches!(
-        finalized.pq_signature_status(SighashPolicy::ALL_ONLY),
+        finalized.pq_signature_status(),
         Err(PqSignatureStatusError::Input {
             index: 0,
             error: SpendFinalizerError::InvalidPqBody(VerifyError::MissingPqBody),
