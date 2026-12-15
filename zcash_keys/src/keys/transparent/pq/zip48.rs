@@ -46,7 +46,7 @@ pub const MAX_COSIGNERS: usize = MAX_KEYS;
 ///
 /// [`PqKeyOrigin::zip48_threshold`]: super::PqKeyOrigin::zip48_threshold
 /// [`ZIP_48_PQ_SCRIPT_TYPE`]: super::ZIP_48_PQ_SCRIPT_TYPE
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CosignerId {
     seed_fingerprint: SeedFingerprint,
     account: AccountId,
@@ -148,6 +148,14 @@ impl Cosigner {
     /// Returns the key list: key `i` is the cosigner's key at key index `i`.
     pub fn keys(&self) -> &[PublicKey] {
         &self.keys
+    }
+
+    /// Returns the cosigner's key at key index `index`, or `None` if the cosigner has no
+    /// key there yet.
+    pub fn key(&self, index: PqKeyIndex) -> Option<&PublicKey> {
+        usize::try_from(index.to_u32())
+            .ok()
+            .and_then(|position| self.keys.get(position))
     }
 }
 
@@ -282,6 +290,12 @@ impl PqWalletPolicy {
         &self.cosigners
     }
 
+    /// Returns the cosigner of the policy with the identity `id`, or `None` if the policy
+    /// has no such cosigner.
+    pub fn cosigner(&self, id: &CosignerId) -> Option<&Cosigner> {
+        self.cosigners.iter().find(|cosigner| cosigner.id == *id)
+    }
+
     /// Returns the number of addresses that the policy defines: the length of the shortest
     /// key list. The policy defines an address at each key index below this number.
     pub fn address_count(&self) -> u32 {
@@ -299,11 +313,10 @@ impl PqWalletPolicy {
     /// policy defines no address there. The body holds the cosigners' keys at `index`,
     /// sorted as ZIP 48 requires.
     pub fn threshold_body(&self, index: PqKeyIndex) -> Option<ThresholdBody> {
-        let position = usize::try_from(index.to_u32()).ok()?;
         let keys = self
             .cosigners
             .iter()
-            .map(|cosigner| cosigner.keys.get(position).copied())
+            .map(|cosigner| cosigner.key(index).copied())
             .collect::<Option<Vec<_>>>()?;
         // The invariants of the policy are the conditions of `ThresholdBody::new`: from 2 to
         // 20 keys, no key twice, and a threshold from 1 to the number of keys.
@@ -387,10 +400,7 @@ impl PqWalletPolicy {
                 let derived = signer
                     .public_key(&origin)
                     .map_err(OwnKeyError::Derivation)?;
-                let policy_key = usize::try_from(index)
-                    .ok()
-                    .and_then(|position| cosigner.keys.get(position));
-                if policy_key != Some(&derived) {
+                if cosigner.key(key_index) != Some(&derived) {
                     return Err(OwnKeyError::KeyMismatch {
                         cosigner: cosigner.id,
                         index: key_index,
@@ -755,6 +765,27 @@ mod tests {
                     .collect::<Vec<_>>();
                 exp_keys.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
                 prop_assert_eq!(body.keys(), &exp_keys[..]);
+            }
+        }
+
+        #[test]
+        fn a_lookup_finds_each_cosigner_and_each_of_its_keys(
+            policy in arb_pq_wallet_policy(),
+            stranger in arb_cosigner_id(),
+        ) {
+            prop_assume!(policy.cosigners().iter().all(|cosigner| *cosigner.id() != stranger));
+
+            let missing = policy.cosigner(&stranger);
+
+            prop_assert_eq!(missing, None);
+            for exp_cosigner in policy.cosigners() {
+                prop_assert_eq!(policy.cosigner(exp_cosigner.id()), Some(exp_cosigner));
+                for (position, exp_key) in exp_cosigner.keys().iter().enumerate() {
+                    let index = key_index(u32::try_from(position).unwrap());
+                    prop_assert_eq!(exp_cosigner.key(index), Some(exp_key));
+                }
+                let past = key_index(u32::try_from(exp_cosigner.keys().len()).unwrap());
+                prop_assert_eq!(exp_cosigner.key(past), None);
             }
         }
 
