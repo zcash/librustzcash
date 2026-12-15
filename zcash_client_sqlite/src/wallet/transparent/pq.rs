@@ -462,13 +462,7 @@ pub(crate) fn issue_address<P: consensus::Parameters>(
 ) -> Result<(UnifiedAddress, PqKeyIndex), SqliteClientError> {
     let account_id = account.internal_id();
     let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
-    let settled: BTreeSet<PqKeyIndex> = match settled_at_or_below(chain_tip) {
-        Some(height) => used_key_indices(conn, account_id, KeyScope::PqExternal, Some(height))?,
-        None => BTreeSet::new(),
-    };
-    let window = Window::compute(&settled, gap_limits.pq_external()).ok_or(
-        SqliteClientError::AddressGeneration(AddressGenerationError::DiversifierSpaceExhausted),
-    )?;
+    let window = issue_window(conn, gap_limits, account_id, chain_tip)?;
 
     let mut stmt_candidate = conn.prepare_cached(
         "SELECT a.id, a.pq_key_index, a.cached_pq_p2sh_receiver
@@ -516,23 +510,7 @@ pub(crate) fn issue_address<P: consensus::Parameters>(
     };
     let key_index = decode_key_index::<PqKeyIndex>(key_index)?;
     let receiver = decode_receiver(&receiver_bytes)?;
-    let uivk = account.uivk();
-    let listed_receiver = uivk.pq_p2sh().and_then(|list| {
-        let index = usize::try_from(key_index.to_u32()).ok()?;
-        list.get(index)
-    });
-    let (expiry_height, expiry_time) = if listed_receiver == Some(receiver) {
-        (uivk.expiry_height(), uivk.expiry_time())
-    } else {
-        (None, None)
-    };
-    let ua = UnifiedAddress::from_pq_p2sh_receiver(
-        #[cfg(feature = "orchard")]
-        None,
-        receiver,
-        expiry_height,
-        expiry_time,
-    );
+    let ua = pq_only_address(account, key_index, receiver);
 
     conn.execute(
         "UPDATE addresses SET address = :address, exposed_at_height = :height WHERE id = :id",
@@ -543,6 +521,143 @@ pub(crate) fn issue_address<P: consensus::Parameters>(
         ],
     )?;
     Ok((ua, key_index))
+}
+
+/// Returns the [ZIP 333] issue window of the external post-quantum key scope of an account.
+///
+/// Preconditions: None.
+///
+/// Inputs: `gap_limits`: the gap limits of the wallet. `account_id`: the account.
+/// `chain_tip`: the chain tip of the wallet.
+///
+/// Outputs: [`Window::compute`] applied to the key indices of the account in
+/// [`KeyScope::PqExternal`] whose receivers have received a payment with [`SETTLEMENT_DEPTH`]
+/// confirmations at `chain_tip`, with the size [`GapLimits::pq_external`]. Returns an
+/// [`AddressGenerationError::DiversifierSpaceExhausted`] error if the index space is exhausted,
+/// and the errors of [`used_key_indices`].
+///
+/// Side effects: None.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+/// [`SETTLEMENT_DEPTH`]: zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH
+fn issue_window(
+    conn: &rusqlite::Connection,
+    gap_limits: &GapLimits,
+    account_id: AccountRef,
+    chain_tip: BlockHeight,
+) -> Result<Window<PqKeyIndex>, SqliteClientError> {
+    let settled: BTreeSet<PqKeyIndex> = match settled_at_or_below(chain_tip) {
+        Some(height) => used_key_indices(conn, account_id, KeyScope::PqExternal, Some(height))?,
+        None => BTreeSet::new(),
+    };
+    Window::compute(&settled, gap_limits.pq_external()).ok_or(SqliteClientError::AddressGeneration(
+        AddressGenerationError::DiversifierSpaceExhausted,
+    ))
+}
+
+/// Returns the post-quantum-only Unified Address of `receiver` at `key_index` of `account`.
+///
+/// The address inherits the expiry bounds of the account's UIVK if `receiver` is the entry of
+/// the UIVK's post-quantum P2SH list at `key_index`, and has no expiry bounds otherwise.
+fn pq_only_address(
+    account: &Account,
+    key_index: PqKeyIndex,
+    receiver: PqP2shReceiver,
+) -> UnifiedAddress {
+    let uivk = account.uivk();
+    let listed_receiver = uivk.pq_p2sh().and_then(|list| {
+        let index = usize::try_from(key_index.to_u32()).ok()?;
+        list.get(index)
+    });
+    let (expiry_height, expiry_time) = if listed_receiver == Some(receiver) {
+        (uivk.expiry_height(), uivk.expiry_time())
+    } else {
+        (None, None)
+    };
+    UnifiedAddress::from_pq_p2sh_receiver(
+        #[cfg(feature = "orchard")]
+        None,
+        receiver,
+        expiry_height,
+        expiry_time,
+    )
+}
+
+/// Gives out the post-quantum-only Unified Address of the receiver that the wallet stores for
+/// an account at a key index, and records the receiver as issued.
+///
+/// The wallet gives out the stored receiver of any key index, also after it has issued that
+/// receiver or after a payment to it has moved the issue window. The issue window bounds only
+/// [`issue_address`]. A wallet application can therefore keep an account on key index 0, as
+/// the initial restrictions of [ZIP 333] require, and is responsible for the key indices that
+/// it asks for.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `conn`: the transaction that holds the write, so that a caller can make this operation
+///   atomic with others.
+/// - `params`: the network parameters used to encode the address.
+/// - `account`, `key_index`: the account and the key index.
+///
+/// Outputs: the address, as [`issue_address`] builds it, or one of these errors:
+/// - [`SqliteClientError::PqReceiversNotProvisioned`], if the wallet stores no receiver at
+///   `key_index`; the error holds the key indices from the first one without a stored receiver
+///   through `key_index`.
+/// - The errors of [`provisioned_len`] and [`decode_receiver`], and
+///   [`SqliteClientError::DbError`] if a statement fails.
+///
+/// Side effects: stores the address encoding in the receiver's row, and sets its exposure
+/// height to the chain tip, or to the account's birthday height if the wallet knows no chain
+/// tip, unless the row is already exposed. The function writes nothing when it returns an
+/// error.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+pub(crate) fn expose_stored_address<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    account: &Account,
+    key_index: PqKeyIndex,
+) -> Result<UnifiedAddress, SqliteClientError> {
+    let account_id = account.internal_id();
+    let chain_tip = chain_tip_height(conn)?;
+    let stored: Option<(i64, Vec<u8>)> = conn
+        .query_row(
+            "SELECT id, cached_pq_p2sh_receiver FROM addresses
+             WHERE account_id = :account_id
+             AND key_scope = :key_scope
+             AND pq_key_index = :key_index",
+            named_params![
+                ":account_id": account_id.0,
+                ":key_scope": KeyScope::PqExternal.encode(),
+                ":key_index": key_index.to_u32(),
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((row_id, receiver_bytes)) = stored else {
+        // The stored key indices form a prefix `[0, N)` and `key_index` lies outside it, so
+        // `N <= key_index`, and `N` is a key index.
+        let first_missing =
+            PqKeyIndex::from_u32(provisioned_len(conn, account_id)?).unwrap_or(key_index);
+        return Err(SqliteClientError::PqReceiversNotProvisioned(
+            first_missing..=key_index,
+        ));
+    };
+    let ua = pq_only_address(account, key_index, decode_receiver(&receiver_bytes)?);
+    let exposed_at = chain_tip.unwrap_or(account.birthday());
+    conn.execute(
+        "UPDATE addresses
+         SET address = :address,
+             exposed_at_height = COALESCE(exposed_at_height, :height)
+         WHERE id = :id",
+        named_params![
+            ":address": ua.encode(params),
+            ":height": u32::from(exposed_at),
+            ":id": row_id,
+        ],
+    )?;
+    Ok(ua)
 }
 
 /// Decodes a stored post-quantum P2SH receiver, or returns [`SqliteClientError::CorruptedData`]
@@ -1695,6 +1810,197 @@ mod tests {
             .unwrap();
         assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
         assert_eq!(j, DiversifierIndex::from(index(1).to_u32()));
+    }
+
+    /// Requests the post-quantum-only address of the account at key index `key_index` with
+    /// `get_address_for_index`, as a wallet application that keeps the account on key index 0
+    /// does.
+    fn address_at(
+        st: &mut TestStateT,
+        account: AccountUuid,
+        key_index: u32,
+    ) -> Result<Option<UnifiedAddress>, SqliteClientError> {
+        st.wallet_mut().get_address_for_index(
+            account,
+            DiversifierIndex::from(key_index),
+            UnifiedAddressRequest::PQ_P2SH_ONLY,
+        )
+    }
+
+    /// Records a payment to the receiver of the account at `key_index`, and moves the chain tip
+    /// so that the payment has `SETTLEMENT_DEPTH` confirmations.
+    fn settle_payment(st: &mut TestStateT, account: AccountUuid, key_index: PqKeyIndex) {
+        record_payment(st, account, key_index, [1; 32], true);
+        let paid_at = st.wallet().chain_height().unwrap().unwrap();
+        st.wallet_mut()
+            .update_chain_tip(paid_at + (SETTLEMENT_DEPTH - 1))
+            .unwrap();
+    }
+
+    #[test]
+    fn key_index_zero_is_given_out_again_after_it_was_issued() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(0), &[receiver(0)])
+            .unwrap();
+        let (exp_address, _) = st
+            .wallet_mut()
+            .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
+            .unwrap()
+            .unwrap();
+        let exp_exposure_height = exposure_height(&st, account, KeyScope::PqExternal, 0);
+        let issued_at = st.wallet().chain_height().unwrap().unwrap();
+        st.wallet_mut().update_chain_tip(issued_at + 1).unwrap();
+
+        let address = address_at(&mut st, account, 0).unwrap();
+
+        assert_eq!(address, Some(exp_address));
+        // Giving the receiver out again keeps the height at which the wallet first exposed it.
+        assert_eq!(
+            exposure_height(&st, account, KeyScope::PqExternal, 0),
+            exp_exposure_height
+        );
+    }
+
+    #[test]
+    fn key_index_zero_is_given_out_after_a_settled_payment_moves_the_issue_window() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(0), &[receiver(0), receiver(1)])
+            .unwrap();
+        st.wallet_mut()
+            .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
+            .unwrap()
+            .unwrap();
+        settle_payment(&mut st, account, index(0));
+
+        let address = address_at(&mut st, account, 0).unwrap().unwrap();
+
+        assert_eq!(address.pq_p2sh(), Some(&receiver(0)));
+        // The issue window still slides: the next issued receiver is that of key index 1.
+        let (next, j) = st
+            .wallet_mut()
+            .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.pq_p2sh(), Some(&receiver(1)));
+        assert_eq!(j, DiversifierIndex::from(index(1).to_u32()));
+    }
+
+    #[test]
+    fn key_index_zero_is_given_out_after_a_payment_to_it_that_the_wallet_did_not_issue() {
+        // A wallet restored from its seed finds a settled payment to key index 0, which it has
+        // not issued, so the issue window lies at key index 1.
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(0), &[receiver(0)])
+            .unwrap();
+        settle_payment(&mut st, account, index(0));
+        assert_matches!(
+            st.wallet_mut()
+                .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY),
+            Err(SqliteClientError::PqReceiversNotProvisioned(range))
+                if range == (index(1)..=index(1))
+        );
+
+        let address = address_at(&mut st, account, 0).unwrap().unwrap();
+
+        assert_eq!(address.pq_p2sh(), Some(&receiver(0)));
+    }
+
+    #[test]
+    fn giving_out_key_index_zero_issues_its_receiver() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(0), &[receiver(0)])
+            .unwrap();
+
+        address_at(&mut st, account, 0).unwrap().unwrap();
+
+        assert_matches!(
+            st.wallet_mut()
+                .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY),
+            Err(SqliteClientError::PqWindowFull(range)) if range == (index(0)..=index(0))
+        );
+    }
+
+    #[test]
+    fn a_key_index_in_the_issue_window_is_given_out() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(0), &[receiver(0), receiver(1)])
+            .unwrap();
+        settle_payment(&mut st, account, index(0));
+
+        let address = address_at(&mut st, account, 1).unwrap().unwrap();
+
+        assert_eq!(address.pq_p2sh(), Some(&receiver(1)));
+    }
+
+    #[test]
+    fn a_stored_key_index_outside_the_issue_window_is_given_out() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(0), &[receiver(0), receiver(1)])
+            .unwrap();
+
+        let address = address_at(&mut st, account, 1).unwrap().unwrap();
+
+        assert_eq!(address.pq_p2sh(), Some(&receiver(1)));
+        // The issue window still lies at key index 0, so `get_next_available_address` issues
+        // the receiver of key index 0 next.
+        let (next, j) = st
+            .wallet_mut()
+            .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.pq_p2sh(), Some(&receiver(0)));
+        assert_eq!(j, DiversifierIndex::from(index(0).to_u32()));
+    }
+
+    #[test]
+    fn a_key_index_without_a_stored_receiver_is_not_provisioned() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+
+        let result = address_at(&mut st, account, 0);
+
+        assert_matches!(
+            result,
+            Err(SqliteClientError::PqReceiversNotProvisioned(range))
+                if range == (index(0)..=index(0))
+        );
+    }
+
+    #[test]
+    fn a_request_for_key_index_zero_that_requires_orchard_is_refused() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(0), &[receiver(0)])
+            .unwrap();
+        let request = UnifiedAddressRequest::Custom(
+            ReceiverRequirements::ORCHARD
+                .with_pq_p2sh(ReceiverRequirement::Require)
+                .unwrap(),
+        );
+
+        let result =
+            st.wallet_mut()
+                .get_address_for_index(account, DiversifierIndex::from(0u32), request);
+
+        assert_matches!(
+            result,
+            Err(SqliteClientError::AddressGeneration(
+                AddressGenerationError::ReceiverTypeNotSupported(Typecode::ORCHARD)
+            ))
+        );
     }
 
     #[test]
