@@ -13,6 +13,7 @@ use super::{Authorization, OutPoint, TxIn};
 use crate::address::Script;
 
 pub mod bonsai;
+pub mod threshold;
 #[cfg(feature = "pq-verification")]
 pub mod verification;
 
@@ -303,6 +304,77 @@ impl Push {
     }
 }
 
+/// A body that a spend can satisfy with Bonsai signatures alone: a single-key body or a
+/// threshold body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpendBody {
+    /// A single-key body: its key must sign.
+    SingleKey(bonsai::PublicKey),
+    /// A threshold body: [`threshold::ThresholdBody::required`] of its keys must sign.
+    Threshold(threshold::ThresholdBody),
+}
+
+impl SpendBody {
+    /// Parses `body` as a Bonsai single-key body or a threshold body.
+    ///
+    /// # Errors
+    ///
+    /// - [`threshold::ThresholdBodyError::NotThresholdBody`] if `body` is neither a
+    ///   single-key body nor a script of the threshold template.
+    /// - The other errors of [`threshold::ThresholdBody::parse`] if `body` is a script of
+    ///   the threshold template with an invalid key count, a key that occurs twice or an
+    ///   invalid threshold.
+    pub fn parse(body: &script::Code) -> Result<Self, threshold::ThresholdBodyError> {
+        Self::parse_bytes(&body.0)
+    }
+
+    /// Parses the script with the bytes `body`, as [`Self::parse`] does. A caller that
+    /// holds the body as bytes uses this to parse it without a copy.
+    pub(crate) fn parse_bytes(body: &[u8]) -> Result<Self, threshold::ThresholdBodyError> {
+        match bonsai::parse_single_key_body(body) {
+            Some(key) => Ok(Self::SingleKey(bonsai::PublicKey::from_array(*key))),
+            None => threshold::ThresholdBody::parse_bytes(body).map(Self::Threshold),
+        }
+    }
+
+    /// Returns the body script.
+    ///
+    /// For a body that [`Self::parse`] returned, this is the script that it parsed:
+    /// `parse` accepts only the exact encoding of each template.
+    pub fn to_body(&self) -> script::Code {
+        match self {
+            Self::SingleKey(key) => script::Code(key.single_key_body().to_vec()),
+            Self::Threshold(threshold) => threshold.to_body(),
+        }
+    }
+
+    /// Returns the keys of the body, in the order of the body.
+    pub fn keys(&self) -> &[bonsai::PublicKey] {
+        match self {
+            Self::SingleKey(key) => core::slice::from_ref(key),
+            Self::Threshold(threshold) => threshold.keys(),
+        }
+    }
+
+    /// Returns whether `key` is a key of the body.
+    pub fn contains(&self, key: &bonsai::PublicKey) -> bool {
+        self.keys().contains(key)
+    }
+
+    /// Returns the size in bytes of the input script that spends the body with exactly the
+    /// signatures that it requires.
+    pub fn spend_script_size(&self) -> usize {
+        match self {
+            Self::SingleKey(key) => {
+                let signature = [0; bonsai::SIGNATURE_BYTES];
+                let body = key.single_key_body();
+                Push::shortest(&signature).len(&signature) + Push::shortest(&body).len(&body)
+            }
+            Self::Threshold(threshold) => threshold.spend_script_size(),
+        }
+    }
+}
+
 /// Returns the PQ input script that reveals `body` and supplies `arguments`, in order, as
 /// specified in [ZIP 273]: the shortest push of each argument, then the shortest push of
 /// the body.
@@ -470,15 +542,20 @@ mod tests {
 
     use proptest::{collection, prelude::*};
     use zcash_script::{
-        Opcode,
-        pq::{MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES, SpendingInput},
+        Opcode, op,
+        opcode::{Bad, PossiblyBad},
+        pattern::push_num,
+        pq::{
+            MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES, OP_CHECKPQSIG,
+            OP_CHECKPQSIGADD, SpendingInput,
+        },
         pv,
         script::{self, Evaluable as _},
     };
 
     use super::{
         COMMITMENT_BYTES, Commitment, Format, Input, InputScriptError, MAX_INPUT_PUSHES, Output,
-        Scheme, bonsai, input_script,
+        Scheme, SpendBody, bonsai, input_script, threshold,
     };
     use crate::{
         address::Script,
@@ -502,6 +579,58 @@ mod tests {
     fn reference_push(item: &[u8]) -> Option<Vec<u8>> {
         pv::push_value(item)
             .map(|value| script::Component(vec![Opcode::PushValue(value)]).to_bytes())
+    }
+
+    /// Returns the script of the threshold template with the threshold `required` and the
+    /// keys `keys`, in the order given.
+    fn threshold_template(required: u8, keys: &[[u8; bonsai::PUBLIC_KEY_BYTES]]) -> script::Code {
+        let key_entries = keys.iter().enumerate().flat_map(|(position, key)| {
+            let check = if position == 0 {
+                OP_CHECKPQSIG
+            } else {
+                OP_CHECKPQSIGADD
+            };
+            [
+                PossiblyBad::from(pv::push_value(key).unwrap()),
+                PossiblyBad::from(Bad::Unknown(check)),
+            ]
+        });
+        let threshold = [
+            PossiblyBad::from(push_num(i64::from(required))),
+            PossiblyBad::from(op::NUMEQUAL),
+        ];
+        script::Code(script::Component(key_entries.chain(threshold).collect::<Vec<_>>()).to_bytes())
+    }
+
+    /// A script that `SpendBody::parse` accepts: a single-key body, or a threshold body
+    /// with its keys in any order.
+    fn arb_spend_body_script() -> impl Strategy<Value = script::Code> {
+        prop_oneof![
+            bonsai::testing::arb_public_key()
+                .prop_map(|key| script::Code(key.single_key_body().to_vec())),
+            collection::btree_set(
+                any::<[u8; bonsai::PUBLIC_KEY_BYTES]>(),
+                threshold::MIN_KEYS..=threshold::MAX_KEYS,
+            )
+            .prop_map(|keys| keys.into_iter().collect::<Vec<_>>())
+            .prop_shuffle()
+            .prop_flat_map(|keys| {
+                let key_count = u8::try_from(keys.len()).unwrap();
+                (1..=key_count, Just(keys))
+            })
+            .prop_map(|(required, keys)| threshold_template(required, &keys)),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn a_parsed_spend_body_gives_back_the_script_that_it_parsed(
+            exp_body in arb_spend_body_script(),
+        ) {
+            let body = SpendBody::parse(&exp_body).unwrap().to_body();
+
+            prop_assert_eq!(body.0, exp_body.0);
+        }
     }
 
     #[test]

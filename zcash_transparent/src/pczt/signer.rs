@@ -24,6 +24,32 @@ impl<V> super::PqInput<V> {
         signature: bonsai::Signature,
     ) -> Result<(), SignerError> {
         let key = self.single_key().map_err(SignerError::InvalidInput)?;
+        self.append_signature_by(&key, digest, signature)
+    }
+
+    /// Checks and stores a Bonsai signature by `key` of this PQ input's V7 signature
+    /// digest `digest`.
+    ///
+    /// `key` must be a key of the input's single-key or threshold body.
+    ///
+    /// # Errors
+    ///
+    /// - [`SignerError::InvalidInput`] if the body is missing, does not match the spent
+    ///   coin, is neither a single-key nor a threshold body, or is a threshold body whose
+    ///   keys are not sorted: these are the errors of [`super::PqInput::signer_body`].
+    /// - [`SignerError::WrongSpendingKey`] if `key` is not a key of the body.
+    /// - [`SignerError::InvalidExternalSignature`] if `signature` is not a valid signature
+    ///   of `digest` by `key`.
+    pub fn append_signature_by(
+        &mut self,
+        key: &bonsai::PublicKey,
+        digest: [u8; 32],
+        signature: bonsai::Signature,
+    ) -> Result<(), SignerError> {
+        let body = self.signer_body().map_err(SignerError::InvalidInput)?;
+        if !body.contains(key) {
+            return Err(SignerError::WrongSpendingKey);
+        }
         if !key.verify(&digest, &signature) {
             return Err(SignerError::InvalidExternalSignature);
         }

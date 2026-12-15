@@ -5,7 +5,9 @@ use crate::address::TransparentAddress;
 #[cfg(feature = "pq-verification")]
 use {
     super::PqKeyOrigin,
-    crate::bundle::pq::{Commitment, Format, Scheme, bonsai},
+    crate::bundle::pq::{
+        Commitment, Format, Scheme, SpendBody, bonsai, threshold::ThresholdBodyError,
+    },
     core::borrow::Borrow,
 };
 
@@ -206,18 +208,65 @@ impl<V> super::PqInput<V> {
 
     /// Returns the key named by this input's supported single-key body, after
     /// checking the body against the spent coin's commitment.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Self::spend_body`].
+    /// - [`VerifyError::PqBodyHasSeveralKeys`] if the body is a threshold body. The caller
+    ///   must then name the key that signs.
     pub fn single_key(&self) -> Result<bonsai::PublicKey, VerifyError> {
+        match self.spend_body()? {
+            SpendBody::SingleKey(key) => Ok(key),
+            SpendBody::Threshold(_) => Err(VerifyError::PqBodyHasSeveralKeys),
+        }
+    }
+
+    /// Returns the parsed body of this input: a single-key body or a threshold body. The
+    /// method first checks the body against the commitment of the spent coin.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Self::verify_body`].
+    /// - [`VerifyError::MissingPqBody`] if the input has no body.
+    /// - [`VerifyError::UnsupportedPqBody`] if the body is neither a single-key body nor a
+    ///   script of the threshold template.
+    /// - [`VerifyError::InvalidThresholdBody`] if the body is a script of the threshold
+    ///   template with an invalid key count, a key that occurs twice or an invalid
+    ///   threshold.
+    pub fn spend_body(&self) -> Result<SpendBody, VerifyError> {
         self.verify_body()?;
         let body = self.body.as_deref().ok_or(VerifyError::MissingPqBody)?;
-        let key_bytes = body
-            .get(1..1 + bonsai::PUBLIC_KEY_BYTES)
-            .ok_or(VerifyError::UnsupportedPqBody)?;
-        let key =
-            bonsai::PublicKey::from_bytes(key_bytes).map_err(|_| VerifyError::UnsupportedPqBody)?;
-        if body == key.single_key_body().as_slice() {
-            Ok(key)
-        } else {
-            Err(VerifyError::UnsupportedPqBody)
+        SpendBody::parse_bytes(body).map_err(|e| match e {
+            ThresholdBodyError::NotThresholdBody => VerifyError::UnsupportedPqBody,
+            ThresholdBodyError::KeyCount(_)
+            | ThresholdBodyError::Required { .. }
+            | ThresholdBodyError::DuplicateKey => VerifyError::InvalidThresholdBody(e),
+        })
+    }
+
+    /// Returns the parsed body of this input, for a party that signs the input.
+    ///
+    /// This is [`Self::spend_body`] with the rule of the draft Revision 1 of [ZIP 48] for
+    /// signers: a signer refuses a threshold body whose keys are not sorted. Every
+    /// operation that gives a signature digest of this input, or that stores a signature
+    /// for it, uses this method. The consensus rules of ZIP 273 accept every key order,
+    /// so a party that does not sign, such as the Spend Finalizer, uses
+    /// [`Self::spend_body`].
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Self::spend_body`].
+    /// - [`VerifyError::UnsortedThresholdKeys`] if the body is a threshold body whose keys
+    ///   are not sorted.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    pub fn signer_body(&self) -> Result<SpendBody, VerifyError> {
+        let body = self.spend_body()?;
+        match &body {
+            SpendBody::Threshold(threshold) if !threshold.has_sorted_keys() => {
+                Err(VerifyError::UnsortedThresholdKeys)
+            }
+            SpendBody::SingleKey(_) | SpendBody::Threshold(_) => Ok(body),
         }
     }
 }
@@ -254,7 +303,19 @@ pub enum VerifyError {
     /// The PQ input has no body.
     #[cfg(feature = "pq-verification")]
     MissingPqBody,
-    /// This body is not a supported single-key spend.
+    /// The body is neither a single-key body nor a script of the threshold template.
     #[cfg(feature = "pq-verification")]
     UnsupportedPqBody,
+    /// The body is a script of the threshold template, but it is not a valid threshold
+    /// body. Holds the reason.
+    #[cfg(feature = "pq-verification")]
+    InvalidThresholdBody(ThresholdBodyError),
+    /// The body is a threshold body, but the operation takes no key. The caller must use
+    /// an operation that names the key that signs.
+    #[cfg(feature = "pq-verification")]
+    PqBodyHasSeveralKeys,
+    /// The body is a threshold body whose keys are not sorted. The draft Revision 1 of
+    /// ZIP 48 tells a signer to refuse it.
+    #[cfg(feature = "pq-verification")]
+    UnsortedThresholdKeys,
 }

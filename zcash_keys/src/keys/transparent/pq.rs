@@ -21,16 +21,19 @@ use transparent::bundle::pq::{
 };
 use zcash_address::unified::{PqP2shReceiver, PqScheme};
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
-use zip32::{AccountId, Scope};
+use zip32::{AccountId, Scope, fingerprint::SeedFingerprint};
 
 use super::window::BoundedIndex;
 
 #[cfg(feature = "pq-transparent")]
 use {
+    alloc::collections::BTreeMap,
     secrecy::{ExposeSecret, SecretVec, zeroize::Zeroizing},
     transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-        bundle::pq::bonsai::{PUBLIC_SEED_BYTES, SECRET_BYTES, SigningKey, SigningSecret},
+        bundle::pq::bonsai::{
+            PUBLIC_KEY_BYTES, PUBLIC_SEED_BYTES, SECRET_BYTES, SigningKey, SigningSecret,
+        },
     },
     zip32::{
         ChildIndex,
@@ -394,6 +397,50 @@ impl PqKeyOrigin {
             mode,
         })
     }
+
+    /// Reads the key origin that a PCZT holds for a key, for the signer whose seed has the
+    /// fingerprint `seed_fingerprint`.
+    ///
+    /// [ZIP 333] and the draft Revision 1 of [ZIP 48] let a signer sign with a key of a
+    /// PCZT input only if two conditions hold:
+    /// 1. The key origin of the key names the seed of the signer.
+    /// 2. The key that the signer derives at that origin is the key that the PCZT holds
+    ///    the origin for.
+    ///
+    /// This function checks the first condition. `SeedPqSigner`, which the `pq-transparent`
+    /// feature enables, checks both. Its `register_pczt_origins` method checks the first
+    /// condition, and the second for each key that it registers. The signer checks the
+    /// second condition again for every key before it signs with the key.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `origin` is a key origin of a PQ input or a PQ output of a PCZT.
+    ///   `seed_fingerprint` is the ZIP 32 fingerprint of the seed of the signer. `network`
+    ///   is the network of the transaction.
+    /// - Outputs: the origin, or `None` if one of these holds:
+    ///   - the seed fingerprint of `origin` is not `seed_fingerprint`, so the key belongs
+    ///     to another signer;
+    ///   - the scheme of `origin` is not Bonsai, or its mode is not a Bonsai key mode;
+    ///   - [`Self::from_registered_path`] refuses the ZIP number and the path of `origin`
+    ///     for `network`.
+    /// - Side effects: none.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    pub fn from_pczt_origin(
+        origin: &transparent::pczt::PqKeyOrigin,
+        seed_fingerprint: &SeedFingerprint,
+        network: NetworkType,
+    ) -> Option<Self> {
+        if *origin.seed_fingerprint() != seed_fingerprint.to_bytes() {
+            return None;
+        }
+        let scheme = Scheme::from_byte(*origin.scheme());
+        if scheme != Scheme::BONSAI {
+            return None;
+        }
+        let mode = KeyMode::from_byte(*origin.mode())?;
+        Self::from_registered_path(network, *origin.zip_number(), origin.path(), scheme, mode).ok()
+    }
 }
 
 /// An error deriving a post-quantum transparent key: a case in which [ZIP 333] or the
@@ -592,6 +639,85 @@ impl SeedPqSigner {
         self.keys
             .retain(|(registered, _)| *registered != public_key);
         self.keys.push((public_key, origin));
+    }
+
+    /// Registers the keys of one PQ input of a PCZT that name the seed of this signer, and
+    /// returns them.
+    ///
+    /// This method and [`PqSigner::sign`] together apply both conditions under which
+    /// [ZIP 333] and the draft Revision 1 of [ZIP 48] let a signer sign with a key of a
+    /// PCZT input: see [`PqKeyOrigin::from_pczt_origin`].
+    /// - This method checks the first condition for every entry.
+    /// - This method checks the second condition for each accepted entry whose key is not
+    ///   registered with the origin of the entry. For a key that is registered with that
+    ///   origin, it derives no key.
+    /// - [`PqSigner::sign`] checks the second condition for every registered pair, when it
+    ///   signs. So `sign` can still refuse a key that this method returns.
+    ///
+    /// The caller still checks that the transaction is one that it accepts.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `network` is the network of the transaction. `key_origins` is the
+    ///   key-origin map of one PQ input of a PCZT: it gives a key origin for each key of
+    ///   the input that a signer can derive.
+    /// - Outputs: the key of each entry that [`PqKeyOrigin::from_pczt_origin`] accepts for
+    ///   the fingerprint of the seed of this signer, in the order of the map. The other
+    ///   entries belong to other signers, or this signer cannot derive them. A caller
+    ///   that signs a PCZT gives each returned key, with the index of the input, to the
+    ///   Signer role. The errors are:
+    ///   - [`PqSignError::Derivation`] if the signer cannot derive the key of an accepted
+    ///     entry;
+    ///   - [`PqSignError::KeyMismatch`] if the key that the seed derives at the origin of an
+    ///     accepted entry is not the key of that entry. The signer checks this only for an
+    ///     entry whose key is not registered with the origin of the entry.
+    /// - Side effects: registers each returned key that has no registered origin, with the
+    ///   origin of its entry. An origin registered before stays registered. On an error,
+    ///   the signer registers no key.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    pub fn register_pczt_origins(
+        &mut self,
+        network: NetworkType,
+        key_origins: &BTreeMap<[u8; PUBLIC_KEY_BYTES], transparent::pczt::PqKeyOrigin>,
+    ) -> Result<Vec<PublicKey>, PqSignError> {
+        let seed_fingerprint = SeedFingerprint::from_seed(self.seed.expose_secret())
+            .expect("`new` accepts only a seed of a length that has a fingerprint");
+        let own_entries = key_origins
+            .iter()
+            .filter_map(|(public_key, origin)| {
+                PqKeyOrigin::from_pczt_origin(origin, &seed_fingerprint, network)
+                    .map(|origin| (PublicKey::from_array(*public_key), origin))
+            })
+            .collect::<Vec<_>>();
+        // An entry that is registered already needs no derivation here: the signer derives
+        // its key, and refuses a mismatch, when it signs.
+        let checked_entries = own_entries
+            .iter()
+            .filter(|entry| !self.keys.contains(entry))
+            .map(|(public_key, origin)| {
+                let derived = derive_signing_key(self.seed.expose_secret(), origin)
+                    .map_err(PqSignError::Derivation)?;
+                if derived.public_key() == *public_key {
+                    Ok((*public_key, *origin))
+                } else {
+                    Err(PqSignError::KeyMismatch)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (public_key, origin) in checked_entries {
+            if self
+                .keys
+                .iter()
+                .all(|(registered, _)| *registered != public_key)
+            {
+                self.keys.push((public_key, origin));
+            }
+        }
+        Ok(own_entries
+            .into_iter()
+            .map(|(public_key, _)| public_key)
+            .collect())
     }
 }
 
@@ -1047,7 +1173,7 @@ mod zip_0333;
 
 #[cfg(all(test, feature = "pq-transparent"))]
 mod derivation_tests {
-    use alloc::{vec, vec::Vec};
+    use alloc::{collections::BTreeMap, vec, vec::Vec};
 
     use secrecy::SecretVec;
     use transparent::{
@@ -1063,11 +1189,14 @@ mod derivation_tests {
                 verification::BonsaiSignatureChecker,
             },
         },
+        pczt::PqKeyOrigin as PcztPqKeyOrigin,
         sighash::SignableTransparentInput,
     };
     use zcash_protocol::consensus::NetworkType;
     use zcash_script::script;
-    use zip32::{AccountId, ChildIndex, Scope, registered::SecretKey};
+    use zip32::{
+        AccountId, ChildIndex, Scope, fingerprint::SeedFingerprint, registered::SecretKey,
+    };
 
     use super::{
         EXTERNAL_SCOPE_INDEX, INTERNAL_SCOPE_INDEX, MAX_SEED_BYTES, MIN_SEED_BYTES,
@@ -1441,6 +1570,152 @@ mod derivation_tests {
             }
             PqSigningOutcome::MissingKey(_) => panic!("the key is registered"),
         }
+    }
+
+    /// The form of `origin` that a PCZT holds, with the seed fingerprint `fingerprint`.
+    fn pczt_origin(fingerprint: [u8; 32], origin: &PqKeyOrigin) -> PcztPqKeyOrigin {
+        PcztPqKeyOrigin::parse(
+            fingerprint,
+            u32::from(origin.tree().zip_number()),
+            origin.registered_path(),
+            origin.scheme().to_byte(),
+            origin.mode().to_byte(),
+        )
+    }
+
+    #[test]
+    fn a_pczt_origin_is_read_only_for_the_seed_that_it_names() {
+        let fingerprint = SeedFingerprint::from_seed(&SEED).unwrap();
+        let read = |origin: &PcztPqKeyOrigin, network| {
+            PqKeyOrigin::from_pczt_origin(origin, &fingerprint, network)
+        };
+        for origin in [
+            origin(0, 3, KeyMode::Regular),
+            origin(2, 0, KeyMode::HighVolume),
+            threshold_origin(1, 4),
+        ] {
+            let own = pczt_origin(fingerprint.to_bytes(), &origin);
+            assert_eq!(read(&own, NetworkType::Test), Some(origin));
+            // The coin type of the path is the coin type of Testnet.
+            assert_eq!(read(&own, NetworkType::Main), None);
+            // The origin names another seed.
+            let other_seed = pczt_origin([0; 32], &origin);
+            assert_eq!(read(&other_seed, NetworkType::Test), None);
+
+            let with = |zip_number: u32, scheme: u8, mode: u8| {
+                PcztPqKeyOrigin::parse(
+                    fingerprint.to_bytes(),
+                    zip_number,
+                    origin.registered_path(),
+                    scheme,
+                    mode,
+                )
+            };
+            let zip_number = u32::from(origin.tree().zip_number());
+            let (scheme, mode) = (origin.scheme().to_byte(), origin.mode().to_byte());
+            assert_eq!(
+                read(&with(zip_number, scheme, mode), NetworkType::Test),
+                Some(origin)
+            );
+            // A ZIP number of no key tree, a scheme that is not Bonsai, and a mode that is
+            // not a Bonsai key mode.
+            assert_eq!(read(&with(32, scheme, mode), NetworkType::Test), None);
+            assert_eq!(read(&with(zip_number, 2, mode), NetworkType::Test), None);
+            assert_eq!(read(&with(zip_number, scheme, 2), NetworkType::Test), None);
+        }
+    }
+
+    #[test]
+    fn the_signer_registers_only_its_own_keys_of_a_pczt_input() {
+        let mut signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
+        let fingerprint = SeedFingerprint::from_seed(&SEED).unwrap().to_bytes();
+        let own = threshold_origin(0, 0);
+        let own_key = signer.public_key(&own).unwrap();
+        // The key of another member of the threshold wallet: its origin names another seed.
+        let other_key = PublicKey::from_array([9; 40]);
+        let key_origins = BTreeMap::from([
+            (*own_key.as_bytes(), pczt_origin(fingerprint, &own)),
+            (*other_key.as_bytes(), pczt_origin([1; 32], &own)),
+        ]);
+        assert_eq!(
+            signer.register_pczt_origins(NetworkType::Test, &key_origins),
+            Ok(vec![own_key])
+        );
+        // The keys are those of Testnet, so the signer registers none for Mainnet.
+        let mut mainnet_signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
+        assert_eq!(
+            mainnet_signer.register_pczt_origins(NetworkType::Main, &key_origins),
+            Ok(vec![])
+        );
+        let PqSigningOutcome::Signed(signatures) = signer
+            .sign(&[PqSigningRequest::new(own_key, DIGEST)])
+            .unwrap()
+        else {
+            panic!("the signer registered its own key");
+        };
+        assert!(own_key.verify(&DIGEST, &signatures[0]));
+        assert_eq!(
+            signer.sign(&[PqSigningRequest::new(other_key, DIGEST)]),
+            Ok(PqSigningOutcome::MissingKey(0))
+        );
+
+        // An entry that names the seed of the signer, but holds a key that the seed does
+        // not derive at that origin. The signer refuses the whole map, and registers none
+        // of its keys.
+        let wrong_key = signer.public_key(&threshold_origin(0, 1)).unwrap();
+        let lying = BTreeMap::from([(*wrong_key.as_bytes(), pczt_origin(fingerprint, &own))]);
+        assert_eq!(
+            signer.register_pczt_origins(NetworkType::Test, &lying),
+            Err(PqSignError::KeyMismatch)
+        );
+        assert_eq!(
+            signer.sign(&[PqSigningRequest::new(wrong_key, DIGEST)]),
+            Ok(PqSigningOutcome::MissingKey(0))
+        );
+    }
+
+    #[test]
+    fn a_pczt_origin_that_lies_about_a_registered_key_leaves_its_origin_registered() {
+        let mut signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
+        let fingerprint = SeedFingerprint::from_seed(&SEED).unwrap().to_bytes();
+        let own = threshold_origin(0, 0);
+        let own_key = signer.public_key(&own).unwrap();
+        signer.register(own, own_key);
+        let lying = BTreeMap::from([(
+            *own_key.as_bytes(),
+            pczt_origin(fingerprint, &threshold_origin(0, 1)),
+        )]);
+
+        let registration = signer.register_pczt_origins(NetworkType::Test, &lying);
+
+        assert_eq!(registration, Err(PqSignError::KeyMismatch));
+        let PqSigningOutcome::Signed(signatures) = signer
+            .sign(&[PqSigningRequest::new(own_key, DIGEST)])
+            .unwrap()
+        else {
+            panic!("the origin registered before stays registered");
+        };
+        assert!(own_key.verify(&DIGEST, &signatures[0]));
+    }
+
+    #[test]
+    fn a_pczt_entry_that_is_registered_already_is_checked_when_the_signer_signs() {
+        let mut signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
+        let fingerprint = SeedFingerprint::from_seed(&SEED).unwrap().to_bytes();
+        // `register` does not check its pair: this origin does not derive this key.
+        let origin = threshold_origin(0, 0);
+        let other_key = signer.public_key(&threshold_origin(0, 1)).unwrap();
+        signer.register(origin, other_key);
+        let same_pair =
+            BTreeMap::from([(*other_key.as_bytes(), pczt_origin(fingerprint, &origin))]);
+
+        let registration = signer.register_pczt_origins(NetworkType::Test, &same_pair);
+        let signing = signer.sign(&[PqSigningRequest::new(other_key, DIGEST)]);
+
+        // The signer derives no key for the registered pair, so it accepts the entry here,
+        // and refuses the pair when it signs.
+        assert_eq!(registration, Ok(vec![other_key]));
+        assert_eq!(signing, Err(PqSignError::KeyMismatch));
     }
 
     #[test]
