@@ -278,7 +278,13 @@ impl Signer {
     /// Signs every PQ input in one atomic batch with a [`PqSigner`].
     ///
     /// A single-key input is signed with its key. A threshold input is signed with each key
-    /// of its body that [`PqSigner::held_keys`] returns.
+    /// of its body that [`PqSigner::held_keys`] returns. So a threshold input needs a signer
+    /// that overrides `held_keys`: the default returns no key.
+    ///
+    /// This method checks only that each key is a key of its input's body. It signs with a
+    /// held key wherever the key occurs in a body of the PCZT. It does not check that a
+    /// body, the outputs or the change belong to a policy that the caller accepted. The
+    /// caller must make those checks before it signs.
     ///
     /// An empty PQ input list is an error, not a successful signing. A missing
     /// key is an error for this all-input operation. Use
@@ -301,7 +307,13 @@ impl Signer {
     ///
     /// A single-key input is signed with its key. A threshold input is signed with each key
     /// of its body that [`PqSigner::held_keys`] returns. The signer answers that question
-    /// once, for the keys of every selected threshold input.
+    /// once, for the keys of every selected threshold input. So a threshold input needs a
+    /// signer that overrides `held_keys`: the default returns no key.
+    ///
+    /// This method checks only that each key is a key of its input's body. It signs with a
+    /// held key wherever the key occurs in a selected body. It does not check that a body,
+    /// the outputs or the change belong to a policy that the caller accepted. The caller
+    /// must make those checks before it signs.
     ///
     /// # Errors
     ///
@@ -314,8 +326,11 @@ impl Signer {
     ///   not match its coin, or is neither a single-key nor a threshold body.
     /// - [`PqSigningError::UnsortedKeys`] if the body of a selected input is a threshold body
     ///   whose keys are not sorted.
+    /// - [`PqSigningError::Pczt`] with an error of [`Self::pq_sighash`] if the sighash policy
+    ///   of this Signer does not permit `SIGHASH_ALL`. The signer is then not asked which
+    ///   keys it holds.
     /// - [`PqSigningError::Signer`] if [`PqSigner::held_keys`] returns an error.
-    /// - [`PqSigningError::MissingKey`] if the signer holds no key of a selected threshold
+    /// - [`PqSigningError::NoHeldKey`] if `held_keys` returns no key of a selected threshold
     ///   input.
     /// - The errors of [`Self::sign_pq_keys`], for the keys of each selected input.
     #[cfg(feature = "unstable-pczt-v3")]
@@ -380,7 +395,7 @@ impl Signer {
                     .collect(),
             };
             if keys.is_empty() {
-                return Err(PqSigningError::MissingKey(position));
+                return Err(PqSigningError::NoHeldKey(position));
             }
             for key in keys {
                 selections.push((*index, key));
@@ -1144,8 +1159,15 @@ pub enum PqSigningError<E> {
     /// The external signer failed.
     Signer(E),
     /// The external signer does not hold the key of a selected pair. Holds the position of
-    /// the pair in the list that the caller gave.
+    /// the pair in the list that the caller gave. For [`Signer::sign_pq_indices`], that is
+    /// the position of the pair's input.
     MissingKey(usize),
+    /// [`PqSigner::held_keys`] returned no key of the body of a selected threshold input.
+    /// Holds the position of the input in the list that the caller gave.
+    ///
+    /// A signer that does not override `held_keys` returns no key, so this error can mean
+    /// that the signer does not implement it.
+    NoHeldKey(usize),
     /// The signer returned the wrong number of signatures.
     WrongSignatureCount,
     /// The signer reported a missing key at a position that is not the position of a
@@ -1174,7 +1196,8 @@ impl<E> PqSigningError<E> {
             | Self::Pczt(_)
             | Self::Signer(_)
             | Self::WrongSignatureCount
-            | Self::MissingKeyOutOfRange(_) => self,
+            | Self::MissingKeyOutOfRange(_)
+            | Self::NoHeldKey(_) => self,
         }
     }
 }
@@ -2143,7 +2166,7 @@ mod pq_security_tests {
 
         let result = signer.sign_pq_indices(&[0, 1], &holder);
 
-        assert!(matches!(result, Err(super::PqSigningError::MissingKey(1))));
+        assert!(matches!(result, Err(super::PqSigningError::NoHeldKey(1))));
         assert_eq!(
             signer.finish().serialize().unwrap(),
             pczt.serialize().unwrap()
