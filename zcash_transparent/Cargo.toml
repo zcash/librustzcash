@@ -63,6 +63,7 @@ zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+zcash_protocol = { workspace = true, features = ["test-dependencies"] }
 zpq-blake2-160 = { version = "0.4", default-features = false, features = ["sign"] }
 
 [features]
