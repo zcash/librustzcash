@@ -44,7 +44,7 @@ use {
     ::sapling::prover::{OutputProver, SpendProver},
     ::transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest, TransparentSigningSet},
-        bundle::Bundle as TransactionTransparentBundle,
+        bundle::{Bundle as TransactionTransparentBundle, pq::bonsai},
         sighash::{SighashType, SignableTransparentInput, TransparentAuthorizingContext},
     },
     alloc::vec::Vec,
@@ -2855,6 +2855,13 @@ impl<S: PqSigner> PqSigner for TaggedPqSigner<'_, S> {
 
     fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
         self.0.sign(requests).map_err(PqSignerFailure)
+    }
+
+    fn held_keys(
+        &self,
+        candidates: &[bonsai::PublicKey],
+    ) -> Result<Vec<bonsai::PublicKey>, Self::Error> {
+        self.0.held_keys(candidates).map_err(PqSignerFailure)
     }
 }
 
