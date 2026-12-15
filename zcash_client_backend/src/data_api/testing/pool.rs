@@ -6781,7 +6781,8 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
         .spent_outputs()
         .map(|(_, output)| output.script_pubkey().clone())
         .collect::<Vec<_>>();
-    let mut signer = Signer::new(pczt_proven).unwrap();
+    let network = st.network().network_type();
+    let mut signer = Signer::new(pczt_proven, network).unwrap();
     for (index, script) in input_scripts.iter().enumerate() {
         let (_, sk) = signing_keys
             .iter()
@@ -12197,7 +12198,8 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
     // anchors are retained, while Orchard effecting fields are compacted using
     // the v2 PCZT encoding. Passing the proof-bearing authoritative copy also
     // exercises redaction of data that the external Signer does not need.
-    let original_sighash = Signer::new(pczt_proven.clone())
+    let network = st.network().network_type();
+    let original_sighash = Signer::new(pczt_proven.clone(), network)
         .unwrap()
         .shielded_sighash()
         .unwrap();
@@ -12230,7 +12232,7 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
     assert!(signer_view_bytes.len() < original_len);
     let signer_view = pczt::Pczt::parse(&signer_view_bytes).unwrap();
     assert_eq!(
-        Signer::new(signer_view.clone())
+        Signer::new(signer_view.clone(), network)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -12243,7 +12245,7 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
     // remains representable in the v1 PCZT encoding.
     let full_view = redact_pczt_for_signer(&pczt_proven, SignerView::Full);
     assert_eq!(
-        Signer::new(full_view.clone())
+        Signer::new(full_view.clone(), network)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -12303,7 +12305,7 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
 
     // Apply signatures to the transported signer view, then combine the
     // contribution with the proof-bearing authoritative copy.
-    let mut signer = Signer::new(signer_view).unwrap();
+    let mut signer = Signer::new(signer_view, network).unwrap();
     P0::apply_signatures_to_pczt(&mut signer, account.usk()).unwrap();
     let pczt_authorized = Combiner::new(vec![pczt_proven, signer.finish()])
         .combine()
@@ -13661,7 +13663,8 @@ where
         (orchard, ironwood)
     }
 
-    let original_sighash = Signer::new(pczt.clone())
+    let network = st.network().network_type();
+    let original_sighash = Signer::new(pczt.clone(), network)
         .unwrap()
         .shielded_sighash()
         .unwrap();
@@ -13774,7 +13777,7 @@ where
     // the same transaction effects and, unlike the compact view, retains v6 anchors.
     let full_view = redact_pczt_for_signer(&pczt, SignerView::Full);
     assert_eq!(
-        Signer::new(full_view.clone())
+        Signer::new(full_view.clone(), network)
             .unwrap()
             .shielded_sighash()
             .unwrap(),
@@ -13863,7 +13866,7 @@ where
             }
         }
         assert_eq!(
-            Signer::new((*compact_view).clone())
+            Signer::new((*compact_view).clone(), network)
                 .unwrap()
                 .shielded_sighash()
                 .unwrap(),
@@ -13946,7 +13949,7 @@ where
             .unwrap();
     assert_eq!(response.signatures().len(), 1);
 
-    let mut signer = Signer::new(pczt.clone()).unwrap();
+    let mut signer = Signer::new(pczt.clone(), network).unwrap();
     for signature in &response.signatures()[0] {
         signer
             .apply_orchard_spend_auth_signature(signature)

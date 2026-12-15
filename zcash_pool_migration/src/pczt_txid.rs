@@ -95,7 +95,7 @@ mod tests {
         zip248::{BundleType, SuppliedBundleDigests},
     };
     use zcash_protocol::{
-        consensus::{BlockHeight, BranchId, NetworkUpgrade},
+        consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters as _},
         value::{ZatBalance, Zatoshis},
     };
 
@@ -201,7 +201,8 @@ mod tests {
                 prepared_id
             );
 
-            let mut signer = Signer::new(pczt).unwrap();
+            let network = zcash_pool_migration_memory::regtest_network(true).network_type();
+            let mut signer = Signer::new(pczt, network).unwrap();
             signer
                 .sign_transparent(0, &SECRET_KEY.parse().unwrap())
                 .unwrap();

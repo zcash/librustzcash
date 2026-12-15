@@ -293,7 +293,7 @@ mod pq_policy_tests {
     use proptest::{collection, prelude::*};
     use zcash_protocol::{
         PoolType,
-        consensus::{BlockHeight, BranchId},
+        consensus::{BlockHeight, BranchId, NetworkType},
         constants::testnet::COIN_TYPE,
         value::MAX_MONEY,
     };
@@ -440,7 +440,7 @@ mod pq_policy_tests {
             prop_assert_eq!(unsigned[0].missing_keys(), &[exp_key]);
             prop_assert!(!unsigned[0].is_complete());
 
-            let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(0).unwrap();
+            let digest = Signer::new(pczt.clone(), NetworkType::Test).unwrap().pq_sighash(0).unwrap();
             let signature = key.sign(&digest, SIGNING_CONTEXT).unwrap();
             pczt.transparent.pq_inputs[0]
                 .partial_signatures
@@ -496,7 +496,7 @@ mod pq_policy_tests {
                 pq_input(prevout_txid, 0, surplus_key.single_key_body().to_vec()),
                 pq_input(prevout_txid, 1, threshold.to_body().0),
             ];
-            let signer = Signer::new(pczt.clone()).unwrap();
+            let signer = Signer::new(pczt.clone(), NetworkType::Test).unwrap();
             let first_digest = signer.pq_sighash(0).unwrap();
             let second_digest = signer.pq_sighash(1).unwrap();
             prop_assert_ne!(first_digest, second_digest);
@@ -590,7 +590,7 @@ mod pq_policy_tests {
             pczt.transparent
                 .pq_inputs
                 .push(pq_input(prevout_txid, 0, threshold.to_body().0));
-            let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(0).unwrap();
+            let digest = Signer::new(pczt.clone(), NetworkType::Test).unwrap().pq_sighash(0).unwrap();
             for (key, signs) in members.iter().zip(&signs) {
                 if *signs {
                     let signature = key.sign(&digest, SIGNING_CONTEXT).unwrap();

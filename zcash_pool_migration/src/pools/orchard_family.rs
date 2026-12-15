@@ -12,7 +12,7 @@ use zcash_primitives::transaction::{
     fees::zip317::FeeError as Zip317FeeError,
 };
 use zcash_protocol::{
-    consensus::Parameters,
+    consensus::{NetworkType, Parameters},
     memo::MemoBytes,
     value::{BalanceError, ZatBalance, Zatoshis},
 };
@@ -124,12 +124,14 @@ impl SpendableOps for Orchard {
         _: Internal,
         rng: R,
         pczt: pczt::Pczt,
+        network: NetworkType,
         sk: &SpendingKey,
     ) -> Result<pczt::Pczt, BuildError>
     where
         R: Rng + CryptoRng,
     {
-        crate::build::sign_pczt(rng, pczt, &SpendAuthorizingKey::from(sk))
+        let ask = SpendAuthorizingKey::from(sk);
+        crate::build::sign_pczt(rng, pczt, network, &ask)
     }
 
     fn note_value(_: Internal, note: &orchard::Note) -> Result<Zatoshis, BalanceError> {

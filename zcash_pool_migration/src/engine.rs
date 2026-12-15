@@ -103,7 +103,7 @@ use crate::{
     signing_rounds::TRANSFER_ACTIONS,
 };
 #[cfg(feature = "orchard")]
-use zcash_keys::keys::UnifiedFullViewingKey;
+use {zcash_keys::keys::UnifiedFullViewingKey, zcash_protocol::consensus::NetworkType};
 
 /// The estimated number of blocks for a preparation layer's LAST scheduled transaction to mine and
 /// become spendable: mining latency plus the wallet's witness-sync and next-broadcast turnaround, a
@@ -3866,12 +3866,10 @@ where
     let txid = crate::pczt_txid::pczt_txid(&pczt).map_err(RebuildError::TxId)?;
     let (bytes, new_state, unsigned) = match signing {
         Signing::InProcess(sk) => {
-            let signed = crate::build::sign_pczt(
-                &mut *rng,
-                pczt,
-                &orchard::keys::SpendAuthorizingKey::from(sk),
-            )
-            .map_err(RebuildError::Build)?;
+            let network = params.network_type();
+            let ask = orchard::keys::SpendAuthorizingKey::from(sk);
+            let signed = crate::build::sign_pczt(&mut *rng, pczt, network, &ask)
+                .map_err(RebuildError::Build)?;
             let bytes = signed.serialize().map_err(RebuildError::Serialize)?;
             (bytes, MigrationTxState::Signed, None)
         }
@@ -4048,12 +4046,13 @@ impl MigrationPlan {
 /// [`AwaitingSignature`](MigrationTxState::AwaitingSignature) (the caller also routes a copy of
 /// those bytes to the external signer).
 ///
-/// Takes no backend: signing an already-built PCZT needs nothing from the wallet but the key, and
-/// the key arrives with the request.
+/// Takes no backend: signing an already-built PCZT needs nothing from the wallet but the key and
+/// its network, and both arrive with the request.
 #[cfg(feature = "orchard")]
 fn finish_built_pczt<C, E, R>(
     rng: &mut R,
     pczt: ::pczt::Pczt,
+    network: NetworkType,
     signing: Signing<'_, SourceSpendingKey<C>>,
 ) -> Result<(Vec<u8>, TxId, MigrationTxState), CommitError<E>>
 where
@@ -4067,7 +4066,8 @@ where
     let txid = crate::pczt_txid::pczt_txid(&pczt).map_err(CommitError::TxId)?;
     match signing {
         Signing::InProcess(sk) => {
-            let signed = C::Source::sign(INTERNAL, rng, pczt, sk).map_err(CommitError::Build)?;
+            let signed =
+                C::Source::sign(INTERNAL, rng, pczt, network, sk).map_err(CommitError::Build)?;
             let bytes = signed.serialize().map_err(CommitError::Serialize)?;
             Ok((bytes, txid, MigrationTxState::Signed))
         }
@@ -4647,8 +4647,9 @@ where
             // stored bytes.
             let spend_nullifiers = C::Source::real_spend_nullifiers(INTERNAL, &pczt)
                 .map_err(CommitError::RealSpends)?;
+            let network = self.params.network_type();
             let (bytes, txid, tx_state) =
-                finish_built_pczt::<C, _, _>(&mut *self.rng, pczt, self.signing)?;
+                finish_built_pczt::<C, _, _>(&mut *self.rng, pczt, network, self.signing)?;
             if matches!(self.signing, Signing::External) {
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
@@ -4846,8 +4847,9 @@ where
             // stored bytes.
             let spend_nullifiers = C::Source::real_spend_nullifiers(INTERNAL, &pczt)
                 .map_err(CommitError::RealSpends)?;
+            let network = self.params.network_type();
             let (bytes, txid, tx_state) =
-                finish_built_pczt::<C, _, _>(&mut *self.rng, pczt, self.signing)?;
+                finish_built_pczt::<C, _, _>(&mut *self.rng, pczt, network, self.signing)?;
             if matches!(self.signing, Signing::External) {
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
@@ -7308,6 +7310,7 @@ mod commit_tests {
     fn rebuild_expired_transfer_unsigned_awaits_the_external_signature() {
         let seed = 107u64;
         let params = regtest_network(true);
+        let network = params.network_type();
         let buffer = u64::from(commit_test_fees().1);
         let funding_note = COIN + buffer;
         let mut backend = CommitMock::new(seed, &[funding_note, u64::from(prep_fee())]);
@@ -7327,12 +7330,9 @@ mod commit_tests {
         // Sign out of band and apply, exactly as the external-signing caller does.
         for u in unsigned {
             let (id, bytes) = u.into_parts();
-            let signed = sign_pczt(
-                &mut rng,
-                pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses"),
-                &backend.ask,
-            )
-            .expect("the external signer signs");
+            let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
+            let signed = sign_pczt(&mut rng, unsigned, network, &backend.ask)
+                .expect("the external signer signs");
             assert!(state.apply_signature(id, signed.serialize().expect("serializes")));
         }
         let old = state.transactions[0].clone();
@@ -7390,7 +7390,8 @@ mod commit_tests {
         );
 
         // The externally produced signature completes it back to Signed.
-        let signed = sign_pczt(&mut rng, parsed, &backend.ask).expect("the external signer signs");
+        let signed =
+            sign_pczt(&mut rng, parsed, network, &backend.ask).expect("the external signer signs");
         assert!(state.apply_signature(old.id, signed.serialize().expect("serializes")));
         assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
     }
@@ -7966,6 +7967,7 @@ mod commit_tests {
         let seed = 19u64;
         let (mut backend, plan) = single_note_setup(seed, 78 * COIN);
         let params = regtest_network(true);
+        let network = params.network_type();
 
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
         let (mut state, unsigned) = build_preparation_unsigned(
@@ -8005,12 +8007,9 @@ mod commit_tests {
         for session in sessions {
             for unsigned_tx in session {
                 let (id, bytes) = unsigned_tx.into_parts();
-                let signed = sign_pczt(
-                    &mut rng,
-                    pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses"),
-                    &ask,
-                )
-                .expect("the device signs the transaction");
+                let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
+                let signed = sign_pczt(&mut rng, unsigned, network, &ask)
+                    .expect("the device signs the transaction");
                 assert!(state.apply_signature(id, signed.serialize().expect("serializes")));
             }
         }

@@ -768,8 +768,30 @@ impl Receiver {
 
     /// Returns whether or not this receiver corresponds to `addr`, or is contained
     /// in `addr` when the latter is a Unified Address.
+    ///
+    /// This method does not compare the network of `addr`. To check an address that another
+    /// party supplied, use [`Self::corresponds_on`].
     pub fn corresponds(&self, addr: &ZcashAddress) -> bool {
-        addr.matches_receiver(&match self {
+        addr.matches_receiver(&self.to_unified_receiver())
+    }
+
+    /// Returns whether `addr` is an address of a given network that holds this receiver.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: `net` is the network that `addr` must belong to. `addr` is the address to
+    ///   check.
+    /// - Outputs: `true` if `addr` is an address of `net`, and `addr` either corresponds to
+    ///   this receiver or is a Unified Address that contains this receiver. `false`
+    ///   otherwise. A transparent address with a Testnet encoding is also an address of
+    ///   Regtest, because the two networks share the transparent encodings.
+    /// - Side effects: None.
+    pub fn corresponds_on(&self, net: NetworkType, addr: &ZcashAddress) -> bool {
+        addr.matches_receiver_on(net, &self.to_unified_receiver())
+    }
+
+    /// Returns this receiver as an item of a Unified Address.
+    fn to_unified_receiver(&self) -> unified::Receiver {
+        match self {
             #[cfg(feature = "orchard")]
             Receiver::Orchard(addr) => unified::Receiver::Orchard(addr.to_raw_address_bytes()),
             #[cfg(feature = "sapling")]
@@ -781,7 +803,7 @@ impl Receiver {
                 unified::Receiver::P2sh(*data)
             }
             Receiver::PqP2sh(receiver) => unified::Receiver::PqP2sh(*receiver),
-        })
+        }
     }
 }
 
@@ -1147,6 +1169,7 @@ mod transparent_receiver_tests {
 #[cfg(test)]
 mod tests {
     use assert_matches::assert_matches;
+    use proptest::prelude::*;
     use transparent::address::TransparentAddress;
     use zcash_address::{
         test_vectors,
@@ -1154,7 +1177,9 @@ mod tests {
     };
     use zcash_protocol::{
         PoolType,
-        consensus::{BlockHeight, MAIN_NETWORK, NetworkType, TEST_NETWORK},
+        consensus::{
+            BlockHeight, MAIN_NETWORK, NetworkType, TEST_NETWORK, testing::arb_network_type,
+        },
     };
 
     use super::{Address, PruneError, Receiver, TransparentReceiver, UnifiedAddress};
@@ -1471,6 +1496,21 @@ mod tests {
             pq_p2sh_only_address().as_understood_receivers().as_slice(),
             [Receiver::PqP2sh(receiver)] if *receiver == pq_p2sh_receiver()
         ));
+    }
+
+    proptest! {
+        #[test]
+        fn a_receiver_corresponds_on_a_network_only_to_an_address_of_that_network(
+            address_net in arb_network_type(),
+            net in arb_network_type(),
+        ) {
+            let address = pq_p2sh_only_address().to_zcash_address(address_net);
+
+            let corresponds = Receiver::PqP2sh(pq_p2sh_receiver()).corresponds_on(net, &address);
+
+            let exp_corresponds = net == address_net;
+            prop_assert_eq!(corresponds, exp_corresponds);
+        }
     }
 
     #[test]

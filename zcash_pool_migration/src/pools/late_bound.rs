@@ -12,7 +12,7 @@ use zcash_primitives::transaction::{
     fees::zip317::FeeError as Zip317FeeError,
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, Parameters},
+    consensus::{BlockHeight, NetworkType, Parameters},
     value::{BalanceError, ZatBalance, Zatoshis},
 };
 
@@ -73,12 +73,13 @@ impl SpendableOps for LateBoundOrchard {
         token: Internal,
         rng: R,
         pczt: pczt::Pczt,
+        network: NetworkType,
         sk: &SpendingKey,
     ) -> Result<pczt::Pczt, BuildError>
     where
         R: Rng + CryptoRng,
     {
-        Orchard::sign(token, rng, pczt, sk)
+        Orchard::sign(token, rng, pczt, network, sk)
     }
 
     fn note_value(token: Internal, note: &orchard::Note) -> Result<Zatoshis, BalanceError> {

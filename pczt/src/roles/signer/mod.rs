@@ -66,12 +66,16 @@ use alloc::vec::Vec;
 
 use orchard::primitives::redpallas;
 use rand_core::{CryptoRng, Rng};
+use zcash_address::ZcashAddress;
+use zcash_keys::{address::Receiver, keys::transparent::pq::pczt_output_receiver};
+use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 
 use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
 use zcash_primitives::transaction::sighash::V7SignatureContext;
 
 use {
     ::transparent::{
+        address::TransparentAddress,
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
         bundle::pq::{SpendBody, bonsai},
         pczt::VerifyError as PqVerifyError,
@@ -516,16 +520,30 @@ impl Signer {
         Ok(())
     }
 
-    /// Instantiates the Signer role with the given PCZT.
+    /// Instantiates the Signer role with the given PCZT, for a signer of the given network.
     ///
-    /// Returns [`Error::Extract`] if the transaction version, branch, v7 expiry
-    /// height or signature counts are unsupported, the shielded deltas of a v7
-    /// transaction violate their pool-specific bounds, or a bundle cannot be
-    /// extracted.
+    /// - Preconditions: None.
+    /// - Inputs: `pczt` is the PCZT to sign. `network` is the network of the keys of the
+    ///   signer.
+    /// - Outputs: the Signer, or one of these errors:
+    ///   - [`Error::WrongNetwork`] if `Global.coin_type` of the PCZT is not the coin type
+    ///     of `network`;
+    ///   - [`Error::UserAddress`] if an output has a `user_address` that is not an address
+    ///     of `network` holding the receiver of the output, as [ZIP 374] requires a Signer
+    ///     to check;
+    ///   - [`Error::Extract`] if the transaction version, branch, v7 expiry height or
+    ///     signature counts are unsupported, the shielded deltas of a v7 transaction
+    ///     violate their pool-specific bounds, or a bundle cannot be extracted.
+    /// - Side effects: None. With `pq-key-request`, the Signer removes every answer to a
+    ///   request for post-quantum public keys that the PCZT holds, because this signer did
+    ///   not write them.
     ///
-    /// With `pq-key-request`, this removes every answer to a request for post-quantum
-    /// public keys that the PCZT holds, because this signer did not write them.
-    pub fn new(pczt: Pczt) -> Result<Self, Error> {
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
+    pub fn new(pczt: Pczt, network: NetworkType) -> Result<Self, Error> {
+        let coin_type = pczt.global.coin_type;
+        if coin_type != network.coin_type() {
+            return Err(Error::WrongNetwork { coin_type, network });
+        }
         #[cfg(feature = "pq-key-request")]
         let pczt = {
             let mut pczt = pczt;
@@ -571,6 +589,7 @@ impl Signer {
                     .map_err(ExtractError::IronwoodExtract)
             },
         )?;
+        check_user_addresses(network, &transparent, &sapling, &orchard, &ironwood)?;
         let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
         let shielded_sighash = sighash_data.shared_shielded_sighash()?;
 
@@ -1111,11 +1130,159 @@ impl Signer {
     }
 }
 
+/// The position of an output in a PCZT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputIndex {
+    /// The output at this index in the legacy transparent outputs.
+    Transparent(usize),
+    /// The output at this index in the PQ transparent outputs.
+    PqTransparent(usize),
+    /// The output at this index in the Sapling outputs.
+    Sapling(usize),
+    /// The output of the action at this index in the Orchard actions.
+    Orchard(usize),
+    /// The output of the action at this index in the Ironwood actions.
+    Ironwood(usize),
+}
+
+/// The reasons for which the Signer rejects the `user_address` of an output.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UserAddressError {
+    /// The `user_address` is not the encoding of a Zcash address.
+    Unparseable(zcash_address::ParseError),
+    /// The output has no receiver that an address can hold: a shielded output has no
+    /// `recipient`, or the `script_pubkey` of a legacy transparent output is not a P2PKH or
+    /// P2SH script.
+    NoReceiver,
+    /// The address is not an address of the network of the signer, or it does not hold the
+    /// receiver of the output.
+    Mismatch,
+}
+
+/// Checks the `user_address` of each output that has one, as [ZIP 374] requires a Signer to.
+///
+/// - Preconditions: None.
+/// - Inputs: `network` is the network of the signer. The bundles are the parsed bundles of
+///   the PCZT.
+/// - Outputs: `Ok(())`, or [`Error::UserAddress`] for the first output, in the order of the
+///   bundles as listed, whose `user_address` is not an address of `network` that holds the
+///   receiver of the output.
+/// - Side effects: None.
+///
+/// [ZIP 374]: https://zips.z.cash/zip-0374
+fn check_user_addresses(
+    network: NetworkType,
+    transparent: &transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
+    sapling: &::sapling::pczt::Bundle,
+    orchard: &::orchard::pczt::Bundle,
+    ironwood: &::orchard::pczt::Bundle,
+) -> Result<(), Error> {
+    for (index, output) in transparent.outputs().iter().enumerate() {
+        let receiver = TransparentAddress::from_script_pubkey(output.script_pubkey())
+            .map(Receiver::Transparent);
+        check_user_address(
+            network,
+            OutputIndex::Transparent(index),
+            output.user_address().as_deref(),
+            receiver,
+        )?;
+    }
+    for (index, output) in transparent.pq_outputs().iter().enumerate() {
+        let receiver = Receiver::PqP2sh(pczt_output_receiver(output));
+        check_user_address(
+            network,
+            OutputIndex::PqTransparent(index),
+            output.user_address().as_deref(),
+            Some(receiver),
+        )?;
+    }
+    for (index, output) in sapling.outputs().iter().enumerate() {
+        let receiver = output.recipient().map(Receiver::Sapling);
+        check_user_address(
+            network,
+            OutputIndex::Sapling(index),
+            output.user_address().as_deref(),
+            receiver,
+        )?;
+    }
+    for (index, action) in orchard.actions().iter().enumerate() {
+        let output = action.output();
+        let receiver = output.recipient().map(Receiver::Orchard);
+        check_user_address(
+            network,
+            OutputIndex::Orchard(index),
+            output.user_address().as_deref(),
+            receiver,
+        )?;
+    }
+    for (index, action) in ironwood.actions().iter().enumerate() {
+        let output = action.output();
+        let receiver = output.recipient().map(Receiver::Orchard);
+        check_user_address(
+            network,
+            OutputIndex::Ironwood(index),
+            output.user_address().as_deref(),
+            receiver,
+        )?;
+    }
+    Ok(())
+}
+
+/// Checks the `user_address` of one output.
+///
+/// - Preconditions: None.
+/// - Inputs: `network` is the network of the signer. `output` is the position of the
+///   output. `user_address` is its `user_address`, if it has one. `receiver` is the
+///   receiver that the output pays, or `None` if the output has no receiver that an address
+///   can hold.
+/// - Outputs: `Ok(())` if `user_address` is absent, or is an address of `network` that holds
+///   `receiver`. Otherwise [`Error::UserAddress`] with:
+///   - [`UserAddressError::Unparseable`] if `user_address` is not an address encoding;
+///   - [`UserAddressError::NoReceiver`] if `receiver` is `None`;
+///   - [`UserAddressError::Mismatch`] if the address is of another network, or does not
+///     hold `receiver`.
+/// - Side effects: None.
+fn check_user_address(
+    network: NetworkType,
+    output: OutputIndex,
+    user_address: Option<&str>,
+    receiver: Option<Receiver>,
+) -> Result<(), Error> {
+    let Some(encoded) = user_address else {
+        return Ok(());
+    };
+    let reject = |error| Error::UserAddress { output, error };
+    let address = ZcashAddress::try_from_encoded(encoded)
+        .map_err(|e| reject(UserAddressError::Unparseable(e)))?;
+    let receiver = receiver.ok_or_else(|| reject(UserAddressError::NoReceiver))?;
+    if receiver.corresponds_on(network, &address) {
+        Ok(())
+    } else {
+        Err(reject(UserAddressError::Mismatch))
+    }
+}
+
 /// Errors that can occur while creating signatures for a PCZT.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
     Extract(crate::ExtractError),
+    /// `Global.coin_type` of the PCZT is not the coin type of the network of the signer.
+    WrongNetwork {
+        /// The coin type of the PCZT.
+        coin_type: u32,
+        /// The network of the signer.
+        network: NetworkType,
+    },
+    /// The `user_address` of an output is not an address of the network of the signer
+    /// that holds the receiver of the output.
+    UserAddress {
+        /// The output whose `user_address` the Signer rejects.
+        output: OutputIndex,
+        /// The reason for which the Signer rejects the address.
+        error: UserAddressError,
+    },
     InvalidIndex,
     /// The transaction uses distinct per-signature digests, not a shared shielded digest.
     NoSharedShieldedSighash,
@@ -1214,14 +1381,167 @@ mod tests {
     use alloc::collections::BTreeMap;
     use ff::{Field, PrimeField};
     use pasta_curves::pallas;
+    use proptest::{array::uniform20, prelude::*};
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use transparent::address::TransparentAddress;
+    use zcash_address::unified::testing::arb_pq_p2sh_receiver;
+    use zcash_keys::address::Receiver;
+    use zcash_protocol::consensus::{
+        BlockHeight, BranchId, NetworkConstants, NetworkType, testing::arb_network_type,
+    };
 
-    use super::Signer;
+    use super::{Error, OutputIndex, Signer, UserAddressError, check_user_address};
     use crate::{
         orchard::{Action, Spend},
         roles::{creator::Creator, io_finalizer::IoFinalizer, updater::Updater},
     };
+
+    /// Returns whether `result` rejects the `user_address` of `exp_output` for `exp_error`.
+    fn rejects(
+        result: &Result<(), Error>,
+        exp_output: OutputIndex,
+        exp_error: &UserAddressError,
+    ) -> bool {
+        matches!(
+            result,
+            Err(Error::UserAddress { output, error }) if *output == exp_output && error == exp_error
+        )
+    }
+
+    /// Returns whether `net` uses the transparent encodings of `address_net`: Testnet and
+    /// Regtest share them.
+    fn shares_transparent_encoding(address_net: NetworkType, net: NetworkType) -> bool {
+        let is_test = |n| matches!(n, NetworkType::Test | NetworkType::Regtest);
+        address_net == net || (is_test(address_net) && is_test(net))
+    }
+
+    #[test]
+    fn an_output_without_a_user_address_is_accepted_without_a_receiver() {
+        let output = OutputIndex::Sapling(0);
+
+        let result = check_user_address(NetworkType::Main, output, None, None);
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_user_address_that_is_not_an_address_is_rejected() {
+        /// A string that no Zcash address encoding produces.
+        const NOT_AN_ADDRESS: &str = "not an address";
+        let output = OutputIndex::Orchard(1);
+
+        let result = check_user_address(NetworkType::Main, output, Some(NOT_AN_ADDRESS), None);
+
+        assert!(matches!(
+            result,
+            Err(Error::UserAddress {
+                output: OutputIndex::Orchard(1),
+                error: UserAddressError::Unparseable(_),
+            })
+        ));
+    }
+
+    proptest! {
+        #[test]
+        fn a_user_address_is_rejected_for_an_output_without_a_receiver(
+            key_hash in uniform20(any::<u8>()),
+            network in arb_network_type(),
+        ) {
+            let receiver = Receiver::Transparent(TransparentAddress::PublicKeyHash(key_hash));
+            let encoded = receiver.to_zcash_address(network).encode();
+            let output = OutputIndex::Transparent(2);
+
+            let result = check_user_address(network, output, Some(&encoded), None);
+
+            prop_assert!(rejects(&result, output, &UserAddressError::NoReceiver));
+        }
+
+        #[test]
+        fn a_pq_user_address_is_accepted_only_for_its_receiver_on_its_network(
+            exp_receiver in arb_pq_p2sh_receiver(),
+            other_receiver in arb_pq_p2sh_receiver(),
+            address_network in arb_network_type(),
+            signer_network in arb_network_type(),
+        ) {
+            prop_assume!(other_receiver != exp_receiver);
+            let encoded = Receiver::PqP2sh(exp_receiver)
+                .to_zcash_address(address_network)
+                .encode();
+            let output = OutputIndex::PqTransparent(0);
+
+            let own = check_user_address(
+                signer_network,
+                output,
+                Some(&encoded),
+                Some(Receiver::PqP2sh(exp_receiver)),
+            );
+            let other = check_user_address(
+                signer_network,
+                output,
+                Some(&encoded),
+                Some(Receiver::PqP2sh(other_receiver)),
+            );
+
+            let exp_own_accepted = address_network == signer_network;
+            prop_assert_eq!(own.is_ok(), exp_own_accepted);
+            if !exp_own_accepted {
+                prop_assert!(rejects(&own, output, &UserAddressError::Mismatch));
+            }
+            prop_assert!(rejects(&other, output, &UserAddressError::Mismatch));
+        }
+
+        #[test]
+        fn a_transparent_user_address_is_accepted_on_the_networks_of_its_encoding(
+            key_hash in uniform20(any::<u8>()),
+            address_network in arb_network_type(),
+            signer_network in arb_network_type(),
+        ) {
+            let receiver = Receiver::Transparent(TransparentAddress::PublicKeyHash(key_hash));
+            let encoded = receiver.to_zcash_address(address_network).encode();
+            let output = OutputIndex::Transparent(0);
+
+            let result = check_user_address(signer_network, output, Some(&encoded), Some(receiver));
+
+            let exp_accepted = shares_transparent_encoding(address_network, signer_network);
+            prop_assert_eq!(result.is_ok(), exp_accepted);
+            if !exp_accepted {
+                prop_assert!(rejects(&result, output, &UserAddressError::Mismatch));
+            }
+        }
+
+        #[test]
+        fn the_signer_refuses_a_pczt_of_another_network(
+            pczt_network in arb_network_type(),
+            signer_network in arb_network_type(),
+        ) {
+            /// An empty PCZT needs no expiry.
+            const EXPIRY_DISABLED: u32 = 0;
+            let coin_type = pczt_network.coin_type();
+            let pczt = Creator::new(
+                BranchId::Nu6.into(),
+                EXPIRY_DISABLED,
+                coin_type,
+                Some([0; 32]),
+                Some([0; 32]),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+
+            let result = Signer::new(pczt, signer_network);
+
+            let exp_accepted = coin_type == signer_network.coin_type();
+            match result {
+                Ok(_) => prop_assert!(exp_accepted),
+                Err(Error::WrongNetwork { coin_type: actual, network }) => {
+                    prop_assert!(!exp_accepted);
+                    prop_assert_eq!(actual, coin_type);
+                    prop_assert_eq!(network, signer_network);
+                }
+                Err(e) => prop_assert!(false, "unexpected error: {:?}", e),
+            }
+        }
+    }
 
     #[test]
     fn legacy_sighash_accessors_reject_missing_spends_and_actions() {
@@ -1240,7 +1560,7 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-            let signer = Signer::new(pczt).unwrap();
+            let signer = Signer::new(pczt, NetworkType::Main).unwrap();
             assert!(signer.shielded_sighash().is_ok());
             for index in [0, usize::MAX] {
                 assert!(matches!(
@@ -1275,7 +1595,7 @@ mod tests {
         pczt.ironwood
             .actions
             .push(crate::orchard::testing::dummy_action());
-        let signer = Signer::new(pczt).unwrap();
+        let signer = Signer::new(pczt, NetworkType::Main).unwrap();
         assert_eq!(
             signer.orchard_sighash(0).unwrap(),
             signer.shielded_sighash().unwrap()
@@ -1304,7 +1624,7 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let signer = Signer::new(pczt).unwrap();
+        let signer = Signer::new(pczt, NetworkType::Main).unwrap();
         assert!(matches!(
             signer.shielded_sighash(),
             Err(super::Error::NoSharedShieldedSighash)
@@ -1373,8 +1693,10 @@ mod tests {
                 action.spend.fvk = Some(orchard::keys::FullViewingKey::from(&sk).to_bytes());
             }
         }
-        let baseline = Signer::new(pczt.clone()).unwrap().finish();
-        let mut signer = Signer::new(pczt).unwrap();
+        let baseline = Signer::new(pczt.clone(), NetworkType::Main)
+            .unwrap()
+            .finish();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let own = signer.sapling_sighash(0).unwrap();
         let sibling = signer.sapling_sighash(1).unwrap();
         assert_ne!(own, sibling);
@@ -1400,7 +1722,7 @@ mod tests {
 
         let rsk = orchard::keys::SpendAuthorizingKey::from(&sk).randomize(&pallas::Scalar::ONE);
         for pool in [orchard::ValuePool::Orchard, orchard::ValuePool::Ironwood] {
-            let mut signer = Signer::new(baseline.clone()).unwrap();
+            let mut signer = Signer::new(baseline.clone(), NetworkType::Main).unwrap();
             let (own, wrong) = match pool {
                 orchard::ValuePool::Orchard => (
                     signer.orchard_sighash(0).unwrap(),
@@ -1439,7 +1761,7 @@ mod tests {
                 rejected.serialize().unwrap(),
                 baseline.clone().serialize().unwrap()
             );
-            let mut signer = Signer::new(baseline.clone()).unwrap();
+            let mut signer = Signer::new(baseline.clone(), NetworkType::Main).unwrap();
             let signature = super::SpendAuthSignature::from_parts(
                 pool,
                 0,
@@ -1449,7 +1771,7 @@ mod tests {
                 .apply_orchard_spend_auth_signature(&signature)
                 .unwrap();
         }
-        let mut signer = Signer::new(baseline).unwrap();
+        let mut signer = Signer::new(baseline, NetworkType::Main).unwrap();
         signer
             .apply_sapling_signature(0, sapling_rsk.sign(UnwrapErr(SysRng), &own))
             .unwrap();
@@ -1527,7 +1849,7 @@ mod tests {
             // `Signer::new` computes the shielded sighash and extracts transaction
             // effects; this must succeed with the anchor still absent (a v6 sighash
             // does not commit to it).
-            let signer = Signer::new(pczt).unwrap();
+            let signer = Signer::new(pczt, NetworkType::Main).unwrap();
             let pczt = signer.finish();
             assert!(pczt.ironwood.anchor.is_none());
 
@@ -1612,7 +1934,7 @@ mod tests {
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
-        let pczt = Signer::new(pczt).unwrap().finish();
+        let pczt = Signer::new(pczt, NetworkType::Main).unwrap().finish();
 
         assert_eq!(
             pczt.ironwood.actions[0].output.enc_ciphertext,
@@ -1638,7 +1960,7 @@ mod v7_policy_tests {
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
     use zcash_primitives::transaction::sighash::SighashError;
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkType};
 
     use super::{Error, Signer};
     use crate::{
@@ -1701,7 +2023,7 @@ mod v7_policy_tests {
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
-        let mut signer = Signer::new(pczt)
+        let mut signer = Signer::new(pczt, NetworkType::Main)
             .unwrap()
             .with_transparent_sighash_policy(policy);
 
@@ -1752,7 +2074,7 @@ mod v7_policy_tests {
     #[test]
     fn v7_callback_context_must_match_the_transaction_and_spent_coin() {
         let (pczt, _) = pczt_with_p2pkh_input(SighashType::ALL);
-        let signer = Signer::new(pczt.clone()).unwrap();
+        let signer = Signer::new(pczt.clone(), NetworkType::Main).unwrap();
         let changes: [fn(&mut transparent::Input); 4] = [
             |input| input.prevout_index += 1,
             |input| input.sequence = Some(0),
@@ -1781,7 +2103,7 @@ mod v7_policy_tests {
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let sighash = signer.transparent_sighash(0).unwrap();
         signer.sign_transparent(0, &sk).unwrap();
         let pczt = signer.finish();
@@ -1815,7 +2137,7 @@ mod v7_policy_tests {
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let sighash = signer.transparent_sighash(0).unwrap();
         let signature = secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), &sk);
         signer.append_transparent_signature(0, signature).unwrap();
@@ -1843,7 +2165,7 @@ mod v7_policy_tests {
         }
 
         let (pczt, _) = pczt_with_p2pkh_input(SighashType::ALL);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         assert!(matches!(
             signer.sign_pq(&NeverSign),
             Err(super::PqSigningError::NoInputsSelected)
@@ -1872,7 +2194,7 @@ mod pq_security_tests {
         sighash::{SighashPolicy, SighashType},
     };
     use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
+        consensus::{BlockHeight, BranchId, NetworkType},
         constants::mainnet::COIN_TYPE,
     };
     use zpq_blake2_160::{KeyMode, SigningKey};
@@ -1979,7 +2301,7 @@ mod pq_security_tests {
         // A threshold input: the signer is not asked which keys it holds either.
         let (pczt, first, second) = pczt();
         let threshold = with_threshold_input(pczt.clone(), &first, &second, true);
-        let mut signer = Signer::new(threshold)
+        let mut signer = Signer::new(threshold, NetworkType::Main)
             .unwrap()
             .with_transparent_sighash_policy(SighashPolicy::EMPTY);
         assert!(matches!(
@@ -1993,7 +2315,7 @@ mod pq_security_tests {
             SighashPolicy::EMPTY,
             SighashPolicy::EMPTY.permitting(SighashType::NONE),
         ] {
-            let mut signer = Signer::new(pczt.clone())
+            let mut signer = Signer::new(pczt.clone(), NetworkType::Main)
                 .unwrap()
                 .with_transparent_sighash_policy(policy);
             assert!(matches!(
@@ -2002,7 +2324,10 @@ mod pq_security_tests {
                     ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
                 ))
             ));
-            let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(1).unwrap();
+            let digest = Signer::new(pczt.clone(), NetworkType::Main)
+                .unwrap()
+                .pq_sighash(1)
+                .unwrap();
             let signature =
                 bonsai::Signature::from_bytes(&second.sign(&digest, SIGNING_CONTEXT).unwrap())
                     .unwrap();
@@ -2024,7 +2349,7 @@ mod pq_security_tests {
             );
         }
         assert!(
-            Signer::new(pczt)
+            Signer::new(pczt, NetworkType::Main)
                 .unwrap()
                 .with_transparent_sighash_policy(SighashPolicy::ANY)
                 .pq_sighash(1)
@@ -2035,7 +2360,7 @@ mod pq_security_tests {
     #[test]
     fn selected_pq_input_can_be_signed_by_partial_key_holder() {
         let (pczt, _, second) = pczt();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let digest = signer.pq_sighash(1).unwrap();
         let holder = OnlySecond(second);
         assert!(matches!(
@@ -2128,7 +2453,7 @@ mod pq_security_tests {
         let pczt = with_threshold_input(pczt, &first, &second, true);
         let exp_keys = [first.public_key(), second.public_key()];
         let holder = Holds(vec![first, second]);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
 
         signer.sign_pq_indices(&[1], &holder).unwrap();
 
@@ -2149,7 +2474,7 @@ mod pq_security_tests {
         let pczt = with_threshold_input(pczt, &first, &second, true);
         // `OnlySecond` keeps the default `held_keys`, which returns no key.
         let holder = OnlySecond(second);
-        let mut signer = Signer::new(pczt.clone()).unwrap();
+        let mut signer = Signer::new(pczt.clone(), NetworkType::Main).unwrap();
 
         let result = signer.sign_pq_indices(&[0, 1], &holder);
 
@@ -2167,7 +2492,7 @@ mod pq_security_tests {
         pczt.transparent.pq_inputs[0] = input(0, &key(7));
         let pczt = with_threshold_input(pczt, &first, &second, true);
         let holder = Holds(vec![first, second]);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
 
         // Input 1 gives two pairs, one for each held key, and input 0 gives the third.
         let result = signer.sign_pq_indices(&[1, 0], &holder);
@@ -2189,7 +2514,7 @@ mod pq_security_tests {
         }
 
         let (pczt, _, _) = pczt();
-        let mut signer = Signer::new(pczt.clone()).unwrap();
+        let mut signer = Signer::new(pczt.clone(), NetworkType::Main).unwrap();
 
         let result = signer.sign_pq_indices(&[0], &MissingPastTheEnd);
 
@@ -2211,7 +2536,7 @@ mod pq_security_tests {
         let sorted = with_threshold_input(pczt, &first, &second, true);
         let holder = OnlySecond(second);
 
-        let mut signer = Signer::new(unsorted.clone()).unwrap();
+        let mut signer = Signer::new(unsorted.clone(), NetworkType::Main).unwrap();
         assert!(matches!(
             signer.sign_pq_keys(&[(1, key)], &holder),
             Err(super::PqSigningError::UnsortedKeys(0))
@@ -2234,7 +2559,7 @@ mod pq_security_tests {
             unsorted.serialize().unwrap()
         );
 
-        let mut signer = Signer::new(sorted).unwrap();
+        let mut signer = Signer::new(sorted, NetworkType::Main).unwrap();
         signer.pq_sighash(1).unwrap();
         signer.sign_pq_keys(&[(1, key)], &holder).unwrap();
         assert_eq!(
@@ -2250,7 +2575,7 @@ mod pq_security_tests {
         let (mut pczt, _, _) = pczt();
         pczt.transparent.pq_outputs[0].body = Some(vec![0x51]);
 
-        let signer = Signer::new(pczt.clone());
+        let signer = Signer::new(pczt.clone(), NetworkType::Main);
         let low_level = crate::roles::low_level_signer::Signer::new(pczt)
             .unwrap()
             .sign_transparent_with::<core::convert::Infallible, _>(|_, _, _| Ok(()));
@@ -2288,7 +2613,7 @@ mod pq_security_tests {
             proprietary: BTreeMap::new(),
         });
 
-        let signer = Signer::new(metadata_only.clone());
+        let signer = Signer::new(metadata_only.clone(), NetworkType::Main);
         let low_level = crate::roles::low_level_signer::Signer::new(metadata_only)
             .unwrap()
             .sign_transparent_with::<core::convert::Infallible, _>(|_, _, _| Ok(()));

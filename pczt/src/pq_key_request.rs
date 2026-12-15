@@ -584,8 +584,8 @@ mod tests {
             .finish()
     }
 
-    fn signed(pczt: Pczt, key: PublicKey) -> Pczt {
-        let mut signer = Signer::new(pczt).unwrap();
+    fn signed(network: NetworkType, pczt: Pczt, key: PublicKey) -> Pczt {
+        let mut signer = Signer::new(pczt, network).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |_| Some(key))
             .unwrap();
@@ -715,7 +715,7 @@ mod tests {
             vec![threshold.clone(), external]
         );
         let key = PublicKey::from_array([4; 40]);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |requested| {
                 (*requested == threshold).then_some(key)
@@ -838,7 +838,7 @@ mod tests {
         let mainnet = pczt_with_coin_type(BranchId::Nu5, mainnet::COIN_TYPE);
         assert!(requested_keys(&mainnet).unwrap().is_empty());
         assert!(answered_keys(&mainnet).unwrap().is_empty());
-        let mut signer = Signer::new(mainnet).unwrap();
+        let mut signer = Signer::new(mainnet, NetworkType::Main).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |_| {
                 panic!("no request reached signer callback")
@@ -865,7 +865,7 @@ mod tests {
         assert_eq!(retained, vec![mainnet_origin.clone()]);
         let key = PublicKey::from_array([5; 40]);
         assert_eq!(
-            answered_keys_for(&signed(pczt, key), &retained).unwrap(),
+            answered_keys_for(&signed(NetworkType::Main, pczt, key), &retained).unwrap(),
             vec![(mainnet_origin, key)]
         );
     }
@@ -883,7 +883,7 @@ mod tests {
             .proprietary
             .insert(request_field(&origin(0)), vec![]);
         assert_eq!(requested_keys(&mainnet), Err(Error::InvalidOrigin));
-        let mut signer = Signer::new(mainnet).unwrap();
+        let mut signer = Signer::new(mainnet, NetworkType::Main).unwrap();
         assert_eq!(
             signer.answer_pq_key_requests(&fingerprint(), |_| panic!(
                 "a refused request reached the callback"
@@ -919,7 +919,7 @@ mod tests {
         let pczt = requested(pczt(BranchId::Nu5), [first.clone(), second.clone()]);
         let retained = requested_keys(&pczt).unwrap();
         let key = PublicKey::from_array([3; 40]);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |origin| (*origin == first).then_some(key))
             .unwrap();
@@ -951,6 +951,7 @@ mod tests {
         let second = origin(1);
         let key = PublicKey::from_array([5; 40]);
         let pczt = signed(
+            NetworkType::Test,
             requested(pczt(BranchId::Nu5), [first.clone(), second.clone()]),
             key,
         );
@@ -975,7 +976,7 @@ mod tests {
 
         // The PCZT holds no request, so a Signer answers nothing. It still removes the
         // answers that it did not write.
-        let mut signer = Signer::new(redacted).unwrap();
+        let mut signer = Signer::new(redacted, NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |_| {
                 panic!("no request reached signer callback")
@@ -1003,7 +1004,7 @@ mod tests {
         for malformed in [with_value, without_origin] {
             assert_eq!(requested_keys(&malformed), Err(Error::MalformedRequest));
             assert_eq!(answered_keys(&malformed), Err(Error::MalformedRequest));
-            let mut signer = Signer::new(malformed).unwrap();
+            let mut signer = Signer::new(malformed, NetworkType::Test).unwrap();
             assert_eq!(
                 signer.answer_pq_key_requests(&fingerprint(), |_| panic!(
                     "malformed input reached signer"
@@ -1024,7 +1025,7 @@ mod tests {
             Err(Error::UnrequestedResponse)
         );
         // A Signer removes the answer that it did not write.
-        let mut signer = Signer::new(pczt.clone()).unwrap();
+        let mut signer = Signer::new(pczt.clone(), NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |_| None)
             .unwrap();
@@ -1099,7 +1100,7 @@ mod tests {
 
         // The callback gets the origin of the signer's seed, and no other origin.
         let mut seen = vec![];
-        let mut signer = Signer::new(request.clone()).unwrap();
+        let mut signer = Signer::new(request.clone(), NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |origin| {
                 seen.push(origin.clone());
@@ -1127,7 +1128,7 @@ mod tests {
         assert_eq!(answered_keys(&answered).unwrap(), [(own, key)]);
 
         // A signer whose seed no origin names answers nothing.
-        let mut signer = Signer::new(request).unwrap();
+        let mut signer = Signer::new(request, NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&SeedFingerprint::from_bytes([7; 32]), |_| {
                 panic!("an origin of another seed reached the callback")
@@ -1147,7 +1148,7 @@ mod tests {
             .proprietary
             .insert(field_name(REQUEST_PREFIX, &bytes), vec![]);
         assert_eq!(requested_keys(&pczt), Err(Error::MalformedRequest));
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Test).unwrap();
         assert_eq!(
             signer.answer_pq_key_requests(&fingerprint(), |_| panic!(
                 "invalid origin reached callback"
@@ -1195,7 +1196,7 @@ mod tests {
         // A malformed answer makes the accessors fail, and a Signer removes it.
         pczt.global.proprietary.insert(field.clone(), vec![1; 39]);
         assert_eq!(answered_keys(&pczt), Err(Error::MalformedResponse));
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |_| None)
             .unwrap();
@@ -1205,7 +1206,7 @@ mod tests {
         // A Signer's own answer replaces a different answer for the same origin.
         pczt.global.proprietary.insert(field, vec![1; 40]);
         let own = PublicKey::from_array([2; 40]);
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |_| Some(own))
             .unwrap();
@@ -1216,6 +1217,7 @@ mod tests {
     fn well_formed_substitution_requires_channel_authentication() {
         let origin = origin(0);
         let pczt = signed(
+            NetworkType::Test,
             requested(pczt(BranchId::Nu5), [origin.clone()]),
             PublicKey::from_array([1; 40]),
         );
@@ -1268,12 +1270,15 @@ mod tests {
     #[test]
     fn a_signer_that_does_not_answer_returns_no_answers() {
         let pczt = signed(
+            NetworkType::Test,
             requested(pczt(BranchId::Nu5), [origin(0)]),
             PublicKey::from_array([8; 40]),
         );
         assert_eq!(answered_keys(&pczt).unwrap().len(), 1);
         // Neither Signer role calls `answer_pq_key_requests` here.
-        let from_signer = Signer::new(pczt.clone()).unwrap().finish();
+        let from_signer = Signer::new(pczt.clone(), NetworkType::Test)
+            .unwrap()
+            .finish();
         assert!(answered_keys(&from_signer).unwrap().is_empty());
         let from_low_level_signer = LowLevelSigner::new(pczt).unwrap().finish();
         assert!(answered_keys(&from_low_level_signer).unwrap().is_empty());
@@ -1282,10 +1287,11 @@ mod tests {
     #[test]
     fn signer_does_not_relay_an_answer_already_in_the_pczt() {
         let pczt = signed(
+            NetworkType::Test,
             requested(pczt(BranchId::Nu5), [origin(0)]),
             PublicKey::from_array([8; 40]),
         );
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, NetworkType::Test).unwrap();
         signer
             .answer_pq_key_requests(&fingerprint(), |_| None)
             .unwrap();
@@ -1310,14 +1316,14 @@ mod tests {
             vec![first.clone(), second.clone()]
         );
 
-        let mut first_signer = Signer::new(base.clone()).unwrap();
+        let mut first_signer = Signer::new(base.clone(), NetworkType::Test).unwrap();
         first_signer
             .answer_pq_key_requests(&fingerprint(), |origin| {
                 (*origin == first).then_some(PublicKey::from_array([1; 40]))
             })
             .unwrap();
         let first_answer = first_signer.finish();
-        let mut second_signer = Signer::new(base.clone()).unwrap();
+        let mut second_signer = Signer::new(base.clone(), NetworkType::Test).unwrap();
         second_signer
             .answer_pq_key_requests(&fingerprint(), |origin| {
                 (*origin == second).then_some(PublicKey::from_array([2; 40]))
@@ -1330,7 +1336,7 @@ mod tests {
         assert!(
             Combiner::new(vec![
                 first_answer,
-                signed(base, PublicKey::from_array([3; 40]))
+                signed(NetworkType::Test, base, PublicKey::from_array([3; 40]))
             ])
             .combine()
             .is_err()
@@ -1341,6 +1347,7 @@ mod tests {
     fn redaction_and_version_roundtrips() {
         for branch in [BranchId::Nu5, BranchId::Nu6_3] {
             let pczt = signed(
+                NetworkType::Test,
                 requested(pczt(branch), [origin(0)]),
                 PublicKey::from_array([5; 40]),
             );
@@ -1378,7 +1385,11 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let pczt = signed(requested(pczt, [origin(0)]), PublicKey::from_array([5; 40]));
+        let pczt = signed(
+            NetworkType::Test,
+            requested(pczt, [origin(0)]),
+            PublicKey::from_array([5; 40]),
+        );
         let bytes = pczt.clone().serialize().unwrap();
         assert_eq!(
             requested_keys(&Pczt::parse(&bytes).unwrap()),

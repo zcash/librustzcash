@@ -13,7 +13,7 @@ use orchard::keys::SpendAuthorizingKey;
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use zcash_protocol::TxId;
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, Parameters as _};
 use zcash_protocol::value::COIN;
 
 use zcash_pool_migration::build::sign_pczt;
@@ -619,6 +619,7 @@ fn external_signing_batches_by_action_budget() {
     let seed = 19u64;
     let (mut backend, plan) = single_note_setup(seed, 78 * COIN);
     let params = regtest_network(true);
+    let network = params.network_type();
 
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let (mut state, unsigned) = build_preparation_unsigned(
@@ -659,12 +660,9 @@ fn external_signing_batches_by_action_budget() {
     for session in sessions {
         for unsigned_tx in session {
             let (id, bytes) = unsigned_tx.into_parts();
-            let signed = sign_pczt(
-                &mut rng,
-                pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses"),
-                &ask,
-            )
-            .expect("the device signs the transaction");
+            let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
+            let signed = sign_pczt(&mut rng, unsigned, network, &ask)
+                .expect("the device signs the transaction");
             assert!(state.apply_signature(id, signed.serialize().expect("serializes")));
         }
     }

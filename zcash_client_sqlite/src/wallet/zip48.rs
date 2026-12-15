@@ -252,7 +252,7 @@ pub(crate) mod tests {
         },
         zcash_proofs::prover::LocalTxProver,
         zcash_protocol::TxId,
-        zcash_protocol::consensus::NetworkConstants as _,
+        zcash_protocol::consensus::{NetworkConstants as _, NetworkType},
         zcash_script::{
             interpreter::{CallbackTransactionSignatureChecker, Flags},
             script::{self as zs_script, Evaluable as _},
@@ -1772,14 +1772,15 @@ pub(crate) mod tests {
     }
 
     /// Signs a copy of `pczt` with `key`, for each input spending from the address of the
-    /// multisig at the given path.
+    /// multisig at the given path, as a signer of `network`.
     #[cfg(feature = "pczt-tests")]
     fn sign(
         pczt: &pczt::Pczt,
+        network: NetworkType,
         key: &AccountPrivKey,
         input_paths: &[(zip32::Scope, NonHardenedChildIndex)],
     ) -> pczt::Pczt {
-        let mut signer = Signer::new(pczt.clone()).unwrap();
+        let mut signer = Signer::new(pczt.clone(), network).unwrap();
         for (index, (scope, address_index)) in input_paths.iter().enumerate() {
             signer
                 .sign_transparent(index, &key.derive_signing_key(*scope, *address_index))
@@ -1893,10 +1894,11 @@ pub(crate) mod tests {
     ) -> (TxId, NonHardenedChildIndex) {
         let (pczt, input_paths, change_index) = create_pczt(st, account, fvk, proposal);
         let threshold = usize::from(fvk.to_p2sh_full_viewing_key().threshold().get());
+        let network = st.network().network_type();
         let signed = keys
             .iter()
             .take(threshold)
-            .map(|key| sign(&pczt, key, &input_paths))
+            .map(|key| sign(&pczt, network, key, &input_paths))
             .collect();
         (finish_and_store(st, pczt, signed), change_index)
     }
@@ -2163,7 +2165,8 @@ pub(crate) mod tests {
                     [None, Some((zip32::Scope::Internal, change_index))]
                 );
                 let paths = inputs.into_iter().flatten().collect::<Vec<_>>();
-                sign(&updated, key, &paths)
+                let network = cosigner_st.network().network_type();
+                sign(&updated, network, key, &paths)
             })
             .collect();
 
@@ -2419,10 +2422,11 @@ pub(crate) mod tests {
         assert_eq!(signature_status(&pczt), status(0));
 
         // Each cosigner's copy carries only its own signatures.
+        let network = st.network().network_type();
         let signed = keys
             .iter()
             .take(usize::from(THRESHOLD))
-            .map(|key| sign(&pczt, key, &input_paths))
+            .map(|key| sign(&pczt, network, key, &input_paths))
             .collect::<Vec<_>>();
         for copy in &signed {
             assert_eq!(signature_status(copy), status(1));
@@ -2457,7 +2461,8 @@ pub(crate) mod tests {
                 )
                 .unwrap()
                 .into_parts();
-                sign(&updated, key, input_paths)
+                let network = cosigner_st.network().network_type();
+                sign(&updated, network, key, input_paths)
             })
             .collect()
     }
