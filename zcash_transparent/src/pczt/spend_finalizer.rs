@@ -802,7 +802,9 @@ mod pq_tests {
         crate::{
             address::Script,
             bundle::pq::{
-                Output, Scheme, threshold::ThresholdBody, verification::BonsaiSignatureChecker,
+                Output, Scheme,
+                threshold::{ThresholdBody, testing::threshold_body_in_order},
+                verification::BonsaiSignatureChecker,
             },
             pczt::SignerError,
         },
@@ -1065,11 +1067,9 @@ mod pq_tests {
         let keys: Vec<_> = (1..=2).map(signing_key).collect();
         let sorted =
             ThresholdBody::new(1, keys.iter().map(SigningKey::public_key).collect()).unwrap();
-        // The same script with its two keys exchanged. A key entry is the push opcode, the
-        // key and the checking opcode; the keys are at offsets 1 and 43.
-        let mut body = sorted.to_body().0;
-        let (first, second) = body.split_at_mut(43);
-        first[1..41].swap_with_slice(&mut second[..40]);
+        // The same body with its two keys exchanged.
+        let reversed = sorted.keys().iter().rev().cloned().collect::<Vec<_>>();
+        let body = threshold_body_in_order(1, &reversed).0;
         let unsorted = ThresholdBody::parse(&Code(body.clone())).unwrap();
         assert!(!unsorted.has_sorted_keys());
 

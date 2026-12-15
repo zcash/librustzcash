@@ -1883,7 +1883,9 @@ mod pq_security_tests {
 
     use ::transparent::{
         builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
-        bundle::pq::{Commitment, SIGNING_CONTEXT, bonsai},
+        bundle::pq::{
+            Commitment, SIGNING_CONTEXT, bonsai, threshold::testing::threshold_body_in_order,
+        },
         pczt::VerifyError,
         sighash::{SighashPolicy, SighashType},
     };
@@ -2076,20 +2078,12 @@ mod pq_security_tests {
         second: &SigningKey,
         sorted: bool,
     ) -> crate::Pczt {
-        let mut keys = [first.public_key(), second.public_key()];
-        keys.sort();
+        let mut keys = [first.public_key(), second.public_key()].map(bonsai::PublicKey::from_array);
+        keys.sort_by_key(|key| *key.as_bytes());
         if !sorted {
             keys.reverse();
         }
-        let mut body = vec![];
-        for (position, key) in keys.iter().enumerate() {
-            body.push(0x28);
-            body.extend_from_slice(key);
-            // `OP_CHECKPQSIG` for the first key, `OP_CHECKPQSIGADD` for the others.
-            body.push(if position == 0 { 0xba } else { 0xbc });
-        }
-        // `OP_1 OP_NUMEQUAL`.
-        body.extend_from_slice(&[0x51, 0x9c]);
+        let body = threshold_body_in_order(1, &keys).0;
         let input = &mut pczt.transparent.pq_inputs[1];
         input.commitment = *Commitment::from_body(&body).as_bytes();
         input.body = Some(body);

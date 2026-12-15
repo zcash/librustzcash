@@ -394,13 +394,8 @@ mod tests {
 
     use proptest::{collection, prelude::*};
     use zcash_script::{
-        Opcode, op,
-        opcode::{Bad, PossiblyBad},
-        pattern::push_num,
-        pq::{
-            MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES, OP_CHECKPQSIG,
-            OP_CHECKPQSIGADD, SpendingInput,
-        },
+        Opcode,
+        pq::{MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_SCRIPT_BYTES, SpendingInput},
         pv,
         script::{self, Evaluable as _},
     };
@@ -433,27 +428,6 @@ mod tests {
             .map(|value| script::Component(vec![Opcode::PushValue(value)]).to_bytes())
     }
 
-    /// Returns the script of the threshold template with the threshold `required` and the
-    /// keys `keys`, in the order given.
-    fn threshold_template(required: u8, keys: &[[u8; bonsai::PUBLIC_KEY_BYTES]]) -> script::Code {
-        let key_entries = keys.iter().enumerate().flat_map(|(position, key)| {
-            let check = if position == 0 {
-                OP_CHECKPQSIG
-            } else {
-                OP_CHECKPQSIGADD
-            };
-            [
-                PossiblyBad::from(pv::push_value(key).unwrap()),
-                PossiblyBad::from(Bad::Unknown(check)),
-            ]
-        });
-        let threshold = [
-            PossiblyBad::from(push_num(i64::from(required))),
-            PossiblyBad::from(op::NUMEQUAL),
-        ];
-        script::Code(script::Component(key_entries.chain(threshold).collect::<Vec<_>>()).to_bytes())
-    }
-
     /// A script that `SpendBody::parse` accepts: a single-key body, or a threshold body
     /// with its keys in any order.
     fn arb_spend_body_script() -> impl Strategy<Value = script::Code> {
@@ -464,13 +438,18 @@ mod tests {
                 any::<[u8; bonsai::PUBLIC_KEY_BYTES]>(),
                 threshold::MIN_KEYS..=threshold::MAX_KEYS,
             )
-            .prop_map(|keys| keys.into_iter().collect::<Vec<_>>())
+            .prop_map(|keys| keys
+                .into_iter()
+                .map(bonsai::PublicKey::from_array)
+                .collect::<Vec<_>>())
             .prop_shuffle()
             .prop_flat_map(|keys| {
                 let key_count = u8::try_from(keys.len()).unwrap();
                 (1..=key_count, Just(keys))
             })
-            .prop_map(|(required, keys)| threshold_template(required, &keys)),
+            .prop_map(
+                |(required, keys)| threshold::testing::threshold_body_in_order(required, &keys)
+            ),
         ]
     }
 
