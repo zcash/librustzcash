@@ -1,5 +1,6 @@
-# Configuration of `cargo nextest`, which runs the workspace tests in CI. Doctests are run by
-# `cargo test --doc`, because nextest does not run them.
+# Configuration of `cargo nextest`. In CI, nextest builds the archive of test binaries that the
+# test jobs run, and the scheduled `test-timing` job runs the tests with the `ci` profile to
+# report the run time of each test. It does not run doctests.
 
 [profile.ci]
 # Run every test, so that one failure does not hide the others.
@@ -12,6 +13,6 @@ slow-timeout = { period = "60s" }
 final-status-level = "slow"
 
 [profile.ci.junit]
-# Relative to `target/nextest/ci/`. The CI jobs summarize it with
+# Relative to `target/nextest/ci/`. The `test-timing` job summarizes it with
 # `.github/helpers/report-slowest-tests.py`.
 path = "junit.xml"
