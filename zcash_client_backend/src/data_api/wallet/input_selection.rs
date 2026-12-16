@@ -2973,6 +2973,36 @@ where
     )
 }
 
+/// The spendable transparent outputs that a shielding selection draws upon, ordered most
+/// valuable first, and by outpoint among outputs of equal value.
+#[cfg(feature = "transparent-inputs")]
+struct ShieldingCandidates<AccountId>(Vec<WalletTransparentOutput<AccountId>>);
+
+#[cfg(feature = "transparent-inputs")]
+impl<AccountId> ShieldingCandidates<AccountId> {
+    /// Orders `outputs` most valuable first, and by outpoint among outputs of equal value.
+    fn new(mut outputs: Vec<WalletTransparentOutput<AccountId>>) -> Self {
+        outputs.sort_by(by_descending_value);
+        Self(outputs)
+    }
+
+    /// Returns the candidates, most valuable first.
+    fn iter(&self) -> impl Iterator<Item = &WalletTransparentOutput<AccountId>> {
+        self.0.iter()
+    }
+}
+
+/// Orders transparent outputs most valuable first, and by outpoint among outputs of equal value.
+#[cfg(feature = "transparent-inputs")]
+fn by_descending_value<AccountId>(
+    a: &WalletTransparentOutput<AccountId>,
+    b: &WalletTransparentOutput<AccountId>,
+) -> core::cmp::Ordering {
+    b.value()
+        .cmp(&a.value())
+        .then_with(|| a.outpoint().cmp(b.outpoint()))
+}
+
 /// Reads the spendable transparent outputs at `source_receivers` that `confirmations_policy`,
 /// `output_filter` and `locked_input_policy` admit, in one query.
 #[cfg(feature = "transparent-inputs")]
@@ -2985,7 +3015,7 @@ fn read_shielding_candidates<DbT, ChangeErrT, NoteRefT>(
     output_filter: CoinbaseFilter,
     locked_input_policy: &LockedInputPolicy,
 ) -> Result<
-    Vec<WalletTransparentOutput<DbT::AccountId>>,
+    ShieldingCandidates<DbT::AccountId>,
     InputSelectorError<<DbT as InputSource>::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
 >
 where
@@ -3007,6 +3037,7 @@ where
             output_filter,
             LockFilter::Policy(locked_input_policy),
         )
+        .map(ShieldingCandidates::new)
         .map_err(InputSelectorError::DataSource)
 }
 
@@ -3043,7 +3074,7 @@ where
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::type_complexity)]
 fn select_shielding_inputs<AccountId, ParamsT, DbErrT, ChangeErrT, NoteRefT>(
-    candidates: &[WalletTransparentOutput<AccountId>],
+    candidates: &ShieldingCandidates<AccountId>,
     exclusions: &ShieldingExclusions,
     params: &ParamsT,
     target_height: TargetHeight,
@@ -3058,56 +3089,53 @@ where
     ParamsT: consensus::Parameters,
 {
     let height = BlockHeight::from(target_height);
-    // The input count bounds a set of legacy outputs, each counted at the standard P2PKH input
-    // size of `version`. A post-quantum input is many times that size, so a set with a
-    // post-quantum output is also bounded by the serialized size of each input.
-    let cap = |mut outputs: Vec<WalletTransparentOutput<AccountId>>, version| {
-        let max_inputs = input_limit
+    let max_inputs = |version| {
+        input_limit
             .unwrap_or(usize::MAX)
-            .min(shielding_max_inputs(block_space_percent, version));
-        let byte_limit = outputs
+            .min(shielding_max_inputs(block_space_percent, version))
+    };
+    let v7_candidates = || {
+        candidates
             .iter()
-            .any(is_pq_input)
-            .then(|| (TxVersion::V7, shielding_block_bytes(block_space_percent)));
-        cap_transparent_inputs(&mut outputs, max_inputs, byte_limit);
-        outputs
+            .filter(|utxo| !exclusions.at_v7.contains(utxo.outpoint()))
     };
 
-    let v7_candidates = candidates
-        .iter()
-        .filter(|utxo| !exclusions.at_v7.contains(utxo.outpoint()))
-        .cloned()
-        .collect::<Vec<_>>();
     let mut v7_selection = None;
-    if v7_candidates.iter().any(is_pq_input) {
+    if v7_candidates().any(is_pq_input) {
         if !pq_receivers_supported(params, target_height) {
             let branch_id = consensus::BranchId::for_height(params, height);
             return Err(InputSelectorError::Proposal(
                 ProposalError::IncompatibleTxVersion(branch_id),
             ));
         }
-        let selected = cap(v7_candidates, TxVersion::V7);
-        if selected.iter().any(is_pq_input) {
+        // The input count bounds the legacy outputs, each counted at the standard P2PKH input
+        // size. A post-quantum input is many times that size, so the serialized size of each
+        // input also bounds the selection.
+        let byte_limit = (TxVersion::V7, shielding_block_bytes(block_space_percent));
+        let mut fits = fits_byte_budget(Some(byte_limit));
+        let selected = v7_candidates()
+            .filter(|utxo| fits(utxo))
+            .take(max_inputs(TxVersion::V7))
+            .collect::<Vec<_>>();
+        if selected.iter().any(|utxo| is_pq_input(utxo)) {
             v7_selection = Some(selected);
         }
     }
     // When no post-quantum output is selected, the transaction is not version 7, and the legacy
     // outputs are selected for the suggested version, which can admit more of them.
-    let (utxos, required_version) = match v7_selection {
+    let (selected, required_version) = match v7_selection {
         Some(selected) => (selected, Some(TxVersion::V7)),
         None => {
-            let legacy = candidates
-                .iter()
-                .filter(|utxo| {
-                    !is_pq_input(utxo) && !exclusions.at_suggested_version.contains(utxo.outpoint())
-                })
-                .cloned()
-                .collect();
+            let legacy = candidates.iter().filter(|utxo| {
+                !is_pq_input(utxo) && !exclusions.at_suggested_version.contains(utxo.outpoint())
+            });
             let suggested_version = TxVersion::suggested_for_height(params, height);
-            (cap(legacy, suggested_version), None)
+            let selected = legacy.take(max_inputs(suggested_version)).collect();
+            (selected, None)
         }
     };
 
+    let utxos = selected.into_iter().cloned().collect::<Vec<_>>();
     check_ephemeral_input_linkability(&utxos, false).map_err(InputSelectorError::Proposal)?;
 
     let inputs = utxos
@@ -3128,29 +3156,48 @@ fn is_pq_input<AccountId>(utxo: &WalletTransparentOutput<AccountId>) -> bool {
 
 /// Keeps the most valuable inputs that fit the input count and optional byte budget.
 #[cfg(feature = "transparent-inputs")]
-pub(super) fn cap_transparent_inputs<AccountId: std::fmt::Debug>(
+pub(super) fn cap_transparent_inputs<AccountId: Debug>(
     utxos: &mut Vec<WalletTransparentOutput<AccountId>>,
     max_inputs: usize,
     byte_limit: Option<(TxVersion, usize)>,
 ) {
-    utxos.sort_by(|a, b| {
-        b.value()
-            .cmp(&a.value())
-            .then_with(|| a.outpoint().cmp(b.outpoint()))
-    });
-    if let Some((version, mut remaining)) = byte_limit {
-        utxos.retain(|input| {
-            let bytes = estimated_transparent_input_bytes(input, version);
+    utxos.sort_by(by_descending_value);
+    utxos.retain(fits_byte_budget(byte_limit));
+    utxos.truncate(max_inputs);
+}
+
+/// Returns a predicate that admits outputs while the inputs that spend them fit a byte budget.
+///
+/// Preconditions: the caller applies the predicate to the outputs in the order of preference,
+/// once each.
+///
+/// Inputs:
+/// - `byte_limit`: if `Some((version, bytes))`, the largest total serialized size of the
+///   admitted inputs in a transaction of `version`; if `None`, no byte budget.
+///
+/// Outputs: a predicate that returns `true` for an output if its input fits in the bytes that
+/// the outputs admitted before it leave. An output that does not fit is rejected, and a later
+/// output that fits is still admitted.
+///
+/// Side effects: None. The predicate keeps the remaining budget as its own state.
+#[cfg(feature = "transparent-inputs")]
+fn fits_byte_budget<AccountId: Debug>(
+    byte_limit: Option<(TxVersion, usize)>,
+) -> impl FnMut(&WalletTransparentOutput<AccountId>) -> bool {
+    let mut budget = byte_limit;
+    move |utxo: &WalletTransparentOutput<AccountId>| match &mut budget {
+        None => true,
+        Some((version, remaining)) => {
+            let bytes = estimated_transparent_input_bytes(utxo, *version);
             match remaining.checked_sub(bytes) {
                 Some(rest) => {
-                    remaining = rest;
+                    *remaining = rest;
                     true
                 }
                 None => false,
             }
-        });
+        }
     }
-    utxos.truncate(max_inputs);
 }
 
 /// Rejects combining an ephemeral address with another address or shielded spends.

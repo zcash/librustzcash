@@ -3644,7 +3644,13 @@ mod tests {
         const PAYMENT: Zatoshis = Zatoshis::const_from_u64(200_000);
 
         fn receive() -> Self {
-            let mut fixture = Self::receive_unregistered();
+            Self::receive_worth(Self::RECEIPT)
+        }
+
+        /// Receives a coin worth `value` at the paid receiver, and registers the keys of the
+        /// paid and change receivers.
+        fn receive_worth(value: Zatoshis) -> Self {
+            let mut fixture = Self::receive_unregistered(value);
             fixture
                 .state
                 .wallet_mut()
@@ -3668,7 +3674,8 @@ mod tests {
             fixture
         }
 
-        fn receive_unregistered() -> Self {
+        /// Receives a coin worth `value` at the paid receiver, without registering any key.
+        fn receive_unregistered(value: Zatoshis) -> Self {
             const ACTIVATION_HEIGHT: BlockHeight = BlockHeight::from_u32(100_000);
             let params = LocalNetwork::new(&[(NetworkUpgrade::Nu8, ACTIVATION_HEIGHT)]).unwrap();
             let limits = GapLimits::default();
@@ -3719,7 +3726,7 @@ mod tests {
                 .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &receivers)
                 .unwrap();
             let coin = pq::Output::new(
-                Self::RECEIPT,
+                value,
                 Scheme::BONSAI,
                 pq::Commitment::from_bytes(*paid_receiver.commitment()),
             );
@@ -3744,7 +3751,7 @@ mod tests {
                 paid_key,
                 paid_origin,
                 outpoint,
-                value: Self::RECEIPT,
+                value,
             }
         }
 
@@ -3917,7 +3924,7 @@ mod tests {
             paid_origin,
             outpoint,
             ..
-        } = PqSpendFixture::receive_unregistered();
+        } = PqSpendFixture::receive_unregistered(PqSpendFixture::RECEIPT);
         let paid_index = paid_origin.index();
         let unknown_index = index(PqSpendFixture::PAID_INDEX + 1);
         let target_height = next_height(&state);
@@ -4160,6 +4167,88 @@ mod tests {
             Err(Error::Change(ChangeError::InsufficientFunds { available, .. }))
                 if available == Zatoshis::ZERO
         );
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    proptest! {
+        // Each case builds a wallet and derives post-quantum keys.
+        #![proptest_config(ProptestConfig::with_cases(4))]
+
+        /// Under `MaxSpendMode::Everything`, a legacy coin that is worth more than the fee for
+        /// its input in a transaction of the suggested version, and less than that fee in a
+        /// version 7 transaction, is spent when the ZIP 333 coin is not worth its fee.
+        #[test]
+        fn shielding_everything_spends_a_legacy_coin_that_is_economic_at_the_suggested_version(
+            legacy_outpoints in collection::btree_set(arb_outpoint(), 2),
+        ) {
+            /// The marginal fee of the fee rule.
+            const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(2_000);
+            /// Less than the fee for a single-key ZIP 333 input under the fee rule.
+            const PQ_VALUE: Zatoshis = Zatoshis::const_from_u64(15_000);
+            /// More than the fee for a P2PKH input at version 6 (one action), and less than the
+            /// fee for a P2PKH input at version 7 (two actions).
+            const VERSION_SENSITIVE_VALUE: Zatoshis = Zatoshis::const_from_u64(3_000);
+            const LARGE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            // A version 6 P2PKH input has the standard size, and costs one action. A version 7
+            // P2PKH input is one byte larger, and costs two.
+            let fee_rule = zip317::FeeRule::non_standard(
+                MARGINAL_FEE,
+                zip317::GRACE_ACTIONS,
+                zip317::P2PKH_STANDARD_INPUT_SIZE,
+                zip317::P2PKH_STANDARD_OUTPUT_SIZE,
+            )
+            .unwrap();
+            let mut fixture = PqSpendFixture::receive_worth(PQ_VALUE);
+            let account = fixture.account;
+            let legacy_address = fixture
+                .state
+                .wallet()
+                .get_transparent_receivers(account, false, false)
+                .unwrap()
+                .keys()
+                .find_map(|receiver| receiver.legacy().copied())
+                .unwrap();
+            let mined_height = fixture.state.wallet().chain_height().unwrap();
+            let legacy_script = Script::from(legacy_address.script());
+            for (outpoint, value) in legacy_outpoints.iter().zip([LARGE_VALUE, VERSION_SENSITIVE_VALUE]) {
+                let coin = TxOut::new(value, legacy_script.clone());
+                let output = WalletTransparentOutput::from_parts(
+                    outpoint.clone(), coin, mined_height, Some(account), None, None,
+                )
+                .unwrap();
+                fixture.state.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+            }
+            let paid_pq_receiver = pq_receiver(&fixture.paid_key);
+            let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
+            let legacy_receiver = TransparentReceiver::from(legacy_address);
+            let sources = [legacy_receiver, paid_receiver];
+
+            let proposal = fixture
+                .state
+                .propose_shielding_to_pool(
+                    &GreedyInputSelector::new(),
+                    &fee_rule,
+                    Zatoshis::ZERO,
+                    &sources,
+                    account,
+                    ShieldedPool::Ironwood,
+                    MaxSpendMode::Everything,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    None,
+                )
+                .unwrap();
+
+            let spent = proposal
+                .steps()
+                .head
+                .transparent_inputs()
+                .iter()
+                .map(|input| input.outpoint().clone())
+                .collect::<BTreeSet<_>>();
+            prop_assert_eq!(proposal.proposed_version(), None);
+            prop_assert_eq!(spent, legacy_outpoints);
+        }
     }
 
     #[cfg(feature = "pq-transparent-tests")]
