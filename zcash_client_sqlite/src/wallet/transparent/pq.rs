@@ -4009,7 +4009,7 @@ mod tests {
             })
             .unwrap()
             .finish();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = Signer::new(pczt, network).unwrap();
         signer.sign_pq(&seed_signer).unwrap();
         let txid = extract_and_store_transaction_from_pczt::<_, <TestDb as InputSource>::NoteRef>(
             fixture.state.wallet_mut(),
