@@ -480,6 +480,11 @@ pub(crate) mod tests {
     use zcash_client_backend::data_api::testing::orchard::OrchardPoolTester;
 
     #[test]
+    fn received_outputs_exclude_outputs_to_outside_recipients() {
+        testing::pool::received_outputs_exclude_outputs_to_outside_recipients::<SaplingPoolTester>()
+    }
+
+    #[test]
     fn send_single_step_proposed_transfer() {
         testing::pool::send_single_step_proposed_transfer::<SaplingPoolTester>()
     }

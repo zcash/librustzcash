@@ -930,6 +930,62 @@ fn anchor_grid<P: consensus::Parameters>(
     )
 }
 
+/// Tests that [`WalletRead::get_received_outputs`] returns, for a transaction that the wallet
+/// sent, only the outputs that the wallet received: its change output, and not its payment to a
+/// recipient outside the wallet.
+///
+/// [`WalletRead::get_received_outputs`]: crate::data_api::WalletRead::get_received_outputs
+pub fn received_outputs_exclude_outputs_to_outside_recipients<T: ShieldedPoolTester>(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<T>();
+    let (h, _, _) = st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(60000));
+
+    let to: Address = T::sk_default_address(&T::sk(&[0xf5; 32]));
+    let payment_value = Zatoshis::const_from_u64(10000);
+    let request = zip321::TransactionRequest::new(vec![Payment::without_memo(
+        to.to_zcash_address(st.network()),
+        payment_value,
+    )])
+    .unwrap();
+    let change_strategy = standard::SingleOutputChangeStrategy::new(
+        StandardFeeRule::Zip317,
+        None,
+        T::SHIELDED_PROTOCOL,
+        DustOutputPolicy::default(),
+    );
+    let account = st.get_account();
+    let proposal = st
+        .propose_transfer(
+            account.id(),
+            &GreedyInputSelector::new(),
+            &change_strategy,
+            request,
+            ConfirmationsPolicy::MIN,
+        )
+        .unwrap();
+    let sent_tx_id = st.create_proposed_expecting(&proposal, 1)[0];
+
+    // The transaction has two outputs: the payment and the change.
+    let change_value = proposal.steps().head.balance().proposed_change()[0].value();
+    let outputs = st
+        .wallet()
+        .get_received_outputs(
+            sent_tx_id,
+            TargetHeight::from(h + 1),
+            ConfirmationsPolicy::default(),
+            SpendPurpose::Payment,
+        )
+        .unwrap();
+    assert_eq!(outputs.len(), 1, "only the change output is received");
+    assert_eq!(
+        outputs[0].pool_type(),
+        PoolType::Shielded(T::SHIELDED_PROTOCOL)
+    );
+    assert_eq!(outputs[0].value(), change_value);
+}
+
 /// Tests sending funds within the given shielded pool in a single transaction.
 ///
 /// The test:
