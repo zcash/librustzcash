@@ -186,6 +186,8 @@ transparent-inputs = [
 ## post-quantum receiver request of each account that the seed derives: stores each requested
 ## post-quantum P2SH receiver, and records its public key. Under the initial restrictions of
 ## ZIP 333, the request of an account without receivers is key index 0.
+## `WalletWrite::create_account` and `WalletWrite::import_account_hd` do the same for the
+## account that they add.
 pq-transparent = [
   "transparent-inputs",
   "zcash_keys/pq-transparent",

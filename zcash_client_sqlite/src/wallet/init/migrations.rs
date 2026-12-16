@@ -1063,6 +1063,68 @@ pub(crate) mod tests {
         }
     }
 
+    /// Adds to a partly migrated wallet the account that the seed `[0; 32]` derives at ZIP 32
+    /// account index 0, with a birthday at Sapling activation.
+    ///
+    /// The test account of [`TestBuilder`] comes from the same seed, but `TestBuilder` adds it
+    /// with [`WalletWrite::create_account`]. With the `pq-transparent` feature,
+    /// `create_account` stores a post-quantum receiver in columns that a partly migrated
+    /// wallet lacks. This function adds the account as a wallet version without post-quantum
+    /// receivers stored it.
+    ///
+    /// - Preconditions: the wallet holds no account of the seed `[0; 32]`.
+    /// - Inputs: `db` is the wallet.
+    /// - Outputs: the ID of the new account, and its birthday.
+    /// - Side effects: adds the account and its addresses to the wallet.
+    ///
+    /// [`TestBuilder`]: zcash_client_backend::data_api::testing::TestBuilder
+    /// [`WalletWrite::create_account`]: zcash_client_backend::data_api::WalletWrite::create_account
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) fn add_seed_account_without_pq_receivers(
+        db: &mut crate::testing::db::TestDb,
+    ) -> (
+        crate::AccountUuid,
+        zcash_client_backend::data_api::AccountBirthday,
+    ) {
+        use zcash_client_backend::data_api::{
+            Account as _, AccountBirthday, AccountSource, Zip32Derivation, chain::ChainState,
+        };
+        use zcash_primitives::block::BlockHash;
+        use zip32::fingerprint::SeedFingerprint;
+
+        let seed = [0u8; 32];
+        let db = db.db_mut();
+        let sapling = db
+            .params
+            .activation_height(NetworkUpgrade::Sapling)
+            .unwrap();
+        let birthday =
+            AccountBirthday::from_parts(ChainState::empty(sapling - 1, BlockHash([0; 32])), None);
+        let usk = UnifiedSpendingKey::from_seed(&db.params, &seed, zip32::AccountId::ZERO).unwrap();
+        let source = AccountSource::Derived {
+            derivation: Zip32Derivation::new(
+                SeedFingerprint::from_seed(&seed).unwrap(),
+                zip32::AccountId::ZERO,
+                #[cfg(feature = "zcashd-compat")]
+                None,
+            ),
+            key_source: None,
+        };
+        let tx = db.conn.transaction().unwrap();
+        let account = crate::wallet::add_account(
+            &tx,
+            &db.params,
+            "",
+            &source,
+            crate::wallet::ViewingKey::Full(Box::new(usk.to_unified_full_viewing_key())),
+            &birthday,
+            &db.gap_limits,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        (account.id(), birthday)
+    }
+
     /// Tests that we can migrate from a completely empty wallet database to the target
     /// migrations.
     pub(crate) fn test_migrate(migrations: &[Uuid]) {

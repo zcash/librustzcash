@@ -572,7 +572,7 @@ pub(crate) mod tests {
             Some(&testnet_address(TESTNET_INTERNAL_ADDRESS_0))
         );
 
-        // The addresses of an account derived from a seed keep their BIP 44 metadata.
+        // The BIP 44 addresses of an account derived from a seed keep their BIP 44 metadata.
         let (derived, _) = st
             .wallet_mut()
             .import_account_hd(
@@ -587,8 +587,12 @@ pub(crate) mod tests {
             .wallet()
             .get_transparent_receivers(derived.id(), true, true)
             .unwrap();
-        assert!(!receivers.is_empty());
-        for meta in receivers.values() {
+        let legacy = receivers
+            .iter()
+            .filter(|(receiver, _)| receiver.legacy().is_some())
+            .collect::<Vec<_>>();
+        assert!(!legacy.is_empty());
+        for (_, meta) in legacy {
             assert_matches!(meta.source(), TransparentAddressSource::Derived { .. });
         }
     }

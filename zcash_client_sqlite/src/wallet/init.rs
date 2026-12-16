@@ -1746,7 +1746,9 @@ mod tests {
         /// public key and its key mode.
         type PqRow = (u32, Vec<u8>, Option<Vec<u8>>, Option<u8>);
 
-        /// A fully migrated wallet with one account that `SEED` derives at account index 0.
+        /// A fully migrated wallet with one account that `SEED` derives at account index 0,
+        /// and that stores no post-quantum receiver, like an account that an earlier version
+        /// of the wallet created.
         fn wallet_with_account(
             data_file: &NamedTempFile,
         ) -> WalletDb<
@@ -1761,6 +1763,14 @@ mod tests {
             let birthday = AccountBirthday::from_sapling_activation(&NETWORK, BlockHash([0; 32]));
             db_data
                 .create_account("", &Secret::new(SEED.to_vec()), &birthday, None)
+                .unwrap();
+            // `create_account` stores the receiver at key index 0; remove it.
+            db_data
+                .conn
+                .execute(
+                    "DELETE FROM addresses WHERE key_scope = :key_scope",
+                    named_params![":key_scope": KeyScope::PqExternal.encode()],
+                )
                 .unwrap();
             db_data
         }
