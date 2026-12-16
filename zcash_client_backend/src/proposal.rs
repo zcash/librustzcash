@@ -117,16 +117,38 @@ pub enum ProposalError {
     /// unavailable before NU6.3.
     #[cfg(feature = "transparent-inputs")]
     ShieldingPoolUnavailable(ShieldedPool),
-    /// A shielding proposal was asked to shield the funds of an account, but the wrapped
-    /// source address received funds on behalf of another account.
+    /// A source address of a shielding or post-quantum transfer received funds on behalf of
+    /// another account.
     #[cfg(feature = "transparent-inputs")]
     ShieldingSourceNotOwned(TransparentReceiver),
-    /// A shielding proposal was required to spend every transparent output at its source
-    /// addresses, but would leave outputs of the wrapped total value unspent.
+    /// A shielding or post-quantum transfer was required to spend every eligible transparent
+    /// output at its source addresses, but would leave outputs of the wrapped total value unspent.
     #[cfg(feature = "transparent-inputs")]
     ShieldingIncomplete {
         /// The total value of the outputs the proposal would leave unspent.
         value_left: Zatoshis,
+    },
+    /// The account's post-quantum P2SH receiver at external key index zero is not provisioned.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferNoReceiver,
+    /// The account has no internal Ironwood receiver for the change this transfer requires.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferNoIronwoodReceiver,
+    /// The caller specified an exact legacy transparent source amount for a post-quantum transfer.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferExactLegacyUnsupported,
+    /// The requested source pool for a post-quantum transfer is not supported by this build.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferSourceUnsupported(ShieldedPool),
+    /// An exact or all-funds request exceeds the spendable value in a shielded source pool.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferInsufficientSource {
+        /// The pool in which the wallet could not select enough notes.
+        pool: ShieldedPool,
+        /// The value selected from the pool.
+        available: Zatoshis,
+        /// The requested amount before fees.
+        required: Zatoshis,
     },
     /// The transaction version requested is not compatible with the consensus branch for which the
     /// transaction is intended.
@@ -315,6 +337,45 @@ impl Display for ProposalError {
                 f,
                 "The shielding would leave {} zatoshis of transparent outputs unspent.",
                 u64::from(*value_left)
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferNoReceiver => {
+                write!(
+                    f,
+                    "The account's post-quantum P2SH receiver at external key index zero is not provisioned."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferNoIronwoodReceiver => {
+                write!(
+                    f,
+                    "The account has no internal Ironwood receiver for change."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferExactLegacyUnsupported => {
+                write!(
+                    f,
+                    "A post-quantum transfer cannot take an exact legacy transparent amount."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferSourceUnsupported(pool) => {
+                write!(
+                    f,
+                    "This build cannot spend {pool:?} notes in a post-quantum transfer."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferInsufficientSource {
+                pool,
+                available,
+                required,
+            } => write!(
+                f,
+                "The {pool:?} pool can supply only {} zatoshis of the requested {}.",
+                u64::from(*available),
+                u64::from(*required),
             ),
             #[cfg(feature = "orchard")]
             ProposalError::OrchardPoolValueCreation {
@@ -654,48 +715,10 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         let steps = self.steps();
         let version = self.effective_version(params);
         for step in steps.iter() {
-            let estimated_size = step.estimated_serialized_size(version, &|s_ref| {
+            step.size_estimate(version, &|s_ref| {
                 Self::resolve_prior_output_pool(steps, s_ref)
-            });
-            if estimated_size > MAX_BLOCK_BYTES {
-                // Count per-pool shielded inputs (both the step's own and prior-step)
-                // so the counts match what the estimate charged.
-                let sapling_input_count = step.input_count_in_pool(PoolType::SAPLING)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::SAPLING
-                        })
-                        .count();
-                #[cfg(feature = "orchard")]
-                let orchard_input_count = step.input_count_in_pool(PoolType::ORCHARD)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::ORCHARD
-                        })
-                        .count();
-                #[cfg(feature = "orchard")]
-                let ironwood_input_count = step.input_count_in_pool(PoolType::IRONWOOD)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::IRONWOOD
-                        })
-                        .count();
-                return Err(ProposalError::TransactionTooLarge {
-                    estimated_size,
-                    limit: MAX_BLOCK_BYTES,
-                    sapling_input_count,
-                    #[cfg(feature = "orchard")]
-                    orchard_input_count,
-                    #[cfg(feature = "orchard")]
-                    ironwood_input_count,
-                });
-            }
+            })
+            .remaining_block_bytes(version)?;
         }
         Ok(())
     }
@@ -1383,10 +1406,15 @@ impl<NoteRef> Step<NoteRef> {
         version: TxVersion,
         resolve_prior_pool: &impl Fn(&StepOutput) -> PoolType,
     ) -> usize {
-        // The maximum padding the default Orchard/Ironwood bundle type applies.
-        #[cfg(feature = "orchard")]
-        const ORCHARD_PADDING_ACTIONS: usize = 2;
+        self.size_estimate(version, resolve_prior_pool)
+            .serialized_size(version)
+    }
 
+    fn size_estimate(
+        &self,
+        version: TxVersion,
+        resolve_prior_pool: &impl Fn(&StepOutput) -> PoolType,
+    ) -> TransactionSizeEstimate {
         // Single-pass tally of shielded inputs by pool, counting both the step's own
         // shielded inputs and prior-step inputs that spend shielded outputs.
         let mut sapling_spends = 0usize;
@@ -1435,15 +1463,7 @@ impl<NoteRef> Step<NoteRef> {
         let transparent_input_bytes = self
             .transparent_inputs()
             .iter()
-            .map(
-                |input| match transparent_fees::InputView::serialized_size(input, version) {
-                    transparent_fees::InputSize::Legacy(size) => size,
-                    transparent_fees::InputSize::Pq(size) => size,
-                    transparent_fees::InputSize::Unknown(_) => {
-                        transparent_fees::max_legacy_input_size(version)
-                    }
-                },
-            )
+            .map(|input| estimated_transparent_input_bytes(input, version))
             .sum::<usize>();
 
         // Transparent outputs. A transparent payment may be to a legacy address or to a
@@ -1482,14 +1502,97 @@ impl<NoteRef> Step<NoteRef> {
         // beyond the default `spends + outputs + 2` floor; the estimate must charge for
         // them so a nonzero dummy count is never under-counted.
         let dummy = self.balance().dummy_outputs();
+        #[cfg(not(feature = "orchard"))]
+        let _ = (orchard_spends, ironwood_spends);
+
+        TransactionSizeEstimate {
+            transparent_input_bytes: transparent_input_bytes + prior_transparent_input_bytes,
+            transparent_output_bytes: transparent_payment_outputs + transparent_change_outputs,
+            transparent_present,
+            sapling: BundleSizeEstimate {
+                spends: sapling_spends,
+                outputs: self.output_count_in_pool(PoolType::SAPLING)
+                    + self.change_count_in_pool(PoolType::SAPLING),
+                dummy: dummy.map_or(0, |d| d.sapling()),
+            },
+            #[cfg(feature = "orchard")]
+            orchard: BundleSizeEstimate {
+                spends: orchard_spends,
+                outputs: self.output_count_in_pool(PoolType::ORCHARD)
+                    + self.change_count_in_pool(PoolType::ORCHARD),
+                dummy: dummy.map_or(0, |d| d.orchard()),
+            },
+            #[cfg(feature = "orchard")]
+            ironwood: BundleSizeEstimate {
+                spends: ironwood_spends,
+                outputs: self.output_count_in_pool(PoolType::IRONWOOD)
+                    + self.change_count_in_pool(PoolType::IRONWOOD),
+                dummy: dummy.map_or(0, |d| d.ironwood()),
+            },
+        }
+    }
+}
+
+/// Returns the input's known size, or the consensus maximum for an unknown legacy input.
+pub(crate) fn estimated_transparent_input_bytes(
+    input: &impl transparent_fees::InputView,
+    version: TxVersion,
+) -> usize {
+    match input.serialized_size(version) {
+        transparent_fees::InputSize::Legacy(size) | transparent_fees::InputSize::Pq(size) => size,
+        transparent_fees::InputSize::Unknown(_) => transparent_fees::max_legacy_input_size(version),
+    }
+}
+
+/// The counts needed to estimate a shielded bundle's size.
+pub(crate) struct BundleSizeEstimate {
+    pub(crate) spends: usize,
+    pub(crate) outputs: usize,
+    pub(crate) dummy: usize,
+}
+
+/// The shape needed to bound a transaction's serialized size before constructing it.
+pub(crate) struct TransactionSizeEstimate {
+    pub(crate) transparent_input_bytes: usize,
+    pub(crate) transparent_output_bytes: usize,
+    pub(crate) transparent_present: bool,
+    pub(crate) sapling: BundleSizeEstimate,
+    #[cfg(feature = "orchard")]
+    pub(crate) orchard: BundleSizeEstimate,
+    #[cfg(feature = "orchard")]
+    pub(crate) ironwood: BundleSizeEstimate,
+}
+
+impl TransactionSizeEstimate {
+    pub(crate) fn remaining_block_bytes(&self, version: TxVersion) -> Result<usize, ProposalError> {
+        let estimated_size = self.serialized_size(version);
+        MAX_BLOCK_BYTES
+            .checked_sub(estimated_size)
+            .ok_or(ProposalError::TransactionTooLarge {
+                estimated_size,
+                limit: MAX_BLOCK_BYTES,
+                sapling_input_count: self.sapling.spends,
+                #[cfg(feature = "orchard")]
+                orchard_input_count: self.orchard.spends,
+                #[cfg(feature = "orchard")]
+                ironwood_input_count: self.ironwood.spends,
+            })
+    }
+
+    fn serialized_size(&self, version: TxVersion) -> usize {
+        // The maximum padding the default Orchard/Ironwood bundle type applies.
+        #[cfg(feature = "orchard")]
+        const ORCHARD_PADDING_ACTIONS: usize = 2;
 
         // Sapling spends and outputs. The default bundle type pads to at least two
         // outputs when there are any spends or outputs; adding 2 to each count covers
         // the padding floor. If the change strategy recorded dummy Sapling outputs,
         // charge for those too.
-        let sapling_outputs = self.output_count_in_pool(PoolType::SAPLING)
-            + self.change_count_in_pool(PoolType::SAPLING);
-        let sapling_dummy = dummy.map_or(0, |d| d.sapling());
+        let BundleSizeEstimate {
+            spends: sapling_spends,
+            outputs: sapling_outputs,
+            dummy: sapling_dummy,
+        } = self.sapling;
         let sapling_bundle_present = sapling_spends > 0 || sapling_outputs > 0 || sapling_dummy > 0;
         let sapling_spend_bytes = if sapling_bundle_present {
             (sapling_spends + 2) * SPEND_DESCRIPTION_SIZE
@@ -1508,25 +1611,20 @@ impl<NoteRef> Step<NoteRef> {
         // share), computed via the orchard crate's own `pub const fn`.
         #[cfg(feature = "orchard")]
         let orchard_actions = orchard_style_action_count(
-            orchard_spends,
-            self.output_count_in_pool(PoolType::ORCHARD)
-                + self.change_count_in_pool(PoolType::ORCHARD),
-            dummy.map_or(0, |d| d.orchard()),
+            self.orchard.spends,
+            self.orchard.outputs,
+            self.orchard.dummy,
             ORCHARD_PADDING_ACTIONS,
         );
         #[cfg(feature = "orchard")]
         let ironwood_actions = orchard_style_action_count(
-            ironwood_spends,
-            self.output_count_in_pool(PoolType::IRONWOOD)
-                + self.change_count_in_pool(PoolType::IRONWOOD),
-            dummy.map_or(0, |d| d.ironwood()),
+            self.ironwood.spends,
+            self.ironwood.outputs,
+            self.ironwood.dummy,
             ORCHARD_PADDING_ACTIONS,
         );
         #[cfg(not(feature = "orchard"))]
-        let (orchard_actions, ironwood_actions) = {
-            let _ = (orchard_spends, ironwood_spends);
-            (0usize, 0usize)
-        };
+        let (orchard_actions, ironwood_actions) = (0usize, 0usize);
         #[cfg(feature = "orchard")]
         let (orchard_bundle_bytes, ironwood_bundle_bytes) = (
             orchard_style_bundle_bytes(orchard_actions),
@@ -1541,11 +1639,11 @@ impl<NoteRef> Step<NoteRef> {
         let v7_framing = v7_framing_bytes(
             version,
             V7FramingShape {
-                bundles: usize::from(transparent_present)
+                bundles: usize::from(self.transparent_present)
                     + usize::from(sapling_bundle_present)
                     + usize::from(orchard_actions > 0)
                     + usize::from(ironwood_actions > 0),
-                transparent: transparent_present,
+                transparent: self.transparent_present,
                 shielded_signatures: binding_signature(if sapling_bundle_present {
                     sapling_spends + 2
                 } else {
@@ -1556,11 +1654,9 @@ impl<NoteRef> Step<NoteRef> {
         );
 
         TX_HEADER_SIZE
-            + (transparent_present as usize) * TRANSPARENT_BUNDLE_OVERHEAD
-            + transparent_input_bytes
-            + prior_transparent_input_bytes
-            + transparent_payment_outputs
-            + transparent_change_outputs
+            + usize::from(self.transparent_present) * TRANSPARENT_BUNDLE_OVERHEAD
+            + self.transparent_input_bytes
+            + self.transparent_output_bytes
             + (sapling_bundle_present as usize) * SAPLING_BUNDLE_OVERHEAD
             + sapling_spend_bytes
             + sapling_output_bytes

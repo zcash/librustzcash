@@ -3,6 +3,9 @@
 //!
 //! [ZIP 273]: https://zips.z.cash/zip-0273
 
+#[cfg(feature = "transparent-inputs")]
+pub mod transfer;
+
 use std::convert::Infallible;
 
 use assert_matches::assert_matches;

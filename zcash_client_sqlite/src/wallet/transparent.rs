@@ -2359,7 +2359,8 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
                 CASE WHEN accounts.p2sh_ivk_item_cache IS NOT NULL THEN accounts.ufvk END
                     AS account_ufvk,
                 accounts.p2sh_ivk_item_cache IS NOT NULL AS has_p2sh_item,
-                t.mined_height AS received_height, addresses.pq_public_key, addresses.pq_key_mode
+                t.mined_height AS received_height, addresses.pq_public_key, addresses.pq_key_mode,
+                IFNULL(t.tx_index > 0, FALSE) AS known_non_coinbase
          FROM transparent_received_outputs u
          JOIN transactions t ON t.id_tx = u.transaction_id
          JOIN accounts ON accounts.id = u.account_id
@@ -2545,6 +2546,11 @@ fn transparent_outputs_for_addresses<P: consensus::Parameters>(
     let mut utxos = Vec::<WalletTransparentOutput<_>>::new();
     while let Some(row) = rows.next()? {
         let output = to_unspent_transparent_output(conn, row)?;
+        let output = if row.get("known_non_coinbase")? {
+            output.with_known_non_coinbase()
+        } else {
+            output
+        };
         utxos.push(with_transparent_input_size(
             params,
             row,

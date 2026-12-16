@@ -4,7 +4,7 @@ use {
     crate::{
         data_api::CoinbaseFilter,
         fees::{ChangeValue, StandardFeeRule},
-        proposal::{Step, StepOutput, StepOutputIndex},
+        proposal::{Step, StepOutput, StepOutputIndex, estimated_transparent_input_bytes},
     },
     std::convert::Infallible,
     transparent::bundle::OutPoint,
@@ -68,7 +68,7 @@ use crate::{data_api::wallet::ironwood_active_at, fees::orchard as orchard_fees}
 
 /// Returns whether a transaction mined at `target_height` can pay a PQ receiver, which needs a
 /// version 7 transaction.
-fn pq_receivers_supported<P: consensus::Parameters>(
+pub(super) fn pq_receivers_supported<P: consensus::Parameters>(
     params: &P,
     target_height: TargetHeight,
 ) -> bool {
@@ -78,9 +78,23 @@ fn pq_receivers_supported<P: consensus::Parameters>(
     ))
 }
 
+pub(super) fn check_pq_payment_dust(
+    payment_index: usize,
+    value: Zatoshis,
+) -> Result<(), ProposalError> {
+    if value < PQ_OUTPUT_DUST_THRESHOLD {
+        Err(ProposalError::PqPaymentBelowDustThreshold {
+            payment_index,
+            value,
+        })
+    } else {
+        Ok(())
+    }
+}
+
 /// A transparent payment of a proposed transaction, as its fee computation sees it.
 #[derive(Debug)]
-struct TransparentPayment {
+pub(super) struct TransparentPayment {
     value: Zatoshis,
     serialized_size: usize,
 }
@@ -95,7 +109,7 @@ impl TransparentPayment {
     }
 
     /// A payment of `value` to a post-quantum P2SH receiver.
-    fn pq(value: Zatoshis) -> Self {
+    pub(super) fn pq(value: Zatoshis) -> Self {
         Self {
             value,
             serialized_size: pq::OUTPUT_BYTES,
@@ -544,7 +558,7 @@ impl orchard_fees::OutputView for OrchardPayment {
 /// The default maximum fraction of a block's space, as an integer percentage, that a single
 /// shielding transaction's transparent inputs may occupy.
 #[cfg(feature = "transparent-inputs")]
-const DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT: u32 = 10;
+pub(super) const DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT: u32 = 10;
 
 /// A `BTreeSet` that is guaranteed to contain at least one element.
 ///
@@ -1171,15 +1185,8 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             {
                                 return Err(ProposalError::PqReceiverRequiresV7(v).into());
                             }
-                            if payment_amount < PQ_OUTPUT_DUST_THRESHOLD
-                                && change_strategy.dust_output_policy().action()
-                                    == DustAction::Reject
-                            {
-                                return Err(ProposalError::PqPaymentBelowDustThreshold {
-                                    payment_index: *idx,
-                                    value: payment_amount,
-                                }
-                                .into());
+                            if change_strategy.dust_output_policy().action() == DustAction::Reject {
+                                check_pq_payment_dust(*idx, payment_amount)?;
                             }
                             payment_pools.insert(*idx, PoolType::TRANSPARENT);
                             transparent_outputs.push(TransparentPayment::pq(payment_amount));
@@ -1948,7 +1955,10 @@ fn selectable_pool_preference<ParamsT: consensus::Parameters>(
 /// Returns the Orchard bundle version whose action-count policy applies to
 /// transactions constructed for the given target height.
 #[cfg(feature = "orchard")]
-fn orchard_bundle_version_for_height<ParamsT: consensus::Parameters, H: Into<BlockHeight>>(
+pub(super) fn orchard_bundle_version_for_height<
+    ParamsT: consensus::Parameters,
+    H: Into<BlockHeight>,
+>(
     params: &ParamsT,
     target_height: H,
 ) -> ::orchard::bundle::BundleVersion {
@@ -1965,7 +1975,10 @@ fn orchard_bundle_version_for_height<ParamsT: consensus::Parameters, H: Into<Blo
 /// Returns the Ironwood bundle version whose action-count policy applies to
 /// transactions constructed for the given target height.
 #[cfg(feature = "orchard")]
-fn ironwood_bundle_version_for_height<ParamsT: consensus::Parameters, H: Into<BlockHeight>>(
+pub(super) fn ironwood_bundle_version_for_height<
+    ParamsT: consensus::Parameters,
+    H: Into<BlockHeight>,
+>(
     params: &ParamsT,
     target_height: H,
 ) -> ::orchard::bundle::BundleVersion {
@@ -1977,6 +1990,61 @@ fn ironwood_bundle_version_for_height<ParamsT: consensus::Parameters, H: Into<Bl
     // no Ironwood action) can be produced for an earlier target height; every
     // bundle version yields the correct action count (zero) for an empty bundle.
     .unwrap_or(::orchard::bundle::BundleVersion::ironwood_v3())
+}
+
+/// Padded shielded bundle counts used by the standard transaction builder and fee rule.
+pub(super) struct ShieldedFeeCounts {
+    pub(super) sapling_outputs: usize,
+    pub(super) orchard_actions: usize,
+    pub(super) ironwood_actions: usize,
+}
+
+pub(super) fn shielded_fee_counts<NoteRef>(
+    params: &impl consensus::Parameters,
+    target_height: TargetHeight,
+    inputs: &ReceivedNotes<NoteRef>,
+    sapling_outputs: usize,
+    orchard_outputs: usize,
+    ironwood_outputs: usize,
+) -> Result<ShieldedFeeCounts, &'static str> {
+    let sapling_outputs = ::sapling::builder::BundleType::DEFAULT
+        .num_outputs(inputs.sapling().len(), sapling_outputs)?;
+    #[cfg(feature = "orchard")]
+    let orchard_actions = orchard_fees::transactional_action_count(
+        ::orchard::builder::BundleType::DEFAULT,
+        orchard_bundle_version_for_height(params, target_height),
+        inputs.orchard().len(),
+        orchard_outputs,
+    )?;
+    #[cfg(feature = "orchard")]
+    let ironwood_actions = orchard_fees::transactional_action_count(
+        ::orchard::builder::BundleType::DEFAULT,
+        ironwood_bundle_version_for_height(params, target_height),
+        inputs.ironwood().len(),
+        ironwood_outputs,
+    )?;
+    #[cfg(not(feature = "orchard"))]
+    let (orchard_actions, ironwood_actions) = {
+        let _ = (params, target_height, orchard_outputs, ironwood_outputs);
+        (0, 0)
+    };
+    Ok(ShieldedFeeCounts {
+        sapling_outputs,
+        orchard_actions,
+        ironwood_actions,
+    })
+}
+
+/// Returns the positive amount left after fees, or the minimum input value needed to pay it.
+pub(super) fn positive_payment_after_fee(
+    available: Zatoshis,
+    fee: Zatoshis,
+) -> Result<Zatoshis, Zatoshis> {
+    (available - fee)
+        .filter(|amount| *amount > Zatoshis::ZERO)
+        .ok_or_else(|| {
+            (fee + Zatoshis::const_from_u64(1)).unwrap_or(Zatoshis::const_from_u64(MAX_MONEY))
+        })
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -2039,29 +2107,18 @@ where
     #[cfg(not(feature = "orchard"))]
     let orchard_receiver_payable = false;
 
-    let sapling_output_count = {
-        // we require a sapling output if the recipient has a Sapling receiver and its
-        // payment is not deliverable via an Orchard receiver.
-        let requested_sapling_outputs: usize =
-            if recipient.can_receive_as(PoolType::SAPLING) && !orchard_receiver_payable {
-                payment_pools.insert(0, PoolType::SAPLING);
-                1
-            } else {
-                0
-            };
-
-        ::sapling::builder::BundleType::DEFAULT
-            .num_outputs(spendable_notes.sapling.len(), requested_sapling_outputs)
-            .map_err(|s| InputSelectorError::Change(ChangeError::BundleError(s)))?
-    };
-
-    let sapling_bundle_required = !spendable_notes.sapling().is_empty() || sapling_output_count > 0;
+    let pays_sapling = recipient.can_receive_as(PoolType::SAPLING) && !orchard_receiver_payable;
+    if pays_sapling {
+        payment_pools.insert(0, PoolType::SAPLING);
+    }
 
     // A payment to an Orchard receiver is represented in the proposal as an Ironwood-pool output
     // once Ironwood is active (delivered to the Orchard receiver via the Ironwood bundle), and as
     // an Orchard-pool output otherwise. The per-bundle action counts below reflect that split.
     #[cfg(feature = "orchard")]
     let orchard_receivers_fill_ironwood = ironwood_active_at(params, target_height);
+    #[cfg(not(feature = "orchard"))]
+    let orchard_receivers_fill_ironwood = false;
     #[cfg(feature = "orchard")]
     if orchard_receiver_payable {
         payment_pools.insert(
@@ -2074,33 +2131,23 @@ where
         );
     }
 
-    #[cfg(feature = "orchard")]
-    let orchard_action_count = orchard_fees::transactional_action_count(
-        // Input selection estimates fees with the padded default bundle type; the
-        // unpadded opt-in is applied later by the change strategy.
-        ::orchard::builder::BundleType::DEFAULT,
-        orchard_bundle_version_for_height(params, target_height),
-        spendable_notes.orchard.len(),
+    let ShieldedFeeCounts {
+        sapling_outputs: sapling_output_count,
+        orchard_actions: orchard_action_count,
+        ironwood_actions: ironwood_action_count,
+    } = shielded_fee_counts(
+        params,
+        target_height,
+        &spendable_notes,
+        usize::from(pays_sapling),
         usize::from(orchard_receiver_payable && !orchard_receivers_fill_ironwood),
-    )
-    .map_err(|e| InputSelectorError::Change(ChangeError::BundleError(e)))?;
-    #[cfg(not(feature = "orchard"))]
-    let orchard_action_count: usize = 0;
-
-    #[cfg(feature = "orchard")]
-    let orchard_bundle_required = orchard_action_count > 0;
-
-    #[cfg(feature = "orchard")]
-    let ironwood_action_count = orchard_fees::transactional_action_count(
-        ::orchard::builder::BundleType::DEFAULT,
-        ironwood_bundle_version_for_height(params, target_height),
-        spendable_notes.ironwood.len(),
         usize::from(orchard_receiver_payable && orchard_receivers_fill_ironwood),
     )
-    .map_err(|s| InputSelectorError::Change(ChangeError::BundleError(s)))?;
-    #[cfg(not(feature = "orchard"))]
-    let ironwood_action_count: usize = 0;
+    .map_err(|e| InputSelectorError::Change(ChangeError::BundleError(e)))?;
 
+    let sapling_bundle_required = !spendable_notes.sapling().is_empty() || sapling_output_count > 0;
+    #[cfg(feature = "orchard")]
+    let orchard_bundle_required = orchard_action_count > 0;
     #[cfg(feature = "orchard")]
     let ironwood_bundle_required = ironwood_action_count > 0;
 
@@ -2244,22 +2291,17 @@ where
     // recipient: a send-max operation on a wallet whose entire balance would be
     // consumed by fees is reported as insufficient funds rather than proposed as
     // a fee-only transaction.
-    let total_to_recipient = (input_total - total_fee_required)
-        .filter(|amount| *amount > Zatoshis::ZERO)
-        .ok_or(InputSelectorError::InsufficientFunds {
-            available: input_total,
-            required: (total_fee_required + Zatoshis::const_from_u64(1))
-                .unwrap_or(Zatoshis::const_from_u64(MAX_MONEY)),
+    let total_to_recipient =
+        positive_payment_after_fee(input_total, total_fee_required).map_err(|required| {
+            InputSelectorError::InsufficientFunds {
+                available: input_total,
+                required,
+            }
         })?;
 
     // Sending the maximum has no change strategy, and so no dust policy to relax this rule.
-    if pays_pq_receiver && total_to_recipient < PQ_OUTPUT_DUST_THRESHOLD {
-        return Err(InputSelectorError::Proposal(
-            ProposalError::PqPaymentBelowDustThreshold {
-                payment_index: 0,
-                value: total_to_recipient,
-            },
-        ));
+    if pays_pq_receiver {
+        check_pq_payment_dust(0, total_to_recipient)?;
     }
 
     // when the recipient of the send max operation is a TEX address this is the
@@ -2457,8 +2499,8 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
     /// [`ShieldingSelector::propose_shielding`] draws upon: those that `confirmations_policy`,
     /// `output_filter` and this selector's locked-input policy admit, at most as many as fit in
     /// its share of a block, the most valuable first.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn shielding_inputs<ChangeErrT>(
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn shielding_inputs<ChangeErrT, NoteRefT>(
         &self,
         wallet_db: &DbT,
         source_addrs: &[TransparentAddress],
@@ -2468,9 +2510,9 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
         output_filter: CoinbaseFilter,
     ) -> Result<
         Vec<WalletTransparentOutput<()>>,
-        InputSelectorError<DbT::Error, GreedyInputSelectorError, ChangeErrT, Infallible>,
+        InputSelectorError<DbT::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
     > {
-        gather_shielding_inputs::<DbT, ChangeErrT>(
+        gather_shielding_inputs::<DbT, ChangeErrT, NoteRefT>(
             wallet_db,
             source_addrs,
             target_height,
@@ -2509,7 +2551,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         ParamsT: consensus::Parameters,
         ChangeT: ChangeStrategy<MetaSource = Self::InputSource>,
     {
-        let mut transparent_inputs = self.shielding_inputs::<ChangeT::Error>(
+        let mut transparent_inputs = self.shielding_inputs::<ChangeT::Error, Infallible>(
             wallet_db,
             source_addrs,
             target_height,
@@ -2587,7 +2629,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         // keeping the highest-value UTXOs first. When `limit` is `Some(0)` this empties the set, and
         // the subsequent `InsufficientFunds` check fires; this is the documented behavior.
         let tx_version = TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
-        let transparent_inputs = gather_shielding_inputs::<DbT, FeeRuleT::Error>(
+        let transparent_inputs = gather_shielding_inputs::<DbT, FeeRuleT::Error, Infallible>(
             wallet_db,
             source_addrs,
             target_height,
@@ -2737,8 +2779,8 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
 ///
 /// Shared between `propose_shielding` and `propose_shielding_coinbase`.
 #[cfg(feature = "transparent-inputs")]
-#[allow(clippy::type_complexity)]
-fn gather_shielding_inputs<DbT, ChangeErrT>(
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn gather_shielding_inputs<DbT, ChangeErrT, NoteRefT>(
     wallet_db: &DbT,
     source_addrs: &[TransparentAddress],
     target_height: TargetHeight,
@@ -2748,12 +2790,7 @@ fn gather_shielding_inputs<DbT, ChangeErrT>(
     locked_input_policy: &LockedInputPolicy,
 ) -> Result<
     Vec<WalletTransparentOutput<()>>,
-    InputSelectorError<
-        <DbT as InputSource>::Error,
-        GreedyInputSelectorError,
-        ChangeErrT,
-        Infallible,
-    >,
+    InputSelectorError<<DbT as InputSource>::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
 >
 where
     DbT: InputSource,
@@ -2781,44 +2818,59 @@ where
         )
         .map_err(InputSelectorError::DataSource)?;
 
-    // Cap the number of transparent inputs that a single shielding transaction may consume,
-    // keeping the highest-value UTXOs first (stable tiebreaker by outpoint for determinism). UTXOs
-    // beyond the cap are left unspent, to be consolidated by a subsequent shielding transaction.
-    // When `max_inputs` is 0 this empties the set, and the caller's `InsufficientFunds` check
-    // fires. The cap is applied before the linkability check below so that the check reflects the
-    // outputs that will actually be spent.
-    utxos.sort_by(|a, b| {
-        b.value()
-            .cmp(&a.value())
-            .then_with(|| a.outpoint().cmp(b.outpoint()))
-    });
-    utxos.truncate(max_inputs);
-
-    // Use each output's receiver and key scope to recognize ephemeral inputs.
-    let ephemeral_addrs = utxos
-        .iter()
-        .filter_map(|utxo| {
-            (utxo.recipient_key_scope() == Some(TransparentKeyScope::EPHEMERAL))
-                .then_some(utxo.recipient())
-        })
-        .collect::<BTreeSet<_>>();
-    let input_addrs = utxos
-        .iter()
-        .map(|utxo| utxo.recipient())
-        .collect::<BTreeSet<_>>();
-
-    // Funds may be spent from at most one ephemeral address at a time. If there are no
-    // ephemeral addresses, we allow shielding from multiple transparent addresses.
-    if !ephemeral_addrs.is_empty() && input_addrs.len() > 1 {
-        return Err(InputSelectorError::Proposal(
-            ProposalError::EphemeralAddressLinkability,
-        ));
-    }
+    cap_transparent_inputs(&mut utxos, max_inputs, None);
+    check_ephemeral_input_linkability(&utxos, false).map_err(InputSelectorError::Proposal)?;
 
     Ok(utxos
         .into_iter()
         .map(|utxo| utxo.redact_account_data())
         .collect())
+}
+
+/// Keeps the most valuable inputs that fit the input count and optional byte budget.
+#[cfg(feature = "transparent-inputs")]
+pub(super) fn cap_transparent_inputs<AccountId: std::fmt::Debug>(
+    utxos: &mut Vec<WalletTransparentOutput<AccountId>>,
+    max_inputs: usize,
+    byte_limit: Option<(TxVersion, usize)>,
+) {
+    utxos.sort_by(|a, b| {
+        b.value()
+            .cmp(&a.value())
+            .then_with(|| a.outpoint().cmp(b.outpoint()))
+    });
+    if let Some((version, mut remaining)) = byte_limit {
+        utxos.retain(|input| {
+            let bytes = estimated_transparent_input_bytes(input, version);
+            match remaining.checked_sub(bytes) {
+                Some(rest) => {
+                    remaining = rest;
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+    utxos.truncate(max_inputs);
+}
+
+/// Rejects combining an ephemeral address with another address or shielded spends.
+#[cfg(feature = "transparent-inputs")]
+pub(super) fn check_ephemeral_input_linkability<AccountId>(
+    utxos: &[WalletTransparentOutput<AccountId>],
+    has_shielded_inputs: bool,
+) -> Result<(), ProposalError> {
+    if let Some(ephemeral) = utxos
+        .iter()
+        .find(|utxo| utxo.recipient_key_scope() == Some(TransparentKeyScope::EPHEMERAL))
+        && (has_shielded_inputs
+            || utxos
+                .iter()
+                .any(|utxo| utxo.recipient() != ephemeral.recipient()))
+    {
+        return Err(ProposalError::EphemeralAddressLinkability);
+    }
+    Ok(())
 }
 
 /// Resolves a [`ZcashAddress`] destination for a shielding proposal to the

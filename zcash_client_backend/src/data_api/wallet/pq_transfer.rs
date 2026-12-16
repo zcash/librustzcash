@@ -1,0 +1,659 @@
+//! Proposals and fee quotes for moving account funds to a post-quantum P2SH receiver.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    convert::Infallible,
+};
+
+use nonempty::NonEmpty;
+use sapling::builder::BundleType;
+use transparent::bundle::pq;
+use zcash_address::unified::PqP2shReceiver;
+use zcash_keys::{
+    address::{Receiver, TransparentReceiver},
+    keys::transparent::pq::PqKeyIndex,
+};
+use zcash_primitives::transaction::{
+    TxVersion,
+    coinbase::is_coinbase,
+    fees::{FeeRule, transparent::InputView},
+};
+use zcash_protocol::{
+    PoolType, ShieldedPool, TxId,
+    consensus::{BlockHeight, BranchId, Parameters},
+    value::{BalanceError, Zatoshis},
+};
+use zip321::{Payment, TransactionRequest};
+
+use crate::{
+    data_api::{
+        CoinbaseFilter, InputSource, MaxSpendMode, ReceivedNotes, SimpleNoteRetention, TargetValue,
+        WalletRead, error::Error,
+    },
+    fees::{
+        ChangeError, StandardFeeRule, TransactionBalance,
+        common::{OutputManifest, check_for_uneconomic_inputs},
+        zip317::Zip317FeeRule,
+    },
+    proposal::{
+        BundleSizeEstimate, Proposal, ProposalError, ShieldedInputs, TransactionSizeEstimate,
+    },
+    wallet::{ReceivedNote, WalletTransparentOutput},
+};
+
+use super::{
+    ConfirmationsPolicy, ProposeSendMaxErrT, TargetHeight, check_shielding_complete,
+    check_shielding_inputs_owned,
+    input_selection::{
+        DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT, LockFilter, LockedInputPolicy, TransparentPayment,
+        cap_transparent_inputs, check_ephemeral_input_linkability, check_pq_payment_dust,
+        positive_payment_after_fee, pq_receivers_supported, shielded_fee_counts,
+        shielding_max_inputs,
+    },
+    transparent_spend_candidates,
+};
+
+#[cfg(feature = "orchard")]
+use {
+    super::input_selection::{
+        ironwood_bundle_version_for_height, orchard_bundle_version_for_height,
+    },
+    crate::fees::ChangeValue,
+    zcash_primitives::transaction::builder::BundlePadding,
+};
+
+const VERSION: TxVersion = TxVersion::V7;
+const FEE_RULE: StandardFeeRule = StandardFeeRule::Zip317;
+
+/// The amount to take from a source pool before deducting the transaction fee.
+#[derive(Clone, Copy, Debug)]
+pub enum PqTransferAmount {
+    /// Take all funds according to the specified [`MaxSpendMode`].
+    All(MaxSpendMode),
+    /// Take exactly this amount. Any excess value of selected notes is returned as change.
+    Exact(Zatoshis),
+}
+
+/// The pools to use as sources for a post-quantum transfer. Omitted pools are untouched.
+#[derive(Clone, Copy, Debug)]
+pub struct PqTransferSources {
+    legacy_transparent: Option<PqTransferAmount>,
+    sapling: Option<PqTransferAmount>,
+    orchard: Option<PqTransferAmount>,
+    ironwood: Option<PqTransferAmount>,
+}
+
+impl PqTransferSources {
+    /// Specifies the amount to take from each pool. Pass `None` to omit a pool.
+    ///
+    /// An exact legacy transparent amount is rejected when selecting inputs.
+    pub const fn new(
+        legacy_transparent: Option<PqTransferAmount>,
+        sapling: Option<PqTransferAmount>,
+        orchard: Option<PqTransferAmount>,
+        ironwood: Option<PqTransferAmount>,
+    ) -> Self {
+        Self {
+            legacy_transparent,
+            sapling,
+            orchard,
+            ironwood,
+        }
+    }
+}
+
+/// Errors from selecting, pricing, or proposing a transfer to an account's post-quantum receiver.
+pub type PqTransferError<DbT> = ProposeSendMaxErrT<DbT, Infallible, StandardFeeRule>;
+
+/// Proposes one version 7 transaction that pays the post-quantum P2SH receiver at external key
+/// index zero of `account`.
+///
+/// Each selected shielded pool supplies its requested amount independently. Excess note value
+/// from exact requests is returned in one internal Ironwood note. The fee is deducted from the
+/// post-quantum payment, which must meet the post-quantum relay dust threshold.
+///
+/// Legacy transparent inputs must meet the untrusted confirmation requirement and be known to be
+/// non-coinbase. Locked inputs are excluded. Transparent inputs are selected highest-value first
+/// within the shielding input cap and the space left by the shielded bundles. Spending from
+/// multiple transparent addresses links them on chain. An ephemeral address cannot be combined
+/// with another address or with shielded inputs. The proposal does not modify the wallet.
+///
+/// # Errors
+///
+/// Returns [`ProposalError::IncompatibleTxVersion`] before NU8,
+/// [`ProposalError::PqTransferNoReceiver`] if the receiver at index zero is not provisioned, and
+/// [`ProposalError::PqTransferNoIronwoodReceiver`] if there is change but no Ironwood receiver.
+/// See [`quote_move_to_pq_receiver`] for selection errors. Insufficient value to cover the fee and
+/// make a positive payment returns [`Error::InsufficientFunds`]; a positive payment below the
+/// relay dust threshold returns [`ProposalError::PqPaymentBelowDustThreshold`].
+pub fn propose_move_to_pq_receiver<DbT>(
+    wallet_db: &DbT,
+    params: &impl Parameters,
+    account: <DbT as InputSource>::AccountId,
+    sources: PqTransferSources,
+    confirmations_policy: ConfirmationsPolicy,
+) -> Result<Proposal<StandardFeeRule, DbT::NoteRef>, PqTransferError<DbT>>
+where
+    DbT: WalletRead
+        + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
+{
+    let selection = select_pq_transfer(wallet_db, params, account, sources, confirmations_policy)?;
+    let payment_amount = positive_payment_after_fee(selection.requested_value, selection.fee)
+        .map_err(|required| Error::InsufficientFunds {
+            available: selection.requested_value,
+            required,
+        })?;
+    check_pq_payment_dust(0, payment_amount)?;
+
+    #[cfg(feature = "orchard")]
+    let change = (selection.change > Zatoshis::ZERO)
+        .then(|| ChangeValue::ironwood(selection.change, None))
+        .into_iter()
+        .collect();
+    #[cfg(not(feature = "orchard"))]
+    let change = vec![];
+    let balance = TransactionBalance::new(change, selection.fee).map_err(Error::BalanceError)?;
+    let retention = SimpleNoteRetention {
+        sapling: true,
+        #[cfg(feature = "orchard")]
+        orchard: true,
+        #[cfg(feature = "orchard")]
+        ironwood: true,
+    };
+    let shielded_inputs =
+        NonEmpty::from_vec(selection.shielded.into_vec(&retention)).map(ShieldedInputs::from_parts);
+
+    let recipient = Receiver::PqP2sh(selection.receiver).to_zcash_address(params.network_type());
+    let payment = Payment::without_memo(recipient, payment_amount);
+    let request = TransactionRequest::new(vec![payment]).map_err(ProposalError::Zip321)?;
+    let payment_pools = BTreeMap::from([(0, PoolType::TRANSPARENT)]);
+    let proposal = Proposal::single_step(
+        request,
+        payment_pools,
+        selection.transparent,
+        shielded_inputs,
+        selection.anchor_height,
+        balance,
+        FEE_RULE,
+        selection.target_height,
+        confirmations_policy,
+        false,
+        #[cfg(feature = "orchard")]
+        true,
+    )?;
+    Ok(proposal.with_proposed_version(Some(VERSION)))
+}
+
+/// Quotes the fee for [`propose_move_to_pq_receiver`] without modifying the wallet.
+///
+/// The quote is returned even if the selected value would pay only fees or result in a dust
+/// payment.
+///
+/// # Errors
+///
+/// Selection can fail if the wallet needs to scan, or if the backend cannot supply the inputs
+/// required by [`MaxSpendMode::Everything`]. If legacy transparent funds would be left behind in
+/// that mode, returns [`ProposalError::ShieldingIncomplete`] with their total economic value.
+/// An exact legacy request returns [`ProposalError::PqTransferExactLegacyUnsupported`].
+/// [`ProposalError::PqTransferInsufficientSource`] reports a shortfall in a shielded pool when
+/// an exact amount is requested or the selection leaves economic notes behind in `Everything`
+/// mode. Other errors include insufficient block space, an unsupported source pool, an ephemeral
+/// address link, and the consensus and receiver checks of [`propose_move_to_pq_receiver`].
+pub fn quote_move_to_pq_receiver<DbT>(
+    wallet_db: &DbT,
+    params: &impl Parameters,
+    account: <DbT as InputSource>::AccountId,
+    sources: PqTransferSources,
+    confirmations_policy: ConfirmationsPolicy,
+) -> Result<Zatoshis, PqTransferError<DbT>>
+where
+    DbT: WalletRead
+        + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
+{
+    select_pq_transfer(wallet_db, params, account, sources, confirmations_policy).map(|s| s.fee)
+}
+
+struct PqTransferSelection<NoteRef> {
+    receiver: PqP2shReceiver,
+    transparent: Vec<WalletTransparentOutput<()>>,
+    shielded: ReceivedNotes<NoteRef>,
+    target_height: TargetHeight,
+    anchor_height: BlockHeight,
+    requested_value: Zatoshis,
+    #[cfg(feature = "orchard")]
+    change: Zatoshis,
+    fee: Zatoshis,
+}
+
+#[allow(clippy::type_complexity)]
+fn select_pq_transfer<DbT>(
+    wallet_db: &DbT,
+    params: &impl Parameters,
+    account: <DbT as InputSource>::AccountId,
+    sources: PqTransferSources,
+    confirmations_policy: ConfirmationsPolicy,
+) -> Result<PqTransferSelection<DbT::NoteRef>, PqTransferError<DbT>>
+where
+    DbT: WalletRead
+        + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
+{
+    let legacy_mode = match sources.legacy_transparent {
+        Some(PqTransferAmount::All(mode)) => Some(mode),
+        Some(PqTransferAmount::Exact(_)) => {
+            return Err(ProposalError::PqTransferExactLegacyUnsupported.into());
+        }
+        None => None,
+    };
+    let (target_height, anchor_height) = wallet_db
+        .get_target_and_anchor_heights(confirmations_policy.trusted())
+        .map_err(Error::DataSource)?
+        .ok_or(Error::ScanRequired)?;
+    let height = BlockHeight::from(target_height);
+    if !pq_receivers_supported(params, target_height) {
+        return Err(
+            ProposalError::IncompatibleTxVersion(BranchId::for_height(params, height)).into(),
+        );
+    }
+    let receiver = wallet_db
+        .get_pq_receiver_for_index(account, PqKeyIndex::ZERO)
+        .map_err(Error::DataSource)?
+        .ok_or(ProposalError::PqTransferNoReceiver)?;
+
+    let marginal_fee = FEE_RULE.marginal_fee(params, target_height);
+    let select_pool = |pool, amount| {
+        select_shielded_source(
+            wallet_db,
+            account,
+            pool,
+            amount,
+            target_height,
+            confirmations_policy,
+            marginal_fee,
+        )
+    };
+    #[cfg(not(feature = "orchard"))]
+    for (pool, amount) in [
+        (ShieldedPool::Orchard, sources.orchard),
+        (ShieldedPool::Ironwood, sources.ironwood),
+    ] {
+        if amount.is_some() {
+            return Err(ProposalError::PqTransferSourceUnsupported(pool).into());
+        }
+    }
+    let (sapling, sapling_change) = select_pool(ShieldedPool::Sapling, sources.sapling)?;
+    #[cfg(feature = "orchard")]
+    let (orchard, orchard_change) = select_pool(ShieldedPool::Orchard, sources.orchard)?;
+    #[cfg(feature = "orchard")]
+    let (ironwood, ironwood_change) = select_pool(ShieldedPool::Ironwood, sources.ironwood)?;
+    #[cfg(feature = "orchard")]
+    let change = (sapling_change + orchard_change + ironwood_change)
+        .ok_or(Error::BalanceError(BalanceError::Overflow))?;
+    #[cfg(not(feature = "orchard"))]
+    let change = sapling_change;
+    let has_change = change > Zatoshis::ZERO;
+    if has_change {
+        let can_receive = cfg!(feature = "orchard")
+            && wallet_db
+                .get_change_receivers(account)
+                .map_err(Error::DataSource)?
+                .can_receive(PoolType::IRONWOOD);
+        if !can_receive {
+            return Err(ProposalError::PqTransferNoIronwoodReceiver.into());
+        }
+    }
+    let shielded = ReceivedNotes::new(
+        sapling.take_sapling(),
+        #[cfg(feature = "orchard")]
+        orchard.take_orchard(),
+        #[cfg(feature = "orchard")]
+        ironwood.take_ironwood(),
+    );
+    let ironwood_outputs = usize::from(has_change);
+    let shape = TransactionSizeEstimate {
+        transparent_input_bytes: 0,
+        transparent_output_bytes: pq::OUTPUT_BYTES,
+        transparent_present: true,
+        sapling: BundleSizeEstimate {
+            spends: shielded.sapling().len(),
+            outputs: 0,
+            dummy: 0,
+        },
+        #[cfg(feature = "orchard")]
+        orchard: BundleSizeEstimate {
+            spends: shielded.orchard().len(),
+            outputs: 0,
+            dummy: 0,
+        },
+        #[cfg(feature = "orchard")]
+        ironwood: BundleSizeEstimate {
+            spends: shielded.ironwood().len(),
+            outputs: ironwood_outputs,
+            dummy: 0,
+        },
+    };
+    let remaining_block_bytes = shape.remaining_block_bytes(VERSION)?;
+    let transparent = match legacy_mode {
+        Some(mode) => select_legacy_source(
+            wallet_db,
+            params,
+            account,
+            target_height,
+            confirmations_policy,
+            mode,
+            remaining_block_bytes,
+            &shielded,
+            change,
+            anchor_height,
+            marginal_fee,
+        )?,
+        None => vec![],
+    };
+
+    let counts = shielded_fee_counts(params, target_height, &shielded, 0, 0, ironwood_outputs)
+        .map_err(|e| Error::Change(ChangeError::BundleError(e)))?;
+    let input_sizes = transparent
+        .iter()
+        .map(|input| input.serialized_size(VERSION));
+    let fee = FEE_RULE
+        .fee_required(
+            params,
+            height,
+            input_sizes,
+            [pq::OUTPUT_BYTES],
+            shielded.sapling().len(),
+            counts.sapling_outputs,
+            counts.orchard_actions,
+            counts.ironwood_actions,
+        )
+        .map_err(|e| Error::Change(ChangeError::StrategyError(e)))?;
+    let input_total = transparent
+        .iter()
+        .map(|utxo| utxo.value())
+        .try_fold(
+            shielded.total_value().map_err(Error::BalanceError)?,
+            |acc, value| acc + value,
+        )
+        .ok_or(Error::BalanceError(BalanceError::Overflow))?;
+    let requested_value =
+        (input_total - change).ok_or(Error::BalanceError(BalanceError::Underflow))?;
+    Ok(PqTransferSelection {
+        receiver,
+        transparent,
+        shielded,
+        target_height,
+        anchor_height,
+        requested_value,
+        #[cfg(feature = "orchard")]
+        change,
+        fee,
+    })
+}
+
+#[allow(clippy::type_complexity)]
+fn select_shielded_source<DbT>(
+    wallet_db: &DbT,
+    account: <DbT as InputSource>::AccountId,
+    pool: ShieldedPool,
+    amount: Option<PqTransferAmount>,
+    target_height: TargetHeight,
+    confirmations_policy: ConfirmationsPolicy,
+    marginal_fee: Zatoshis,
+) -> Result<(ReceivedNotes<DbT::NoteRef>, Zatoshis), PqTransferError<DbT>>
+where
+    DbT: WalletRead
+        + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
+{
+    let target = match amount {
+        None | Some(PqTransferAmount::Exact(Zatoshis::ZERO)) => {
+            return Ok((ReceivedNotes::empty(), Zatoshis::ZERO));
+        }
+        Some(PqTransferAmount::All(mode)) => TargetValue::AllFunds(mode),
+        Some(PqTransferAmount::Exact(amount)) => TargetValue::AtLeast(amount),
+    };
+    let unspent = if matches!(target, TargetValue::AllFunds(MaxSpendMode::Everything)) {
+        Some(
+            wallet_db
+                .select_unspent_notes(account, &[pool], target_height, &[], LockFilter::Unfiltered)
+                .map_err(Error::DataSource)?,
+        )
+    } else {
+        None
+    };
+    let notes = wallet_db
+        .select_spendable_notes(
+            account,
+            target,
+            &[pool],
+            target_height,
+            confirmations_policy,
+            &[],
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )
+        .map_err(Error::DataSource)?;
+    if let Some(unspent) = unspent {
+        let missing = match pool {
+            ShieldedPool::Sapling => missing_note_value(
+                unspent.sapling(),
+                notes.sapling(),
+                marginal_fee,
+                ReceivedNote::<_, sapling::Note>::note_value,
+            ),
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Orchard => missing_note_value(
+                unspent.orchard(),
+                notes.orchard(),
+                marginal_fee,
+                ReceivedNote::<_, orchard::Note>::note_value,
+            ),
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Ironwood => missing_note_value(
+                unspent.ironwood(),
+                notes.ironwood(),
+                marginal_fee,
+                ReceivedNote::<_, orchard::Note>::note_value,
+            ),
+            #[cfg(not(feature = "orchard"))]
+            ShieldedPool::Orchard | ShieldedPool::Ironwood => {
+                return Err(ProposalError::PqTransferSourceUnsupported(pool).into());
+            }
+        }
+        .map_err(Error::BalanceError)?;
+        if missing > Zatoshis::ZERO {
+            let available = notes.total_value().map_err(Error::BalanceError)?;
+            let required =
+                (available + missing).ok_or(Error::BalanceError(BalanceError::Overflow))?;
+            return Err(ProposalError::PqTransferInsufficientSource {
+                pool,
+                available,
+                required,
+            }
+            .into());
+        }
+    }
+    let change = match target {
+        TargetValue::AllFunds(_) => Zatoshis::ZERO,
+        TargetValue::AtLeast(required) => {
+            let available = notes.total_value().map_err(Error::BalanceError)?;
+            (available - required).ok_or(ProposalError::PqTransferInsufficientSource {
+                pool,
+                available,
+                required,
+            })?
+        }
+    };
+    Ok((notes, change))
+}
+
+fn missing_note_value<NoteRef: Ord, NoteT>(
+    unspent: &[ReceivedNote<NoteRef, NoteT>],
+    selected: &[ReceivedNote<NoteRef, NoteT>],
+    marginal_fee: Zatoshis,
+    value: impl Fn(&ReceivedNote<NoteRef, NoteT>) -> Result<Zatoshis, BalanceError>,
+) -> Result<Zatoshis, BalanceError> {
+    let covered: BTreeSet<_> = selected
+        .iter()
+        .map(|note| note.internal_note_id())
+        .collect();
+    unspent
+        .iter()
+        .filter(|note| !covered.contains(note.internal_note_id()))
+        .try_fold(Zatoshis::ZERO, |total, note| {
+            let value = value(note)?;
+            if value > marginal_fee {
+                (total + value).ok_or(BalanceError::Overflow)
+            } else {
+                Ok(total)
+            }
+        })
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn select_legacy_source<DbT>(
+    wallet_db: &DbT,
+    params: &impl Parameters,
+    account: <DbT as InputSource>::AccountId,
+    target_height: TargetHeight,
+    confirmations_policy: ConfirmationsPolicy,
+    mode: MaxSpendMode,
+    remaining_block_bytes: usize,
+    shielded: &ReceivedNotes<DbT::NoteRef>,
+    change: Zatoshis,
+    _anchor_height: BlockHeight,
+    marginal_fee: Zatoshis,
+) -> Result<Vec<WalletTransparentOutput<()>>, PqTransferError<DbT>>
+where
+    DbT: WalletRead
+        + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
+{
+    let from_receivers: Vec<_> = wallet_db
+        .get_transparent_receivers(account, true, true)
+        .map_err(Error::DataSource)?
+        .into_keys()
+        .filter(|receiver| matches!(receiver, TransparentReceiver::Legacy(_)))
+        .chain(
+            wallet_db
+                .get_ephemeral_transparent_receivers(account, u32::MAX, false)
+                .map_err(Error::DataSource)?
+                .into_keys()
+                .map(TransparentReceiver::from),
+        )
+        .collect();
+    let output_filter = CoinbaseFilter::NonCoinbaseOnly;
+    // Include unconfirmed outputs in the completeness check; selection applies the caller's
+    // confirmation requirements.
+    let candidate_policy =
+        ConfirmationsPolicy::new_symmetrical(ConfirmationsPolicy::MIN.trusted(), true);
+    let candidates = transparent_spend_candidates(
+        wallet_db,
+        &from_receivers,
+        target_height,
+        &account,
+        output_filter,
+        candidate_policy,
+    )?;
+    let spend_policy = ConfirmationsPolicy {
+        allow_zero_conf_shielding: false,
+        ..confirmations_policy
+    };
+    let spendable = wallet_db
+        .get_spendable_transparent_outputs_for_addresses(
+            &from_receivers,
+            target_height,
+            spend_policy,
+            output_filter,
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )
+        .map_err(Error::DataSource)?;
+    let mut selected = Vec::new();
+    for utxo in spendable {
+        if matches!(utxo.recipient(), TransparentReceiver::PqP2sh(_)) {
+            return Err(Error::ProposalNotSupported);
+        }
+        if utxo.is_known_non_coinbase()
+            || wallet_db
+                .get_transaction(TxId::from_bytes(*utxo.outpoint().hash()))
+                .map_err(Error::DataSource)?
+                .is_some_and(|tx| !is_coinbase(&tx))
+        {
+            selected.push(utxo.redact_account_data());
+        }
+    }
+    let max_inputs = shielding_max_inputs(DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT, VERSION);
+    cap_transparent_inputs(
+        &mut selected,
+        max_inputs,
+        Some((VERSION, remaining_block_bytes)),
+    );
+
+    if !selected.is_empty() {
+        let pq_output = TransparentPayment::pq(Zatoshis::ZERO);
+        let change_manifest =
+            OutputManifest::for_pool(ShieldedPool::Ironwood, usize::from(change > Zatoshis::ZERO));
+        match check_for_uneconomic_inputs(
+            params,
+            &FEE_RULE,
+            target_height.into(),
+            VERSION,
+            &selected,
+            &[pq_output],
+            &(BundleType::DEFAULT, shielded.sapling(), &[] as &[Zatoshis]),
+            #[cfg(feature = "orchard")]
+            &(
+                orchard_bundle_version_for_height(params, target_height),
+                shielded.orchard(),
+                &[] as &[Zatoshis],
+            ),
+            #[cfg(feature = "orchard")]
+            &(
+                ironwood_bundle_version_for_height(params, target_height),
+                shielded.ironwood(),
+                &[] as &[Zatoshis],
+            ),
+            #[cfg(feature = "orchard")]
+            BundlePadding::DEFAULT,
+            #[cfg(feature = "orchard")]
+            _anchor_height,
+            #[cfg(feature = "orchard")]
+            &wallet_db.pool_migration_params(params),
+            marginal_fee,
+            FEE_RULE.grace_actions(),
+            &[change_manifest],
+            None,
+        ) {
+            Ok(()) => {}
+            Err(ChangeError::DustInputs {
+                transparent,
+                sapling,
+                #[cfg(feature = "orchard")]
+                orchard,
+                #[cfg(feature = "orchard")]
+                ironwood,
+            }) => {
+                #[cfg(feature = "orchard")]
+                let has_shielded_dust = !orchard.is_empty() || !ironwood.is_empty();
+                #[cfg(not(feature = "orchard"))]
+                let has_shielded_dust = false;
+                if !sapling.is_empty() || has_shielded_dust {
+                    return Err(Error::Change(ChangeError::DustInputs {
+                        transparent,
+                        sapling,
+                        #[cfg(feature = "orchard")]
+                        orchard,
+                        #[cfg(feature = "orchard")]
+                        ironwood,
+                    }));
+                }
+                let uneconomic: BTreeSet<_> = transparent.into_iter().collect();
+                selected.retain(|input| !uneconomic.contains(input.outpoint()));
+            }
+            Err(error) => return Err(Error::Change(error)),
+        }
+    }
+
+    check_ephemeral_input_linkability(&selected, !shielded.is_empty())?;
+    check_shielding_inputs_owned(wallet_db, &candidates, &selected, &account, target_height)?;
+    if let MaxSpendMode::Everything = mode {
+        check_shielding_complete(&candidates, &selected, marginal_fee)?;
+    }
+    Ok(selected)
+}

@@ -6088,30 +6088,53 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
 
     let target_height = foreign_proposal.min_target_height();
     macro_rules! check {
-        ($proposal:expr, $checked:expr) => {
+        ($proposal:expr, $candidates:expr) => {
             crate::data_api::wallet::check_shielding_inputs_owned::<
                 _,
-                _,
                 Infallible,
                 Infallible,
                 Infallible,
                 Infallible,
-            >(st.wallet(), $proposal, $checked, &account_id, target_height)
+                Infallible,
+            >(
+                st.wallet(),
+                $candidates,
+                $proposal
+                    .steps()
+                    .iter()
+                    .flat_map(|step| step.transparent_inputs()),
+                &account_id,
+                target_height,
+            )
         };
     }
 
-    let own_outpoint = OutPoint::fake();
-    for checked in [BTreeSet::new(), BTreeSet::from([&own_outpoint])] {
-        assert_matches!(check!(own_proposal, &checked), Ok(()));
-    }
+    let own = st
+        .wallet()
+        .get_unspent_transparent_output(&OutPoint::fake(), target_height)
+        .unwrap()
+        .unwrap();
+    assert_matches!(check!(own_proposal, &[]), Ok(()));
+    assert_matches!(check!(own_proposal, &[own]), Ok(()));
     assert_matches!(
-        check!(foreign_proposal, &BTreeSet::new()),
+        check!(foreign_proposal, &[]),
         Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
             if address == foreign_taddr.into()
     );
+    let foreign_input = &foreign_proposal.steps().first().transparent_inputs()[0];
+    let unknown_owner = WalletTransparentOutput::from_parts(
+        foreign,
+        foreign_input.txout().clone(),
+        foreign_input.mined_height(),
+        None,
+        foreign_input.recipient_key_scope(),
+        None,
+    )
+    .unwrap();
     assert_matches!(
-        check!(foreign_proposal, &BTreeSet::from([&foreign])),
-        Ok(())
+        check!(foreign_proposal, &[unknown_owner]),
+        Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
+            if address == foreign_taddr.into()
     );
 
     #[cfg(feature = "test-dependencies")]
@@ -6238,9 +6261,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
             let spent = $proposal
                 .steps()
                 .iter()
-                .flat_map(|step| step.transparent_inputs())
-                .map(|utxo| utxo.outpoint())
-                .collect::<BTreeSet<_>>();
+                .flat_map(|step| step.transparent_inputs());
             crate::data_api::wallet::check_shielding_complete::<
                 _,
                 Infallible,
@@ -6248,7 +6269,8 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
                 Infallible,
                 Infallible,
                 Infallible,
-            >(&candidates, &spent, fee_rule_marginal_fee)
+                Infallible,
+            >(&candidates, spent, fee_rule_marginal_fee)
         }};
     }
 
