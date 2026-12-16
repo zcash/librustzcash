@@ -146,7 +146,7 @@ use crate::{
         ChangeStrategy, DustOutputPolicy, StandardFeeRule,
         standard::{self, SingleOutputChangeStrategy},
     },
-    proposal::Proposal,
+    proposal::{MaxTransactionSize, Proposal},
     proto::compact_formats::{
         self, CompactBlock, CompactSaplingOutput, CompactSaplingSpend, CompactTx,
     },
@@ -1352,6 +1352,7 @@ where
             request,
             confirmations_policy,
             &SpendPolicy::default(),
+            MaxTransactionSize::default(),
             None,
             None,
         )?;
@@ -1398,6 +1399,7 @@ where
             request,
             confirmations_policy,
             &SpendPolicy::default(),
+            MaxTransactionSize::default(),
             None,
             None,
         )
@@ -1437,6 +1439,7 @@ where
             request,
             confirmations_policy,
             spend_policy,
+            MaxTransactionSize::default(),
             None,
             None,
         )
@@ -1471,6 +1474,7 @@ where
             mode,
             confirmations_policy,
             &LockedInputPolicy::Exclude,
+            MaxTransactionSize::default(),
             None,
         )
     }
@@ -1509,6 +1513,7 @@ where
             memo,
             change_memo,
             fallback_change_pool,
+            MaxTransactionSize::default(),
             None,
             None,
         );
@@ -1555,6 +1560,7 @@ where
             to_account,
             confirmations_policy,
             output_filter,
+            MaxTransactionSize::default(),
             None,
         )
     }
@@ -1603,6 +1609,7 @@ where
             mode,
             confirmations_policy,
             output_filter,
+            MaxTransactionSize::default(),
             lock_inputs,
         )
     }
@@ -1642,6 +1649,7 @@ where
             to_address,
             memo,
             limit,
+            MaxTransactionSize::default(),
             None,
         )
     }
@@ -1770,6 +1778,7 @@ where
             from_receivers,
             to_account,
             confirmations_policy,
+            MaxTransactionSize::default(),
         )
     }
 

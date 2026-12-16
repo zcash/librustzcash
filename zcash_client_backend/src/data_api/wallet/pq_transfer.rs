@@ -38,7 +38,8 @@ use crate::{
         zip317::Zip317FeeRule,
     },
     proposal::{
-        BundleSizeEstimate, Proposal, ProposalError, ShieldedInputs, Step, TransactionSizeEstimate,
+        BundleSizeEstimate, MaxTransactionSize, Proposal, ProposalError, ShieldedInputs, Step,
+        TransactionSizeEstimate,
     },
     wallet::{ReceivedNote, WalletTransparentOutput},
 };
@@ -128,20 +129,30 @@ pub type PqTransferError<DbT> = ProposeSendMaxErrT<DbT, Infallible, StandardFeeR
 /// See [`quote_move_to_pq_receiver`] for selection errors. Insufficient value to cover the fee and
 /// make a positive payment returns [`Error::InsufficientFunds`]; a positive payment below the
 /// relay dust threshold returns [`ProposalError::PqPaymentBelowDustThreshold`]. Returns
-/// [`ProposalError::TransactionTooLarge`] if the proposed transaction would exceed the block size
-/// limit.
+/// [`ProposalError::TransactionTooLarge`] if the proposed transaction would exceed
+/// `max_transaction_size` bytes, as [`Proposal::check_transaction_size`] decides; pass
+/// [`MaxTransactionSize::ZIP_273_DEFAULT`] for the
+/// default relay limit.
 pub fn propose_move_to_pq_receiver<DbT>(
     wallet_db: &DbT,
     params: &impl Parameters,
     account: <DbT as InputSource>::AccountId,
     sources: PqTransferSources,
     confirmations_policy: ConfirmationsPolicy,
+    max_transaction_size: MaxTransactionSize,
 ) -> Result<Proposal<StandardFeeRule, DbT::NoteRef>, PqTransferError<DbT>>
 where
     DbT: WalletRead
         + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
 {
-    let selection = select_pq_transfer(wallet_db, params, account, sources, confirmations_policy)?;
+    let selection = select_pq_transfer(
+        wallet_db,
+        params,
+        account,
+        sources,
+        confirmations_policy,
+        max_transaction_size,
+    )?;
     let payment_amount = positive_payment_after_fee(selection.requested_value, selection.fee)
         .map_err(|required| Error::InsufficientFunds {
             available: selection.requested_value,
@@ -186,7 +197,7 @@ where
         true,
     )?
     .with_proposed_version(Some(VERSION));
-    proposal.check_transaction_size(params)?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
     Ok(proposal)
 }
 
@@ -201,7 +212,7 @@ where
 /// required by [`MaxSpendMode::Everything`]. If legacy transparent funds would be left behind in
 /// that mode, returns [`ProposalError::ShieldingIncomplete`] with their total economic value.
 /// Returns [`ProposalError::TransactionTooLarge`], in place of a fee, if the transaction of the
-/// transfer would exceed the block size limit.
+/// transfer would exceed `max_transaction_size` bytes.
 /// An exact legacy request returns [`ProposalError::PqTransferExactLegacyUnsupported`].
 /// [`ProposalError::PqTransferInsufficientSource`] reports a shortfall in a shielded pool when
 /// an exact amount is requested or the selection leaves economic notes behind in `Everything`
@@ -214,12 +225,21 @@ pub fn quote_move_to_pq_receiver<DbT>(
     account: <DbT as InputSource>::AccountId,
     sources: PqTransferSources,
     confirmations_policy: ConfirmationsPolicy,
+    max_transaction_size: MaxTransactionSize,
 ) -> Result<Zatoshis, PqTransferError<DbT>>
 where
     DbT: WalletRead
         + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
 {
-    select_pq_transfer(wallet_db, params, account, sources, confirmations_policy).map(|s| s.fee)
+    select_pq_transfer(
+        wallet_db,
+        params,
+        account,
+        sources,
+        confirmations_policy,
+        max_transaction_size,
+    )
+    .map(|s| s.fee)
 }
 
 struct PqTransferSelection<NoteRef> {
@@ -241,6 +261,7 @@ fn select_pq_transfer<DbT>(
     account: <DbT as InputSource>::AccountId,
     sources: PqTransferSources,
     confirmations_policy: ConfirmationsPolicy,
+    max_transaction_size: MaxTransactionSize,
 ) -> Result<PqTransferSelection<DbT::NoteRef>, PqTransferError<DbT>>
 where
     DbT: WalletRead
@@ -425,9 +446,9 @@ where
         },
     };
     // The size check shared by the quote and the proposal: a selection whose shielded bundles
-    // alone exceed the block size limit is refused, and legacy inputs are selected only within
-    // the bytes that the shielded bundles leave.
-    let remaining_block_bytes = shape.remaining_block_bytes(VERSION)?;
+    // alone exceed the transaction size bound is refused, and legacy inputs are selected
+    // only within the bytes that the shielded bundles leave.
+    let remaining_bytes = shape.remaining_bytes(VERSION, max_transaction_size)?;
     let transparent = match legacy_mode {
         Some(mode) => select_legacy_source(
             wallet_db,
@@ -436,7 +457,7 @@ where
             target_height,
             confirmations_policy,
             mode,
-            remaining_block_bytes,
+            remaining_bytes,
             &shielded,
             change,
             anchor_height,
@@ -611,7 +632,7 @@ fn select_legacy_source<DbT>(
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
     mode: MaxSpendMode,
-    remaining_block_bytes: usize,
+    remaining_bytes: usize,
     shielded: &ReceivedNotes<DbT::NoteRef>,
     change: Zatoshis,
     _anchor_height: BlockHeight,
@@ -674,11 +695,7 @@ where
         }
     }
     let max_inputs = shielding_max_inputs(DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT, VERSION);
-    cap_transparent_inputs(
-        &mut selected,
-        max_inputs,
-        Some((VERSION, remaining_block_bytes)),
-    );
+    cap_transparent_inputs(&mut selected, max_inputs, Some((VERSION, remaining_bytes)));
 
     if !selected.is_empty() {
         let pq_output = TransparentPayment::pq(Zatoshis::ZERO);

@@ -5536,6 +5536,14 @@ mod tests {
     }
 
     #[test]
+    fn shielding_beyond_the_relay_limit_builds() {
+        zcash_client_backend::data_api::testing::transparent::shielding_beyond_the_relay_limit_builds(
+            TestDbFactory::default(),
+            BlockCache::new(),
+        );
+    }
+
+    #[test]
     fn shielding_many_transparent_utxos() {
         zcash_client_backend::data_api::testing::transparent::shielding_many_transparent_utxos(
             TestDbFactory::default(),

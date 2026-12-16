@@ -74,9 +74,11 @@ use crate::{
                 GreedyInputSelector, LockFilter, LockedInputPolicy, SpendPolicy,
                 TransparentSpendPolicy,
             },
+            propose_shielding,
         },
     },
     fees::{ChangeValue, StandardFeeRule, TransparentChangePolicy},
+    proposal::MaxTransactionSize,
     scanning::{
         ScanningKeys, SpendIdentifiers,
         full::{decrypt_block, scan_block},
@@ -633,6 +635,98 @@ where
         ConfirmationsPolicy::MIN,
         &Balance::ZERO,
     );
+}
+
+/// Tests that a shielding transaction larger than the default relay limit, and proposed under
+/// the block-size bound, is built: the build entry point bounds a transaction by the block size,
+/// not by the bound the proposal was made under.
+pub fn shielding_beyond_the_relay_limit_builds<DSF>(dsf: DSF, cache: impl TestCache)
+where
+    DSF: DataStoreFactory,
+{
+    /// More P2PKH inputs than fit in a transaction of the default relay limit.
+    const NUM_UTXOS: usize =
+        MaxTransactionSize::ZIP_273_DEFAULT.bytes() / zip317::P2PKH_STANDARD_INPUT_SIZE + 1;
+    /// A share of the block that holds `NUM_UTXOS` inputs.
+    const BLOCK_SPACE_PERCENT: u32 = 20;
+    /// Per-UTXO value comfortably above the marginal fee, so none is treated as dust.
+    const PER_UTXO: u64 = 100_000;
+
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(dsf)
+        .with_block_cache(cache)
+        .with_account_from_sapling_activation(BlockHash([0; 32]))
+        .build();
+
+    let account = st.test_account().cloned().unwrap();
+    let uaddr = st
+        .wallet()
+        .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+
+    let not_our_key = ExtendedSpendingKey::master(&[])
+        .expect("the derivation path yields a valid key")
+        .to_diversifiable_full_viewing_key();
+    let not_our_value = Zatoshis::const_from_u64(10_000);
+    let (start_height, _, _) =
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, not_our_value);
+    st.scan_cached_blocks(start_height, 1);
+
+    let value = Zatoshis::const_from_u64(PER_UTXO);
+    let txout = TxOut::new(value, taddr.script().into());
+    let height = st.wallet().chain_height().unwrap().unwrap();
+    for i in 0..NUM_UTXOS {
+        let mut hash = [0u8; 32];
+        hash[..4].copy_from_slice(&(i as u32).to_le_bytes());
+        let utxo = WalletTransparentOutput::from_parts(
+            OutPoint::new(hash, 0),
+            txout.clone(),
+            Some(height),
+            Some(account.id()),
+            Some(TransparentKeyScope::EXTERNAL),
+            None,
+        )
+        .unwrap();
+        st.wallet_mut()
+            .put_received_transparent_utxo(&utxo)
+            .unwrap();
+    }
+
+    let input_selector =
+        GreedyInputSelector::new().with_shielding_block_space_percent(BLOCK_SPACE_PERCENT);
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Sapling);
+    let network = *st.network();
+    let proposal = propose_shielding::<_, _, _, _, Infallible>(
+        st.wallet_mut(),
+        &network,
+        &input_selector,
+        &change_strategy,
+        value,
+        &[TransparentReceiver::from(*taddr)],
+        account.id(),
+        ConfirmationsPolicy::MIN,
+        CoinbaseFilter::AllTransparentOutputs,
+        MaxTransactionSize::BLOCK,
+        None,
+    )
+    .expect("the block-size bound admits the shielding transaction");
+    assert!(
+        proposal.estimated_serialized_size(&network) > MaxTransactionSize::ZIP_273_DEFAULT.bytes()
+    );
+
+    let txids = st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+        account.usk(),
+        OvkPolicy::Sender,
+        &proposal,
+    );
+
+    assert_matches!(txids, Ok(txids) if txids.len() == 1);
 }
 
 /// Verifies that `InputSource::get_spendable_transparent_outputs_for_addresses` returns the
@@ -2287,6 +2381,7 @@ where
         &[TransparentReceiver::from(taddr)],
         account_id,
         ConfirmationsPolicy::MIN,
+        MaxTransactionSize::default(),
     )
     .unwrap();
 
@@ -2650,6 +2745,7 @@ where
         &[TransparentReceiver::from(taddr)],
         account_id,
         ConfirmationsPolicy::MIN,
+        MaxTransactionSize::default(),
     )
     .unwrap();
 

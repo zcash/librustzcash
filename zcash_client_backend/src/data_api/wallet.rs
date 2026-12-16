@@ -57,7 +57,7 @@ use crate::{
     fees::{
         ChangeStrategy, DustOutputPolicy, StandardFeeRule, standard::SingleOutputChangeStrategy,
     },
-    proposal::{Proposal, ProposalError, Step, StepOutputIndex},
+    proposal::{MaxTransactionSize, Proposal, ProposalError, Step, StepOutputIndex},
     util::Clock,
     wallet::{Note, OvkPolicy, Recipient},
 };
@@ -840,6 +840,11 @@ impl ConfirmationsPolicy {
 /// of transactions that can then be authorized and made ready for submission to the network with
 /// [`create_proposed_transactions`].
 ///
+/// Returns [`ProposalError::TransactionTooLarge`] if a transaction of the proposal would exceed
+/// `max_transaction_size` bytes, as [`Proposal::check_transaction_size`] decides, and locks no
+/// inputs. Pass [`MaxTransactionSize::ZIP_273_DEFAULT`]
+/// for the default relay limit.
+///
 /// When `lock_inputs` is `Some(request)`, every input selected by the returned proposal is
 /// locked via [`OutputLockStore::lock_outputs`] on behalf of the request's [`LockOwner`], with an
 /// expiry height of `target_height + request.for_blocks()`, so that the inputs are excluded from
@@ -884,6 +889,7 @@ pub fn propose_transfer<DbT, ParamsT, InputsT, ChangeT, CommitmentTreeErrT>(
     request: zip321::TransactionRequest,
     confirmations_policy: ConfirmationsPolicy,
     spend_policy: &input_selection::SpendPolicy,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
     proposed_version: Option<TxVersion>,
 ) -> Result<
@@ -1045,7 +1051,7 @@ where
     // size check uses the recorded version.
     let version = proposed_version.or(proposal.proposed_version());
     let proposal = proposal.with_proposed_version(version);
-    proposal.check_transaction_size(params)?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -1126,6 +1132,8 @@ where
 /// * `change_memo`: A memo to be included in any change output that is created.
 /// * `fallback_change_pool`: The shielded pool to which change should be sent if
 ///   automatic change pool determination fails.
+/// * `max_transaction_size`: The bound on the serialized size of the transaction, in bytes, as
+///   for [`propose_transfer`].
 /// * `lock_inputs`: When `Some(request)`, the inputs selected by the proposal are locked on
 ///   behalf of the request's owner until `target_height + request.for_blocks()` to prevent
 ///   concurrent proposals from selecting them; when `None`, no locking is performed. See
@@ -1143,6 +1151,7 @@ pub fn propose_standard_transfer_to_address<DbT, ParamsT, CommitmentTreeErrT>(
     memo: Option<MemoBytes>,
     change_memo: Option<MemoBytes>,
     fallback_change_pool: ShieldedPool,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
     proposed_version: Option<TxVersion>,
 ) -> Result<
@@ -1193,6 +1202,7 @@ where
         request,
         confirmations_policy,
         &input_selection::SpendPolicy::default(),
+        max_transaction_size,
         lock_inputs,
         proposed_version,
     )
@@ -1214,7 +1224,7 @@ where
 /// The wallet must have been scanned far enough to establish target and anchor heights;
 /// otherwise [`InputSelectorError::SyncRequired`] is returned.
 ///
-/// If a transaction of the proposal would exceed the block size limit, this returns
+/// If a transaction of the proposal would exceed `max_transaction_size`, this returns
 /// [`Error::Proposal`] wrapping [`ProposalError::TransactionTooLarge`], and locks no inputs.
 ///
 /// Parameters:
@@ -1244,6 +1254,8 @@ where
 ///   amount, exactly as [`input_selection::SpendPolicy::locked_input_policy`] does for
 ///   [`propose_transfer`]; pass `&LockedInputPolicy::Exclude` (its default) to never select
 ///   a locked note.
+/// * `max_transaction_size`: The bound on the serialized size of the transaction, in bytes, as
+///   for [`propose_transfer`].
 /// * `lock_inputs`: When `Some(request)`, the inputs selected by the proposal are locked on
 ///   behalf of the request's owner until `target_height + request.for_blocks()` to prevent
 ///   concurrent proposals from selecting them; when `None`, no locking is performed. See
@@ -1261,6 +1273,7 @@ pub fn propose_send_max_transfer<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
     mode: MaxSpendMode,
     confirmations_policy: ConfirmationsPolicy,
     locked_input_policy: &input_selection::LockedInputPolicy,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
 ) -> Result<
     Proposal<FeeRuleT, <DbT as InputSource>::NoteRef>,
@@ -1295,7 +1308,7 @@ where
         memo,
         locked_input_policy,
     )?;
-    proposal.check_transaction_size(params)?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
@@ -1316,6 +1329,11 @@ where
 /// The `output_filter` parameter controls which transparent outputs are eligible for
 /// inclusion in the proposal. See [`CoinbaseFilter`] for details.
 ///
+/// Returns [`ProposalError::TransactionTooLarge`] if a transaction of the proposal would exceed
+/// `max_transaction_size` bytes, as [`Proposal::check_transaction_size`] decides, and locks no
+/// inputs. Pass [`MaxTransactionSize::ZIP_273_DEFAULT`]
+/// for the default relay limit.
+///
 /// When `lock_inputs` is `Some(request)`, the inputs selected by the proposal are locked on
 /// behalf of the request's owner until `target_height + request.for_blocks()` to prevent
 /// concurrent proposals from selecting them; when `None`, no locking is performed. See
@@ -1333,6 +1351,7 @@ pub fn propose_shielding<DbT, ParamsT, InputsT, ChangeT, CommitmentTreeErrT>(
     to_account: <DbT as InputSource>::AccountId,
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
 ) -> Result<
     Proposal<ChangeT::FeeRule, Infallible>,
@@ -1365,7 +1384,7 @@ where
         )
         .map_err(Error::from)?;
 
-    proposal.check_transaction_size(params)?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
@@ -1418,7 +1437,8 @@ where
 /// larger for a post-quantum input than for a P2PKH input.
 ///
 /// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
-/// `output_filter` and `lock_inputs` have the meaning they have for [`propose_shielding`].
+/// `output_filter`, `max_transaction_size`, and `lock_inputs` have the meaning they have for
+/// [`propose_shielding`].
 ///
 /// [`ChangeError::InsufficientFunds`]: crate::fees::ChangeError::InsufficientFunds
 #[cfg(feature = "transparent-inputs")]
@@ -1436,6 +1456,7 @@ pub fn propose_shielding_to_pool<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
     mode: MaxSpendMode,
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
 ) -> Result<
     Proposal<FeeRuleT, Infallible>,
@@ -1626,7 +1647,7 @@ where
         check_shielding_complete(&candidate_utxos, spent, is_economic)?;
     }
 
-    proposal.check_transaction_size(params)?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
@@ -1871,8 +1892,8 @@ pub type ProposeShieldingCoinbaseErrT<DbT, CommitmentTreeErrT, InputsT, FeeRuleT
 ///   most `n`, keeping the highest-value UTXOs (with a stable tiebreaker by
 ///   outpoint). `Some(0)` selects no inputs and therefore returns
 ///   [`InputSelectorError::InsufficientFunds`].
-/// - Returns [`ProposalError::TransactionTooLarge`] if the transaction would exceed the block
-///   size limit, before it locks any input.
+/// - Returns [`ProposalError::TransactionTooLarge`] if the transaction would exceed
+///   `max_transaction_size` bytes, as for [`propose_shielding`], before it locks any input.
 ///
 /// When `lock_inputs` is `Some(request)`, the coinbase inputs selected by the proposal are
 /// locked on behalf of the request's owner until `target_height + request.for_blocks()` to
@@ -1901,6 +1922,7 @@ pub fn propose_shielding_coinbase<DbT, ParamsT, InputsT, FeeRuleT, CommitmentTre
     to_address: ZcashAddress,
     memo: Option<MemoBytes>,
     limit: Option<usize>,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
 ) -> Result<
     Proposal<FeeRuleT, Infallible>,
@@ -1931,7 +1953,7 @@ where
             anchor_height,
         )
         .map_err(Error::from)?;
-    proposal.check_transaction_size(params)?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -2133,7 +2155,7 @@ where
     // Defense-in-depth: reject oversized proposals at the build entry point, so a
     // proposal from a third-party input selector or a deserialized proposal that
     // bypassed the `propose_*` wrappers cannot reach the expensive proving path.
-    proposal.check_transaction_size(params)?;
+    proposal.check_transaction_size(params, MaxTransactionSize::BLOCK)?;
     proposal.check_shielded_action_limits(params)?;
 
     if let Some(expiry_height) = expiry_height {
@@ -3945,7 +3967,7 @@ where
     }
 
     // Defense-in-depth: reject oversized proposals at the build entry point.
-    proposal.check_transaction_size(params)?;
+    proposal.check_transaction_size(params, MaxTransactionSize::BLOCK)?;
     proposal.check_shielded_action_limits_with_padding(params, orchard_pool_padding)?;
 
     let fee_rule = proposal.fee_rule();
@@ -5610,6 +5632,8 @@ where
 ///   received note must have in the blockchain in order to be considered for being
 ///   spent. A value of 10 confirmations is recommended and 0-conf transactions are
 ///   not supported.
+/// * `max_transaction_size`: The bound on the serialized size of the transaction, in bytes, as
+///   for [`propose_shielding`].
 ///
 /// [`sapling::SpendProver`]: sapling::prover::SpendProver
 /// [`sapling::OutputProver`]: sapling::prover::OutputProver
@@ -5630,6 +5654,7 @@ pub fn shield_transparent_funds<DbT, ParamsT, InputsT, ChangeT>(
     from_receivers: &[TransparentReceiver],
     to_account: <DbT as InputSource>::AccountId,
     confirmations_policy: ConfirmationsPolicy,
+    max_transaction_size: MaxTransactionSize,
 ) -> Result<NonEmpty<TxId>, ShieldErrT<DbT, InputsT, ChangeT>>
 where
     ParamsT: consensus::Parameters,
@@ -5647,6 +5672,7 @@ where
         to_account,
         confirmations_policy,
         CoinbaseFilter::AllTransparentOutputs,
+        max_transaction_size,
         None,
     )?;
 

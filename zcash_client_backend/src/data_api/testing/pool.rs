@@ -62,6 +62,7 @@ use crate::{
         self, DustOutputPolicy, SplitPolicy, StandardFeeRule,
         standard::{self, SingleOutputChangeStrategy},
     },
+    proposal::MaxTransactionSize,
     scanning::ScanError,
     wallet::{Note, NoteId, OvkPolicy, ReceivedNote},
 };
@@ -2363,6 +2364,7 @@ pub fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester
             mode,
             ConfirmationsPolicy::MIN,
             &crate::data_api::wallet::input_selection::LockedInputPolicy::Exclude,
+            MaxTransactionSize::BLOCK,
             Some(lock),
         );
         match result {
@@ -2380,6 +2382,7 @@ pub fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester
                 #[cfg(not(feature = "orchard"))]
                 let input_count = sapling_input_count;
                 assert!(estimated_size > limit);
+                assert_eq!(limit, MaxTransactionSize::BLOCK.bytes());
                 assert_eq!(input_count, note_count);
             }
             other => panic!("{mode:?}: expected `TransactionTooLarge`, got {other:?}"),
@@ -5481,6 +5484,7 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
         MaxSpendMode::Everything,
         ConfirmationsPolicy::MIN,
         &crate::data_api::wallet::input_selection::LockedInputPolicy::default(),
+        MaxTransactionSize::default(),
         None,
     )
     .unwrap();
@@ -6338,6 +6342,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
                 MaxSpendMode::MaxSpendable,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
+                MaxTransactionSize::default(),
                 Some(lock),
             ),
             Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
@@ -6500,6 +6505,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
                 MaxSpendMode::Everything,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
+                MaxTransactionSize::default(),
                 Some(lock),
             ),
             Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
@@ -13749,6 +13755,7 @@ pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
         request,
         ConfirmationsPolicy::MIN,
         &SpendPolicy::default(),
+        MaxTransactionSize::default(),
         None,
         Some(TxVersion::V5),
     );
@@ -14604,6 +14611,7 @@ where
         request,
         ConfirmationsPolicy::MIN,
         &SpendPolicy::default(),
+        MaxTransactionSize::default(),
         None,
         Some(TxVersion::V5),
     )

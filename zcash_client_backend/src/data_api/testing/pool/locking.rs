@@ -38,7 +38,7 @@ use crate::{
         },
     },
     fees::StandardFeeRule,
-    proposal::ProposalError,
+    proposal::{MaxTransactionSize, ProposalError},
     wallet::{LockOwner, OutputRef, OvkPolicy},
 };
 
@@ -1398,6 +1398,8 @@ pub fn send_max_beyond_the_action_limits_locks_nothing<T: ShieldedPoolTester>(
         MaxSpendMode::Everything,
         ConfirmationsPolicy::MIN,
         &LockedInputPolicy::Exclude,
+        // Bounded only by the block size, so that the action limits are what refuse it.
+        MaxTransactionSize::BLOCK,
         Some(lock),
     );
 
