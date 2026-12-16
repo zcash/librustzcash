@@ -4554,6 +4554,7 @@ mod greedy_selection_tests {
             bundle::{pq, testing::arb_outpoint},
         };
         use zcash_address::unified::{PqP2shReceiver, PqScheme};
+        use zcash_keys::keys::transparent::pq::receiver_output;
         use zcash_primitives::transaction::fees::{
             transparent::testing::{NU8_SINGLE_KEY_INPUT_ACTIONS, SINGLE_KEY_INPUT_BYTES},
             zip317::marginal_fee,
@@ -4603,19 +4604,10 @@ mod greedy_selection_tests {
         }
 
         fn pq_output(outpoint: OutPoint, value: Zatoshis) -> WalletTransparentOutput<u32> {
-            let commitment = pq::Commitment::from_bytes(PQ_COMMITMENT);
-            let coin = pq::Output::new(value, pq::Scheme::BONSAI, commitment);
-            WalletTransparentOutput::from_pq_parts(
-                outpoint,
-                coin,
-                pq_receiver(),
-                None,
-                Some(ACCOUNT),
-                None,
-                None,
-            )
-            .unwrap()
-            .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
+            let receiver = pq_receiver();
+            let coin = receiver_output(&receiver, value);
+            WalletTransparentOutput::from_pq_coin(outpoint, coin, None, Some(ACCOUNT), None, None)
+                .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
         }
 
         /// Distinct outpoints for `count` legacy outputs and `count` post-quantum outputs.

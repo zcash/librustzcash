@@ -4041,6 +4041,16 @@ mod tests {
         let exp_actions = NU8_SINGLE_KEY_INPUT_ACTIONS + IRONWOOD_SINGLE_OUTPUT_ACTIONS;
         let exp_fee = (marginal_fee(&params, height) * exp_actions).unwrap();
         let exp_shielded = (fixture.value - exp_fee).unwrap();
+        let account = fixture.account;
+        let balance = |state: &TestStateT| {
+            let summary = state
+                .wallet()
+                .get_wallet_summary(ConfirmationsPolicy::MIN)
+                .unwrap()
+                .unwrap();
+            summary.account_balances()[&account]
+        };
+        let balance_before = balance(&fixture.state);
 
         let proposal = fixture
             .state
@@ -4091,7 +4101,16 @@ mod tests {
         )
         .unwrap()
         .head;
+        let balance_after = balance(&fixture.state);
 
+        assert_eq!(balance_before.pq_balance().total(), fixture.value);
+        assert_eq!(balance_before.ironwood_balance().total(), Zatoshis::ZERO);
+        assert_eq!(balance_after.pq_balance().total(), Zatoshis::ZERO);
+        assert_eq!(balance_after.ironwood_balance().total(), exp_shielded);
+        assert_eq!(
+            balance_after.ironwood_balance().spendable_value(),
+            Zatoshis::ZERO
+        );
         let tx = fixture
             .state
             .wallet()
@@ -4119,6 +4138,23 @@ mod tests {
             .unwrap(),
             Some(exp_fee)
         );
+
+        let (mined_height, _) = fixture.state.generate_next_block_including(txid);
+        fixture.state.scan_cached_blocks(mined_height, 1);
+
+        let balance_mined = balance(&fixture.state);
+        let unspent = fixture
+            .state
+            .wallet()
+            .get_unspent_transparent_output(&fixture.outpoint, next_height(&fixture.state))
+            .unwrap();
+        assert_eq!(balance_mined.pq_balance().total(), Zatoshis::ZERO);
+        assert_eq!(
+            balance_mined.ironwood_balance().spendable_value(),
+            exp_shielded
+        );
+        assert_eq!(balance_mined.total(), exp_shielded);
+        assert_eq!(unspent, None);
     }
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
