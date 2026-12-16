@@ -2795,14 +2795,25 @@ pub trait WalletRead {
     /// been derived under this account. Wallets should scan the chain for UTXOs sent to
     /// these receivers.
     ///
+    /// The set also contains each post-quantum P2SH receiver of the account that the wallet
+    /// watches for transaction history, as a [`TransparentReceiver::PqP2sh`] entry with the
+    /// metadata of [`TransparentAddressMetadata::pq_p2sh`]. These are the receivers that the
+    /// [`TransactionDataRequest::TransactionsInvolvingAddress`] requests of
+    /// [`Self::transaction_data_requests`] cover. A light wallet server cannot look up such a
+    /// receiver by a transparent address. To look up a receiver `r`, a wallet uses the encoding
+    /// that [`TransactionsInvolvingAddress::lookup_address`] returns:
+    /// `Address::from(r).to_zcash_address(params)`, the Unified Address that holds only `r`.
+    ///
     /// # Parameters
     /// - `account`: The identifier for the account from which transparent receivers should be
     ///   returned.
     /// - `include_change`: A flag indicating whether transparent change addresses should be
-    ///   returned.
+    ///   returned. Post-quantum P2SH receivers belong to the external key scope, so this flag
+    ///   does not affect them.
     /// - `include_standalone`: A flag indicating whether imported standalone addresses associated
     ///   with the account should be returned. The value of this flag is ignored unless the
-    ///   `transparent-key-import` feature is enabled.
+    ///   `transparent-key-import` feature is enabled. This flag does not affect post-quantum P2SH
+    ///   receivers.
     ///
     /// Use [`Self::get_ephemeral_transparent_receivers`] to obtain the ephemeral transparent
     /// receivers.

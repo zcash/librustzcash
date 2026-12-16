@@ -2884,18 +2884,14 @@ pub(crate) mod tests {
             .unwrap();
         let account = account.id();
         st.scan_cached_blocks(birthday_height, 1);
-        let funding_address = *st
+        let funding_address = st
             .wallet()
             .get_transparent_receivers(account, false, false)
             .unwrap()
             .keys()
-            .next()
+            .find_map(|receiver| receiver.legacy().copied())
             .unwrap();
-        receive(
-            &mut st,
-            funding_address.legacy().expect("ZIP 48 receiver"),
-            OutPoint::new([9; 32], 0),
-        );
+        receive(&mut st, &funding_address, OutPoint::new([9; 32], 0));
         let sk: orchard::keys::SpendingKey =
             Option::from(orchard::keys::SpendingKey::from_bytes([0x2a; 32])).unwrap();
         let orchard = orchard::keys::FullViewingKey::from(&sk)

@@ -140,10 +140,144 @@ pub(crate) fn receiver_request(
         .map(|first_missing| first_missing..=window.last()))
 }
 
+/// Returns the last key index whose stored post-quantum P2SH receiver the wallet watches for an
+/// account.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `incoming_only`: whether the account has only an incoming viewing key.
+/// - `window`: the [`watch_window`] of the account.
+///
+/// Outputs: [`PqKeyIndex::MAX`] for an account with only an incoming viewing key, which watches
+/// every receiver that the wallet stores for it. For any other account, the last index of
+/// `window`, or [`PqKeyIndex::MAX`] if the index space is exhausted, so that the account still
+/// watches every stored receiver.
+///
+/// Side effects: None.
+fn last_watched_index(incoming_only: bool, window: Option<&Window<PqKeyIndex>>) -> PqKeyIndex {
+    match window {
+        Some(window) if !incoming_only => window.last(),
+        _ => PqKeyIndex::MAX,
+    }
+}
+
+/// Returns the exposure of the post-quantum P2SH receiver at a key index of an account.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `window`: the [`watch_window`] of the account.
+/// - `index`: the key index of the receiver.
+/// - `exposed_at`: the height at which the wallet exposed the receiver, if it did.
+/// - `gap_limit`: the size of `window`.
+///
+/// Outputs: [`Exposure::Unknown`] if `exposed_at` is `None`. Otherwise
+/// [`Exposure::Exposed`] at `exposed_at`, with the position of `index` relative to `window`.
+///
+/// Side effects: None.
+fn receiver_exposure(
+    window: Option<&Window<PqKeyIndex>>,
+    index: PqKeyIndex,
+    exposed_at: Option<u32>,
+    gap_limit: NonZeroU32,
+) -> Exposure {
+    match exposed_at {
+        None => Exposure::Unknown,
+        Some(height) => {
+            let gap_metadata = match window {
+                Some(window) if index > window.last() => GapMetadata::BeyondGap {
+                    gap_limit: gap_limit.get(),
+                },
+                Some(window) if index >= window.start() => GapMetadata::InGap {
+                    gap_position: index.to_u32() - window.start().to_u32(),
+                    gap_limit: gap_limit.get(),
+                },
+                _ => GapMetadata::GapRecoverable {
+                    gap_limit: gap_limit.get(),
+                },
+            };
+            Exposure::Exposed {
+                at_height: BlockHeight::from(height),
+                gap_metadata,
+            }
+        }
+    }
+}
+
+/// Returns the post-quantum P2SH receivers that the wallet watches for an account, with their
+/// metadata.
+///
+/// The wallet watches every stored receiver of an account with only an incoming viewing key,
+/// and every stored receiver up to the last index of the [`watch_window`] of any other account.
+/// The wallet watches the receiver at key index 0 of every account that stores one.
+/// [`history_requests`] requests the transaction history of these receivers.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `account_id`: the account.
+/// - `window_size`: the size of the watch window of the account.
+///
+/// Outputs: each watched receiver, in key index order, with the metadata that [`address_metadata`]
+/// returns for it. Returns an error in these cases:
+/// - [`SqliteClientError::AccountUnknown`], if the wallet holds no account `account_id`.
+/// - [`SqliteClientError::CorruptedData`], if a row holds an invalid key index or receiver.
+/// - The errors of [`watch_window`], and [`SqliteClientError::DbError`] if a query fails.
+///
+/// Side effects: None.
+pub(crate) fn watched_receivers(
+    conn: &rusqlite::Connection,
+    account_id: AccountRef,
+    window_size: NonZeroU32,
+) -> Result<Vec<(PqP2shReceiver, TransparentAddressMetadata)>, SqliteClientError> {
+    let incoming_only: bool = conn
+        .query_row(
+            "SELECT ufvk IS NULL FROM accounts WHERE id = :account_id",
+            named_params![":account_id": account_id.0],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(SqliteClientError::AccountUnknown)?;
+    let window = watch_window(conn, account_id, window_size)?;
+    let last = last_watched_index(incoming_only, window.as_ref());
+
+    let mut stmt = conn.prepare_cached(
+        "SELECT cached_pq_p2sh_receiver, pq_key_index, exposed_at_height,
+                transparent_receiver_next_check_time
+         FROM addresses
+         WHERE account_id = :account_id
+         AND key_scope = :key_scope
+         AND pq_key_index <= :last
+         ORDER BY pq_key_index",
+    )?;
+    let mut rows = stmt.query(named_params![
+        ":account_id": account_id.0,
+        ":key_scope": KeyScope::PqExternal.encode(),
+        ":last": last.to_u32(),
+    ])?;
+    let mut receivers = vec![];
+    while let Some(row) = rows.next()? {
+        let receiver = decode_receiver(&row.get::<_, Vec<u8>>(0)?)?;
+        let index = decode_key_index::<PqKeyIndex>(row.get(1)?)?;
+        let exposure = receiver_exposure(window.as_ref(), index, row.get(2)?, window_size);
+        let next_check = row
+            .get::<_, Option<i64>>(3)?
+            .map(decode_epoch_seconds)
+            .transpose()?;
+        receivers.push((
+            receiver,
+            TransparentAddressMetadata::pq_p2sh(index, exposure, next_check),
+        ));
+    }
+    Ok(receivers)
+}
+
 /// Requests the next unchecked range for every watched PQ receiver.
 ///
 /// Full viewing accounts watch the provisioned indices up to the end of the ZIP 333 watch
 /// window, including earlier indices. Incoming viewing accounts watch their stored list.
+/// [`watched_receivers`] returns the watched receivers of one account.
 pub(crate) fn history_requests<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -174,13 +308,10 @@ pub(crate) fn history_requests<P: consensus::Parameters>(
     while let Some(row) = rows.next()? {
         let account_id = AccountRef(row.get(0)?);
         let incoming_only: bool = row.get(1)?;
-        let last = if incoming_only {
-            PqKeyIndex::MAX
-        } else {
-            // An exhausted window has no further keys to provision, but still watches all
-            // previously provisioned keys.
-            watch_window(conn, account_id, window_size)?.map_or(PqKeyIndex::MAX, |w| w.last())
-        };
+        let last = last_watched_index(
+            incoming_only,
+            watch_window(conn, account_id, window_size)?.as_ref(),
+        );
         let mut rows = receivers.query(named_params![
             ":account_id": account_id.0,
             ":key_scope": key_scope,
@@ -435,24 +566,12 @@ pub(crate) fn address_metadata(
     let index = decode_key_index::<PqKeyIndex>(index)?;
     let exposure = match exposed_at {
         None => Exposure::Unknown,
-        Some(height) => {
-            let gap_metadata = match watch_window(conn, account, gap_limit)? {
-                Some(window) if index > window.last() => GapMetadata::BeyondGap {
-                    gap_limit: gap_limit.get(),
-                },
-                Some(window) if index >= window.start() => GapMetadata::InGap {
-                    gap_position: index.to_u32() - window.start().to_u32(),
-                    gap_limit: gap_limit.get(),
-                },
-                _ => GapMetadata::GapRecoverable {
-                    gap_limit: gap_limit.get(),
-                },
-            };
-            Exposure::Exposed {
-                at_height: BlockHeight::from(height),
-                gap_metadata,
-            }
-        }
+        Some(_) => receiver_exposure(
+            watch_window(conn, account, gap_limit)?.as_ref(),
+            index,
+            exposed_at,
+            gap_limit,
+        ),
     };
     let next_check = next_check.map(decode_epoch_seconds).transpose()?;
     Ok(Some(TransparentAddressMetadata::pq_p2sh(
@@ -1038,7 +1157,7 @@ pub(super) fn decode_receiver(bytes: &[u8]) -> Result<PqP2shReceiver, SqliteClie
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap};
 
     use assert_matches::assert_matches;
     use proptest::{collection, prelude::*};
@@ -1069,8 +1188,8 @@ mod tests {
         },
         fees::StandardFeeRule,
         wallet::{
-            Recipient, WalletTransparentCoin, WalletTransparentOutput,
-            testing::arb_pq_wallet_output,
+            Exposure, Recipient, TransparentAddressMetadata, WalletTransparentCoin,
+            WalletTransparentOutput, testing::arb_pq_wallet_output,
         },
     };
     use zcash_keys::{
@@ -1795,6 +1914,107 @@ mod tests {
                 .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY),
             Err(SqliteClientError::PqWindowFull(range)) if range == (index(0)..=index(0))
         );
+    }
+
+    /// Every combination of the `include_change` and `include_standalone` arguments of
+    /// `get_transparent_receivers`.
+    const RECEIVER_FLAGS: [(bool, bool); 4] =
+        [(false, false), (false, true), (true, false), (true, true)];
+
+    /// The transparent receivers of `account` for the given `include_change` and
+    /// `include_standalone` arguments, split into the legacy receivers and the post-quantum
+    /// P2SH receivers.
+    #[allow(clippy::type_complexity)]
+    fn split_transparent_receivers(
+        st: &TestStateT,
+        account: AccountUuid,
+        (include_change, include_standalone): (bool, bool),
+    ) -> (
+        HashMap<TransparentAddress, TransparentAddressMetadata>,
+        HashMap<PqP2shReceiver, TransparentAddressMetadata>,
+    ) {
+        let mut legacy = HashMap::new();
+        let mut pq = HashMap::new();
+        for (receiver, metadata) in st
+            .wallet()
+            .get_transparent_receivers(account, include_change, include_standalone)
+            .unwrap()
+        {
+            match receiver {
+                TransparentReceiver::Legacy(address) => {
+                    legacy.insert(address, metadata);
+                }
+                TransparentReceiver::PqP2sh(receiver) => {
+                    pq.insert(receiver, metadata);
+                }
+            }
+        }
+        (legacy, pq)
+    }
+
+    #[test]
+    fn transparent_receivers_include_the_watched_pq_receivers() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        let exp_legacy =
+            RECEIVER_FLAGS.map(|flags| split_transparent_receivers(&st, account, flags).0);
+        // The default watch window holds key index 0 alone, so the wallet does not watch the
+        // receiver at key index 1.
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, index(0), &[receiver(0), receiver(1)])
+            .unwrap();
+
+        let exp_unexposed = TransparentAddressMetadata::pq_p2sh(index(0), Exposure::Unknown, None);
+        for (flags, exp_legacy) in RECEIVER_FLAGS.iter().zip(&exp_legacy) {
+            let (legacy, pq) = split_transparent_receivers(&st, account, *flags);
+            assert_eq!(&legacy, exp_legacy);
+            assert_eq!(pq, HashMap::from([(receiver(0), exp_unexposed.clone())]));
+        }
+
+        st.wallet_mut()
+            .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
+            .unwrap()
+            .unwrap();
+        let chain_tip = st.wallet().chain_height().unwrap().unwrap();
+        let exp_exposed = st
+            .wallet()
+            .get_transparent_address_metadata(account, &receiver(0).into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(exp_exposed.pq_key_index(), Some(index(0)));
+        assert_matches!(
+            exp_exposed.exposure(),
+            Exposure::Exposed { at_height, .. } if at_height == chain_tip
+        );
+        for (flags, exp_legacy) in RECEIVER_FLAGS.iter().zip(&exp_legacy) {
+            let (legacy, pq) = split_transparent_receivers(&st, account, *flags);
+            assert_eq!(&legacy, exp_legacy);
+            assert_eq!(pq, HashMap::from([(receiver(0), exp_exposed.clone())]));
+        }
+    }
+
+    #[test]
+    fn transparent_receivers_include_every_stored_pq_receiver_of_an_incoming_viewing_account() {
+        let mut st = setup();
+        let uivk = pq_only_uivk(&st, &[receiver(0), receiver(1)]);
+        let account = import_uivk_account(&mut st, uivk);
+
+        for flags in RECEIVER_FLAGS {
+            let (_, pq) = split_transparent_receivers(&st, account, flags);
+            let exp_pq = [receiver(0), receiver(1)]
+                .into_iter()
+                .map(|receiver| {
+                    let metadata = st
+                        .wallet()
+                        .get_transparent_address_metadata(account, &receiver.into())
+                        .unwrap()
+                        .unwrap();
+                    (receiver, metadata)
+                })
+                .collect::<HashMap<_, _>>();
+            assert_eq!(pq, exp_pq);
+            assert_eq!(pq[&receiver(1)].pq_key_index(), Some(index(1)));
+        }
     }
 
     #[test]
