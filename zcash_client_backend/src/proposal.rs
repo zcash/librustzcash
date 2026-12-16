@@ -1456,8 +1456,23 @@ impl<NoteRef> Step<NoteRef> {
             };
         let transparent_payment_outputs =
             self.output_count_in_pool(PoolType::Transparent) * TRANSPARENT_PAYMENT_OUTPUT_SIZE;
-        let transparent_change_outputs =
-            self.change_count_in_pool(PoolType::Transparent) * P2PKH_STANDARD_OUTPUT_SIZE;
+        let pays_pq_change = self
+            .transparent_inputs()
+            .iter()
+            .any(|input| matches!(input.coin(), crate::wallet::WalletTransparentCoin::Pq(_)));
+        let transparent_change_outputs = self
+            .balance()
+            .proposed_change()
+            .iter()
+            .filter(|change| change.output_pool() == PoolType::Transparent)
+            .map(|change| {
+                if pays_pq_change && !change.is_ephemeral() {
+                    pq::OUTPUT_BYTES
+                } else {
+                    P2PKH_STANDARD_OUTPUT_SIZE
+                }
+            })
+            .sum::<usize>();
         let transparent_present = !self.transparent_inputs().is_empty()
             || prior_transparent_input_bytes > 0
             || transparent_payment_outputs > 0

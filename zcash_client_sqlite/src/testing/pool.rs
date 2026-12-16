@@ -86,8 +86,8 @@ pub(crate) fn pay_pq_p2sh_only_address() {
 }
 
 #[cfg(all(feature = "orchard", feature = "pczt-tests"))]
-pub(crate) fn pczt_paying_pq_p2sh_receiver_is_an_error() {
-    zcash_client_backend::data_api::testing::pool::pq_p2sh::pczt_paying_pq_p2sh_receiver_is_an_error(
+pub(crate) fn pczt_pays_pq_p2sh_receiver() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::pczt_pays_pq_p2sh_receiver(
         TestDbFactory::default(),
         BlockCache::new(),
     )

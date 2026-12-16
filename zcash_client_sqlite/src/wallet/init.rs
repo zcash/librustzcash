@@ -318,6 +318,8 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         #[cfg(feature = "transparent-inputs")]
         e @ (SqliteClientError::PqReceiverGap { .. }
         | SqliteClientError::PqReceiverMismatch(_)
+        | SqliteClientError::PqSpendingKeyMismatch(_)
+        | SqliteClientError::PqSpendingKeyModeMismatch(_)
         | SqliteClientError::PqReceiverConflict(_)
         | SqliteClientError::PqReceiversNotProvisioned(_)
         | SqliteClientError::PqWindowFull(_)) => WalletMigrationError::Other(Box::new(e)),

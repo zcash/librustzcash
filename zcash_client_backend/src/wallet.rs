@@ -36,7 +36,10 @@ use crate::fees::orchard as orchard_fees;
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    std::time::SystemTime, zcash_keys::keys::transparent::NonHardenedChildIndex,
+    ::transparent::{builder::PqInputInfo, bundle::pq::bonsai},
+    std::time::SystemTime,
+    zcash_keys::keys::transparent::{NonHardenedChildIndex, pq::pq_receiver},
+    zcash_primitives::transaction::TxVersion,
     zcash_script::script,
 };
 
@@ -171,6 +174,12 @@ pub enum Recipient<AccountId> {
     InternalTransparent {
         receiving_account: AccountId,
         recipient_address: TransparentAddress,
+    },
+    /// A ZIP 333 change output sent to a wallet account's external receiver at index zero.
+    #[cfg(feature = "transparent-inputs")]
+    InternalPq {
+        receiving_account: AccountId,
+        receiver: PqP2shReceiver,
     },
     /// A shielded output recorded against a wallet account. Used for
     /// same-account outputs such as change (`external_address` is `None`) and
@@ -356,6 +365,8 @@ pub struct WalletTransparentOutput<AccountId> {
     /// The known serialized input size for this output, if available.
     /// This is set for P2SH outputs where the redeem script is known.
     known_input_size: Option<usize>,
+    #[cfg(feature = "transparent-inputs")]
+    pq_spending_key: Option<(bonsai::PublicKey, bonsai::KeyMode)>,
 }
 
 impl<AccountId> WalletTransparentOutput<AccountId> {
@@ -382,6 +393,8 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
                 recipient: TransparentReceiver::Legacy(recipient_address),
                 funding_account,
                 known_input_size: None,
+                #[cfg(feature = "transparent-inputs")]
+                pq_spending_key: None,
             })
     }
 
@@ -409,6 +422,8 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             recipient: TransparentReceiver::PqP2sh(receiver),
             funding_account,
             known_input_size: None,
+            #[cfg(feature = "transparent-inputs")]
+            pq_spending_key: None,
         })
     }
 
@@ -432,6 +447,8 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             recipient: TransparentReceiver::PqP2sh(receiver),
             funding_account,
             known_input_size: None,
+            #[cfg(feature = "transparent-inputs")]
+            pq_spending_key: None,
         }
     }
 
@@ -462,7 +479,47 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
             recipient: self.recipient,
             funding_account: None,
             known_input_size: self.known_input_size,
+            pq_spending_key: self.pq_spending_key,
         }
+    }
+
+    /// Attaches single-key spending data to a ZIP 333 output and sets its serialized input size.
+    ///
+    /// Returns `None` unless the public key matches the output's receiver and the outpoint
+    /// can be spent. `mode` is the account's key derivation mode.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn with_pq_spending_key(
+        mut self,
+        public_key: bonsai::PublicKey,
+        mode: bonsai::KeyMode,
+    ) -> Option<Self> {
+        if self.recipient != TransparentReceiver::from(pq_receiver(&public_key)) {
+            return None;
+        }
+        self.pq_spending_key = Some((public_key, mode));
+        let input = self.pq_input()?;
+        if let transparent_fees::InputSize::Pq(size) =
+            transparent_fees::InputView::serialized_size(&input, TxVersion::V7)
+        {
+            Some(self.with_known_input_size(size))
+        } else {
+            None
+        }
+    }
+
+    #[cfg(feature = "pczt")]
+    pub(crate) fn pq_spending_key(&self) -> Option<(bonsai::PublicKey, bonsai::KeyMode)> {
+        self.pq_spending_key
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) fn pq_input(&self) -> Option<PqInputInfo<Zatoshis>> {
+        let (public_key, _) = self.pq_spending_key?;
+        let WalletTransparentCoin::Pq(coin) = &self.coin else {
+            return None;
+        };
+        let body = pq::SpendBody::SingleKey(public_key).to_body();
+        PqInputInfo::from_parts(self.outpoint.clone(), coin.clone(), body).ok()
     }
 
     /// Sets the known serialized input size for this output.

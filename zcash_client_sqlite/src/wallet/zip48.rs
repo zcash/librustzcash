@@ -2759,8 +2759,9 @@ pub(crate) mod tests {
 
     #[test]
     #[cfg(feature = "pczt-tests")]
-    fn pq_pczt_rejection_does_not_reserve_transparent_change() {
-        let (mut st, account) = funded_zip48_account_on(&testnet_2_of_3_fvk(), nu8_network());
+    fn pq_pczt_reserves_zip48_transparent_change() {
+        let fvk = testnet_2_of_3_fvk();
+        let (mut st, account) = funded_zip48_account_on(&fvk, nu8_network());
         let recipient = EncodedUa::try_from_items(
             Revision::R2,
             vec![Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
@@ -2785,17 +2786,29 @@ pub(crate) mod tests {
             TransparentChangePolicy::TransparentChangeFromTransparentInputs,
         )
         .unwrap();
-        assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
-        assert!(change_value(&proposal) > Zatoshis::ZERO);
-        assert_matches!(
-            st.create_pczt_from_proposal::<Infallible, _, Infallible>(
+        let exp_change_value = change_value(&proposal);
+        assert!(exp_change_value > Zatoshis::ZERO);
+        let exp_change_address = fvk
+            .derive_address(zip32::Scope::Internal, NonHardenedChildIndex::ZERO)
+            .0;
+        let exp_change = TxOut::new(exp_change_value, exp_change_address.script().into());
+
+        let pczt = st
+            .create_pczt_from_proposal::<Infallible, _, Infallible>(
                 account,
                 OvkPolicy::Discard,
                 &proposal,
                 None,
-            ),
-            Err(Error::Pczt(PcztError::PqReceiverNotSupported))
-        );
+            )
+            .unwrap();
+        let effects = pczt.into_effects().unwrap();
+        assert_eq!(effects.version(), TxVersion::V7);
+        let bundle = effects.transparent_bundle().unwrap();
+        assert_eq!(bundle.vout(), &[exp_change]);
+        assert_eq!(bundle.pq_outputs().len(), 1);
+
+        // Drafting the PCZT reserves its change address; the next reservation skips index zero.
+        let exp_next_index = child_index(1);
         let reserved = st
             .wallet_mut()
             .reserve_next_n_internal_addresses(account, SINGLE_ADDRESS, TransactionExpiry::NEVER)
@@ -2806,8 +2819,8 @@ pub(crate) mod tests {
                 metadata.source(),
                 TransparentAddressSource::Zip48 {
                     scope: zip32::Scope::Internal,
-                    address_index: NonHardenedChildIndex::ZERO,
-                }
+                    address_index,
+                } if *address_index == exp_next_index
             )
         );
     }

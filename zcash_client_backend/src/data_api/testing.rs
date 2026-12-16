@@ -12,7 +12,10 @@ use std::{
 };
 
 #[cfg(all(test, feature = "transparent-inputs"))]
-use {std::cell::RefCell, zcash_primitives::transaction::TxVersion};
+use {
+    std::cell::RefCell,
+    zcash_primitives::transaction::{TxVersion, fees::transparent as transparent_fees},
+};
 
 #[cfg(feature = "pczt")]
 use super::wallet::{create_pczt_from_proposal, extract_and_store_transaction_from_pczt};
@@ -43,7 +46,7 @@ use {
     crate::{data_api::locking::LockRequest, fees::zip317, wallet::TransparentAddressMetadata},
     ::transparent::{
         address::{Script, TransparentAddress},
-        bundle::OutPoint,
+        bundle::{OutPoint, pq::bonsai},
     },
     zcash_address::unified::PqP2shReceiver,
     zcash_keys::{
@@ -3645,6 +3648,15 @@ impl WalletRead for MockWalletDb {
     }
 
     #[cfg(feature = "transparent-inputs")]
+    fn get_pq_receiver_for_index(
+        &self,
+        _account: Self::AccountId,
+        _index: PqKeyIndex,
+    ) -> Result<Option<PqP2shReceiver>, Self::Error> {
+        Ok(None)
+    }
+
+    #[cfg(feature = "transparent-inputs")]
     fn get_transparent_balances(
         &self,
         _account: Self::AccountId,
@@ -3959,6 +3971,17 @@ impl WalletWrite for MockWalletDb {
         _receivers: &[PqP2shReceiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         Ok(())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn register_pq_spending_key(
+        &mut self,
+        _account: <Self as WalletRead>::AccountId,
+        _index: PqKeyIndex,
+        _public_key: bonsai::PublicKey,
+        _mode: bonsai::KeyMode,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        Err(())
     }
 
     #[cfg(feature = "zip-48")]
@@ -4443,9 +4466,57 @@ impl InputSource for FixedNotes {
                 break;
             }
             if output.recipient_account() == Some(&account)
-                && address_allow_list.is_none_or(|allowed| allowed.contains(&output.recipient()))
+                && address_allow_list.map_or_else(
+                    || matches!(output.recipient(), TransparentReceiver::Legacy(_)),
+                    |allowed| allowed.contains(&output.recipient()),
+                )
             {
                 // This gather ignores fees: the proposal loop must retry with a higher target.
+                total = (total + output.value()).unwrap();
+                selected.push(output.clone());
+            }
+        }
+        Ok(selected)
+    }
+
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    fn select_spendable_pq_outputs(
+        &self,
+        account: Self::AccountId,
+        _target_height: TargetHeight,
+        _confirmations_policy: ConfirmationsPolicy,
+        _output_filter: CoinbaseFilter,
+        receivers: Option<&[TransparentReceiver]>,
+        exclude: &std::collections::BTreeSet<OutPoint>,
+        target_value: TargetValue,
+        max_input_bytes: usize,
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        let transparent = self
+            .transparent
+            .as_ref()
+            .ok_or(FixedNotesError::Unsupported)?;
+        transparent
+            .gathers
+            .borrow_mut()
+            .push(receivers.map(<[_]>::to_vec));
+        let mut selected = vec![];
+        let mut total = Zatoshis::ZERO;
+        let mut remaining_bytes = max_input_bytes;
+        for output in &transparent.outputs {
+            if matches!(target_value, TargetValue::AtLeast(target) if total >= target) {
+                break;
+            }
+            if output.recipient_account() == Some(&account)
+                && matches!(output.recipient(), TransparentReceiver::PqP2sh(_))
+                && receivers.is_none_or(|allowed| allowed.contains(&output.recipient()))
+                && !exclude.contains(output.outpoint())
+                && let transparent_fees::InputSize::Pq(size) =
+                    transparent_fees::InputView::serialized_size(output, TxVersion::V7)
+                && let Some(remaining) = remaining_bytes.checked_sub(size)
+            {
+                remaining_bytes = remaining;
+                // As in the legacy mock, the proposal loop supplies any additional fee bound.
                 total = (total + output.value()).unwrap();
                 selected.push(output.clone());
             }

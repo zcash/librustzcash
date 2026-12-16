@@ -142,7 +142,10 @@ use zcash_client_backend::{
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::wallet::transparent::ephemeral::schedule_ephemeral_address_checks,
-    ::transparent::{address::TransparentAddress, bundle::OutPoint},
+    ::transparent::{
+        address::TransparentAddress,
+        bundle::{OutPoint, pq::bonsai},
+    },
     ReceiverRequirement::*,
     std::time::SystemTime,
     zcash_address::unified::PqP2shReceiver,
@@ -1207,13 +1210,10 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
         output_filter: CoinbaseFilter,
         lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
-        let Some(address) = address.legacy() else {
-            return Ok(vec![]);
-        };
-        wallet::transparent::get_spendable_transparent_outputs(
+        wallet::transparent::get_spendable_transparent_outputs_for_addresses(
             self.conn.borrow(),
             &self.params,
-            address,
+            std::slice::from_ref(address),
             target_height,
             confirmations_policy,
             output_filter,
@@ -1230,14 +1230,10 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
         output_filter: CoinbaseFilter,
         lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
-        let legacy_addresses = addresses
-            .iter()
-            .filter_map(|addr| addr.legacy().copied())
-            .collect::<Vec<_>>();
         wallet::transparent::get_spendable_transparent_outputs_for_addresses(
             self.conn.borrow(),
             &self.params,
-            &legacy_addresses,
+            addresses,
             target_height,
             confirmations_policy,
             output_filter,
@@ -1252,14 +1248,10 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
         target_height: TargetHeight,
         output_filter: CoinbaseFilter,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
-        let legacy_addresses = addresses
-            .iter()
-            .filter_map(|addr| addr.legacy().copied())
-            .collect::<Vec<_>>();
         wallet::transparent::get_immature_coinbase_outputs_for_addresses(
             self.conn.borrow(),
             &self.params,
-            &legacy_addresses,
+            addresses,
             target_height,
             output_filter,
         )
@@ -1279,13 +1271,6 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
         fee_rule: &StandardFeeRule,
         lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
-        // A PQ-only allow list becomes an empty restriction, never an unrestricted gather.
-        let legacy_allow_list = address_allow_list.map(|addrs| {
-            addrs
-                .iter()
-                .filter_map(|addr| addr.legacy().copied())
-                .collect::<Vec<_>>()
-        });
         wallet::transparent::select_spendable_transparent_outputs(
             self.conn.borrow(),
             &self.params,
@@ -1294,10 +1279,41 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             tx_version,
             confirmations_policy,
             output_filter,
-            legacy_allow_list.as_deref(),
+            address_allow_list,
             target_value,
-            max_inputs,
+            wallet::transparent::GatherLimit::Count(max_inputs),
+            &std::collections::BTreeSet::new(),
             fee_rule,
+            lock_filter,
+        )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn select_spendable_pq_outputs(
+        &self,
+        account: Self::AccountId,
+        target_height: TargetHeight,
+        confirmations_policy: ConfirmationsPolicy,
+        output_filter: CoinbaseFilter,
+        receivers: Option<&[TransparentReceiver]>,
+        exclude: &std::collections::BTreeSet<OutPoint>,
+        target_value: TargetValue,
+        max_input_bytes: usize,
+        lock_filter: LockFilter<'_>,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        wallet::transparent::select_spendable_transparent_outputs(
+            self.conn.borrow(),
+            &self.params,
+            account,
+            target_height,
+            zcash_primitives::transaction::TxVersion::V7,
+            confirmations_policy,
+            output_filter,
+            receivers,
+            target_value,
+            wallet::transparent::GatherLimit::PqBytes(max_input_bytes),
+            exclude,
+            &StandardFeeRule::Zip317,
             lock_filter,
         )
     }
@@ -1677,6 +1693,15 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
     }
 
     #[cfg(feature = "transparent-inputs")]
+    fn get_pq_receiver_for_index(
+        &self,
+        account: Self::AccountId,
+        index: PqKeyIndex,
+    ) -> Result<Option<PqP2shReceiver>, Self::Error> {
+        wallet::transparent::pq::receiver_for_index(self.conn.borrow(), account, index)
+    }
+
+    #[cfg(feature = "transparent-inputs")]
     fn get_ephemeral_transparent_receivers(
         &self,
         account: Self::AccountId,
@@ -1716,16 +1741,23 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         account: Self::AccountId,
         address: &TransparentReceiver,
     ) -> Result<Option<TransparentAddressMetadata>, Self::Error> {
-        let Some(address) = address.legacy() else {
-            return Ok(None);
-        };
-        wallet::transparent::get_transparent_address_metadata(
-            self.conn.borrow(),
-            &self.params,
-            &self.gap_limits,
-            account,
-            address,
-        )
+        match address {
+            TransparentReceiver::Legacy(address) => {
+                wallet::transparent::get_transparent_address_metadata(
+                    self.conn.borrow(),
+                    &self.params,
+                    &self.gap_limits,
+                    account,
+                    address,
+                )
+            }
+            TransparentReceiver::PqP2sh(receiver) => wallet::transparent::pq::address_metadata(
+                self.conn.borrow(),
+                account,
+                receiver,
+                self.gap_limits.pq_external(),
+            ),
+        }
     }
 
     #[cfg(feature = "transparent-inputs")]
@@ -1746,11 +1778,15 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
             &legacy,
         )?;
         let mut legacy_metadata = legacy_metadata.into_iter();
-        let metadata = addresses
+        addresses
             .iter()
-            .map(|addr| addr.legacy().and_then(|_| legacy_metadata.next().flatten()))
-            .collect();
-        Ok(metadata)
+            .map(|addr| match addr {
+                TransparentReceiver::Legacy(_) => Ok(legacy_metadata.next().flatten()),
+                TransparentReceiver::PqP2sh(_) => {
+                    self.get_transparent_address_metadata(account, addr)
+                }
+            })
+            .collect()
     }
 
     #[cfg(feature = "zip-48")]
@@ -2335,6 +2371,17 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         receivers: &[PqP2shReceiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         self.transactionally(|wdb| wdb.store_pq_p2sh_receivers(account_id, start, receivers))
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn register_pq_spending_key(
+        &mut self,
+        account: <Self as WalletRead>::AccountId,
+        index: PqKeyIndex,
+        public_key: bonsai::PublicKey,
+        mode: bonsai::KeyMode,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| wdb.register_pq_spending_key(account, index, public_key, mode))
     }
 
     #[cfg(feature = "zip-48")]
@@ -2997,6 +3044,24 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             account_ref,
             start,
             receivers,
+        )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn register_pq_spending_key(
+        &mut self,
+        account: <Self as WalletRead>::AccountId,
+        index: PqKeyIndex,
+        public_key: bonsai::PublicKey,
+        mode: bonsai::KeyMode,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        let account = wallet::get_account_ref(self.conn.0, account)?;
+        wallet::transparent::pq::register_spending_key(
+            self.conn.0,
+            account,
+            index,
+            public_key,
+            mode,
         )
     }
 

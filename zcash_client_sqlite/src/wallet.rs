@@ -4283,6 +4283,55 @@ pub(crate) fn store_transaction_to_be_sent<P: consensus::Parameters>(
                     transparent::GapAdvance::Immediate,
                 )?;
             }
+            #[cfg(feature = "transparent-inputs")]
+            Recipient::InternalPq {
+                receiving_account,
+                receiver,
+            } => {
+                let output_index =
+                    u32::try_from(output.output_index()).expect("output index fits into a u32");
+                let coin = sent_tx
+                    .tx()
+                    .transparent_bundle()
+                    .and_then(|bundle| bundle.output(output_index))
+                    .and_then(|output| output.pq())
+                    .ok_or_else(|| {
+                        SqliteClientError::CorruptedData(
+                            "ZIP 333 change metadata has no corresponding PQ output".to_string(),
+                        )
+                    })?;
+                if transparent::pq::receiver_for_index(conn, *receiving_account, PqKeyIndex::ZERO)?
+                    != Some(*receiver)
+                {
+                    return Err(SqliteClientError::CorruptedData(
+                        "ZIP 333 change does not pay the account's first receiver".to_string(),
+                    ));
+                }
+                let outpoint = OutPoint::new(sent_tx.tx().txid().into(), output_index);
+                let change = WalletTransparentOutput::from_pq_parts(
+                    outpoint,
+                    coin.clone(),
+                    *receiver,
+                    None,
+                    Some(*receiving_account),
+                    None,
+                    Some(*sent_tx.funding_account()),
+                )
+                .ok_or_else(|| {
+                    SqliteClientError::CorruptedData(
+                        "ZIP 333 change metadata does not match the output".to_string(),
+                    )
+                })?;
+                transparent::put_transparent_output(
+                    conn,
+                    params,
+                    gap_limits,
+                    &change,
+                    sent_tx.target_height().into(),
+                    true,
+                    transparent::GapAdvance::Immediate,
+                )?;
+            }
         }
     }
 
@@ -6069,6 +6118,20 @@ fn recipient_params<P: consensus::Parameters>(
             Ok((
                 from_account_id,
                 Some(recipient_address.encode(_params)),
+                Some(to_account),
+                PoolType::TRANSPARENT,
+            ))
+        }
+        #[cfg(feature = "transparent-inputs")]
+        Recipient::InternalPq {
+            receiving_account,
+            receiver,
+        } => {
+            let to_account = get_account_ref(conn, *receiving_account)?;
+            let address = Address::from(TransparentReceiver::from(*receiver)).encode(_params);
+            Ok((
+                from_account_id,
+                Some(address),
                 Some(to_account),
                 PoolType::TRANSPARENT,
             ))

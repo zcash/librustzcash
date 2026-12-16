@@ -53,6 +53,9 @@ use crate::{
 };
 
 #[cfg(feature = "transparent-inputs")]
+use transparent::bundle::pq::bonsai;
+
+#[cfg(feature = "transparent-inputs")]
 use {
     crate::TransparentAddressMetadata,
     ::transparent::{address::TransparentAddress, bundle::OutPoint},

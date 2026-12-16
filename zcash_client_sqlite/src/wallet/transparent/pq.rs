@@ -9,16 +9,24 @@
 use std::{collections::BTreeSet, num::NonZeroU32, ops::RangeInclusive};
 
 use rusqlite::{OptionalExtension, named_params};
+use transparent::bundle::pq::bonsai::{KeyMode, PublicKey};
 use zcash_address::unified::PqP2shReceiver;
-use zcash_client_backend::data_api::{
-    Account as _, OutputStatusFilter, TransactionDataRequest, TransactionStatusFilter,
-    TransactionsInvolvingAddress,
+use zcash_client_backend::{
+    data_api::{
+        Account as _, OutputStatusFilter, TransactionDataRequest, TransactionStatusFilter,
+        TransactionsInvolvingAddress,
+    },
+    wallet::{Exposure, GapMetadata, TransparentAddressMetadata},
 };
 use zcash_keys::{
     address::{TransparentReceiver, UnifiedAddress},
     keys::{
         AddressGenerationError, UnifiedIncomingViewingKey,
-        transparent::{gap_limits::GapLimits, pq::PqKeyIndex, window::Window},
+        transparent::{
+            gap_limits::GapLimits,
+            pq::{PqKeyIndex, pq_receiver},
+            window::Window,
+        },
     },
 };
 use zcash_protocol::consensus::{self, BlockHeight};
@@ -372,6 +380,122 @@ pub(crate) fn account_for_first_receiver(
     Ok(account_id)
 }
 
+pub(crate) fn receiver_for_index(
+    conn: &rusqlite::Connection,
+    account: AccountUuid,
+    index: PqKeyIndex,
+) -> Result<Option<PqP2shReceiver>, SqliteClientError> {
+    let encoded: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT addresses.cached_pq_p2sh_receiver FROM addresses
+             JOIN accounts ON accounts.id = addresses.account_id
+             WHERE accounts.uuid = :account
+             AND addresses.key_scope = :key_scope
+             AND addresses.pq_key_index = :index",
+            named_params![
+                ":account": account.0,
+                ":key_scope": KeyScope::PqExternal.encode(),
+                ":index": index.to_u32(),
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    encoded.as_deref().map(decode_receiver).transpose()
+}
+
+pub(crate) fn address_metadata(
+    conn: &rusqlite::Connection,
+    account: AccountUuid,
+    receiver: &PqP2shReceiver,
+    gap_limit: NonZeroU32,
+) -> Result<Option<TransparentAddressMetadata>, SqliteClientError> {
+    let receiver = receiver.to_bytes();
+    let row = conn
+        .query_row(
+            "SELECT addresses.account_id, pq_key_index, exposed_at_height,
+                    transparent_receiver_next_check_time
+             FROM addresses JOIN accounts ON accounts.id = addresses.account_id
+             WHERE accounts.uuid = :account AND cached_pq_p2sh_receiver = :receiver",
+            named_params![":account": account.0, ":receiver": receiver.as_slice()],
+            |row| {
+                let account = row.get(0).map(AccountRef)?;
+                let index = row.get::<_, i64>(1)?;
+                let exposure = row.get::<_, Option<u32>>(2)?;
+                let next_check = row.get::<_, Option<i64>>(3)?;
+                Ok((account, index, exposure, next_check))
+            },
+        )
+        .optional()?;
+    let Some((account, index, exposed_at, next_check)) = row else {
+        return Ok(None);
+    };
+    let index = decode_key_index::<PqKeyIndex>(index)?;
+    let exposure = match exposed_at {
+        None => Exposure::Unknown,
+        Some(height) => {
+            let gap_metadata = match watch_window(conn, account, gap_limit)? {
+                Some(window) if index > window.last() => GapMetadata::BeyondGap {
+                    gap_limit: gap_limit.get(),
+                },
+                Some(window) if index >= window.start() => GapMetadata::InGap {
+                    gap_position: index.to_u32() - window.start().to_u32(),
+                    gap_limit: gap_limit.get(),
+                },
+                _ => GapMetadata::GapRecoverable {
+                    gap_limit: gap_limit.get(),
+                },
+            };
+            Exposure::Exposed {
+                at_height: BlockHeight::from(height),
+                gap_metadata,
+            }
+        }
+    };
+    let next_check = next_check.map(decode_epoch_seconds).transpose()?;
+    Ok(Some(TransparentAddressMetadata::pq_p2sh(
+        index, exposure, next_check,
+    )))
+}
+
+pub(crate) fn register_spending_key(
+    conn: &rusqlite::Transaction<'_>,
+    account: AccountRef,
+    index: PqKeyIndex,
+    public_key: PublicKey,
+    mode: KeyMode,
+) -> Result<(), SqliteClientError> {
+    let receiver = pq_receiver(&public_key).to_bytes();
+    let mode_conflicts: bool = conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM addresses
+             WHERE account_id = :account AND pq_key_mode <> :mode
+         )",
+        named_params![":account": account.0, ":mode": mode.to_byte()],
+        |row| row.get(0),
+    )?;
+    if mode_conflicts {
+        return Err(SqliteClientError::PqSpendingKeyModeMismatch(index));
+    }
+
+    let updated = conn.execute(
+        "UPDATE addresses SET pq_public_key = :key, pq_key_mode = :mode
+         WHERE account_id = :account AND pq_key_index = :index
+         AND cached_pq_p2sh_receiver = :receiver
+         AND (pq_public_key IS NULL OR pq_public_key = :key)",
+        named_params![
+            ":account": account.0,
+            ":index": index.to_u32(),
+            ":receiver": receiver.as_slice(),
+            ":key": public_key.as_bytes().as_slice(),
+            ":mode": mode.to_byte(),
+        ],
+    )?;
+    if updated == 0 {
+        return Err(SqliteClientError::PqSpendingKeyMismatch(index));
+    }
+    Ok(())
+}
+
 /// Returns the wallet account that stores `receiver`, if any.
 pub(crate) fn account_for_receiver(
     conn: &rusqlite::Connection,
@@ -694,10 +818,9 @@ mod tests {
     use zcash_client_backend::{
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, Balance, CoinbaseFilter,
-            InputSource as _, OutputStatusFilter, SentTransaction, SentTransactionOutput,
-            TargetValue, TransactionDataRequest, TransactionStatusFilter,
-            TransactionsInvolvingAddress, TransparentKeyOrigin, WalletRead, WalletTest as _,
-            WalletWrite,
+            InputSource, OutputStatusFilter, SentTransaction, SentTransactionOutput, TargetValue,
+            TransactionDataRequest, TransactionStatusFilter, TransactionsInvolvingAddress,
+            TransparentKeyOrigin, WalletRead, WalletTest as _, WalletWrite,
             testing::{TestBuilder, TestState},
             wallet::{
                 ConfirmationsPolicy, TargetHeight, decrypt_and_store_transaction,
@@ -749,10 +872,49 @@ mod tests {
 
     #[cfg(feature = "pq-transparent-tests")]
     use {
+        crate::testing::db::{test_clock, test_rng},
+        core::convert::Infallible,
+        sapling::prover::mock::{MockOutputProver, MockSpendProver},
         secrecy::{ExposeSecret, SecretVec},
-        transparent::bundle::pq::{Scheme, bonsai::KeyMode},
-        zcash_keys::keys::transparent::pq::{PqKeyOrigin, SeedPqSigner, pq_receiver},
+        std::num::NonZeroU32,
+        transparent::bundle::pq::{
+            Scheme,
+            bonsai::{KeyMode, PublicKey},
+        },
+        zcash_client_backend::{
+            data_api::{
+                OutputLockStore,
+                error::Error,
+                wallet::{
+                    SpendingKeys, create_proposed_transactions,
+                    input_selection::{
+                        GreedyInputSelector, LockedInputPolicy, SpendPolicy, TransparentSpendPolicy,
+                    },
+                },
+            },
+            fees::{DustOutputPolicy, TransparentChangePolicy, zip317::SingleOutputChangeStrategy},
+            proposal::Proposal,
+            proto::proposal,
+            wallet::{LockOwner, OutputRef, OvkPolicy},
+        },
+        zcash_keys::keys::transparent::pq::{PqKeyOrigin, PqSignError, SeedPqSigner, pq_receiver},
+        zcash_primitives::transaction::fees::{
+            transparent::{
+                InputSize, InputView,
+                testing::{NU8_SINGLE_KEY_INPUT_ACTIONS, SINGLE_KEY_INPUT_BYTES},
+            },
+            zip317::marginal_fee,
+        },
+        zcash_protocol::{ShieldedPool, consensus::NetworkUpgrade, value::BalanceError},
         zip32::Scope,
+        zip321::{Payment, TransactionRequest},
+    };
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
+    use {
+        pczt::roles::{signer::Signer, updater::Updater},
+        zcash_client_backend::data_api::wallet::extract_and_store_transaction_from_pczt,
+        zcash_protocol::constants::V7_TX_VERSION,
     };
 
     type TestStateT = TestState<BlockCache, TestDb, LocalNetwork>;
@@ -2434,6 +2596,31 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(16))]
 
         #[test]
+        fn pq_receiver_lookup_uses_the_requested_index(receivers in arb_distinct_receivers()) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            let [exp_first, exp_second, _] = receivers;
+            let second_index = index(1);
+            let unprovisioned_index = index(2);
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[exp_first, exp_second])
+                .unwrap();
+
+            let wallet = st.wallet();
+            let first = wallet
+                .get_pq_receiver_for_index(account, PqKeyIndex::ZERO)
+                .unwrap();
+            let second = wallet.get_pq_receiver_for_index(account, second_index).unwrap();
+            let unprovisioned = wallet
+                .get_pq_receiver_for_index(account, unprovisioned_index)
+                .unwrap();
+
+            prop_assert_eq!(first, Some(exp_first));
+            prop_assert_eq!(second, Some(exp_second));
+            prop_assert_eq!(unprovisioned, None);
+        }
+
+        #[test]
         fn reimport_of_a_prefix_of_the_list_is_accepted(
             exp_list in arb_distinct_pq_p2sh_receivers(),
             prefix_end in any::<prop::sample::Index>(),
@@ -3295,6 +3482,593 @@ mod tests {
                 complete_request(st, request);
             }
         }
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    struct PqSpendFixture {
+        state: TestStateT,
+        account: AccountUuid,
+        change_key: PublicKey,
+        paid_key: PublicKey,
+        paid_origin: PqKeyOrigin,
+        outpoint: OutPoint,
+        value: Zatoshis,
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    impl PqSpendFixture {
+        // The payment uses index one so that returning change to the spent receiver fails.
+        const PAID_INDEX: u32 = 1;
+        const RECEIPT: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+        const PAYMENT: Zatoshis = Zatoshis::const_from_u64(200_000);
+
+        fn receive() -> Self {
+            let mut fixture = Self::receive_unregistered();
+            fixture
+                .state
+                .wallet_mut()
+                .register_pq_spending_key(
+                    fixture.account,
+                    fixture.paid_origin.index(),
+                    fixture.paid_key,
+                    KeyMode::Regular,
+                )
+                .unwrap();
+            fixture
+                .state
+                .wallet_mut()
+                .register_pq_spending_key(
+                    fixture.account,
+                    PqKeyIndex::ZERO,
+                    fixture.change_key,
+                    KeyMode::Regular,
+                )
+                .unwrap();
+            fixture
+        }
+
+        fn receive_unregistered() -> Self {
+            const ACTIVATION_HEIGHT: BlockHeight = BlockHeight::from_u32(100_000);
+            let params = LocalNetwork::new(&[(NetworkUpgrade::Nu8, ACTIVATION_HEIGHT)]).unwrap();
+            let limits = GapLimits::default();
+            let limits = GapLimits::new(
+                limits.external(),
+                limits.internal(),
+                limits.ephemeral(),
+                NonZeroU32::new(Self::PAID_INDEX + 1).unwrap(),
+            );
+            let mut state = TestBuilder::new()
+                .with_network(params)
+                .with_gap_limits(limits)
+                .with_data_store_factory(TestDbFactory::default())
+                .with_block_cache(BlockCache::new())
+                .with_account_from_sapling_activation(BlockHash([0; 32]))
+                .build();
+            let (height, _) = state.generate_empty_block();
+            state.scan_cached_blocks(height, 1);
+
+            let account = state.test_account().unwrap();
+            let zip32_account = account
+                .account()
+                .source()
+                .key_derivation()
+                .unwrap()
+                .account_index();
+            let account = account.id();
+            let signer = Self::signer(&state);
+            let origin = |i| {
+                PqKeyOrigin::zip333(
+                    params.network_type(),
+                    zip32_account,
+                    Scope::External,
+                    i,
+                    Scheme::BONSAI,
+                    KeyMode::Regular,
+                )
+            };
+            let change_key = signer.public_key(&origin(PqKeyIndex::ZERO)).unwrap();
+            let paid_index = index(Self::PAID_INDEX);
+            let paid_origin = origin(paid_index);
+            let paid_key = signer.public_key(&paid_origin).unwrap();
+            let change_receiver = pq_receiver(&change_key);
+            let paid_receiver = pq_receiver(&paid_key);
+            let receivers = [change_receiver, paid_receiver];
+            state
+                .wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &receivers)
+                .unwrap();
+            let coin = pq::Output::new(
+                Self::RECEIPT,
+                Scheme::BONSAI,
+                pq::Commitment::from_bytes(*paid_receiver.commitment()),
+            );
+            // A preceding legacy output makes the first PQ output's shared index nonzero.
+            let legacy = TxOut::new(
+                Self::PAYMENT,
+                TransparentAddress::PublicKeyHash([1; 20]).script().into(),
+            );
+            let receipt =
+                pq_input_transaction(OutPoint::new([2; 32], 0), vec![legacy], vec![coin], height);
+            let output_index = receipt
+                .transparent_bundle()
+                .unwrap()
+                .pq_output_index(0)
+                .unwrap();
+            let outpoint = OutPoint::new(receipt.txid().into(), output_index);
+            serve_pq_history(&mut state, &[(paid_receiver, height, &receipt)]);
+            Self {
+                state,
+                account,
+                change_key,
+                paid_key,
+                paid_origin,
+                outpoint,
+                value: Self::RECEIPT,
+            }
+        }
+
+        fn signer(state: &TestStateT) -> SeedPqSigner {
+            SeedPqSigner::new(SecretVec::new(
+                state.test_seed().unwrap().expose_secret().clone(),
+            ))
+            .unwrap()
+        }
+
+        fn payment_receiver() -> PqP2shReceiver {
+            receiver(255)
+        }
+
+        fn proposal(&mut self) -> Proposal<StandardFeeRule, <TestDb as InputSource>::NoteRef> {
+            let params = *self.state.network();
+            let pq_address = Address::from(TransparentReceiver::from(Self::payment_receiver()));
+            let legacy_address = Address::Transparent(TransparentAddress::PublicKeyHash([3; 20]));
+            let request = TransactionRequest::new(vec![
+                Payment::without_memo(pq_address.to_zcash_address(&params), Self::PAYMENT),
+                Payment::without_memo(legacy_address.to_zcash_address(&params), Self::PAYMENT),
+            ])
+            .unwrap();
+            let change_strategy = SingleOutputChangeStrategy::new(
+                StandardFeeRule::Zip317,
+                None,
+                ShieldedPool::Sapling,
+                DustOutputPolicy::default(),
+            )
+            .with_transparent_change_policy(TransparentChangePolicy::TransparentChangeAllowed);
+            let spend = SpendPolicy::shielded_pools([])
+                .with_transparent(TransparentSpendPolicy::any_account_pq_receiver());
+            let proposal = self
+                .state
+                .propose_transfer_with_policy(
+                    self.account,
+                    &GreedyInputSelector::new(),
+                    &change_strategy,
+                    request,
+                    ConfirmationsPolicy::MIN,
+                    &spend,
+                )
+                .unwrap();
+            assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+
+            let wire = proposal::Proposal::from_standard_proposal(&proposal);
+            let decoded = wire
+                .try_into_standard_proposal(&params, self.state.wallet())
+                .unwrap();
+            let selected = decoded.steps().head.transparent_inputs();
+            assert_eq!(
+                selected
+                    .iter()
+                    .map(WalletTransparentOutput::outpoint)
+                    .collect::<Vec<_>>(),
+                [&self.outpoint]
+            );
+            assert_eq!(
+                decoded.steps().head.balance().fee_required(),
+                self.expected_fee()
+            );
+            decoded
+        }
+
+        fn expected_fee(&self) -> Zatoshis {
+            let target_height = next_height(&self.state);
+            (marginal_fee(self.state.network(), target_height.into())
+                * NU8_SINGLE_KEY_INPUT_ACTIONS)
+                .unwrap()
+        }
+
+        fn assert_spend(&mut self, txid: TxId) {
+            let params = *self.state.network();
+            let height = BlockHeight::from(next_height(&self.state));
+            let exp_change_receiver = pq_receiver(&self.change_key);
+            let tx = self.state.wallet().get_transaction(txid).unwrap().unwrap();
+            assert_eq!(tx.version(), TxVersion::V7);
+            let bundle = tx.transparent_bundle().unwrap();
+            assert_eq!(
+                bundle
+                    .pq_inputs()
+                    .iter()
+                    .map(pq::Input::prevout)
+                    .collect::<Vec<_>>(),
+                [&self.outpoint]
+            );
+            assert_eq!(bundle.vout().len(), 1);
+            let outputs = bundle.pq_outputs();
+            assert_eq!(outputs.len(), 2);
+            let exp_change = (self.value
+                - (Self::PAYMENT + Self::PAYMENT + self.expected_fee()).unwrap())
+            .unwrap();
+            assert_eq!(outputs[0].value(), Self::PAYMENT);
+            assert_eq!(
+                outputs[0].commitment().as_bytes(),
+                Self::payment_receiver().commitment()
+            );
+            assert_eq!(outputs[1].value(), exp_change);
+            assert_eq!(
+                outputs[1].commitment().as_bytes(),
+                exp_change_receiver.commitment()
+            );
+            assert_eq!(
+                tx.fee_paid(|outpoint| Ok::<_, BalanceError>(
+                    (outpoint == &self.outpoint).then_some(self.value)
+                ))
+                .unwrap(),
+                Some(self.expected_fee())
+            );
+
+            let change_index = bundle.pq_output_index(1).unwrap();
+            let change = OutPoint::new(txid.into(), change_index);
+            let stored =
+                get_wallet_transparent_output(self.state.wallet().conn(), &params, &change, None)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(
+                stored.recipient(),
+                TransparentReceiver::from(exp_change_receiver)
+            );
+            assert_eq!(stored.value(), exp_change);
+            let sent: (u64, u32) = self
+                .state
+                .wallet()
+                .conn()
+                .query_row(
+                    "SELECT SUM(sn.value), COUNT(*) FROM sent_notes sn
+                 JOIN transactions t ON t.id_tx = sn.transaction_id WHERE t.txid = :txid",
+                    named_params![":txid": txid.as_ref()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                sent,
+                (
+                    u64::from((Self::PAYMENT + Self::PAYMENT + exp_change).unwrap()),
+                    3
+                )
+            );
+
+            self.state.wallet_mut().update_chain_tip(height).unwrap();
+            decrypt_and_store_transaction(&params, self.state.wallet_mut(), &tx, Some(height))
+                .unwrap();
+            let next_height = next_height(&self.state);
+            assert!(
+                self.state
+                    .wallet()
+                    .get_unspent_transparent_output(&self.outpoint, next_height)
+                    .unwrap()
+                    .is_none()
+            );
+            let unspent = self
+                .state
+                .wallet()
+                .get_unspent_transparent_output(&change, next_height)
+                .unwrap()
+                .unwrap();
+            assert_eq!(unspent.value(), exp_change);
+        }
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn register_zip333_spending_key_for_existing_receipt() {
+        let PqSpendFixture {
+            mut state,
+            account,
+            change_key,
+            paid_key,
+            paid_origin,
+            outpoint,
+            ..
+        } = PqSpendFixture::receive_unregistered();
+        let paid_index = paid_origin.index();
+        let unknown_index = index(PqSpendFixture::PAID_INDEX + 1);
+        let target_height = next_height(&state);
+        assert!(
+            state
+                .wallet()
+                .get_unspent_transparent_output(&outpoint, target_height)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut register = |index, key, mode| {
+            state
+                .wallet_mut()
+                .register_pq_spending_key(account, index, key, mode)
+        };
+        assert_matches!(
+            register(unknown_index, paid_key, KeyMode::Regular),
+            Err(SqliteClientError::PqSpendingKeyMismatch(i)) if i == unknown_index
+        );
+        assert_matches!(
+            register(paid_index, change_key, KeyMode::Regular),
+            Err(SqliteClientError::PqSpendingKeyMismatch(i)) if i == paid_index
+        );
+        register(paid_index, paid_key, KeyMode::Regular).unwrap();
+        register(paid_index, paid_key, KeyMode::Regular).unwrap();
+        assert_matches!(
+            register(paid_index, change_key, KeyMode::Regular),
+            Err(SqliteClientError::PqSpendingKeyMismatch(i)) if i == paid_index
+        );
+        assert_matches!(
+            register(PqKeyIndex::ZERO, change_key, KeyMode::HighVolume),
+            Err(SqliteClientError::PqSpendingKeyModeMismatch(
+                PqKeyIndex::ZERO
+            ))
+        );
+        register(PqKeyIndex::ZERO, change_key, KeyMode::Regular).unwrap();
+
+        let unspent = state
+            .wallet()
+            .get_unspent_transparent_output(&outpoint, target_height)
+            .unwrap()
+            .unwrap();
+        assert_eq!(unspent.recipient_account(), Some(&account));
+        assert_eq!(
+            unspent.serialized_size(TxVersion::V7),
+            InputSize::Pq(SINGLE_KEY_INPUT_BYTES)
+        );
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn spends_discovered_zip333_coin_and_returns_external_index_zero_change() {
+        let mut fixture = PqSpendFixture::receive();
+        let proposal = fixture.proposal();
+        let params = *fixture.state.network();
+        let usk = fixture.state.test_account().unwrap().usk().clone();
+        let unregistered = PqSpendFixture::signer(&fixture.state);
+        let mut signer = PqSpendFixture::signer(&fixture.state);
+        signer.register(fixture.paid_origin, fixture.paid_key);
+        let mut failing_signer = PqSpendFixture::signer(&fixture.state);
+        let wrong_origin = PqKeyOrigin::zip333(
+            fixture.paid_origin.network(),
+            fixture.paid_origin.account(),
+            Scope::Internal,
+            fixture.paid_origin.index(),
+            fixture.paid_origin.scheme(),
+            fixture.paid_origin.mode(),
+        );
+        failing_signer.register(wrong_origin, fixture.paid_key);
+        let outpoint = fixture.outpoint.clone();
+        let mut execute = |keys: &SpendingKeys| {
+            create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
+                fixture.state.wallet_mut(),
+                &params,
+                &test_clock(),
+                &mut test_rng(),
+                &MockSpendProver,
+                &MockOutputProver,
+                keys,
+                OvkPolicy::Sender,
+                &proposal,
+                None,
+            )
+        };
+        let keys = SpendingKeys::from_unified_spending_key(usk.clone());
+        assert_matches!(execute(&keys), Err(Error::PqSignerNotConfigured));
+        let keys = keys.with_pq_signer(unregistered);
+        assert_matches!(execute(&keys), Err(Error::PqSigningKeyUnavailable(actual)) if actual == outpoint);
+        let keys =
+            SpendingKeys::from_unified_spending_key(usk.clone()).with_pq_signer(failing_signer);
+        assert_matches!(
+            execute(&keys),
+            Err(Error::PqSigner(error))
+                if matches!(error.downcast_ref::<PqSignError>(), Some(PqSignError::Derivation(_)))
+        );
+        let keys = SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer);
+        let txid = execute(&keys).unwrap().head;
+        fixture.assert_spend(txid);
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_gather_honors_budget_confirmations_coinbase_filter_and_locks() {
+        let mut fixture = PqSpendFixture::receive();
+        let target = next_height(&fixture.state);
+        let exp_receiver = TransparentReceiver::from(pq_receiver(&fixture.paid_key));
+        let lock_filter = LockFilter::Policy(&LockedInputPolicy::Exclude);
+        let gather = |state: &TestStateT, budget, confirmations, coinbase, lock_filter| {
+            state
+                .wallet()
+                .select_spendable_pq_outputs(
+                    fixture.account,
+                    target,
+                    confirmations,
+                    coinbase,
+                    Some(&[exp_receiver]),
+                    &BTreeSet::new(),
+                    TargetValue::AllFunds(
+                        zcash_client_backend::data_api::MaxSpendMode::MaxSpendable,
+                    ),
+                    budget,
+                    lock_filter,
+                )
+                .unwrap()
+        };
+        let normal = CoinbaseFilter::NonCoinbaseOnly;
+        let selected = gather(
+            &fixture.state,
+            SINGLE_KEY_INPUT_BYTES,
+            ConfirmationsPolicy::MIN,
+            normal,
+            lock_filter,
+        );
+        assert_eq!(
+            selected
+                .iter()
+                .map(WalletTransparentOutput::outpoint)
+                .collect::<Vec<_>>(),
+            [&fixture.outpoint]
+        );
+        assert!(
+            gather(
+                &fixture.state,
+                SINGLE_KEY_INPUT_BYTES - 1,
+                ConfirmationsPolicy::MIN,
+                normal,
+                lock_filter
+            )
+            .is_empty()
+        );
+        let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+        assert!(
+            gather(
+                &fixture.state,
+                SINGLE_KEY_INPUT_BYTES,
+                two_confirmations,
+                normal,
+                lock_filter
+            )
+            .is_empty()
+        );
+        assert!(
+            gather(
+                &fixture.state,
+                SINGLE_KEY_INPUT_BYTES,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::CoinbaseOnly,
+                lock_filter
+            )
+            .is_empty()
+        );
+
+        let output = OutputRef::new(
+            TxId::from_bytes(*fixture.outpoint.hash()),
+            PoolType::TRANSPARENT,
+            fixture.outpoint.n(),
+        );
+        let owner = LockOwner::random(&mut test_rng());
+        fixture
+            .state
+            .wallet_mut()
+            .lock_outputs(&[output], owner, target.into())
+            .unwrap();
+        assert!(
+            gather(
+                &fixture.state,
+                SINGLE_KEY_INPUT_BYTES,
+                ConfirmationsPolicy::MIN,
+                normal,
+                lock_filter
+            )
+            .is_empty()
+        );
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
+    #[test]
+    fn zip333_pczt_spends_discovered_coin_and_stores_change() {
+        let mut fixture = PqSpendFixture::receive();
+        let proposal = fixture.proposal();
+        let pczt = fixture
+            .state
+            .create_pczt_from_proposal::<Infallible, _, Infallible>(
+                fixture.account,
+                OvkPolicy::Sender,
+                &proposal,
+                None,
+            )
+            .unwrap();
+        assert_eq!(*pczt.global().tx_version(), V7_TX_VERSION);
+        assert_eq!(pczt.transparent().pq_outputs().len(), 2);
+        let mut seed_signer = PqSpendFixture::signer(&fixture.state);
+        let network = fixture.state.network().network_type();
+        let pczt = Updater::new(pczt)
+            .unwrap()
+            .update_transparent_with(|updater| {
+                let input = &updater.bundle().pq_inputs()[0];
+                assert_eq!(
+                    input.body().as_deref(),
+                    Some(fixture.paid_key.single_key_body().as_slice())
+                );
+                assert_eq!(
+                    seed_signer
+                        .register_pczt_origins(network, input.key_origins())
+                        .unwrap(),
+                    [fixture.paid_key]
+                );
+                Ok(())
+            })
+            .unwrap()
+            .finish();
+        let mut signer = Signer::new(pczt).unwrap();
+        signer.sign_pq(&seed_signer).unwrap();
+        let txid = extract_and_store_transaction_from_pczt::<_, <TestDb as InputSource>::NoteRef>(
+            fixture.state.wallet_mut(),
+            &test_clock(),
+            &mut test_rng(),
+            signer.finish(),
+            None,
+            None,
+        )
+        .unwrap();
+        fixture.assert_spend(txid);
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn invalid_zip333_change_rolls_back_sent_transaction_and_spend_link() {
+        let mut fixture = PqSpendFixture::receive();
+        let bad_receiver = PqSpendFixture::payment_receiver();
+        let height = next_height(&fixture.state);
+        let coin = pq::Output::new(
+            PqSpendFixture::PAYMENT,
+            Scheme::BONSAI,
+            pq::Commitment::from_bytes(*bad_receiver.commitment()),
+        );
+        let tx = pq_payment(fixture.outpoint.clone(), coin, height.into());
+        let outputs = [SentTransactionOutput::from_parts(
+            0,
+            Recipient::InternalPq {
+                receiving_account: fixture.account,
+                receiver: bad_receiver,
+            },
+            PqSpendFixture::PAYMENT,
+            None,
+        )];
+        let spent = [fixture.outpoint.clone()];
+        let sent = SentTransaction::new(
+            &tx,
+            time::OffsetDateTime::UNIX_EPOCH,
+            height,
+            fixture.account,
+            &outputs,
+            Zatoshis::ZERO,
+            &spent,
+        );
+        assert_matches!(
+            fixture
+                .state
+                .wallet_mut()
+                .store_transactions_to_be_sent(&[sent]),
+            Err(SqliteClientError::CorruptedData(_))
+        );
+        let wallet = fixture.state.wallet();
+        assert!(wallet.get_transaction(tx.txid()).unwrap().is_none());
+        assert!(
+            wallet
+                .get_unspent_transparent_output(&fixture.outpoint, height)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[cfg(feature = "pq-transparent-tests")]

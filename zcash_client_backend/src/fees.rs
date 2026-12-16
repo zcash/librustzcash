@@ -81,12 +81,14 @@ impl FeeRule for StandardFeeRule {
 /// Change for a transaction with shielded inputs is always returned to a shielded pool,
 /// irrespective of the policy in use.
 ///
-/// Transparent change is sent to the next available internal-scope (change) address of the
-/// spending account: a [BIP 44] P2PKH address, or a [ZIP 48] P2SH multisig address for an
-/// account whose viewing key has a P2SH viewing key item.
+/// If the transaction spends a ZIP 333 coin, transparent change is sent to the spending
+/// account's [ZIP 333] external receiver at index zero. Otherwise, it goes to the spending
+/// account's next available internal-scope address: a [BIP 44] P2PKH address or a [ZIP 48]
+/// P2SH multisig address, according to the account's viewing key.
 ///
 /// [BIP 44]: https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
 /// [ZIP 48]: https://zips.z.cash/zip-0048
+/// [ZIP 333]: https://zips.z.cash/zip-0333
 #[cfg(feature = "transparent-inputs")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TransparentChangePolicy {
@@ -113,8 +115,8 @@ pub enum TransparentChangePolicy {
 /// `ChangeValue` represents either a proposed change output to a shielded pool
 /// (with an optional change memo), or if the "transparent-inputs" feature is
 /// enabled, an output to the transparent pool: either an ephemeral output as
-/// part of a [ZIP 320] transaction pair, or a change output to an
-/// internal-scope (change) transparent address of the wallet.
+/// part of a [ZIP 320] transaction pair, or a change output to a transparent receiver of the
+/// wallet.
 ///
 /// [ZIP 320]: https://zips.z.cash/zip-0320
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,7 +143,7 @@ impl ChangeValue {
     }
 
     /// Constructs a new change value that will be created as a non-ephemeral transparent output
-    /// sent to an internal-scope (change) transparent address of the wallet.
+    /// sent according to [`TransparentChangePolicy`].
     #[cfg(feature = "transparent-inputs")]
     pub fn transparent(value: Zatoshis) -> Self {
         Self(ChangeValueInner::Transparent { value })

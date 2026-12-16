@@ -23,7 +23,7 @@ use crate::{
 };
 
 #[cfg(feature = "transparent-inputs")]
-use ::transparent::address::TransparentAddress;
+use ::transparent::{address::TransparentAddress, bundle::OutPoint};
 
 /// Errors that can occur as a consequence of wallet operations.
 #[derive(Debug)]
@@ -100,6 +100,26 @@ pub enum Error<DataSourceError, CommitmentTreeError, SelectionError, FeeError, C
     /// A proposed transaction cannot be built because it requires spending an input of
     /// a type for which a key required to construct the transaction is not available.
     KeyNotAvailable(PoolType),
+
+    /// A ZIP 333 input lacks the public data needed to construct its spend for this account.
+    #[cfg(feature = "transparent-inputs")]
+    PqSpendingDataUnavailable(OutPoint),
+
+    /// A ZIP 333 input requires a PQ signer, but none was configured.
+    #[cfg(feature = "transparent-inputs")]
+    PqSignerNotConfigured,
+
+    /// The PQ signer does not hold the key for this input.
+    #[cfg(feature = "transparent-inputs")]
+    PqSigningKeyUnavailable(OutPoint),
+
+    /// The PQ signer failed while authorizing the transaction.
+    #[cfg(feature = "transparent-inputs")]
+    PqSigner(Box<dyn error::Error + Send + Sync>),
+
+    /// The account has no provisioned ZIP 333 receiver at external index zero.
+    #[cfg(feature = "transparent-inputs")]
+    PqChangeReceiverUnavailable,
 
     /// A note being spent does not correspond to either the internal or external
     /// full viewing key for an account.
@@ -413,6 +433,25 @@ where
                 f,
                 "A key required for transaction construction was not available for pool type {pool}"
             ),
+            #[cfg(feature = "transparent-inputs")]
+            Error::PqSpendingDataUnavailable(outpoint) => {
+                write!(f, "Spending data unavailable for PQ input {outpoint:?}")
+            }
+            #[cfg(feature = "transparent-inputs")]
+            Error::PqSignerNotConfigured => write!(f, "No PQ signer was configured"),
+            #[cfg(feature = "transparent-inputs")]
+            Error::PqSigningKeyUnavailable(outpoint) => {
+                write!(f, "The signer has no key for PQ input {outpoint:?}")
+            }
+            #[cfg(feature = "transparent-inputs")]
+            Error::PqSigner(e) => write!(f, "The PQ signer failed: {e}"),
+            #[cfg(feature = "transparent-inputs")]
+            Error::PqChangeReceiverUnavailable => {
+                write!(
+                    f,
+                    "The account has no ZIP 333 receiver at external index zero"
+                )
+            }
             Error::NoteMismatch(n) => write!(
                 f,
                 "A note being spent ({n:?}) does not correspond to either the internal or external full viewing key for the provided spending key."
@@ -534,6 +573,8 @@ where
             Error::NoteSelection(e) => Some(e),
             Error::Proposal(e) => Some(e),
             Error::Builder(e) => Some(e),
+            #[cfg(feature = "transparent-inputs")]
+            Error::PqSigner(e) => Some(e.as_ref()),
             #[cfg(feature = "pczt")]
             Error::Pczt(e) => Some(e),
             _ => None,

@@ -349,6 +349,14 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     PqReceiverMismatch(PqKeyIndex),
 
+    /// No receiver at this ZIP 333 index matches the registered spending key.
+    #[cfg(feature = "transparent-inputs")]
+    PqSpendingKeyMismatch(PqKeyIndex),
+
+    /// A ZIP 333 spending key uses a different key mode than the account's registered keys.
+    #[cfg(feature = "transparent-inputs")]
+    PqSpendingKeyModeMismatch(PqKeyIndex),
+
     /// A post-quantum P2SH receiver given for this key index is already stored at another key
     /// index or for another account.
     #[cfg(feature = "transparent-inputs")]
@@ -775,6 +783,18 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::PqReceiverMismatch(index) => write!(
                 f,
                 "The post-quantum P2SH receiver given for key index {} differs from the stored one",
+                index.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqSpendingKeyMismatch(index) => write!(
+                f,
+                "The post-quantum public key does not match a stored receiver at index {}",
+                index.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqSpendingKeyModeMismatch(index) => write!(
+                f,
+                "The post-quantum public key at index {} uses a different mode than the account",
                 index.to_u32()
             ),
             #[cfg(feature = "transparent-inputs")]

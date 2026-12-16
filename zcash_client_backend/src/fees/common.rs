@@ -431,10 +431,22 @@ where
     // transparent change proposed for such an account is rejected below, when the change is
     // known. An earlier rejection would hide insufficient funds and changeless transactions.
     #[cfg(feature = "transparent-inputs")]
-    let transparent_change_size = change_receivers
-        .transparent()
-        .filter(|_| wants_transparent_change)
-        .map(|kind| kind.output_size());
+    let transparent_change_size = wants_transparent_change
+        .then(|| {
+            if transparent_inputs.iter().any(|input| {
+                matches!(
+                    input.serialized_size(tx_version),
+                    transparent::InputSize::Pq(_)
+                )
+            }) {
+                Some(::transparent::bundle::pq::OUTPUT_BYTES)
+            } else {
+                change_receivers
+                    .transparent()
+                    .map(|kind| kind.output_size())
+            }
+        })
+        .flatten();
     #[cfg(not(feature = "transparent-inputs"))]
     let transparent_change_size = None;
 
@@ -905,7 +917,7 @@ where
     );
 
     for change_value in &change {
-        if !can_receive_change(change_receivers, change_value) {
+        if !can_receive_change(change_receivers, change_value, transparent_change_size) {
             return Err(ChangeError::UnsupportedChangePool(
                 change_value.output_pool(),
             ));
@@ -961,7 +973,11 @@ where
 
 /// Returns whether an account that can receive change in `change_receivers` can receive
 /// `change`. Ephemeral outputs are sent to P2PKH addresses.
-fn can_receive_change(change_receivers: &ChangeReceivers, change: &ChangeValue) -> bool {
+fn can_receive_change(
+    change_receivers: &ChangeReceivers,
+    change: &ChangeValue,
+    transparent_change_size: Option<usize>,
+) -> bool {
     #[cfg(feature = "transparent-inputs")]
     if change.is_ephemeral() {
         return matches!(
@@ -969,7 +985,10 @@ fn can_receive_change(change_receivers: &ChangeReceivers, change: &ChangeValue) 
             Some(TransparentChangeKind::P2pkh)
         );
     }
-    change_receivers.can_receive(change.output_pool())
+    match change.output_pool() {
+        PoolType::Transparent => transparent_change_size.is_some(),
+        pool @ PoolType::Shielded(_) => change_receivers.can_receive(pool),
+    }
 }
 
 /// The total serialized sizes of a set of transparent inputs, by the kind of input.
@@ -1384,6 +1403,14 @@ mod transparent_dust_tests {
         zcash_primitives::transaction::builder::BundlePadding,
         zcash_protocol::zip318::BlockSpacing,
     };
+    #[cfg(feature = "transparent-inputs")]
+    use {
+        ::transparent::bundle::pq::{self, bonsai},
+        zcash_keys::keys::transparent::pq::pq_receiver,
+        zcash_primitives::transaction::fees::transparent::testing::{
+            NU8_SINGLE_KEY_INPUT_ACTIONS, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS,
+        },
+    };
 
     /// The largest number of inputs that a test spends: several more than the grace actions, so
     /// that the grace actions do not cover them.
@@ -1399,6 +1426,43 @@ mod transparent_dust_tests {
 
     /// The version of a transaction that spends a PQ input; no other version can.
     const PQ_TX_VERSION: TxVersion = TxVersion::V7;
+
+    #[cfg(feature = "transparent-inputs")]
+    proptest! {
+        #[test]
+        fn zip333_dust_boundary_uses_the_serialized_body(
+            outpoint in ::transparent::bundle::testing::arb_outpoint(),
+            key in bonsai::testing::arb_public_key(),
+        ) {
+            let nu8 = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let receiver = pq_receiver(&key);
+            let commitment = pq::Commitment::from_bytes(*receiver.commitment());
+            for (height, actions) in [
+                (nu8 - 1, PRE_NU8_SINGLE_KEY_INPUT_ACTIONS),
+                (nu8, NU8_SINGLE_KEY_INPUT_ACTIONS),
+            ] {
+                let threshold = (marginal_fee(&TEST_NETWORK, height) * actions).unwrap();
+                let make_output = |value| {
+                    let coin = pq::Output::new(value, pq::Scheme::BONSAI, commitment);
+                    WalletTransparentOutput::from_pq_parts(
+                        outpoint.clone(), coin, receiver, None, Some(()), None, None,
+                    )
+                    .unwrap()
+                    .with_pq_spending_key(key, bonsai::KeyMode::Regular)
+                    .unwrap()
+                };
+                let exp_dust = vec![outpoint.clone()];
+                let dust = check(height, PQ_TX_VERSION, &[make_output(threshold)], &[] as &[TxOut<Zatoshis>]);
+                prop_assert!(
+                    matches!(dust, Err(ChangeError::DustInputs { transparent, .. }) if transparent == exp_dust),
+                    "an input worth exactly the marginal cost must be dust"
+                );
+                let above = (threshold + ONE_ZATOSHI).unwrap();
+                let usable = check(height, PQ_TX_VERSION, &[make_output(above)], &[] as &[TxOut<Zatoshis>]);
+                prop_assert!(usable.is_ok());
+            }
+        }
+    }
 
     /// Runs the dust check on a transaction that has only the given transparent inputs and
     /// outputs.
