@@ -3129,9 +3129,10 @@ impl TransparentBalanceFacts {
 /// Wallet-internal ephemeral outputs are excluded. An unlocked, economically relevant output is
 /// spendable once a payment can spend it: it has the confirmations that `confirmations_policy`
 /// requires of it for [`SpendPurpose::Payment`], evaluated from the facts of that output as the
-/// transparent selectors evaluate them, and, for a PQ coin, the wallet has registered the public
-/// key of its receiver. Until then, its value is change pending confirmation if the output is
-/// change (see [`transparent_output_change_condition`]) and lacks only confirmations, and pending
+/// transparent selectors evaluate them; for a PQ coin, the wallet has registered the public key
+/// of its receiver; and for a legacy coinbase output, the output has reached coinbase maturity.
+/// Until then, its value is change pending confirmation if the output is change (see
+/// [`transparent_output_change_condition`]) and lacks only confirmations, and pending
 /// spendability otherwise.
 pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
@@ -3152,6 +3153,9 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     let mut stmt_address_balances = conn.prepare(&format!(
         "SELECT u.address, u.script, u.coin_kind, u.value_zat, u.lock_expiry_height,
                 addresses.key_scope, addresses.pq_public_key IS NOT NULL AS pq_signable,
+                (IFNULL(t.tx_index, 1) == 0) AS is_coinbase,
+                (t.mined_height IS NOT NULL
+                 AND :target_height - t.mined_height >= {COINBASE_MATURITY_BLOCKS}) AS is_mature,
                 IFNULL(({}), 0) AS payment_confirmations_met,
                 IFNULL(({}), 0) AS is_change
          FROM transparent_received_outputs u
@@ -3189,8 +3193,12 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
             uneconomic: value <= uneconomic_threshold,
             locked: is_locked_at(lock_expiry_height, target_height),
             // Coin selection offers a PQ coin only if the wallet holds the public key of its
-            // receiver.
-            awaits_other_condition: is_pq && !row.get::<_, bool>("pq_signable")?,
+            // receiver, and a coinbase output only once it has reached maturity.
+            awaits_other_condition: if is_pq {
+                !row.get::<_, bool>("pq_signable")?
+            } else {
+                row.get::<_, bool>("is_coinbase")? && !row.get::<_, bool>("is_mature")?
+            },
             payment_confirmations_met: row.get("payment_confirmations_met")?,
             is_change: row.get("is_change")?,
         };
@@ -3208,10 +3216,10 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
 /// `account_balances`.
 ///
 /// This function classifies outputs as [`get_transparent_balances`] does: an output is
-/// spendable once a payment can spend it under `confirmations_policy`. In addition, it reports
-/// the value of an immature coinbase output as pending spendability. It classifies legacy outputs
-/// that share their [`TransparentBalanceFacts`] as uneconomic by their total value, and each PQ
-/// coin by its own value.
+/// spendable once a payment can spend it under `confirmations_policy`. It reports legacy
+/// coinbase outputs in the account's coinbase balance. It classifies legacy outputs that share
+/// their [`TransparentBalanceFacts`] as uneconomic by their total value, and each PQ coin by its
+/// own value.
 #[tracing::instrument(skip(conn, params, account_balances))]
 pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
     conn: &rusqlite::Connection,

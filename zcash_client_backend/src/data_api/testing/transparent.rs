@@ -1037,7 +1037,9 @@ where
 
 /// Verifies that transparent funds are reported in the correct `AccountBalance` bucket
 /// (regular vs. coinbase), that immature coinbase value is reported as pending rather than
-/// spendable, and that it becomes spendable upon reaching coinbase maturity.
+/// spendable, and that it becomes spendable upon reaching coinbase maturity. At each step, the
+/// balance of the receiver that holds the funds, from [`WalletRead::get_transparent_balances`],
+/// equals the account's combined transparent balance.
 pub fn transparent_coinbase_balance_split<DSF>(ds_factory: DSF, cache: impl TestCache)
 where
     DSF: DataStoreFactory,
@@ -1058,6 +1060,25 @@ where
         .transparent()
         .and_then(TransparentReceiver::legacy)
         .unwrap();
+    // Checks that the receiver's balance equals the account's combined transparent balance,
+    // which the receiver holds alone.
+    let check_receiver_balance =
+        |st: &TestState<_, DSF::DataStore, LocalNetwork>,
+         confirmations_policy: ConfirmationsPolicy| {
+            let target_height =
+                TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
+            assert_eq!(
+                st.wallet()
+                    .get_transparent_balances(account.id(), target_height, confirmations_policy)
+                    .unwrap()
+                    .get(&(*taddr).into())
+                    .map(|(_, balance)| *balance),
+                Some(
+                    get_account_balance::<DSF>(st, &account, confirmations_policy)
+                        .unshielded_balance()
+                ),
+            );
+        };
 
     // Mine a coinbase output paying the wallet's transparent address at tx index 0.
     let coinbase_value = Zatoshis::const_from_u64(625_000_000);
@@ -1081,6 +1102,7 @@ where
         coinbase_value
     );
     assert_eq!(balance.unshielded_regular_balance(), &Balance::ZERO);
+    check_receiver_balance(&st, ConfirmationsPolicy::MIN);
 
     // The same holds when the confirmations policy itself is not yet satisfied (the coinbase
     // output has only one confirmation here), which exercises the pending-balance query.
@@ -1100,6 +1122,10 @@ where
         coinbase_value
     );
     assert_eq!(balance.unshielded_regular_balance(), &Balance::ZERO);
+    check_receiver_balance(
+        &st,
+        ConfirmationsPolicy::new_symmetrical_unchecked(2, false),
+    );
 
     // Receive a regular (non-coinbase) UTXO. This output's transaction has no known tx_index,
     // so it must be classified as regular (non-coinbase) funds.
@@ -1138,6 +1164,7 @@ where
     let unshielded = balance.unshielded();
     assert_eq!(unshielded, (regular_value + coinbase_value).unwrap());
     assert_eq!(balance.total(), (regular_value + coinbase_value).unwrap());
+    check_receiver_balance(&st, ConfirmationsPolicy::MIN);
 
     // Once the coinbase output reaches maturity, its value moves from pending to spendable.
     for _ in 0..COINBASE_MATURITY_BLOCKS {
@@ -1161,6 +1188,7 @@ where
         regular_value
     );
     assert_eq!(balance.total(), (regular_value + coinbase_value).unwrap());
+    check_receiver_balance(&st, ConfirmationsPolicy::MIN);
 }
 
 /// Verifies that dust-valued (uneconomic) transparent outputs are reported in the
