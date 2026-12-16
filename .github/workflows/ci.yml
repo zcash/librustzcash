@@ -334,6 +334,40 @@ jobs:
       - name: Verify working directory is clean
         run: git diff --exit-code
 
+  # Reports the run time of each test, so that a test that becomes slow is found without timing
+  # the suite by hand. nextest runs each test in its own process, so a test that relies on a
+  # process-wide cache, such as the Orchard proving keys or the migrated wallet database of
+  # `zcash_client_sqlite`, takes longer here than under `cargo test`. The report is for finding
+  # slow tests; it does not gate anything.
+  test-timing:
+    name: Test timing report
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-latest' }}
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: msrv
+          save-if: "false"
+      - name: Install cargo-nextest
+        run: cargo install --locked --version 0.9.154 cargo-nextest
+      - name: Run tests with the timing profile
+        run: cargo nextest run --workspace --all-features --profile timing
+      - name: Report the slowest tests
+        if: ${{ always() }}
+        run: >-
+          python3 .github/helpers/report-slowest-tests.py target/nextest/timing/junit.xml
+          >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: test-timing-junit
+          path: target/nextest/timing/junit.xml
+          retention-days: 30
+
   notify-nightly-failure:
     name: Notify Slack of nightly test failure
     needs: test-slow

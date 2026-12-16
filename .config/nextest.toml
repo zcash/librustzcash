@@ -1,0 +1,16 @@
+# Configuration of `cargo nextest`. CI uses it only in the `test-timing` job, to measure the
+# run time of each test; the test jobs that gate a merge use `cargo test`.
+
+[profile.timing]
+# Run every test, so that the report covers the whole suite even when a test fails.
+fail-fast = false
+# The same number of concurrent tests as the `cargo test` jobs, so that the times compare.
+test-threads = 2
+# Name each test that runs for longer than this in the log while the run is in progress.
+slow-timeout = { period = "60s" }
+# List the failed and the slow tests again at the end of the run.
+final-status-level = "slow"
+
+[profile.timing.junit]
+# Relative to `target/nextest/timing/`.
+path = "junit.xml"
