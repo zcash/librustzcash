@@ -179,9 +179,9 @@ transparent-inputs = [
   "zcash_client_backend/transparent-inputs"
 ]
 
-## Derives the post-quantum P2SH receiver at key index 0 of an account from the wallet seed,
-## and records its public key: in the wallet migration that receives the seed, and in
-## `WalletWrite::create_account` and `WalletWrite::import_account_hd`.
+## When `init_wallet_db` or `WalletMigrator` receives the wallet seed, stores the
+## post-quantum P2SH receiver at key index 0 of each account that the seed derives, and
+## records the public key of that receiver.
 pq-transparent = [
   "transparent-inputs",
   "zcash_keys/pq-transparent",
