@@ -17,6 +17,10 @@ audited_as = "0.25.0"
 version = "0.18.1"
 audited_as = "0.18.0"
 
+[[unpublished.zcash_pool_migration]]
+version = "0.3.0"
+audited_as = "0.2.0"
+
 [[unpublished.zcash_primitives]]
 version = "0.32.1"
 audited_as = "0.32.0"
