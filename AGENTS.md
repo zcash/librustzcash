@@ -506,6 +506,49 @@ proptest! {
 - **Apply these rules to the tests that you add or change.** Do not rewrite or rename
   unrelated tests to match.
 
+### Keep the cost of tests in proportion
+
+Each test runs in every CI feature set, on every pull request. A property test multiplies
+the cost of one case by the number of cases, so a few seconds of setup per case becomes
+minutes of CI time in each job. Before you add or change an expensive test, apply these
+rules.
+
+- **Measure it.** `cargo nextest run` prints the time of each test. Give the time of each
+  new test that takes more than a second in the PR description, before and after any
+  change that makes a test cheaper.
+- **Do once what the generated inputs do not change.** Migrating a database, deriving or
+  generating keys, signing a fixed digest, and parsing a large specification give the
+  same result in every case. Do such work once and share the result, for example through
+  a `LazyLock`, and add a test that the shared result equals freshly computed work. The
+  test wallet databases of `zcash_client_sqlite` work this way: each is a copy of one
+  migrated database per network, and a property test compares the copy with a fresh
+  migration.
+- **Do not generate an expensive value that cannot change the result.** This is the one
+  exception to "generate every value that the assertion does not depend on". When a
+  generated value costs milliseconds and the property does not depend on it, as for a
+  signing key in a test of signature counting, use a fixed value from a shared source and
+  generate only what the property depends on: the number of keys, the threshold, which
+  keys sign.
+- **Split a property when its expensive step does not depend on what you vary.** When the
+  amounts change which notes a proposal selects, but proving the transaction is the cost
+  of each case, check the proposal over many cases and build and prove in a separate
+  property with one case.
+- **Run the full number of cases in one configuration.** When a property does not depend
+  on the shielded pool, run the default number of cases for the pool that every CI feature
+  set builds, and a few cases for each other pool.
+- **Give a property over whole generated transactions the case count of its siblings.**
+  Generating a transaction with `arb_tx` is expensive, and more so for recent transaction
+  versions; the round-trip properties over transactions from Canopy on run 10 cases, and a
+  new property over the same transactions runs the same number.
+- **Fix library code that a slow test exposes.** A test can be slow because the code
+  under test repeats expensive work in each call, and production pays the same cost. Fix
+  the code instead of lowering the number of cases.
+- **Name a lowered case count, and compile the name only for tests.** Give it a `const`
+  whose doc comment says what one case costs. A module of tests that also compiles for
+  the `test-dependencies` feature loses its `#[test]` functions in that build, so mark the
+  constant `#[cfg(test)]`, and do not link to a test function from documentation: the
+  constant is unused and the link is broken, and both fail CI.
+
 ## Lint & Format
 
 ```sh
