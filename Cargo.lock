@@ -7745,6 +7745,7 @@ dependencies = [
  "incrementalmerkletree",
  "orchard",
  "pczt",
+ "proptest",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
  "zcash_address",

@@ -41,7 +41,7 @@ use orchard::keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey};
 use orchard::note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho};
 use orchard::tree::{MerkleHashOrchard, MerklePath};
 use orchard::value::NoteValue;
-use orchard::{Anchor, NOTE_COMMITMENT_TREE_DEPTH};
+use orchard::{Address, Anchor, NOTE_COMMITMENT_TREE_DEPTH};
 use rand_chacha::ChaCha8Rng;
 use rand_core::{Rng, SeedableRng};
 use zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem};
@@ -130,9 +130,19 @@ pub fn regtest_network(nu6_3_active: bool) -> LocalNetwork {
     }
 }
 
+/// The address that owns the notes this crate creates for `fvk`.
+fn note_recipient(fvk: &FullViewingKey) -> Address {
+    fvk.address_at(0u32, Scope::External)
+}
+
 /// An Orchard note of `value` owned by `fvk`, with its randomness drawn from `rng`.
 fn orchard_note(fvk: &FullViewingKey, value: u64, rng: &mut ChaCha8Rng) -> Note {
-    let recipient = fvk.address_at(0u32, Scope::External);
+    let recipient = note_recipient(fvk);
+    note_to(recipient, value, rng)
+}
+
+/// An Orchard note of `value` sent to `recipient`, with its randomness drawn from `rng`.
+fn note_to(recipient: Address, value: u64, rng: &mut ChaCha8Rng) -> Note {
     let note_value = NoteValue::from_raw(value);
     let rho = loop {
         let bytes = draw_bytes(rng);
@@ -482,10 +492,16 @@ impl CommitMock {
     pub fn new(seed: u64, values: &[u64]) -> Self {
         let sk = spending_key(seed);
         let fvk = FullViewingKey::from(&sk);
+        // The same notes as `single_note_witness` creates for these seeds, without the
+        // commitment and the authentication path that it also computes.
+        let recipient = note_recipient(&fvk);
         let wallet_notes = values
             .iter()
             .enumerate()
-            .map(|(i, &v)| single_note_witness(&fvk, v, seed.wrapping_add(i as u64)).0)
+            .map(|(i, &v)| {
+                let mut rng = ChaCha8Rng::seed_from_u64(seed.wrapping_add(i as u64));
+                note_to(recipient, v, &mut rng)
+            })
             .collect();
         CommitMock {
             wallet_notes,
@@ -614,5 +630,35 @@ impl MigrationCrypto for CommitMock {
 
     fn resolve_wallet_note(&self, index: usize) -> Result<Note, Self::Error> {
         Ok(self.wallet_notes[index])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::{collection::vec, prelude::*};
+    use zcash_protocol::value::{Zatoshis, testing::arb_zatoshis};
+
+    use super::{CommitMock, FullViewingKey, single_note_witness, spending_key};
+
+    /// The most notes of a wallet that the note equivalence test generates.
+    const MAX_TEST_NOTES: usize = 8;
+
+    proptest! {
+        #[test]
+        fn commit_mock_holds_the_notes_of_single_note_witness(
+            seed in any::<u64>(),
+            values in vec(arb_zatoshis().prop_map(Zatoshis::into_u64), 1..=MAX_TEST_NOTES),
+        ) {
+            let fvk = FullViewingKey::from(&spending_key(seed));
+            let exp_notes = values
+                .iter()
+                .enumerate()
+                .map(|(i, &value)| single_note_witness(&fvk, value, seed.wrapping_add(i as u64)).0)
+                .collect::<Vec<_>>();
+
+            let backend = CommitMock::new(seed, &values);
+
+            prop_assert_eq!(backend.wallet_notes, exp_notes);
+        }
     }
 }

@@ -34,6 +34,10 @@ incrementalmerkletree.workspace = true
 # `local-consensus` exposes `LocalNetwork`, used to build regtest params with NU6.3 active.
 zcash_protocol = { workspace = true, features = ["local-consensus"] }
 
+[dev-dependencies]
+proptest.workspace = true
+zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
+
 [features]
 default = ["orchard"]
 ## Builds the mocks, which need the engine's Orchard surface. On by default; it is a feature only
