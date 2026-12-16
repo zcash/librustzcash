@@ -4234,4 +4234,55 @@ mod tests {
                 .all(|r| r.block_range_start() == second_height + 1)
         );
     }
+
+    #[test]
+    fn a_confirmed_pq_coin_at_a_receiver_with_a_registered_key_is_spendable() {
+        use transparent::bundle::pq::bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey};
+        use zcash_keys::keys::transparent::pq::pq_receiver;
+
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        let public_key = PublicKey::from_bytes(&[7; PUBLIC_KEY_BYTES]).unwrap();
+        let receiver = pq_receiver(&public_key);
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+            .unwrap();
+        st.wallet_mut()
+            .register_pq_spending_key(account, PqKeyIndex::ZERO, public_key, KeyMode::Regular)
+            .unwrap();
+
+        let target_height = next_height(&st);
+        let value = economic_value(&st, target_height, Zatoshis::const_from_u64(10_000));
+        let mined_height = st.wallet().chain_height().unwrap();
+        let output = WalletTransparentOutput::from_pq_coin(
+            OutPoint::new([3; 32], 0),
+            receiver_output(&receiver, value),
+            mined_height,
+            None,
+            None,
+            None,
+        );
+        st.wallet_mut()
+            .put_received_transparent_utxo(&output)
+            .unwrap();
+
+        // The coin has one confirmation at the target height.
+        let require_two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+        for (policy, exp_spendable, exp_pending) in [
+            (ConfirmationsPolicy::MIN, value, Zatoshis::ZERO),
+            (require_two_confirmations, Zatoshis::ZERO, value),
+        ] {
+            let summary = st.wallet().get_wallet_summary(policy).unwrap().unwrap();
+            let balance = summary.account_balances()[&account].pq_balance();
+            assert_eq!(balance.spendable_value(), exp_spendable);
+            assert_eq!(balance.value_pending_spendability(), exp_pending);
+
+            let per_receiver = st
+                .wallet()
+                .get_transparent_balances(account, target_height, policy)
+                .unwrap();
+            let (_, receiver_balance) = per_receiver[&TransparentReceiver::from(receiver)];
+            assert_eq!(&receiver_balance, balance);
+        }
+    }
 }
