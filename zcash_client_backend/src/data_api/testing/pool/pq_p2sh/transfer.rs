@@ -14,7 +14,10 @@ use zcash_keys::{
 };
 use zcash_primitives::{
     block::BlockHash,
-    transaction::{TxVersion, fees::transparent::PQ_OUTPUT_DUST_THRESHOLD},
+    transaction::{
+        TxVersion, components::sapling::SPEND_DESCRIPTION_SIZE,
+        fees::transparent::PQ_OUTPUT_DUST_THRESHOLD,
+    },
 };
 use zcash_protocol::{
     PoolType, ShieldedPool,
@@ -59,9 +62,7 @@ use {
         bundle::{OutPoint, TxOut},
     },
     zcash_keys::keys::transparent::TransparentKeyScope,
-    zcash_primitives::transaction::{
-        components::sapling::SPEND_DESCRIPTION_SIZE, fees::transparent::standard_p2pkh_input_size,
-    },
+    zcash_primitives::transaction::fees::transparent::standard_p2pkh_input_size,
     zcash_protocol::value::COIN,
 };
 
@@ -815,4 +816,36 @@ pub fn transfer_to_account_pq_reselects_exact_sources(
         assert_eq!(step.transaction_request().total().unwrap(), Some(exp_paid));
         assert!(proposal.check_shielded_action_limits(&network).is_ok());
     }
+}
+
+/// An exact source can use a newer note when the oldest notes exceed the transaction size
+/// bound, within the ZIP 218 action limits.
+pub fn transfer_to_account_pq_reselects_exact_sources_within_the_size_bound(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    /// Old notes enough that their spends alone take twice the bound, and few enough to stay
+    /// within the action limits.
+    const OLD_NOTE_COUNT: usize = 100;
+    const OLD_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+    let max_size = MaxTransactionSize::new(OLD_NOTE_COUNT * SPEND_DESCRIPTION_SIZE / 2)
+        .expect("the bound is smaller than a block");
+    let requested = (OLD_NOTE_VALUE * OLD_NOTE_COUNT as u64).unwrap();
+    let mut values = vec![OLD_NOTE_VALUE; OLD_NOTE_COUNT];
+    values.push(requested);
+    let network = transfer_network_with(true, true);
+    let (mut st, _) = funded_wallet_on(dsf, cache, network, &values);
+    let account = st.test_account().unwrap().id();
+    provision(st.wallet_mut(), account);
+    let policy = ConfirmationsPolicy::MIN;
+    let sources =
+        PqTransferSources::new(None, Some(PqTransferAmount::Exact(requested)), None, None);
+
+    let proposal =
+        propose_move_to_pq_receiver(st.wallet(), &network, account, sources, policy, max_size)
+            .expect("a single newer Sapling note covers the exact source amount");
+
+    let step = proposal.steps().first();
+    assert_eq!(step.input_count_in_pool(PoolType::SAPLING), 1);
+    assert_matches!(proposal.check_transaction_size(&network, max_size), Ok(()));
 }

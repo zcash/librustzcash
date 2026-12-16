@@ -325,17 +325,50 @@ where
         #[cfg(not(feature = "orchard"))]
         ShieldedPool::Orchard | ShieldedPool::Ironwood => 0,
     };
-    if zip218::action_limits_apply(params, height) {
+    // The transaction: the post-quantum payment, the spends of each pool, and an Ironwood
+    // change output if there is change. Legacy transparent inputs are added within the bytes
+    // that it leaves.
+    let size_shape = |spends: &PoolCounts, has_change: bool| {
+        let bundle = |pool| BundleSizeEstimate {
+            spends: spends[pool_index(pool)],
+            outputs: usize::from(has_change && pool == ShieldedPool::Ironwood),
+            dummy: 0,
+        };
+        TransactionSizeEstimate {
+            transparent_input_bytes: 0,
+            transparent_output_bytes: pq::OUTPUT_BYTES,
+            transparent_present: true,
+            sapling: bundle(ShieldedPool::Sapling),
+            #[cfg(feature = "orchard")]
+            orchard: bundle(ShieldedPool::Orchard),
+            #[cfg(feature = "orchard")]
+            ironwood: bundle(ShieldedPool::Ironwood),
+        }
+    };
+    {
+        let action_limits_apply = zip218::action_limits_apply(params, height);
         let branch_id = BranchId::for_height(params, height);
+        // Checks the ZIP 218 action limits, where they apply, and then the transaction size
+        // bound. The outer error is a failure to count; the inner one, the limit exceeded.
         let check_counts = |spends: &PoolCounts, has_change| {
-            Step::<DbT::NoteRef>::shielded_counts_for_shape(
-                branch_id,
-                |pool| spends[pool_index(pool)],
-                |pool| usize::from(has_change && pool == ShieldedPool::Ironwood),
-                BundlePadding::DEFAULT,
-                BundlePadding::DEFAULT,
-            )
-            .map(|counts| counts.check_transaction_limits())
+            let within_action_limits = if action_limits_apply {
+                Step::<DbT::NoteRef>::shielded_counts_for_shape(
+                    branch_id,
+                    |pool| spends[pool_index(pool)],
+                    |pool| usize::from(has_change && pool == ShieldedPool::Ironwood),
+                    BundlePadding::DEFAULT,
+                    BundlePadding::DEFAULT,
+                )?
+                .check_transaction_limits()
+                .map_err(ProposalError::ShieldedActionLimitExceeded)
+            } else {
+                Ok(())
+            };
+            Ok::<_, ProposalError>(within_action_limits.and_then(|()| {
+                size_shape(spends, has_change)
+                    .remaining_bytes(VERSION, max_transaction_size)
+                    .map(|_| ())
+            }))
         };
         let check_selection = |selection: &[(ReceivedNotes<DbT::NoteRef>, Zatoshis)]| {
             check_counts(
@@ -384,7 +417,7 @@ where
                         },
                     )?;
                     if !reached {
-                        return Err(ProposalError::ShieldedActionLimitExceeded(exceeded).into());
+                        return Err(exceeded.clone().into());
                     }
                     let value = notes.total_value().map_err(Error::BalanceError)?;
                     selected[pool_index(pool)] = (
@@ -393,7 +426,7 @@ where
                     );
                 }
             }
-            check_selection(&selected)?.map_err(ProposalError::ShieldedActionLimitExceeded)?;
+            check_selection(&selected)??;
         }
     }
     let change = selected
@@ -422,29 +455,8 @@ where
         #[cfg(feature = "orchard")]
         ironwood.take_ironwood(),
     );
-    let ironwood_outputs = usize::from(has_change);
-    let shape = TransactionSizeEstimate {
-        transparent_input_bytes: 0,
-        transparent_output_bytes: pq::OUTPUT_BYTES,
-        transparent_present: true,
-        sapling: BundleSizeEstimate {
-            spends: shielded.sapling().len(),
-            outputs: 0,
-            dummy: 0,
-        },
-        #[cfg(feature = "orchard")]
-        orchard: BundleSizeEstimate {
-            spends: shielded.orchard().len(),
-            outputs: 0,
-            dummy: 0,
-        },
-        #[cfg(feature = "orchard")]
-        ironwood: BundleSizeEstimate {
-            spends: shielded.ironwood().len(),
-            outputs: ironwood_outputs,
-            dummy: 0,
-        },
-    };
+    let spends = SHIELDED_POOLS.map(|pool| note_count(pool, &shielded));
+    let shape = size_shape(&spends, has_change);
     // The size check shared by the quote and the proposal: a selection whose shielded bundles
     // alone exceed the transaction size bound is refused, and legacy inputs are selected
     // only within the bytes that the shielded bundles leave.
@@ -467,8 +479,15 @@ where
         None => vec![],
     };
 
-    let counts = shielded_fee_counts(params, target_height, &shielded, 0, 0, ironwood_outputs)
-        .map_err(|e| Error::Change(ChangeError::BundleError(e)))?;
+    let counts = shielded_fee_counts(
+        params,
+        target_height,
+        &shielded,
+        0,
+        0,
+        usize::from(has_change),
+    )
+    .map_err(|e| Error::Change(ChangeError::BundleError(e)))?;
     let input_sizes = transparent
         .iter()
         .map(|input| input.serialized_size(VERSION));
