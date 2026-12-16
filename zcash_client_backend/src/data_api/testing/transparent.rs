@@ -1440,7 +1440,11 @@ where
     let external_taddrs = st
         .wallet()
         .get_transparent_receivers(account_uuid, false, true)
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // Only legacy receivers count towards the legacy gap limits.
+        .filter(|(receiver, _)| receiver.legacy().is_some())
+        .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(
         u32::try_from(external_taddrs.len()).unwrap(),
         gap_limits.external().get()
@@ -1448,7 +1452,11 @@ where
     let internal_taddrs = st
         .wallet()
         .get_transparent_receivers(account_uuid, true, false)
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // Only legacy receivers count towards the legacy gap limits.
+        .filter(|(receiver, _)| receiver.legacy().is_some())
+        .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(
         u32::try_from(internal_taddrs.len()).unwrap(),
         gap_limits.external().get() + gap_limits.internal().get()
@@ -1476,7 +1484,11 @@ where
     let external_taddrs = st
         .wallet()
         .get_transparent_receivers(account_uuid, false, true)
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // Only legacy receivers count towards the legacy gap limits.
+        .filter(|(receiver, _)| receiver.legacy().is_some())
+        .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(
         u32::try_from(external_taddrs.len()).unwrap(),
         gap_limits.external().get()
@@ -1510,7 +1522,11 @@ where
     let external_taddrs = st
         .wallet()
         .get_transparent_receivers(account_uuid, false, true)
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // Only legacy receivers count towards the legacy gap limits.
+        .filter(|(receiver, _)| receiver.legacy().is_some())
+        .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(
         u32::try_from(external_taddrs.len()).unwrap(),
         gap_limits.external().get()
@@ -1528,7 +1544,11 @@ where
     let external_taddrs = st
         .wallet()
         .get_transparent_receivers(account_uuid, false, true)
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // Only legacy receivers count towards the legacy gap limits.
+        .filter(|(receiver, _)| receiver.legacy().is_some())
+        .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(
         u32::try_from(external_taddrs.len()).unwrap(),
         gap_limits.external().get() + 5

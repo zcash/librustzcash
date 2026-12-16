@@ -1688,6 +1688,27 @@ mod tests {
         import_uivk_account(st, uivk)
     }
 
+    /// Removes the post-quantum receivers that the wallet stored when it created its accounts.
+    ///
+    /// With the `pq-transparent` feature, account creation stores and registers the receivers
+    /// that the account requests. A test that stores its own receivers from key index 0 calls
+    /// this function first.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `st`, the test state.
+    /// - Outputs: none.
+    /// - Side effects: deletes every `KeyScope::PqExternal` row of the wallet.
+    fn remove_provisioned_pq_receivers(st: &TestStateT) {
+        st.wallet()
+            .db()
+            .conn
+            .execute(
+                "DELETE FROM addresses WHERE key_scope = :key_scope",
+                named_params![":key_scope": KeyScope::PqExternal.encode()],
+            )
+            .unwrap();
+    }
+
     /// Returns the receiver that an account stores at key index 0, or `receiver` if the account
     /// stores none there.
     ///
@@ -2374,6 +2395,7 @@ mod tests {
     fn transparent_receivers_include_the_watched_pq_receivers() {
         let mut st = setup();
         let account = st.test_account().unwrap().id();
+        remove_provisioned_pq_receivers(&st);
         let exp_legacy =
             RECEIVER_FLAGS.map(|flags| split_transparent_receivers(&st, account, flags).0);
         // The default watch window holds key index 0 alone, so the wallet does not watch the
@@ -3592,6 +3614,8 @@ mod tests {
             ]),
         ) {
             let mut st = setup();
+            // The test is about a receiver without a registered key.
+            remove_provisioned_pq_receivers(&st);
             let exp_account = st.test_account().unwrap().id();
             let generated = paying_key_index_zero_receiver(&st, exp_account, &generated);
             let receiver = paid_receiver(&generated);
@@ -3699,6 +3723,8 @@ mod tests {
             legacy_excess in arb_economic_excess(),
         ) {
             let mut st = setup();
+            // The test is about a receiver without a registered key.
+            remove_provisioned_pq_receivers(&st);
             let account = st.test_account().unwrap().id();
             let receiver = key_index_zero_receiver_or(&st, account, receiver);
             st.wallet_mut()
@@ -3791,6 +3817,8 @@ mod tests {
             output_excess in arb_economic_excess(),
         ) {
             let mut st = setup();
+            // The test is about a receiver without a registered key.
+            remove_provisioned_pq_receivers(&st);
             let payment = CreatedPayment::new(&mut st, receivers, prevout, output_excess);
             let exp_output_value = payment.output_value;
 
@@ -3982,6 +4010,8 @@ mod tests {
             receivers in arb_distinct_pq_p2sh_receivers(),
         ) {
             let mut st = setup_on(LATE_NU8_NETWORK);
+            // With #3723, the account already stores its provisioned receivers.
+            remove_provisioned_pq_receivers(&st);
             let account_id = st.test_account().unwrap().id();
             st.wallet_mut()
                 .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, &receivers)
@@ -4002,6 +4032,8 @@ mod tests {
             receivers in arb_distinct_pq_p2sh_receivers(),
         ) {
             let mut st = setup_on(NU8_NETWORK);
+            // With #3723, the account already stores its provisioned receivers.
+            remove_provisioned_pq_receivers(&st);
             let chain_state = st.latest_cached_block().unwrap().chain_state().clone();
             let birthday = AccountBirthday::from_parts(chain_state, None);
             let uivk = pq_only_uivk(&st, &receivers);
@@ -4036,6 +4068,8 @@ mod tests {
         ) {
             let mut st = setup();
             prop_assert_eq!(st.network().activation_height(NetworkUpgrade::Nu8), None);
+            // With #3723, the account already stores its provisioned receivers.
+            remove_provisioned_pq_receivers(&st);
             let account_id = st.test_account().unwrap().id();
             let birthday = st.test_account().unwrap().birthday().height();
             st.wallet_mut()
@@ -4498,6 +4532,7 @@ mod tests {
             .unwrap()
             .account_index();
         let network = st.network().network_type();
+        remove_provisioned_pq_receivers(&st);
         let keys = [1, 2, 3].map(|byte| PublicKey::from_bytes(&[byte; PUBLIC_KEY_BYTES]).unwrap());
         let receivers = keys.iter().map(pq_receiver).collect::<Vec<_>>();
         st.wallet_mut()
@@ -6545,6 +6580,7 @@ mod tests {
 
         let mut st = setup();
         let account = st.test_account().unwrap().id();
+        remove_provisioned_pq_receivers(&st);
         let public_key = PublicKey::from_bytes(&[7; PUBLIC_KEY_BYTES]).unwrap();
         let receiver = pq_receiver(&public_key);
         st.wallet_mut()
@@ -6711,6 +6747,8 @@ mod tests {
         let (h0, _) = st.generate_empty_block();
         st.scan_cached_blocks(h0, 1);
         let account = st.test_account().unwrap().id();
+        // With #3723, the account already stores its provisioned receivers.
+        remove_provisioned_pq_receivers(&st);
 
         // Key index 0 holds the receiver that the seed derives; key index 1 holds a receiver
         // that the seed does not derive. Neither has a key.

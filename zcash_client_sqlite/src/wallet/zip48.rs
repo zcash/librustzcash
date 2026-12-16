@@ -588,7 +588,11 @@ pub(crate) mod tests {
             .get_transparent_receivers(derived.id(), true, true)
             .unwrap();
         assert!(!receivers.is_empty());
-        for meta in receivers.values() {
+        // The post-quantum receivers of the account have no BIP 44 metadata.
+        for (_, meta) in receivers
+            .iter()
+            .filter(|(receiver, _)| receiver.legacy().is_some())
+        {
             assert_matches!(meta.source(), TransparentAddressSource::Derived { .. });
         }
     }
