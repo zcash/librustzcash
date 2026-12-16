@@ -46,6 +46,13 @@ impl ShieldedPoolPersistence for OrchardPoolTester {
     const TABLES_PREFIX: &'static str = ORCHARD_TABLES_PREFIX;
 }
 
+pub(crate) fn received_outputs_exclude_outputs_to_outside_recipients<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::received_outputs_exclude_outputs_to_outside_recipients::<T>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
 pub(crate) fn send_single_step_proposed_transfer<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::send_single_step_proposed_transfer::<T>(
         TestDbFactory::default(),
