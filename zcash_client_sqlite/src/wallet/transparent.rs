@@ -85,7 +85,7 @@ use crate::{
     util::Clock,
     wallet::{
         TxQueryType,
-        common::tx_unexpired_condition,
+        common::{tx_spends_account_output_condition, tx_unexpired_condition},
         get_account,
         locking::{
             is_locked_at, output_eligible_condition, overridable_owners_rarray, push_lock_params,
@@ -2213,17 +2213,16 @@ fn transparent_output_change_condition(
     tx: &str,
 ) -> String {
     let internal_key_scope = KeyScope::INTERNAL.encode();
+    let sent_by_wallet_to_self = tx_spends_account_output_condition(
+        &format!("{tx}.id_tx"),
+        &format!("{transparent_received_outputs}.account_id"),
+    );
     format!(
         r#"
         -- the output was received at a receiver of internal key scope
         {addresses}.key_scope = {internal_key_scope}
         -- or the output's transaction spends an output of the same account, any pool
-        OR EXISTS (
-            SELECT 1
-            FROM v_received_output_spends wallet_spends
-            WHERE wallet_spends.transaction_id = {tx}.id_tx
-            AND wallet_spends.account_id = {transparent_received_outputs}.account_id
-        )
+        OR ({sent_by_wallet_to_self})
         "#
     )
 }
@@ -5586,6 +5585,14 @@ mod tests {
     #[test]
     fn payment_requires_untrusted_transparent_confirmations() {
         zcash_client_backend::data_api::testing::transparent::payment_requires_untrusted_transparent_confirmations(
+            TestDbFactory::default(),
+            BlockCache::new(),
+        );
+    }
+
+    #[test]
+    fn received_outputs_report_confirmations_for_spend_purpose() {
+        zcash_client_backend::data_api::testing::transparent::received_outputs_report_confirmations_for_spend_purpose(
             TestDbFactory::default(),
             BlockCache::new(),
         );

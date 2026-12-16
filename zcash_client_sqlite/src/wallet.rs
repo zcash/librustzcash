@@ -144,7 +144,10 @@ use zcash_protocol::{
 use zip32::{DiversifierIndex, fingerprint::SeedFingerprint};
 
 use self::{
-    common::{TableConstants, default_tx_expiry_delta_sql, table_constants},
+    common::{
+        TableConstants, default_tx_expiry_delta_sql, table_constants,
+        tx_spends_account_output_condition,
+    },
     scanning::{priority_code, replace_queue_entries},
 };
 use crate::{
@@ -6633,13 +6636,20 @@ pub(crate) fn get_block_range(
     .map_err(SqliteClientError::from)
 }
 
+/// Returns the outputs of the transaction `txid` that the wallet received, each with the number
+/// of further confirmations that `confirmations_policy` requires before the output can be spent at
+/// `target_height` in a transaction of the kind `spend_purpose`.
+///
+/// A transparent output is treated as sent by the wallet to itself when its transaction spends an
+/// output, in any pool, of the account that received it, as for the transparent selectors.
 pub(crate) fn get_received_outputs(
     conn: &rusqlite::Connection,
     txid: TxId,
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
+    spend_purpose: SpendPurpose,
 ) -> Result<Vec<ReceivedTransactionOutput>, SqliteClientError> {
-    let mut stmt_received_outputs = conn.prepare_cached(
+    let mut stmt_received_outputs = conn.prepare_cached(&format!(
         "SELECT
              vto.output_pool,
              vto.output_index,
@@ -6647,9 +6657,12 @@ pub(crate) fn get_received_outputs(
              vto.value,
              vto.tx_mined_height,
              IFNULL(vto.tx_trust_status, 0) AS tx_trust_status,
+             ({}) AS sent_by_wallet_to_self,
              MAX(tt.mined_height) AS max_shielding_input_height,
              MIN(IFNULL(tt.trust_status, 0)) AS min_shielding_input_trust
          FROM v_tx_outputs vto
+         LEFT OUTER JOIN accounts to_account
+            ON to_account.uuid = vto.to_account_uuid
          LEFT OUTER JOIN transparent_received_output_spends ros
             ON ros.transaction_id = vto.transaction_id
          LEFT OUTER JOIN transparent_received_outputs tro
@@ -6657,8 +6670,11 @@ pub(crate) fn get_received_outputs(
          LEFT OUTER JOIN transactions tt
             ON tt.id_tx = tro.transaction_id
          WHERE vto.txid = :txid
+         -- only the outputs that an account of the wallet received
+         AND vto.to_account_uuid IS NOT NULL
          GROUP BY vto.output_pool, vto.output_index",
-    )?;
+        tx_spends_account_output_condition("vto.transaction_id", "to_account.id"),
+    ))?;
 
     let results = stmt_received_outputs
         .query_and_then::<_, SqliteClientError, _, _>(
@@ -6680,18 +6696,19 @@ pub(crate) fn get_received_outputs(
                     .map(KeyScope::decode)
                     .transpose()?;
                 let tx_trusted = row.get::<_, bool>("tx_trust_status")?;
+                // `confirmations_until_spendable` reads this fact only for transparent outputs.
+                let sent_by_wallet_to_self = pool_type == PoolType::Transparent
+                    && row.get::<_, bool>("sent_by_wallet_to_self")?;
 
-                // This function reports a transparent output as spendable once the wallet may
-                // shield it, and does not determine whether the wallet sent the output to itself.
                 let confirmations_until_spendable = confirmations_policy
                     .confirmations_until_spendable(
                         target_height,
-                        SpendPurpose::Shielding,
+                        spend_purpose,
                         pool_type,
                         key_scope.and_then(|s| zip32::Scope::try_from(s).ok()),
                         mined_height,
                         tx_trusted,
-                        false,
+                        sent_by_wallet_to_self,
                         max_shielding_input_height,
                         tx_shielding_inputs_trusted,
                     );
