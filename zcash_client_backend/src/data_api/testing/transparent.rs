@@ -68,7 +68,8 @@ use crate::{
             single_output_change_strategy,
         },
         wallet::{
-            ConfirmationsPolicy, SpendingKeys, TargetHeight, decrypt_and_store_transaction,
+            ConfirmationsPolicy, SpendPurpose, SpendingKeys, TargetHeight,
+            decrypt_and_store_transaction,
             input_selection::{
                 GreedyInputSelector, LockFilter, LockedInputPolicy, SpendPolicy,
                 TransparentSpendPolicy,
@@ -171,6 +172,7 @@ fn check_balance<DSF>(
                 &(*taddr).into(),
                 target_height,
                 confirmations_policy,
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
             )
@@ -242,6 +244,7 @@ where
             &(*taddr).into(),
             target_height,
             ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         ).as_deref(),
@@ -278,6 +281,7 @@ where
                 &(*taddr).into(),
                 target_height,
                 ConfirmationsPolicy::MIN,
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude)
             )
@@ -296,7 +300,7 @@ where
     // If we include `height_2` then the output is returned.
     assert_matches!(
         st.wallet()
-            .get_spendable_transparent_outputs(&(*taddr).into(), TargetHeight::from(height_2 + 1), ConfirmationsPolicy::MIN, CoinbaseFilter::AllTransparentOutputs, LockFilter::Policy(&LockedInputPolicy::Exclude))
+            .get_spendable_transparent_outputs(&(*taddr).into(), TargetHeight::from(height_2 + 1), ConfirmationsPolicy::MIN, SpendPurpose::Shielding, CoinbaseFilter::AllTransparentOutputs, LockFilter::Policy(&LockedInputPolicy::Exclude))
             .as_deref(),
         Ok([ret]) if (ret.outpoint(), ret.txout(), ret.mined_height()) == (utxo.outpoint(), utxo.txout(), Some(height_2))
     );
@@ -698,6 +702,7 @@ where
             &receivers,
             target_height,
             ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -717,6 +722,7 @@ where
                     receiver,
                     target_height,
                     ConfirmationsPolicy::MIN,
+                    SpendPurpose::Shielding,
                     CoinbaseFilter::AllTransparentOutputs,
                     LockFilter::Policy(&LockedInputPolicy::Exclude),
                 )
@@ -736,6 +742,7 @@ where
             subset_receivers,
             target_height,
             ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -750,6 +757,7 @@ where
                 &[],
                 target_height,
                 ConfirmationsPolicy::MIN,
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
             )
@@ -1339,6 +1347,7 @@ pub fn transparent_dust_threshold_follows_marginal_fee_at_target_height<DSF>(
                         &(*taddr).into(),
                         target_height,
                         policy,
+                        SpendPurpose::Shielding,
                         CoinbaseFilter::AllTransparentOutputs,
                         LockFilter::Policy(&LockedInputPolicy::Exclude),
                     )
@@ -1866,6 +1875,7 @@ where
             &taddr.into(),
             target_height,
             ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -2134,6 +2144,7 @@ where
             &taddr.into(),
             target_height,
             ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -2472,6 +2483,7 @@ where
             &taddr.into(),
             target_height,
             ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -2928,6 +2940,7 @@ where
                 &taddr.into(),
                 target_height,
                 ConfirmationsPolicy::MIN,
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
             )
@@ -3178,6 +3191,7 @@ where
             &taddr.into(),
             target_height,
             ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         ).as_deref(),
@@ -4540,4 +4554,395 @@ where
         Zatoshis::const_from_u64(10_000),
     );
     assert_eq!(step.balance().proposed_change(), []);
+}
+
+/// A transparent output of the wallet in [`transparent_confirmations_apply_per_output`],
+/// together with the facts of the output that decide the confirmations it requires.
+#[derive(Clone, Debug)]
+struct ConfirmationsTestCoin {
+    name: &'static str,
+    outpoint: OutPoint,
+    value: Zatoshis,
+    receiving_key_scope: zip32::Scope,
+    mined_height: Option<BlockHeight>,
+    tx_trusted: bool,
+    sent_by_wallet_to_self: bool,
+}
+
+impl ConfirmationsTestCoin {
+    /// Returns whether `confirmations_policy` permits spending this coin at `target_height` in
+    /// a transaction of the kind `spend_purpose`.
+    fn spendable(
+        &self,
+        confirmations_policy: ConfirmationsPolicy,
+        target_height: TargetHeight,
+        spend_purpose: SpendPurpose,
+    ) -> bool {
+        confirmations_policy.confirmations_until_spendable(
+            target_height,
+            spend_purpose,
+            zcash_protocol::PoolType::Transparent,
+            Some(self.receiving_key_scope),
+            self.mined_height,
+            self.tx_trusted,
+            self.sent_by_wallet_to_self,
+            None,
+            false,
+        ) == 0
+    }
+}
+
+/// Verifies that the transparent selectors apply the confirmations rule of
+/// [`ConfirmationsPolicy::confirmations_until_spendable`] to each output, from the facts of that
+/// output, for payments and for shielding.
+///
+/// The wallet holds:
+/// - `self-sent`: an output at an external receiver of a transaction that spends an output of the
+///   account, which is trusted;
+/// - `internal`: an output at an internal receiver, which is trusted;
+/// - `marked`: an output of a transaction that the user marked as trusted;
+/// - `third-party`: the most valuable output, at an external receiver and mined last, which is
+///   untrusted;
+/// - `early third-party`: an untrusted output mined first;
+/// - `unmined`: an untrusted output of an unmined transaction.
+///
+/// At each depth from the last coin's block through past the untrusted requirement, under the
+/// default policy and under the same policy without the zero-confirmation shielding allowance,
+/// the test checks that each selector returns exactly the outputs that the rule permits, and that
+/// a value-targeted payment gather returns the most valuable permitted output, so that a more
+/// valuable output that the rule excludes neither counts toward the target nor displaces it.
+pub fn transparent_confirmations_apply_per_output<DSF>(dsf: DSF, cache: impl TestCache)
+where
+    DSF: DataStoreFactory,
+{
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(dsf)
+        .with_block_cache(cache)
+        .with_account_from_sapling_activation(BlockHash([0; 32]))
+        .build();
+    let account_id = st.test_account().cloned().unwrap().id();
+    let external = wallet_taddr(st.wallet(), account_id);
+
+    let receive = |st: &mut TestState<_, DSF::DataStore, LocalNetwork>,
+                   vin: &[OutPoint],
+                   taddr: TransparentAddress,
+                   value: Zatoshis| {
+        let (height, _, txid) = st.generate_next_block_transparent(vin, &[(taddr, value)]);
+        st.scan_cached_blocks(height, 1);
+        (OutPoint::new(txid.into(), 0), height, txid)
+    };
+    let coin = |name, outpoint, value, receiving_key_scope, mined_height| ConfirmationsTestCoin {
+        name,
+        outpoint,
+        value,
+        receiving_key_scope,
+        mined_height,
+        tx_trusted: false,
+        sent_by_wallet_to_self: false,
+    };
+
+    let early_value = Zatoshis::const_from_u64(50_000);
+    let (early_outpoint, early_height, _) = receive(&mut st, &[], external, early_value);
+    let funding_value = Zatoshis::const_from_u64(300_000);
+    let (funding_outpoint, _, _) = receive(&mut st, &[], external, funding_value);
+
+    let self_sent_value = Zatoshis::const_from_u64(200_000);
+    let (self_sent_outpoint, self_sent_height, _) =
+        receive(&mut st, &[funding_outpoint], external, self_sent_value);
+
+    let internal = st
+        .wallet_mut()
+        .reserve_next_n_internal_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap()[0]
+        .0;
+    let internal_value = Zatoshis::const_from_u64(150_000);
+    let (internal_outpoint, internal_height, _) = receive(&mut st, &[], internal, internal_value);
+
+    let marked_value = Zatoshis::const_from_u64(100_000);
+    let (marked_outpoint, marked_height, marked_txid) =
+        receive(&mut st, &[], external, marked_value);
+    st.wallet_mut().set_tx_trust(marked_txid, true).unwrap();
+
+    let third_party_value = Zatoshis::const_from_u64(500_000);
+    let (third_party_outpoint, third_party_height, _) =
+        receive(&mut st, &[], external, third_party_value);
+
+    // A transaction that never expires, which the wallet holds as unmined.
+    let unmined_value = Zatoshis::const_from_u64(70_000);
+    let unmined_tx = fake_transparent_payment_tx(1, &[], unmined_value, &external);
+    let unmined_outpoint = OutPoint::new(unmined_tx.txid().into(), 0);
+    let network = *st.network();
+    decrypt_and_store_transaction(&network, st.wallet_mut(), &unmined_tx, None).unwrap();
+
+    let coins = [
+        coin(
+            "early third-party",
+            early_outpoint,
+            early_value,
+            zip32::Scope::External,
+            Some(early_height),
+        ),
+        ConfirmationsTestCoin {
+            sent_by_wallet_to_self: true,
+            ..coin(
+                "self-sent",
+                self_sent_outpoint,
+                self_sent_value,
+                zip32::Scope::External,
+                Some(self_sent_height),
+            )
+        },
+        coin(
+            "internal",
+            internal_outpoint,
+            internal_value,
+            zip32::Scope::Internal,
+            Some(internal_height),
+        ),
+        ConfirmationsTestCoin {
+            tx_trusted: true,
+            ..coin(
+                "marked",
+                marked_outpoint,
+                marked_value,
+                zip32::Scope::External,
+                Some(marked_height),
+            )
+        },
+        coin(
+            "third-party",
+            third_party_outpoint,
+            third_party_value,
+            zip32::Scope::External,
+            Some(third_party_height),
+        ),
+        coin(
+            "unmined",
+            unmined_outpoint,
+            unmined_value,
+            zip32::Scope::External,
+            None,
+        ),
+    ];
+
+    let default_policy = ConfirmationsPolicy::default();
+    assert!(default_policy.allow_zero_conf_shielding());
+    let no_allowance_policy =
+        ConfirmationsPolicy::new(default_policy.trusted(), default_policy.untrusted(), false)
+            .unwrap();
+    let untrusted = u32::from(default_policy.untrusted());
+    let receivers = [
+        TransparentReceiver::from(external),
+        TransparentReceiver::from(internal),
+    ];
+    let lock_filter = LockFilter::Policy(&LockedInputPolicy::Exclude);
+    let names = |outputs: &[WalletTransparentOutput<_>]| {
+        let mut names = outputs
+            .iter()
+            .map(|output| {
+                coins
+                    .iter()
+                    .find(|coin| &coin.outpoint == output.outpoint())
+                    .map_or("unknown", |coin| coin.name)
+            })
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names
+    };
+
+    // The third-party coin's block is the chain tip, so the first target height gives it one
+    // confirmation; the loop ends past the depth at which every mined coin is spendable.
+    for _ in 0..=untrusted {
+        let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
+        let tx_version =
+            TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height));
+        for policy in [default_policy, no_allowance_policy] {
+            let expected = |spend_purpose| {
+                let mut expected = coins
+                    .iter()
+                    .filter(|coin| coin.spendable(policy, target_height, spend_purpose))
+                    .map(|coin| coin.name)
+                    .collect::<Vec<_>>();
+                expected.sort_unstable();
+                expected
+            };
+            let context = format!(
+                "target height {target_height:?}, allowance {}",
+                policy.allow_zero_conf_shielding()
+            );
+
+            // The payment gather of `propose_transaction`.
+            let gather = |target_value, max_inputs| {
+                st.wallet()
+                    .select_spendable_transparent_outputs(
+                        account_id,
+                        target_height,
+                        tx_version,
+                        policy,
+                        CoinbaseFilter::AllTransparentOutputs,
+                        None,
+                        target_value,
+                        max_inputs,
+                        &StandardFeeRule::Zip317,
+                        lock_filter,
+                    )
+                    .unwrap()
+            };
+            let payment = expected(SpendPurpose::Payment);
+            assert_eq!(
+                names(&gather(
+                    TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                    usize::MAX
+                )),
+                payment,
+                "payment gather, {context}",
+            );
+
+            // The most valuable output that the rule permits for a payment.
+            let most_valuable = coins
+                .iter()
+                .filter(|coin| coin.spendable(policy, target_height, SpendPurpose::Payment))
+                .max_by_key(|coin| coin.value)
+                .map(|coin| coin.name);
+            assert_eq!(
+                names(&gather(
+                    TargetValue::AtLeast(Zatoshis::const_from_u64(1)),
+                    usize::MAX
+                )),
+                Vec::from_iter(most_valuable),
+                "value-targeted payment gather, {context}",
+            );
+            assert_eq!(
+                names(&gather(
+                    TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                    1
+                )),
+                Vec::from_iter(most_valuable),
+                "single-input payment gather, {context}",
+            );
+
+            for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+                let outputs = st
+                    .wallet()
+                    .get_spendable_transparent_outputs_for_addresses(
+                        &receivers,
+                        target_height,
+                        policy,
+                        spend_purpose,
+                        CoinbaseFilter::AllTransparentOutputs,
+                        lock_filter,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    names(&outputs),
+                    expected(spend_purpose),
+                    "{spend_purpose:?} read, {context}",
+                );
+            }
+        }
+        st.generate_and_scan_empty_blocks(1);
+    }
+}
+
+/// Under [`ConfirmationsPolicy::default`], a payment whose [`SpendPolicy`] permits transparent
+/// spending selects a third-party transparent coin only once the coin has
+/// [`ConfirmationsPolicy::untrusted`] confirmations. Shielding spends the same coin with a single
+/// confirmation, as [`ConfirmationsPolicy::allow_zero_conf_shielding`] permits.
+pub fn payment_requires_untrusted_transparent_confirmations<DSF>(dsf: DSF, cache: impl TestCache)
+where
+    DSF: DataStoreFactory,
+{
+    let utxo_value = Zatoshis::const_from_u64(100_000);
+    let (mut st, account, outpoint) = setup_transparent_only_account(dsf, cache, utxo_value);
+    let taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+
+    let confirmations_policy = ConfirmationsPolicy::default();
+    assert!(confirmations_policy.allow_zero_conf_shielding());
+    let untrusted = u32::from(confirmations_policy.untrusted());
+    assert!(untrusted > 2);
+
+    let network = *st.network();
+    let input_selector = GreedyInputSelector::new();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Sapling);
+    let spend_policy =
+        SpendPolicy::default().with_transparent(TransparentSpendPolicy::any_account_addr());
+    macro_rules! pay {
+        () => {
+            st.propose_transfer_with_policy(
+                account.id(),
+                &input_selector,
+                &change_strategy,
+                t2t_request(&network, Zatoshis::const_from_u64(40_000)),
+                confirmations_policy,
+                &spend_policy,
+            )
+        };
+    }
+    // `setup_transparent_only_account` mines the coin at the chain tip.
+    let mined_height = st.wallet().chain_height().unwrap().unwrap();
+    let confirmations = |chain_height: BlockHeight| chain_height + 1 - mined_height;
+
+    // With one confirmation, the payment does not select the coin.
+    assert_eq!(
+        confirmations(st.wallet().chain_height().unwrap().unwrap()),
+        1
+    );
+    assert_matches!(
+        pay!(),
+        Err(crate::data_api::error::Error::InsufficientFunds { .. })
+    );
+
+    // Shielding selects the coin at the same height.
+    let shielding = st
+        .propose_shielding(
+            &input_selector,
+            &change_strategy,
+            Zatoshis::const_from_u64(10_000),
+            &[TransparentReceiver::from(taddr)],
+            account.id(),
+            confirmations_policy,
+            CoinbaseFilter::NonCoinbaseOnly,
+        )
+        .expect("shielding may spend a coin with one confirmation");
+    assert_eq!(
+        shielding
+            .steps()
+            .head
+            .transparent_inputs()
+            .iter()
+            .map(WalletTransparentOutput::outpoint)
+            .collect::<Vec<_>>(),
+        [&outpoint]
+    );
+
+    // With one confirmation fewer than required, the payment still does not select the coin.
+    let tip = st.generate_and_scan_empty_blocks(usize::try_from(untrusted - 2).unwrap());
+    assert_eq!(confirmations(tip), untrusted - 1);
+    assert_matches!(
+        pay!(),
+        Err(crate::data_api::error::Error::InsufficientFunds { .. })
+    );
+
+    // With the required confirmations, the payment selects the coin.
+    let tip = st.generate_and_scan_empty_blocks(1);
+    assert_eq!(confirmations(tip), untrusted);
+    let payment = pay!().expect("the coin has the required confirmations");
+    assert_eq!(
+        payment
+            .steps()
+            .head
+            .transparent_inputs()
+            .iter()
+            .map(WalletTransparentOutput::outpoint)
+            .collect::<Vec<_>>(),
+        [&outpoint]
+    );
 }

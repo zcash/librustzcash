@@ -485,6 +485,24 @@ pub struct ConfirmationsPolicy {
     allow_zero_conf_shielding: bool,
 }
 
+/// The kind of transaction in which a wallet intends to spend an output.
+///
+/// [`ConfirmationsPolicy::confirmations_until_spendable`] takes the purpose as an input, because
+/// the policy's `allow_zero_conf_shielding` setting permits zero-confirmation spends of
+/// transparent outputs in shielding transactions only. The purpose has no effect on the
+/// confirmations required of shielded outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpendPurpose {
+    /// A transaction that pays a recipient, or that spends outputs for any purpose other than
+    /// shielding. A transparent output spent in such a transaction requires the trusted or
+    /// untrusted confirmations of the [`ConfirmationsPolicy`], whatever its zero-confirmation
+    /// shielding allowance.
+    Payment,
+    /// A transaction that moves transparent funds of an account into a shielded pool of the same
+    /// account, such as one that `propose_shielding` proposes.
+    Shielding,
+}
+
 /// The default confirmations policy according to [`ZIP 315`].
 ///
 /// * Require 3 confirmations for "trusted" transaction outputs (outputs produced by the wallet)
@@ -697,33 +715,66 @@ impl ConfirmationsPolicy {
         self.allow_zero_conf_shielding
     }
 
-    /// Returns the number of confirmations until a transaction output is considered spendable,
-    /// given information about the output and the inputs to the transaction that produced it.
+    /// Returns the number of confirmations until a transaction output is considered spendable
+    /// in a transaction of the given purpose, given information about the output and the inputs
+    /// to the transaction that produced it.
+    ///
+    /// A transparent output is trusted, in the sense of [`ZIP 315`], if any of these holds:
+    /// 1. the output was received at a receiver of internal key scope
+    ///    (`receiving_key_scope == Some(Scope::Internal)`);
+    /// 2. the wallet sent the output to one of its own receivers, of any key scope
+    ///    (`sent_by_wallet_to_self`);
+    /// 3. the user explicitly marked the transaction that produced the output as trusted
+    ///    (`tx_trusted`).
+    ///
+    /// Every other transparent output is untrusted. When `spend_purpose` is
+    /// [`SpendPurpose::Shielding`] and the policy allows zero-confirmation shielding, a
+    /// transparent output requires no confirmations, whether trusted or not.
+    ///
+    /// A shielded output is trusted if `tx_trusted` is `true` or if it was received at a
+    /// receiver of internal key scope. For an output at an internal receiver of a shielding
+    /// transaction that the user has not marked as trusted, this function instead counts
+    /// confirmations from `max_shielding_input_height`, and applies the trust that
+    /// `tx_shielding_inputs_trusted` gives. `spend_purpose` and `sent_by_wallet_to_self` have no
+    /// effect on shielded outputs.
     ///
     /// # Parameters
     /// - `target_height`: The minimum height at which the output will be potentially spent.
+    /// - `spend_purpose`: The kind of transaction in which the caller intends to spend the
+    ///   output.
     /// - `pool_type`: The Zcash pool that the output was received into.
     /// - `receiving_key_scope`: The ZIP 32 [`Scope`] of the key that received the output,
     ///   or `None` if the scope is unknown or corresponds to the ephemeral transparent
     ///   key scope.
     /// - `mined_height`: The block height at which the transaction that produced the output was
     ///   mined, if any.
-    /// - `tx_trusted`: A boolean flag indicating whether the received transaction has been
-    ///   explicitly marked as trusted by the user.
+    /// - `tx_trusted`: Whether the user has explicitly marked the transaction that produced the
+    ///   output as trusted.
+    /// - `sent_by_wallet_to_self`: Whether the wallet sent the output to one of its own
+    ///   receivers.
     /// - `max_shielding_input_height`: For outputs that are the result of wallet-internal
     ///   shielding transactions, the maximum height at which any transparent input to that
     ///   transaction was received.
     /// - `tx_shielding_inputs_trusted`: For outputs that are the result of wallet-internal
     ///   shielding transactions, a flag indicating whether all transparent inputs to that
     ///   transaction have been explicitly marked as trusted by the user.
+    ///
+    /// # Returns
+    /// The number of further confirmations that the output requires; `0` if the output may be
+    /// spent in a transaction mined at `target_height`. An output of an unmined transaction
+    /// requires the full number of confirmations that applies to it.
+    ///
+    /// [`ZIP 315`]: https://zips.z.cash/zip-0315#trusted-and-untrusted-txos
     #[allow(clippy::too_many_arguments)]
     pub fn confirmations_until_spendable(
         &self,
         target_height: TargetHeight,
+        spend_purpose: SpendPurpose,
         pool_type: PoolType,
         receiving_key_scope: Option<Scope>,
         mined_height: Option<BlockHeight>,
         tx_trusted: bool,
+        sent_by_wallet_to_self: bool,
         max_shielding_input_height: Option<BlockHeight>,
         tx_shielding_inputs_trusted: bool,
     ) -> u32 {
@@ -750,9 +801,12 @@ impl ConfirmationsPolicy {
                 #[cfg(not(feature = "transparent-inputs"))]
                 let zc_shielding = false;
 
-                if zc_shielding {
+                if zc_shielding && spend_purpose == SpendPurpose::Shielding {
                     0
-                } else if tx_trusted || receiving_key_scope == Some(Scope::Internal) {
+                } else if tx_trusted
+                    || sent_by_wallet_to_self
+                    || receiving_key_scope == Some(Scope::Internal)
+                {
                     confs_for_trusted
                 } else {
                     confs_for_untrusted
@@ -1654,11 +1708,14 @@ fn transparent_spend_candidates<
 where
     DbT: InputSource,
 {
+    // Callers pass a policy that allows zero-confirmation shielding, under which a shielding
+    // spend requires no confirmations of any output.
     let mut candidates = wallet_db
         .get_spendable_transparent_outputs_for_addresses(
             receivers,
             target_height,
             confirmations_policy,
+            SpendPurpose::Shielding,
             output_filter,
             LockFilter::Unfiltered,
         )
@@ -6052,5 +6109,167 @@ mod tests {
         let most_recent = u32::from(grid.boundary_at_or_below(policy.anchor_height(target)));
         assert_eq!(most_recent % scaled_interval, 0);
         assert_eq!(anchor, most_recent - scaled_interval);
+    }
+
+    /// The facts that make a transparent output trusted, as inputs of
+    /// [`ConfirmationsPolicy::confirmations_until_spendable`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TrustSource {
+        /// The output was received at a receiver of internal key scope.
+        InternalScope,
+        /// The wallet sent the output to one of its own receivers of external key scope.
+        SentByWalletToSelf,
+        /// The user explicitly marked the output's transaction as trusted.
+        ExplicitMark,
+        /// None of the above: a third party sent the output to an external receiver.
+        Untrusted,
+    }
+
+    const TRUST_SOURCES: [TrustSource; 4] = [
+        TrustSource::InternalScope,
+        TrustSource::SentByWalletToSelf,
+        TrustSource::ExplicitMark,
+        TrustSource::Untrusted,
+    ];
+
+    /// Returns the result of the rule for a transparent output of the given facts, spent at
+    /// `target_height`.
+    fn transparent_confirmations_until_spendable(
+        policy: ConfirmationsPolicy,
+        target_height: TargetHeight,
+        spend_purpose: SpendPurpose,
+        trust: TrustSource,
+        mined_height: Option<BlockHeight>,
+    ) -> u32 {
+        policy.confirmations_until_spendable(
+            target_height,
+            spend_purpose,
+            PoolType::Transparent,
+            Some(if trust == TrustSource::InternalScope {
+                Scope::Internal
+            } else {
+                Scope::External
+            }),
+            mined_height,
+            trust == TrustSource::ExplicitMark,
+            trust == TrustSource::SentByWalletToSelf,
+            None,
+            false,
+        )
+    }
+
+    /// Every combination of spend purpose, trust, zero-confirmation shielding allowance and
+    /// confirmation depth (including an unmined transaction) yields the requirement of ZIP 315: the
+    /// allowance applies only to shielding, and each of the three sources of trust selects the
+    /// trusted requirement.
+    #[test]
+    fn transparent_confirmations_follow_purpose_and_trust() {
+        let trusted = 3u32;
+        let untrusted = 10u32;
+        let target_height = target(1_000);
+        #[cfg(feature = "transparent-inputs")]
+        let allowances = [false, true];
+        #[cfg(not(feature = "transparent-inputs"))]
+        let allowances = [false];
+        for allow_zero_conf_shielding in allowances {
+            let policy = ConfirmationsPolicy::new(
+                NonZeroU32::new(trusted).unwrap(),
+                NonZeroU32::new(untrusted).unwrap(),
+                #[cfg(feature = "transparent-inputs")]
+                allow_zero_conf_shielding,
+            )
+            .unwrap();
+            for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+                for trust in TRUST_SOURCES {
+                    let required = if trust == TrustSource::Untrusted {
+                        untrusted
+                    } else {
+                        trusted
+                    };
+                    let mined_heights = (0..=untrusted + 1)
+                        .map(|confirmations| Some(BlockHeight::from(target_height) - confirmations))
+                        .chain([None]);
+                    for mined_height in mined_heights {
+                        let expected = if allow_zero_conf_shielding
+                            && spend_purpose == SpendPurpose::Shielding
+                        {
+                            0
+                        } else {
+                            match mined_height {
+                                None => required,
+                                Some(h) => {
+                                    required.saturating_sub(u32::from(target_height) - u32::from(h))
+                                }
+                            }
+                        };
+                        assert_eq!(
+                            transparent_confirmations_until_spendable(
+                                policy,
+                                target_height,
+                                spend_purpose,
+                                trust,
+                                mined_height,
+                            ),
+                            expected,
+                            "allowance {allow_zero_conf_shielding}, {spend_purpose:?}, \
+                             {trust:?}, mined at {mined_height:?}",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The spend purpose and whether the wallet sent the output to itself do not change the
+    /// confirmations required of a shielded output.
+    #[test]
+    fn shielded_confirmations_ignore_purpose_and_self_send() {
+        #[cfg(feature = "transparent-inputs")]
+        let allowance = true;
+        let policy = ConfirmationsPolicy::new(
+            NonZeroU32::new(3).unwrap(),
+            NonZeroU32::new(10).unwrap(),
+            #[cfg(feature = "transparent-inputs")]
+            allowance,
+        )
+        .unwrap();
+        let target_height = target(1_000);
+        let shielding_input_heights = [None, Some(BlockHeight::from_u32(995))];
+        for scope in [Some(Scope::Internal), Some(Scope::External), None] {
+            for mined_height in [
+                None,
+                Some(BlockHeight::from_u32(990)),
+                Some(BlockHeight::from_u32(998)),
+            ] {
+                for tx_trusted in [false, true] {
+                    for max_shielding_input_height in shielding_input_heights {
+                        for tx_shielding_inputs_trusted in [false, true] {
+                            let rule = |spend_purpose, sent_by_wallet_to_self| {
+                                policy.confirmations_until_spendable(
+                                    target_height,
+                                    spend_purpose,
+                                    PoolType::SAPLING,
+                                    scope,
+                                    mined_height,
+                                    tx_trusted,
+                                    sent_by_wallet_to_self,
+                                    max_shielding_input_height,
+                                    tx_shielding_inputs_trusted,
+                                )
+                            };
+                            let reference = rule(SpendPurpose::Payment, false);
+                            for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+                                for sent_by_wallet_to_self in [false, true] {
+                                    assert_eq!(
+                                        rule(spend_purpose, sent_by_wallet_to_self),
+                                        reference
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

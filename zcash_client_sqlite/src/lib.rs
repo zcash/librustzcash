@@ -153,6 +153,7 @@ use {
         data_api::{
             CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
             TransparentBalances, ll::wallet::generate_transparent_gap_addresses,
+            wallet::SpendPurpose,
         },
         fees::StandardFeeRule,
         wallet::{TransparentAddressMetadata, TransparentAddressObservation},
@@ -1207,6 +1208,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
         address: &TransparentReceiver,
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
         output_filter: CoinbaseFilter,
         lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
@@ -1216,6 +1218,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             std::slice::from_ref(address),
             target_height,
             confirmations_policy,
+            spend_purpose,
             output_filter,
             lock_filter,
         )
@@ -1227,6 +1230,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
         addresses: &[TransparentReceiver],
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
         output_filter: CoinbaseFilter,
         lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
@@ -1236,6 +1240,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> InputSour
             addresses,
             target_height,
             confirmations_policy,
+            spend_purpose,
             output_filter,
             lock_filter,
         )

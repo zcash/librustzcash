@@ -118,7 +118,7 @@ use zcash_client_backend::{
         chain::ChainState,
         error::{FindAccountForAddressError, RewindError},
         scanning::{ScanPriority, ScanRange},
-        wallet::{ConfirmationsPolicy, TargetHeight},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight},
     },
     wallet::{Note, NoteId, Recipient, WalletTx},
 };
@@ -3154,10 +3154,12 @@ pub(crate) fn get_wallet_snapshot<P: consensus::Parameters>(
 
             let confirmations_met = confirmations_policy.confirmations_until_spendable(
                 target_height,
+                SpendPurpose::Payment,
                 PoolType::Shielded(protocol),
                 recipient_key_scope.and_then(|k| zip32::Scope::try_from(k).ok()),
                 received_height,
                 tx_trusted,
+                false,
                 max_shielding_input_height,
                 tx_shielding_inputs_trusted,
             ) == 0;
@@ -6679,13 +6681,17 @@ pub(crate) fn get_received_outputs(
                     .transpose()?;
                 let tx_trusted = row.get::<_, bool>("tx_trust_status")?;
 
+                // This function reports a transparent output as spendable once the wallet may
+                // shield it, and does not determine whether the wallet sent the output to itself.
                 let confirmations_until_spendable = confirmations_policy
                     .confirmations_until_spendable(
                         target_height,
+                        SpendPurpose::Shielding,
                         pool_type,
                         key_scope.and_then(|s| zip32::Scope::try_from(s).ok()),
                         mined_height,
                         tx_trusted,
+                        false,
                         max_shielding_input_height,
                         tx_shielding_inputs_trusted,
                     );

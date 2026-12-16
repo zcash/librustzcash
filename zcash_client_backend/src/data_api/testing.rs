@@ -13,6 +13,7 @@ use std::{
 
 #[cfg(all(test, feature = "transparent-inputs"))]
 use {
+    super::wallet::SpendPurpose,
     std::cell::RefCell,
     zcash_primitives::transaction::{TxVersion, fees::transparent as transparent_fees},
 };
@@ -4522,6 +4523,7 @@ impl InputSource for FixedNotes {
         address: &TransparentReceiver,
         _target_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
+        _spend_purpose: SpendPurpose,
         _output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {

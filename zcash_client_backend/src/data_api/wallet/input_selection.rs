@@ -2,7 +2,7 @@
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::{
-        data_api::CoinbaseFilter,
+        data_api::{CoinbaseFilter, wallet::SpendPurpose},
         fees::{ChangeValue, StandardFeeRule},
         proposal::{StepOutput, StepOutputIndex, estimated_transparent_input_bytes},
     },
@@ -3654,6 +3654,7 @@ where
             source_receivers,
             target_height,
             confirmations_policy,
+            SpendPurpose::Shielding,
             output_filter,
             LockFilter::Policy(locked_input_policy),
         )

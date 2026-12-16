@@ -44,7 +44,7 @@ use crate::{
 };
 
 use super::{
-    ConfirmationsPolicy, ProposeSendMaxErrT, TargetHeight, check_shielding_complete,
+    ConfirmationsPolicy, ProposeSendMaxErrT, SpendPurpose, TargetHeight, check_shielding_complete,
     check_shielding_inputs_owned,
     input_selection::{
         DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT, LockFilter, LockedInputPolicy, PoolCounts,
@@ -638,15 +638,14 @@ where
         output_filter,
         candidate_policy,
     )?;
-    let spend_policy = ConfirmationsPolicy {
-        allow_zero_conf_shielding: false,
-        ..confirmations_policy
-    };
+    // A transfer to a post-quantum receiver is not a shielding transaction, so the
+    // zero-confirmation shielding allowance does not apply to its inputs.
     let spendable = wallet_db
         .get_spendable_transparent_outputs_for_addresses(
             &from_receivers,
             target_height,
-            spend_policy,
+            confirmations_policy,
+            SpendPurpose::Payment,
             output_filter,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )

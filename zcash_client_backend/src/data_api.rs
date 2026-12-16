@@ -107,7 +107,9 @@ use crate::{
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    crate::{fees::StandardFeeRule, wallet::TransparentAddressMetadata},
+    crate::{
+        data_api::wallet::SpendPurpose, fees::StandardFeeRule, wallet::TransparentAddressMetadata,
+    },
     getset::{CopyGetters, Getters},
     std::{ops::RangeInclusive, time::SystemTime},
     transparent::{
@@ -2209,8 +2211,10 @@ pub trait InputSource {
 
     /// Returns the list of unspent transparent outputs received by this wallet at `address`
     /// such that, at height `target_height`:
-    /// * the transaction that produced the output had or will have at least the required number of
-    ///   confirmations according to the provided [`ConfirmationsPolicy`]; and
+    /// * the output has the confirmations that
+    ///   [`ConfirmationsPolicy::confirmations_until_spendable`] requires of it under
+    ///   `confirmations_policy`, for a transaction of the kind `spend_purpose`, evaluated for each
+    ///   output from the facts of that output; and
     /// * the output can potentially be spent in a transaction mined in a block at the given
     ///   `target_height` (also taking into consideration the coinbase maturity rule).
     ///
@@ -2230,6 +2234,7 @@ pub trait InputSource {
         _address: &TransparentReceiver,
         _target_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
+        _spend_purpose: SpendPurpose,
         _output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
@@ -2251,12 +2256,18 @@ pub trait InputSource {
     ///
     /// Each returned output identifies its receiving address via
     /// [`WalletTransparentOutput::recipient`].
+    ///
+    /// The shielding proposal functions of this crate call this method with
+    /// [`SpendPurpose::Shielding`]. The functions of `data_api::wallet::pq_transfer`, which
+    /// propose to move legacy transparent funds to a post-quantum receiver, call it with
+    /// [`SpendPurpose::Payment`].
     #[cfg(feature = "transparent-inputs")]
     fn get_spendable_transparent_outputs_for_addresses(
         &self,
         addresses: &[TransparentReceiver],
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
         output_filter: CoinbaseFilter,
         lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
@@ -2266,6 +2277,7 @@ pub trait InputSource {
                 address,
                 target_height,
                 confirmations_policy,
+                spend_purpose,
                 output_filter,
                 lock_filter,
             )?);
@@ -2338,6 +2350,14 @@ pub trait InputSource {
     /// and [`InputSource::get_spendable_transparent_outputs_for_addresses`], intended for use by
     /// general (non-shielding) input selection in `propose_transaction`.
     ///
+    /// The gathered outputs are the inputs of a payment: each returned output has the
+    /// confirmations that [`ConfirmationsPolicy::confirmations_until_spendable`] requires of it
+    /// under `confirmations_policy` for [`SpendPurpose::Payment`], evaluated from the facts of
+    /// that output, so the zero-confirmation shielding allowance does not apply. Outputs that do
+    /// not meet this requirement must be excluded before the gather accumulates value or counts
+    /// inputs, so that they neither count toward `target_value` nor displace an output that meets
+    /// it.
+    ///
     /// [`ChangeStrategy`]: crate::fees::ChangeStrategy
     #[cfg(feature = "transparent-inputs")]
     #[allow(clippy::too_many_arguments)]
@@ -2374,6 +2394,9 @@ pub trait InputSource {
 
     /// Gathers spendable ZIP 333 outputs of `account` for a v7 transaction, using the
     /// confirmation, coinbase and lock rules of [`Self::select_spendable_transparent_outputs`].
+    /// Like that method, this method gathers the inputs of a payment, so each output must have
+    /// the confirmations that [`ConfirmationsPolicy::confirmations_until_spendable`] requires of
+    /// it for [`SpendPurpose::Payment`].
     /// The post-fee value bound uses the ZIP 317 fee at `target_height`.
     ///
     /// `receivers` restricts eligible receivers when supplied. `exclude` names outpoints to

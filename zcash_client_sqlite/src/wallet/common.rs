@@ -8,7 +8,7 @@ use zcash_client_backend::{
     data_api::{
         MaxSpendMode, NoteFilter, NullifierQuery, PoolMeta, SAPLING_SHARD_HEIGHT, TargetValue,
         scanning::ScanPriority,
-        wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
     },
     wallet::ReceivedNote,
 };
@@ -738,10 +738,12 @@ where
             (Some(note), spendable_at_anchor, tx_trusted, tx_shielding_inputs_trusted) => {
                 let confirmations_met = confirmations_policy.confirmations_until_spendable(
                     target_height,
+                    SpendPurpose::Payment,
                     PoolType::Shielded(protocol),
                     Some(note.spending_key_scope()),
                     note.mined_height(),
                     tx_trusted,
+                    false,
                     note.max_shielding_input_height(),
                     tx_shielding_inputs_trusted,
                 ) == 0;
@@ -999,10 +1001,12 @@ where
                     )| {
                         let confirmations_met = confirmations_policy.confirmations_until_spendable(
                             target_height,
+                            SpendPurpose::Payment,
                             PoolType::Shielded(protocol),
                             Some(note.spending_key_scope()),
                             note.mined_height(),
                             tx_trusted,
+                            false,
                             max_shielding_input_height,
                             tx_shielding_inputs_trusted,
                         ) == 0;

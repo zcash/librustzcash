@@ -120,7 +120,7 @@ use {
         data_api::{
             CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionExpiry,
             TransactionStatus,
-            wallet::{SpendingKeys, input_selection::TransparentSpendPolicy},
+            wallet::{SpendPurpose, SpendingKeys, input_selection::TransparentSpendPolicy},
         },
         fees::ChangeValue,
         proposal::{Proposal, ProposalError, StepOutput, StepOutputIndex},
@@ -6157,6 +6157,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
                 &[taddr.into()],
                 target_height,
                 ConfirmationsPolicy::MIN,
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Unfiltered,
             )
@@ -6269,6 +6270,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
             &[taddr_a.into(), taddr_b.into()],
             target_height,
             ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             crate::data_api::locking::LockFilter::Unfiltered,
         )
@@ -12673,6 +12675,7 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
                 &t_addr.into(),
                 TargetHeight::from(h + i),
                 ConfirmationsPolicy::default(),
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
             )
@@ -12697,6 +12700,7 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
             &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -12785,6 +12789,7 @@ where
             &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -12811,6 +12816,7 @@ where
             &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
+            SpendPurpose::Shielding,
             CoinbaseFilter::CoinbaseOnly,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -12832,6 +12838,7 @@ where
             &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
+            SpendPurpose::Shielding,
             CoinbaseFilter::NonCoinbaseOnly,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )

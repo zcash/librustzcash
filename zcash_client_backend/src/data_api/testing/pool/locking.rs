@@ -47,7 +47,7 @@ use super::{ShieldedPoolTester, dsl::TestDsl};
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::{
-        data_api::{CoinbaseFilter, WalletWrite},
+        data_api::{CoinbaseFilter, WalletWrite, wallet::SpendPurpose},
         wallet::WalletTransparentOutput,
     },
     transparent::bundle::{OutPoint, TxOut},
@@ -1191,6 +1191,7 @@ where
                 &(*taddr).into(),
                 target_height,
                 ConfirmationsPolicy::MIN,
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
             )
@@ -1203,6 +1204,7 @@ where
                 &(*taddr).into(),
                 target_height,
                 ConfirmationsPolicy::MIN,
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Unfiltered,
             )
