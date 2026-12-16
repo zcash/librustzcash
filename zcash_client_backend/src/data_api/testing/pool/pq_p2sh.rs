@@ -60,9 +60,15 @@ fn pq_receiver() -> PqP2shReceiver {
 
 /// Returns the Unified Address whose only receiver is [`pq_receiver`].
 fn pq_only_address<P: Parameters>(params: &P) -> ZcashAddress {
+    pq_only_address_for(params, pq_receiver())
+}
+
+/// Returns the Unified Address whose only receiver is `receiver`, encoded for the network of
+/// `params`.
+fn pq_only_address_for<P: Parameters>(params: &P, receiver: PqP2shReceiver) -> ZcashAddress {
     let recipient = unified::Address::try_from_items(
         Revision::R2,
-        vec![Uitem::Data(Receiver::PqP2sh(pq_receiver()))],
+        vec![Uitem::Data(Receiver::PqP2sh(receiver))],
     )
     .unwrap();
     ZcashAddress::try_from_encoded(&recipient.encode(&params.network_type())).unwrap()
