@@ -952,6 +952,14 @@ pub(crate) mod tests {
                 BlockCache::new(),
             );
         }
+
+        #[test]
+        fn reselects_exact_sources_within_the_size_bound() {
+            transfer::transfer_to_account_pq_reselects_exact_sources_within_the_size_bound(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            );
+        }
     }
 
     #[test]

@@ -45,7 +45,7 @@ use zcash_protocol::{
     consensus::{self, BlockHeight},
     memo::MemoBytes,
     value::{BalanceError, MAX_MONEY, Zatoshis},
-    zip218::{self, ShieldedLimitExceeded},
+    zip218,
 };
 use zip321::TransactionRequest;
 
@@ -57,7 +57,9 @@ use crate::{
     fees::{
         ChangeError, ChangeStrategy, DustAction, EphemeralBalance, TransactionBalance, sapling,
     },
-    proposal::{Proposal, ProposalError, ShieldedInputs, Step},
+    proposal::{
+        MaxTransactionSize, Proposal, ProposalError, ShieldedInputs, Step, TransactionSizeEstimate,
+    },
     wallet::{ReceivedNote, WalletTransparentOutput},
 };
 
@@ -281,6 +283,11 @@ pub trait InputSelector {
     /// When `proposed_version` is `Some`, the proposal must be buildable at that version. When it
     /// is `None`, the implementation may record on the proposal a version that its outputs
     /// require (see [`Proposal::proposed_version`]).
+    ///
+    /// `max_transaction_size` bounds the serialized size of each proposed transaction, as
+    /// [`Proposal::check_transaction_size`] applies it. An implementation selects inputs within
+    /// the bound, and returns [`ProposalError::TransactionTooLarge`] if no selection within it
+    /// pays the request.
     #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
     fn propose_transaction<ParamsT, ChangeT>(
@@ -296,6 +303,7 @@ pub trait InputSelector {
         change_strategy: &ChangeT,
         spend_policy: &SpendPolicy,
         proposed_version: Option<TxVersion>,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, <Self::InputSource as InputSource>::NoteRef>,
         InputSelectorError<
@@ -336,6 +344,11 @@ pub trait ShieldingSelector {
     ///
     /// The `output_filter` parameter controls which transparent outputs are eligible for
     /// inclusion in the proposal. See [`CoinbaseFilter`] for details.
+    ///
+    /// `max_transaction_size` bounds the serialized size of each proposed transaction, as
+    /// [`Proposal::check_transaction_size`] applies it. An implementation selects inputs within
+    /// the bound, and returns [`ProposalError::TransactionTooLarge`] if no selection within it
+    /// pays the request.
     #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
     fn propose_shielding<ParamsT, ChangeT>(
@@ -351,6 +364,7 @@ pub trait ShieldingSelector {
         zip318: &PoolMigrationParams,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, Infallible>,
         InputSelectorError<
@@ -401,6 +415,9 @@ pub trait ShieldingSelector {
     /// If the total value of selected inputs (after any cap imposed by `limit`), minus the
     /// fee, is less than `shielding_threshold`, this method returns
     /// [`InputSelectorError::InsufficientFunds`].
+    ///
+    /// `max_transaction_size` bounds the serialized size of the transaction, as for
+    /// [`ShieldingSelector::propose_shielding`].
     #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
     fn propose_shielding_coinbase<ParamsT, FeeRuleT>(
@@ -415,6 +432,7 @@ pub trait ShieldingSelector {
         limit: Option<usize>,
         target_height: TargetHeight,
         anchor_height: BlockHeight,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         Proposal<FeeRuleT, Infallible>,
         InputSelectorError<
@@ -906,7 +924,8 @@ impl<DbT> GreedyInputSelector<DbT> {
     /// bound, the gather stops at the cap even if the requested value has not yet been
     /// reached; the caller's input-selection loop surfaces this as an `InsufficientFunds`
     /// error, the same as for any other value shortfall. Values above 100 are clamped to 100.
-    /// Defaults to 10.
+    /// Defaults to 10. The share never exceeds the `max_transaction_size` that a proposal
+    /// method is given.
     #[cfg(feature = "transparent-inputs")]
     pub fn with_shielding_block_space_percent(mut self, percent: u32) -> Self {
         self.shielding_block_space_percent = percent.min(100);
@@ -941,6 +960,7 @@ impl<DbT> GreedyInputSelector<DbT> {
         transaction_request: &TransactionRequest,
         amount_at_transparent_gather: &mut Zatoshis,
         locked_input_policy: &LockedInputPolicy,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         Vec<WalletTransparentOutput<()>>,
         InputSelectorError<
@@ -986,7 +1006,10 @@ impl<DbT> GreedyInputSelector<DbT> {
         // proposal and spending it would recreate the conflict that locking exists to prevent; the
         // `PreferUnlocked`/`PreferLocked` overrides let a caller draw through a lock it recognizes
         // (e.g. its own pool-migration PCZTs).
-        let max_inputs = shielding_max_inputs(self.shielding_block_space_percent, tx_version);
+        let max_inputs = shielding_max_inputs(
+            transparent_input_bytes(self.shielding_block_space_percent, max_transaction_size),
+            tx_version,
+        );
         Ok(wallet_db
             .select_spendable_transparent_outputs(
                 account,
@@ -1008,22 +1031,27 @@ impl<DbT> GreedyInputSelector<DbT> {
 }
 
 /// Returns the maximum number of transparent inputs that a single transaction may select,
-/// given the configured fraction of a block's space (as an integer percentage) that its
-/// inputs may occupy. Used to bound both shielding transactions and the transparent gather
-/// for general (non-shielding) transfers.
+/// given the number of bytes that its inputs may occupy (see [`transparent_input_bytes`]).
+/// Used to bound both shielding transactions and the transparent gather for general
+/// (non-shielding) transfers.
 ///
 /// The bound counts each input at the standard P2PKH input size for `tx_version`.
 #[cfg(feature = "transparent-inputs")]
-pub(crate) fn shielding_max_inputs(block_space_percent: u32, tx_version: TxVersion) -> usize {
-    shielding_block_bytes(block_space_percent)
-        / transparent_fees::standard_p2pkh_input_size(tx_version)
+pub(crate) fn shielding_max_inputs(input_bytes: usize, tx_version: TxVersion) -> usize {
+    input_bytes / transparent_fees::standard_p2pkh_input_size(tx_version)
 }
 
-/// Returns the number of bytes in `block_space_percent` percent of a block: the space that the
-/// transparent inputs of one transaction may occupy.
+/// Returns the number of bytes that the transparent inputs of one transaction may occupy:
+/// `block_space_percent` percent of a block, but no more than `max_transaction_size` leaves
+/// beside the outputs of a shielding transaction.
 #[cfg(feature = "transparent-inputs")]
-fn shielding_block_bytes(block_space_percent: u32) -> usize {
-    MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100
+pub(crate) fn transparent_input_bytes(
+    block_space_percent: u32,
+    max_transaction_size: MaxTransactionSize,
+) -> usize {
+    (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100).min(
+        TransactionSizeEstimate::shielding_input_allowance(max_transaction_size),
+    )
 }
 
 impl<DbT> Default for GreedyInputSelector<DbT> {
@@ -1050,6 +1078,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         change_strategy: &ChangeT,
         spend_policy: &SpendPolicy,
         proposed_version: Option<TxVersion>,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, DbT::NoteRef>,
         InputSelectorError<<DbT as InputSource>::Error, Self::Error, ChangeT::Error, DbT::NoteRef>,
@@ -1253,6 +1282,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     &transaction_request,
                     &mut amount_at_transparent_gather,
                     spend_policy.locked_input_policy(),
+                    max_transaction_size,
                 )?
             }
         };
@@ -1298,9 +1328,16 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         // which case input selection reports `InsufficientFunds`.
         pool_preference.retain(|pool| spend_policy.permits_shielded(*pool));
 
-        // Set when a balanced selection breaks a ZIP 218 shielded action limit. From then on,
-        // select notes most valuable first, from one scope of pools and lock tiers at a time.
+        // Set when a balanced selection breaks a ZIP 218 shielded action limit or the transaction
+        // size bound. From then on, select notes most valuable first, from one scope of pools and
+        // lock tiers at a time, within both.
         let mut limited: Option<LimitedSelection<DbT::NoteRef>> = None;
+        // A payment to a ZIP 320 address adds an ephemeral transparent output to the first
+        // transaction.
+        #[cfg(feature = "transparent-inputs")]
+        let ephemeral_outputs = usize::from(!tr1_transparent_outputs.is_empty());
+        #[cfg(not(feature = "transparent-inputs"))]
+        let ephemeral_outputs = 0;
         let payment_outputs = SHIELDED_POOLS.map(|pool| {
             payment_pools
                 .values()
@@ -1339,6 +1376,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             Ok::<_, InputSelectorError<_, _, _, _>>(LimitedSelection {
                 payment_outputs,
                 change_outputs: None,
+                transparent_change_outputs: 0,
                 exceeded,
                 candidates,
                 outside_preferred_tier,
@@ -1700,11 +1738,19 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     })
                     .map_err(InputSelectorError::Proposal)?;
 
-                    let exceeded = match proposal.check_shielded_action_limits(params) {
-                        Ok(()) => return Ok(proposal),
-                        Err(ProposalError::ShieldedActionLimitExceeded(exceeded)) => exceeded,
-                        Err(other) => return Err(InputSelectorError::Proposal(other)),
-                    };
+                    let exceeded =
+                        match proposal
+                            .check_shielded_action_limits(params)
+                            .and_then(|()| {
+                                proposal.check_transaction_size(params, max_transaction_size)
+                            }) {
+                            Ok(()) => return Ok(proposal),
+                            Err(
+                                exceeded @ (ProposalError::ShieldedActionLimitExceeded(_)
+                                | ProposalError::TransactionTooLarge { .. }),
+                            ) => exceeded,
+                            Err(other) => return Err(InputSelectorError::Proposal(other)),
+                        };
                     match &mut limited {
                         Some(limited) => {
                             limited.exceeded = exceeded;
@@ -1715,12 +1761,12 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 limited.change_outputs = Some(SHIELDED_POOLS.map(|pool| {
                                     step.change_count_in_pool(PoolType::Shielded(pool))
                                 }));
+                                limited.transparent_change_outputs =
+                                    step.change_count_in_pool(PoolType::Transparent);
                             } else if limited.scope + 1 < limited.scopes.len() {
                                 limited.advance_scope();
                             } else {
-                                return Err(
-                                    ProposalError::ShieldedActionLimitExceeded(exceeded).into()
-                                );
+                                return Err(InputSelectorError::Proposal(limited.exceeded.clone()));
                             }
                         }
                         None => {
@@ -1808,8 +1854,13 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     {
                         let coinbase = CoinbaseFilter::from(transparent.coinbase());
                         let target_value = TargetValue::AtLeast(required);
-                        let max_inputs =
-                            shielding_max_inputs(self.shielding_block_space_percent, tx_version);
+                        let max_inputs = shielding_max_inputs(
+                            transparent_input_bytes(
+                                self.shielding_block_space_percent,
+                                max_transaction_size,
+                            ),
+                            tx_version,
+                        );
                         let lock_filter = LockFilter::Policy(spend_policy.locked_input_policy());
                         // Honor the caller's `SpendPolicy::locked_input_policy`, as at the
                         // initial gather above.
@@ -1870,6 +1921,8 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             shielded_inputs = match &mut limited {
                 Some(limited) => {
                     let branch_id = consensus::BranchId::for_height(params, target_height.into());
+                    let action_limits_apply =
+                        zip218::action_limits_apply(params, target_height.into());
                     let excluded = exclude.iter().cloned().collect::<BTreeSet<_>>();
                     let transparent_value = available_value(Zatoshis::ZERO, &transparent_inputs)?;
                     loop {
@@ -1889,21 +1942,38 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         } else {
                             BundlePadding::UNPADDED
                         };
+                        let transparent_output_count = transparent_outputs.len()
+                            + ephemeral_outputs.max(limited.transparent_change_outputs);
                         let fits = |spends: &PoolCounts| {
                             let spend_count = |pool| spends[pool_index(pool)];
                             let output_count = |pool| {
                                 let index = pool_index(pool);
                                 limited.payment_outputs[index] + change_outputs[index]
                             };
-                            Step::<DbT::NoteRef>::shielded_counts_for_shape(
-                                branch_id,
+                            let within_action_limits = if action_limits_apply {
+                                Step::<DbT::NoteRef>::shielded_counts_for_shape(
+                                    branch_id,
+                                    spend_count,
+                                    output_count,
+                                    BundlePadding::DEFAULT,
+                                    ironwood_padding,
+                                )
+                                .map(|counts| counts.check_transaction_limits().is_ok())
+                            } else {
+                                Ok(true)
+                            };
+                            let within_size = TransactionSizeEstimate::for_shape(
+                                tx_version,
+                                &transparent_inputs,
+                                transparent_output_count,
                                 spend_count,
                                 output_count,
-                                BundlePadding::DEFAULT,
-                                ironwood_padding,
                             )
-                            .map(|counts| counts.check_transaction_limits().is_ok())
-                            .map_err(InputSelectorError::Proposal)
+                            .remaining_bytes(tx_version, max_transaction_size)
+                            .is_ok();
+                            within_action_limits
+                                .map(|within_action_limits| within_action_limits && within_size)
+                                .map_err(InputSelectorError::Proposal)
                         };
                         let (selection, reached) = select_within_action_limits(
                             &limited.candidates,
@@ -1987,7 +2057,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 // for example if the last spend pays for itself but leaves dust change. Retry
                 // from the capped scopes before treating that shortfall as insufficient funds.
                 let height = target_height.into();
-                if limited.is_none() && zip218::action_limits_apply(params, height) {
+                if limited.is_none() {
                     let spends = |pool| match pool {
                         ShieldedPool::Sapling => sapling_inputs.len(),
                         #[cfg(feature = "orchard")]
@@ -1997,16 +2067,36 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         #[cfg(not(feature = "orchard"))]
                         ShieldedPool::Orchard | ShieldedPool::Ironwood => 0,
                     };
-                    let branch_id = consensus::BranchId::for_height(params, height);
-                    let counts = Step::<DbT::NoteRef>::shielded_counts_for_shape(
-                        branch_id,
-                        spends,
-                        |pool| payment_outputs[pool_index(pool)],
-                        BundlePadding::DEFAULT,
-                        BundlePadding::UNPADDED,
-                    )
-                    .map_err(InputSelectorError::Proposal)?;
-                    if let Err(exceeded) = counts.check_transaction_limits() {
+                    let outputs = |pool| payment_outputs[pool_index(pool)];
+                    let limit_exceeded = if zip218::action_limits_apply(params, height) {
+                        let branch_id = consensus::BranchId::for_height(params, height);
+                        Step::<DbT::NoteRef>::shielded_counts_for_shape(
+                            branch_id,
+                            spends,
+                            outputs,
+                            BundlePadding::DEFAULT,
+                            BundlePadding::UNPADDED,
+                        )
+                        .map_err(InputSelectorError::Proposal)?
+                        .check_transaction_limits()
+                        .err()
+                        .map(ProposalError::ShieldedActionLimitExceeded)
+                    } else {
+                        None
+                    };
+                    let transparent_output_count = transparent_outputs.len() + ephemeral_outputs;
+                    let exceeded = limit_exceeded.or_else(|| {
+                        TransactionSizeEstimate::for_shape(
+                            tx_version,
+                            &transparent_inputs,
+                            transparent_output_count,
+                            spends,
+                            outputs,
+                        )
+                        .remaining_bytes(tx_version, max_transaction_size)
+                        .err()
+                    });
+                    if let Some(exceeded) = exceeded {
                         limited = Some(start_limited_selection(exceeded, &exclude)?);
                         amount_required = Zatoshis::ZERO;
                         shielded_inputs = ReceivedNotes::empty();
@@ -2022,8 +2112,11 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         let size = estimated_transparent_input_bytes(input, TxVersion::V7);
                         total.saturating_add(size)
                     });
-                    let budget = shielding_block_bytes(self.shielding_block_space_percent)
-                        .saturating_sub(legacy_bytes);
+                    let budget = transparent_input_bytes(
+                        self.shielding_block_space_percent,
+                        max_transaction_size,
+                    )
+                    .saturating_sub(legacy_bytes);
                     let covered = legacy_inputs
                         .map(WalletTransparentOutput::value)
                         .chain([balance_input_value])
@@ -2064,16 +2157,26 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     }
                 }
                 // Funds that one transaction cannot spend within the limits need several
-                // transactions.
-                return Err(match &limited {
-                    Some(limited) => InputSelectorError::Proposal(
-                        ProposalError::ShieldedActionLimitExceeded(limited.exceeded),
-                    ),
+                // transactions, unless even every candidate note cannot pay.
+                let error = match &limited {
+                    Some(limited) => {
+                        let candidate_value = limited.candidates.total_value()?;
+                        let available = available_value(candidate_value, &transparent_inputs)?;
+                        if available < amount_required {
+                            InputSelectorError::InsufficientFunds {
+                                required: amount_required,
+                                available,
+                            }
+                        } else {
+                            InputSelectorError::Proposal(limited.exceeded.clone())
+                        }
+                    }
                     None => InputSelectorError::InsufficientFunds {
                         required: amount_required,
                         available: available_value(balance_input_value, &transparent_inputs)?,
                     },
-                });
+                };
+                return Err(error);
             }
         }
     }
@@ -2182,8 +2285,13 @@ struct LimitedSelection<NoteRef> {
     payment_outputs: PoolCounts,
     /// The change shape to try if the scope's first balanced selection exceeded a limit.
     change_outputs: Option<PoolCounts>,
-    /// The limit that the latest balanced selection exceeded.
-    exceeded: ShieldedLimitExceeded,
+    /// The transparent change outputs, ephemeral outputs included, of the scope's first
+    /// balanced selection, once `change_outputs` is set.
+    transparent_change_outputs: usize,
+    /// The error for the limit that the latest balanced selection exceeded: a ZIP 218 action
+    /// limit ([`ProposalError::ShieldedActionLimitExceeded`]) or the transaction size bound
+    /// ([`ProposalError::TransactionTooLarge`]).
+    exceeded: ProposalError,
     /// Every spendable note of the pools that the selection may draw upon.
     candidates: ReceivedNotes<NoteRef>,
     /// The notes of `candidates` outside the lock tier that the locked-input policy prefers.
@@ -2199,6 +2307,7 @@ impl<NoteRef> LimitedSelection<NoteRef> {
     fn advance_scope(&mut self) {
         self.scope += 1;
         self.change_outputs = None;
+        self.transparent_change_outputs = 0;
     }
 }
 
@@ -3140,6 +3249,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
         exclusions: &ShieldingExclusions,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         ShieldingInputs,
         InputSelectorError<DbT::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
@@ -3155,7 +3265,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
             confirmations_policy,
             output_filter,
             exclusions,
-            self.shielding_block_space_percent,
+            transparent_input_bytes(self.shielding_block_space_percent, max_transaction_size),
             None,
             &self.locked_input_policy,
         )
@@ -3177,6 +3287,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
         zip318: &PoolMigrationParams,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, Infallible>,
         InputSelectorError<
@@ -3220,7 +3331,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
                 &exclusions,
                 params,
                 target_height,
-                self.shielding_block_space_percent,
+                transparent_input_bytes(self.shielding_block_space_percent, max_transaction_size),
                 None,
             )?;
             let tx_version = required_version.unwrap_or(suggested_version);
@@ -3340,6 +3451,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         zip318: &PoolMigrationParams,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, Infallible>,
         InputSelectorError<<DbT as InputSource>::Error, Self::Error, ChangeT::Error, Infallible>,
@@ -3360,6 +3472,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             zip318,
             confirmations_policy,
             output_filter,
+            max_transaction_size,
         )
     }
 
@@ -3376,6 +3489,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         limit: Option<usize>,
         target_height: TargetHeight,
         anchor_height: BlockHeight,
+        max_transaction_size: MaxTransactionSize,
     ) -> Result<
         Proposal<FeeRuleT, Infallible>,
         InputSelectorError<<DbT as InputSource>::Error, Self::Error, FeeRuleT::Error, Infallible>,
@@ -3411,7 +3525,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::CoinbaseOnly,
             &ShieldingExclusions::default(),
-            self.shielding_block_space_percent,
+            transparent_input_bytes(self.shielding_block_space_percent, max_transaction_size),
             limit,
             &self.locked_input_policy,
         )?;
@@ -3564,7 +3678,7 @@ fn gather_shielding_inputs<DbT, ParamsT, ChangeErrT, NoteRefT>(
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
     exclusions: &ShieldingExclusions,
-    block_space_percent: u32,
+    input_bytes: usize,
     input_limit: Option<usize>,
     locked_input_policy: &LockedInputPolicy,
 ) -> Result<
@@ -3588,7 +3702,7 @@ where
         exclusions,
         params,
         target_height,
-        block_space_percent,
+        input_bytes,
         input_limit,
     )
 }
@@ -3671,8 +3785,8 @@ where
 /// - `exclusions`: the outputs not to select, for each transaction version.
 /// - `params`, `target_height`: the network, and the height at which the transaction is expected
 ///   to be mined.
-/// - `block_space_percent`: the percentage of a block that the transparent inputs of the
-///   transaction may occupy, from 0 to 100.
+/// - `input_bytes`: the number of bytes that the transparent inputs of the transaction may
+///   occupy, from [`transparent_input_bytes`].
 /// - `input_limit`: an optional further bound on the number of inputs.
 ///
 /// Outputs:
@@ -3704,7 +3818,7 @@ fn select_shielding_inputs<AccountId, ParamsT, DbErrT, ChangeErrT, NoteRefT>(
     exclusions: &ShieldingExclusions,
     params: &ParamsT,
     target_height: TargetHeight,
-    block_space_percent: u32,
+    input_bytes: usize,
     input_limit: Option<usize>,
 ) -> Result<
     ShieldingInputs,
@@ -3718,7 +3832,7 @@ where
     let max_inputs = |version| {
         input_limit
             .unwrap_or(usize::MAX)
-            .min(shielding_max_inputs(block_space_percent, version))
+            .min(shielding_max_inputs(input_bytes, version))
     };
     let v7_candidates = || {
         candidates
@@ -3737,7 +3851,7 @@ where
         // The input count bounds the legacy outputs, each counted at the standard P2PKH input
         // size. A post-quantum input is many times that size, so the serialized size of each
         // input also bounds the selection.
-        let byte_limit = (TxVersion::V7, shielding_block_bytes(block_space_percent));
+        let byte_limit = (TxVersion::V7, input_bytes);
         let mut fits = fits_byte_budget(Some(byte_limit));
         let selected = v7_candidates()
             .filter(|utxo| fits(utxo))
@@ -3961,21 +4075,51 @@ where
 #[cfg(all(test, feature = "transparent-inputs"))]
 mod tests {
     use zcash_primitives::transaction::TxVersion;
+    use zcash_protocol::constants::MAX_BLOCK_BYTES;
 
-    use super::shielding_max_inputs;
+    use super::{shielding_max_inputs, transparent_input_bytes};
+    use crate::proposal::{MaxTransactionSize, TransactionSizeEstimate};
 
     #[test]
     fn shielding_max_inputs_from_block_space_percent() {
-        // max_inputs = (MAX_BLOCK_BYTES * percent / 100) / the standard P2PKH input size
+        // max_inputs = (MAX_BLOCK_BYTES * percent / 100) / the standard P2PKH input size, while
+        // that share of the block leaves room for the outputs of a shielding transaction.
+        let max_inputs = |percent, version| {
+            shielding_max_inputs(
+                transparent_input_bytes(percent, MaxTransactionSize::BLOCK),
+                version,
+            )
+        };
         for version in [TxVersion::V5, TxVersion::V6] {
-            assert_eq!(shielding_max_inputs(0, version), 0);
-            assert_eq!(shielding_max_inputs(1, version), 133); // 20_000 / 150
-            assert_eq!(shielding_max_inputs(10, version), 1333); // 200_000 / 150
-            assert_eq!(shielding_max_inputs(100, version), 13333); // 2_000_000 / 150
+            assert_eq!(max_inputs(0, version), 0);
+            assert_eq!(max_inputs(1, version), 133); // 20_000 / 150
+            assert_eq!(max_inputs(10, version), 1333); // 200_000 / 150
         }
-        assert_eq!(shielding_max_inputs(1, TxVersion::V7), 132); // 20_000 / 151
-        assert_eq!(shielding_max_inputs(10, TxVersion::V7), 1324); // 200_000 / 151
-        assert_eq!(shielding_max_inputs(100, TxVersion::V7), 13245); // 2_000_000 / 151
+        assert_eq!(max_inputs(1, TxVersion::V7), 132); // 20_000 / 151
+        assert_eq!(max_inputs(10, TxVersion::V7), 1324); // 200_000 / 151
+        // A whole block is capped by the room that the outputs need.
+        let exp_block_allowance =
+            TransactionSizeEstimate::shielding_input_allowance(MaxTransactionSize::BLOCK);
+        for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
+            let exp_max_inputs = shielding_max_inputs(exp_block_allowance, version);
+            assert_eq!(max_inputs(100, version), exp_max_inputs);
+            assert!(exp_block_allowance < MAX_BLOCK_BYTES);
+        }
+    }
+
+    #[test]
+    fn the_transaction_size_bound_caps_the_transparent_input_bytes() {
+        let exp_allowance =
+            TransactionSizeEstimate::shielding_input_allowance(MaxTransactionSize::default());
+
+        let default_share = transparent_input_bytes(10, MaxTransactionSize::default());
+        let whole_block = transparent_input_bytes(100, MaxTransactionSize::default());
+
+        // The default share of a block is within the default bound.
+        assert_eq!(default_share, MAX_BLOCK_BYTES / 10);
+        // A larger share is capped by the bound, less room for the transaction's outputs.
+        assert_eq!(whole_block, exp_allowance);
+        assert!(exp_allowance < MaxTransactionSize::default().bytes());
     }
 }
 
@@ -4065,6 +4209,7 @@ mod greedy_selection_tests {
     use crate::{
         data_api::{anchor_retention::AnchorRetentionInterval, testing::FixedNotes},
         fees::{DustOutputPolicy, zip317::SingleOutputChangeStrategy},
+        proposal::MaxTransactionSize,
     };
 
     /// The account the fixture serves.
@@ -4154,6 +4299,7 @@ mod greedy_selection_tests {
                 change_strategy,
                 spend_policy,
                 None,
+                MaxTransactionSize::default(),
             )
             .map(|proposal| {
                 proposal
@@ -4325,6 +4471,7 @@ mod greedy_selection_tests {
                 change_strategy,
                 spend_policy,
                 None,
+                MaxTransactionSize::BLOCK,
             )
         }
 
@@ -4890,6 +5037,7 @@ mod greedy_selection_tests {
                     &standard_strategy(),
                     &spend_policy,
                     None,
+                    MaxTransactionSize::BLOCK,
                 );
 
                 let proposal = proposal.unwrap();
@@ -5341,6 +5489,192 @@ mod greedy_selection_tests {
                 prop_assert_eq!(selection.total_value().unwrap() >= target, exp_reachable);
             }
 
+        }
+    }
+
+    /// Selection within the bound on the serialized size of a transaction, at a height where
+    /// the ZIP 218 action limits do not apply, so that only the size bound constrains it.
+    mod size_bound {
+        use assert_matches::assert_matches;
+        use zcash_primitives::transaction::{
+            components::sapling::SPEND_DESCRIPTION_SIZE, fees::zip317::marginal_fee,
+        };
+
+        use super::*;
+        use crate::data_api::testing::FixedNotesError;
+
+        /// The upgrade at whose activation height the tests propose: the last one before the
+        /// ZIP 218 limits apply.
+        const UPGRADE: NetworkUpgrade = NetworkUpgrade::Nu6;
+        /// The value of each small note: twice the marginal fee, so that each one adds the
+        /// marginal fee to the value of a selection, net of its own fee.
+        const SMALL_NOTE_FEES: u64 = 2;
+        /// More Sapling spends than a transaction within the default bound can hold.
+        const SMALL_NOTE_COUNT: usize =
+            MaxTransactionSize::ZIP_273_DEFAULT.bytes() / SPEND_DESCRIPTION_SIZE + 100;
+        /// The number of small notes whose value, net of their fees, the payment needs: more
+        /// than fit within the default bound, and fewer than the wallet holds.
+        const SMALL_NOTES_NEEDED: usize = SMALL_NOTE_COUNT - 50;
+
+        type ProposalResult = Result<
+            Proposal<Zip317FeeRule, u32>,
+            InputSelectorError<
+                FixedNotesError,
+                GreedyInputSelectorError,
+                <Zip317FeeRule as FeeRule>::Error,
+                u32,
+            >,
+        >;
+
+        /// Returns the target height, the value of a small note, and a payment that the small
+        /// notes can pay only with more spends than fit within the default bound.
+        fn scenario() -> (BlockHeight, Zatoshis, Zatoshis) {
+            let params = Network::TestNetwork;
+            let target_height = params.activation_height(UPGRADE).unwrap();
+            let marginal = marginal_fee(&params, target_height);
+            let small_value = (marginal * SMALL_NOTE_FEES).unwrap();
+            let payment = (marginal * SMALL_NOTES_NEEDED).unwrap();
+            (target_height, small_value, payment)
+        }
+
+        /// `SMALL_NOTE_COUNT` small Sapling notes, followed by `large_value` if it is given.
+        fn wallet(small_value: Zatoshis, large_value: Option<Zatoshis>) -> FixedNotes {
+            let notes = std::iter::repeat_n(small_value, SMALL_NOTE_COUNT)
+                .chain(large_value)
+                .zip(0..)
+                .map(|(value, id)| (ShieldedPool::Sapling, id, value))
+                .collect::<Vec<_>>();
+            FixedNotes::new(&notes)
+        }
+
+        /// Proposes `payment` to a Sapling address from `wallet` at `target_height`, with
+        /// `selector`.
+        fn propose(
+            max_transaction_size: MaxTransactionSize,
+            wallet: &FixedNotes,
+            target_height: BlockHeight,
+            payment: Zatoshis,
+        ) -> ProposalResult {
+            let params = Network::TestNetwork;
+            let (_, recipient) = ExtendedSpendingKey::master(&[])
+                .expect("the master key of the empty seed is valid")
+                .default_address();
+            let recipient = Address::from(recipient).to_zcash_address(&params);
+            let request = TransactionRequest::new(vec![Payment::without_memo(recipient, payment)])
+                .expect("a single payment is a valid request");
+            GreedyInputSelector::new().propose_transaction(
+                &params,
+                wallet,
+                TargetHeight::from(target_height),
+                target_height - 1,
+                &PoolMigrationParams::new(
+                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                    AnchorRetentionInterval::ZIP_318,
+                ),
+                ConfirmationsPolicy::default(),
+                ACCOUNT,
+                request,
+                &standard_strategy(),
+                &SpendPolicy::default(),
+                None,
+                max_transaction_size,
+            )
+        }
+
+        #[test]
+        fn a_selection_beyond_the_size_bound_spends_the_most_valuable_notes() {
+            let (target_height, small_value, payment) = scenario();
+            // A note that pays the payment and its fee alone, newer than every small note.
+            let large_value = (payment + small_value).unwrap();
+            let exp_large_id = SMALL_NOTE_COUNT as u32;
+            let wallet = wallet(small_value, Some(large_value));
+
+            let proposal = propose(
+                MaxTransactionSize::default(),
+                &wallet,
+                target_height,
+                payment,
+            )
+            .expect("the large note pays within the bound");
+
+            let step = proposal.steps().first();
+            let spent = step
+                .shielded_inputs()
+                .into_iter()
+                .flat_map(|inputs| inputs.notes().iter().map(|n| *n.internal_note_id()))
+                .collect::<Vec<_>>();
+            assert_eq!(spent, vec![exp_large_id]);
+            assert_matches!(
+                proposal
+                    .check_transaction_size(&Network::TestNetwork, MaxTransactionSize::default()),
+                Ok(())
+            );
+        }
+
+        #[test]
+        fn a_configured_bound_admits_a_larger_selection() {
+            let (target_height, small_value, payment) = scenario();
+            let large_value = (payment + small_value).unwrap();
+            let wallet = wallet(small_value, Some(large_value));
+
+            let proposal = propose(MaxTransactionSize::BLOCK, &wallet, target_height, payment)
+                .expect("the small notes pay within a block");
+
+            // The selection is the one that the data source offers, oldest first, as it is
+            // without a size bound: more small notes than the default bound admits.
+            let spends = proposal
+                .steps()
+                .first()
+                .input_count_in_pool(PoolType::SAPLING);
+            assert!(spends > MaxTransactionSize::ZIP_273_DEFAULT.bytes() / SPEND_DESCRIPTION_SIZE);
+            assert_matches!(
+                proposal
+                    .check_transaction_size(&Network::TestNetwork, MaxTransactionSize::default()),
+                Err(ProposalError::TransactionTooLarge { .. })
+            );
+        }
+
+        #[test]
+        fn a_payment_that_only_a_larger_transaction_can_fund_is_too_large() {
+            let (target_height, small_value, payment) = scenario();
+            let wallet = wallet(small_value, None);
+
+            let result = propose(
+                MaxTransactionSize::default(),
+                &wallet,
+                target_height,
+                payment,
+            );
+
+            assert_matches!(
+                result,
+                Err(InputSelectorError::Proposal(ProposalError::TransactionTooLarge {
+                    limit,
+                    ..
+                })) if limit == MaxTransactionSize::default().bytes()
+            );
+        }
+
+        #[test]
+        fn a_payment_beyond_the_balance_is_insufficient_funds() {
+            let (target_height, small_value, _) = scenario();
+            let wallet = wallet(small_value, None);
+            // More than every small note is worth.
+            let exp_available = (small_value * SMALL_NOTE_COUNT).unwrap();
+            let payment = (exp_available + small_value).unwrap();
+
+            let result = propose(
+                MaxTransactionSize::default(),
+                &wallet,
+                target_height,
+                payment,
+            );
+
+            assert_matches!(
+                result,
+                Err(InputSelectorError::InsufficientFunds { available, .. })
+                    if available == exp_available
+            );
         }
     }
 
@@ -5849,6 +6183,7 @@ mod greedy_selection_tests {
                 &strategy(action),
                 &SpendPolicy::default(),
                 proposed_version,
+                MaxTransactionSize::default(),
             )
         }
 
@@ -5937,6 +6272,7 @@ mod greedy_selection_tests {
                     &change_strategy,
                     &spend_policy,
                     Some(TxVersion::V7),
+                    MaxTransactionSize::default(),
                 )
                 .unwrap();
             let exp_allow_list = Some(vec![receiver]);
@@ -6028,6 +6364,7 @@ mod greedy_selection_tests {
                     &change_strategy,
                     &policy,
                     None,
+                    MaxTransactionSize::default(),
                 )
             };
             let permission = TransparentSpendPolicy::any_account_pq_receiver();
@@ -6495,7 +6832,7 @@ mod greedy_selection_tests {
                             at_v7: excluded.clone(),
                             at_suggested_version: excluded.clone(),
                         },
-                        BLOCK_SPACE_PERCENT,
+                        transparent_input_bytes(BLOCK_SPACE_PERCENT, MaxTransactionSize::BLOCK),
                         None,
                         &LockedInputPolicy::Exclude,
                     )
@@ -6506,16 +6843,17 @@ mod greedy_selection_tests {
                 let version = required_version.unwrap_or_else(|| {
                     TxVersion::suggested_for_height(&params, BlockHeight::from(target_height))
                 });
-                let max_inputs = shielding_max_inputs(BLOCK_SPACE_PERCENT, version);
+                let block_share = transparent_input_bytes(BLOCK_SPACE_PERCENT, MaxTransactionSize::BLOCK);
+                let max_inputs = shielding_max_inputs(block_share, version);
                 let selected_bytes = inputs.iter().map(bytes).sum::<usize>();
                 let remaining_bytes =
-                    shielding_block_bytes(BLOCK_SPACE_PERCENT).saturating_sub(selected_bytes);
+                    block_share.saturating_sub(selected_bytes);
 
                 // No selected output is excluded, and the selection fits the block share.
                 prop_assert!(inputs.iter().all(|input| !excluded.contains(input.outpoint())));
                 prop_assert!(inputs.len() <= max_inputs);
                 if selects_pq {
-                    prop_assert!(selected_bytes <= shielding_block_bytes(BLOCK_SPACE_PERCENT));
+                    prop_assert!(selected_bytes <= block_share);
                 }
 
                 let selected = inputs.iter().map(|input| input.outpoint()).collect::<BTreeSet<_>>();
@@ -6577,6 +6915,7 @@ mod greedy_selection_tests {
                     &zip318,
                     ConfirmationsPolicy::MIN,
                     CoinbaseFilter::AllTransparentOutputs,
+                    MaxTransactionSize::default(),
                 )
                 .unwrap()
         }
@@ -6767,6 +7106,7 @@ mod greedy_selection_tests {
                     ConfirmationsPolicy::MIN,
                     CoinbaseFilter::AllTransparentOutputs,
                     &uneconomic,
+                    MaxTransactionSize::default(),
                 )
                 .unwrap();
             let result = check_shielding_complete::<
@@ -6872,6 +7212,7 @@ mod greedy_selection_tests {
                     &zip318,
                     ConfirmationsPolicy::MIN,
                     CoinbaseFilter::AllTransparentOutputs,
+                    MaxTransactionSize::default(),
                 )
                 .unwrap();
 

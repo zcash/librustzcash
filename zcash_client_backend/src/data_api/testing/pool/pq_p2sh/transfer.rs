@@ -14,7 +14,10 @@ use zcash_keys::{
 };
 use zcash_primitives::{
     block::BlockHash,
-    transaction::{TxVersion, fees::transparent::PQ_OUTPUT_DUST_THRESHOLD},
+    transaction::{
+        TxVersion, components::sapling::SPEND_DESCRIPTION_SIZE,
+        fees::transparent::PQ_OUTPUT_DUST_THRESHOLD,
+    },
 };
 use zcash_protocol::{
     PoolType, ShieldedPool,
@@ -43,7 +46,7 @@ use crate::{
             },
         },
     },
-    proposal::ProposalError,
+    proposal::{MaxTransactionSize, ProposalError},
     proto::proposal::Proposal as EncodedProposal,
     wallet::{LockOwner, OutputRef, OvkPolicy},
 };
@@ -59,10 +62,8 @@ use {
         bundle::{OutPoint, TxOut},
     },
     zcash_keys::keys::transparent::TransparentKeyScope,
-    zcash_primitives::transaction::{
-        components::sapling::SPEND_DESCRIPTION_SIZE, fees::transparent::standard_p2pkh_input_size,
-    },
-    zcash_protocol::{constants::MAX_BLOCK_BYTES, value::COIN},
+    zcash_primitives::transaction::fees::transparent::standard_p2pkh_input_size,
+    zcash_protocol::value::COIN,
 };
 
 type TransferWallet<Dsf, C> = TestState<C, <Dsf as DataStoreFactory>::DataStore, LocalNetwork>;
@@ -207,8 +208,15 @@ pub fn transfer_to_account_pq(
     let chain = *st.network();
     let policy = ConfirmationsPolicy::MIN;
     let exp_addr_count = st.wallet().list_addresses(account.id()).unwrap().len();
-    let fee =
-        quote_move_to_pq_receiver(st.wallet(), &chain, account.id(), sources, policy).unwrap();
+    let fee = quote_move_to_pq_receiver(
+        st.wallet(),
+        &chain,
+        account.id(),
+        sources,
+        policy,
+        MaxTransactionSize::default(),
+    )
+    .unwrap();
     assert_eq!(
         st.wallet().list_addresses(account.id()).unwrap().len(),
         exp_addr_count
@@ -220,8 +228,15 @@ pub fn transfer_to_account_pq(
             .is_empty()
     );
 
-    let proposal =
-        propose_move_to_pq_receiver(st.wallet(), &chain, account.id(), sources, policy).unwrap();
+    let proposal = propose_move_to_pq_receiver(
+        st.wallet(),
+        &chain,
+        account.id(),
+        sources,
+        policy,
+        MaxTransactionSize::default(),
+    )
+    .unwrap();
     assert_eq!(
         st.wallet().list_addresses(account.id()).unwrap().len(),
         exp_addr_count
@@ -302,7 +317,14 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let exact = |value| Some(PqTransferAmount::Exact(value));
     let exact_legacy = PqTransferSources::new(exact(NOTE_VALUE), None, None, None);
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, exact_legacy, policy),
+        propose_move_to_pq_receiver(
+            st.wallet(),
+            &chain,
+            account,
+            exact_legacy,
+            policy,
+            MaxTransactionSize::default()
+        ),
         Err(Error::Proposal(
             ProposalError::PqTransferExactLegacyUnsupported
         ))
@@ -311,7 +333,7 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let shortfall = (exp_sapling_total + PAYMENT).unwrap();
     let exact_sapling = PqTransferSources::new(ALL, exact(shortfall), ALL, ALL);
     assert_matches!(
-        quote_move_to_pq_receiver(st.wallet(), &chain, account, exact_sapling, policy),
+        quote_move_to_pq_receiver(st.wallet(), &chain, account, exact_sapling, policy, MaxTransactionSize::default()),
         Err(Error::Proposal(ProposalError::PqTransferInsufficientSource {
             pool: ShieldedPool::Sapling,
             available,
@@ -320,25 +342,41 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     );
     let below_fee = Zatoshis::const_from_u64(1);
     let small = PqTransferSources::new(None, exact(below_fee), None, None);
-    let fee = quote_move_to_pq_receiver(st.wallet(), &chain, account, small, policy).unwrap();
+    let fee = quote_move_to_pq_receiver(
+        st.wallet(),
+        &chain,
+        account,
+        small,
+        policy,
+        MaxTransactionSize::default(),
+    )
+    .unwrap();
     let exp_required = (fee + below_fee).unwrap();
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, small, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, small, policy, MaxTransactionSize::default()),
         Err(Error::InsufficientFunds { available, required }) if available == below_fee && required == exp_required
     );
     let fee_only = PqTransferSources::new(None, exact(fee), None, None);
     assert_eq!(
-        quote_move_to_pq_receiver(st.wallet(), &chain, account, fee_only, policy).unwrap(),
+        quote_move_to_pq_receiver(
+            st.wallet(),
+            &chain,
+            account,
+            fee_only,
+            policy,
+            MaxTransactionSize::default()
+        )
+        .unwrap(),
         fee
     );
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, fee_only, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, fee_only, policy, MaxTransactionSize::default()),
         Err(Error::InsufficientFunds { available, required }) if available == fee && required == exp_required
     );
     let exp_dust = (PQ_OUTPUT_DUST_THRESHOLD - below_fee).unwrap();
     let dust = PqTransferSources::new(None, exact((fee + exp_dust).unwrap()), None, None);
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, dust, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, dust, policy, MaxTransactionSize::default()),
         Err(Error::Proposal(ProposalError::PqPaymentBelowDustThreshold { value, .. })) if value == exp_dust
     );
     assert_eq!(
@@ -352,7 +390,7 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
         .lock_outputs(&[legacy_output], LockOwner::new([0; 32]), lock_expiry)
         .unwrap();
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, LEGACY_ALL, policy),
+        propose_move_to_pq_receiver(st.wallet(), &chain, account, LEGACY_ALL, policy, MaxTransactionSize::default()),
         Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left })) if value_left == NOTE_VALUE
     );
     let target_height = TargetHeight::from(height + 1);
@@ -368,13 +406,20 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     // An output inserted from a UTXO lookup has no funding transaction index.
     receive_utxo(st.wallet_mut(), account, legacy, NOTE_VALUE, height, 1);
     assert_matches!(
-        quote_move_to_pq_receiver(st.wallet(), &chain, account, LEGACY_ALL, policy),
+        quote_move_to_pq_receiver(st.wallet(), &chain, account, LEGACY_ALL, policy, MaxTransactionSize::default()),
         Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left })) if value_left == exp_sapling_total
     );
     let legacy_spendable = Some(PqTransferAmount::All(MaxSpendMode::MaxSpendable));
     let mixed = PqTransferSources::new(legacy_spendable, ALL, None, None);
-    let proposal =
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, mixed, policy).unwrap();
+    let proposal = propose_move_to_pq_receiver(
+        st.wallet(),
+        &chain,
+        account,
+        mixed,
+        policy,
+        MaxTransactionSize::default(),
+    )
+    .unwrap();
     assert!(proposal.steps().first().transparent_inputs().is_empty());
     assert_eq!(
         st.wallet().get_locked_outputs(account).unwrap(),
@@ -394,13 +439,29 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
         .unwrap();
     let exp_recipient = pq_only_address_for(&chain, receiver);
     assert_eq!(issued.to_zcash_address(chain.network_type()), exp_recipient);
-    let second = propose_move_to_pq_receiver(st.wallet(), &chain, account, mixed, policy).unwrap();
+    let second = propose_move_to_pq_receiver(
+        st.wallet(),
+        &chain,
+        account,
+        mixed,
+        policy,
+        MaxTransactionSize::default(),
+    )
+    .unwrap();
     for proposal in [&proposal, &second] {
         let request = proposal.steps().first().transaction_request();
         assert_eq!(request.payments()[&0].recipient_address(), &exp_recipient);
     }
     assert_eq!(
-        quote_move_to_pq_receiver(st.wallet(), &chain, account, mixed, policy).unwrap(),
+        quote_move_to_pq_receiver(
+            st.wallet(),
+            &chain,
+            account,
+            mixed,
+            policy,
+            MaxTransactionSize::default()
+        )
+        .unwrap(),
         second.steps().first().balance().fee_required()
     );
 
@@ -420,14 +481,22 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
         .lock_outputs(&[locked_note], LockOwner::new([0; 32]), lock_expiry)
         .unwrap();
     assert_matches!(
-        quote_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy),
+        quote_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy, MaxTransactionSize::default()),
         Err(Error::Proposal(ProposalError::PqTransferInsufficientSource {
             pool: ShieldedPool::Sapling, available, required,
         })) if available == NOTE_VALUE && required == exp_sapling_total
     );
     let sapling_spendable = PqTransferSources::new(None, legacy_spendable, None, None);
     assert!(
-        quote_move_to_pq_receiver(st.wallet(), &chain, account, sapling_spendable, policy).is_ok()
+        quote_move_to_pq_receiver(
+            st.wallet(),
+            &chain,
+            account,
+            sapling_spendable,
+            policy,
+            MaxTransactionSize::default()
+        )
+        .is_ok()
     );
 
     // A backend may store a receiver at key index 0 of the test account when it adds the
@@ -439,11 +508,25 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let last = st.latest_cached_block().unwrap().height();
     st.scan_cached_blocks(first, usize::try_from(last - first + 1).unwrap());
     assert_matches!(
-        quote_move_to_pq_receiver(st.wallet(), &chain, unprovisioned, SAPLING_ALL, policy),
+        quote_move_to_pq_receiver(
+            st.wallet(),
+            &chain,
+            unprovisioned,
+            SAPLING_ALL,
+            policy,
+            MaxTransactionSize::default()
+        ),
         Err(Error::Proposal(ProposalError::PqTransferNoReceiver))
     );
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet(), &chain, unprovisioned, SAPLING_ALL, policy),
+        propose_move_to_pq_receiver(
+            st.wallet(),
+            &chain,
+            unprovisioned,
+            SAPLING_ALL,
+            policy,
+            MaxTransactionSize::default()
+        ),
         Err(Error::Proposal(ProposalError::PqTransferNoReceiver))
     );
 }
@@ -490,7 +573,8 @@ pub fn transfer_to_account_pq_before_nu8(dsf: impl DataStoreFactory, cache: impl
             &chain,
             account,
             SAPLING_ALL,
-            ConfirmationsPolicy::MIN
+            ConfirmationsPolicy::MIN,
+            MaxTransactionSize::default()
         ),
         Err(Error::Proposal(ProposalError::IncompatibleTxVersion(_)))
     );
@@ -535,11 +619,25 @@ pub fn transfer_to_account_pq_without_ironwood(dsf: impl DataStoreFactory, cache
     let spend = PqTransferSources::new(None, Some(PqTransferAmount::Exact(PAYMENT)), None, None);
     let policy = ConfirmationsPolicy::MIN;
     assert_matches!(
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, spend, policy),
+        propose_move_to_pq_receiver(
+            st.wallet(),
+            &chain,
+            account,
+            spend,
+            policy,
+            MaxTransactionSize::default()
+        ),
         Err(Error::Proposal(ProposalError::PqTransferNoIronwoodReceiver))
     );
-    let proposal =
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy).unwrap();
+    let proposal = propose_move_to_pq_receiver(
+        st.wallet(),
+        &chain,
+        account,
+        SAPLING_ALL,
+        policy,
+        MaxTransactionSize::default(),
+    )
+    .unwrap();
     assert!(
         proposal
             .steps()
@@ -560,7 +658,7 @@ pub fn transfer_to_account_pq_combined_size_cap(dsf: impl DataStoreFactory, cach
     let height = st.latest_cached_block().unwrap().height();
     // The simulated legacy inputs fit together alone, but leave only enough room for
     // framing, not a padded Sapling bundle.
-    let input_size = MAX_BLOCK_BYTES / 2 - SPEND_DESCRIPTION_SIZE;
+    let input_size = MaxTransactionSize::ZIP_273_DEFAULT.bytes() / 2 - SPEND_DESCRIPTION_SIZE;
     let higher_value = Zatoshis::const_from_u64(COIN);
     let lower_value = (higher_value - PAYMENT).unwrap();
     let address = TransparentAddress::ScriptHash([1; 20]);
@@ -588,16 +686,33 @@ pub fn transfer_to_account_pq_combined_size_cap(dsf: impl DataStoreFactory, cach
     let snapshots =
         std::iter::repeat_n(legacy_candidates, 2).chain(std::iter::repeat_n(mixed_candidates, 4));
     let snapshots = InputSnapshots::new(st.wallet_mut(), snapshots);
-    assert!(quote_move_to_pq_receiver(&snapshots, &chain, account, LEGACY_ALL, policy).is_ok());
+    assert!(
+        quote_move_to_pq_receiver(
+            &snapshots,
+            &chain,
+            account,
+            LEGACY_ALL,
+            policy,
+            MaxTransactionSize::default()
+        )
+        .is_ok()
+    );
     let mixed_all = PqTransferSources::new(ALL, ALL, None, None);
     assert_matches!(
-        quote_move_to_pq_receiver(&snapshots, &chain, account, mixed_all, policy),
+        quote_move_to_pq_receiver(&snapshots, &chain, account, mixed_all, policy, MaxTransactionSize::default()),
         Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left })) if value_left == lower_value
     );
     let legacy_spendable = Some(PqTransferAmount::All(MaxSpendMode::MaxSpendable));
     let mixed_spendable = PqTransferSources::new(legacy_spendable, ALL, None, None);
-    let proposal =
-        propose_move_to_pq_receiver(&snapshots, &chain, account, mixed_spendable, policy).unwrap();
+    let proposal = propose_move_to_pq_receiver(
+        &snapshots,
+        &chain,
+        account,
+        mixed_spendable,
+        policy,
+        MaxTransactionSize::default(),
+    )
+    .unwrap();
     assert_matches!(
         proposal.steps().first().transparent_inputs(), [first, second]
             if first.outpoint() == high.outpoint() && second.outpoint() == small.outpoint()
@@ -620,8 +735,22 @@ pub fn transfer_to_account_pq_beyond_the_action_limits(
     let chain = *st.network();
     let policy = ConfirmationsPolicy::MIN;
 
-    let quote = quote_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy);
-    let proposal = propose_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy);
+    let quote = quote_move_to_pq_receiver(
+        st.wallet(),
+        &chain,
+        account,
+        SAPLING_ALL,
+        policy,
+        MaxTransactionSize::default(),
+    );
+    let proposal = propose_move_to_pq_receiver(
+        st.wallet(),
+        &chain,
+        account,
+        SAPLING_ALL,
+        policy,
+        MaxTransactionSize::default(),
+    );
 
     assert_matches!(
         quote,
@@ -656,9 +785,23 @@ pub fn transfer_to_account_pq_reselects_exact_sources(
     let exact_ironwood = Some(PqTransferAmount::Exact((NOTE_VALUE - PAYMENT).unwrap()));
     for (ironwood, exp_change) in [(None, Zatoshis::ZERO), (exact_ironwood, PAYMENT)] {
         let sources = PqTransferSources::new(None, exact_sapling, None, ironwood);
-        let quote = quote_move_to_pq_receiver(st.wallet(), &network, account, sources, policy);
-        let proposal = propose_move_to_pq_receiver(st.wallet(), &network, account, sources, policy)
-            .expect("a single newer Sapling note covers the exact source amount");
+        let quote = quote_move_to_pq_receiver(
+            st.wallet(),
+            &network,
+            account,
+            sources,
+            policy,
+            MaxTransactionSize::default(),
+        );
+        let proposal = propose_move_to_pq_receiver(
+            st.wallet(),
+            &network,
+            account,
+            sources,
+            policy,
+            MaxTransactionSize::default(),
+        )
+        .expect("a single newer Sapling note covers the exact source amount");
         let step = proposal.steps().first();
         let exp_fee = quote.unwrap();
         let exp_paid = ((requested
@@ -673,4 +816,36 @@ pub fn transfer_to_account_pq_reselects_exact_sources(
         assert_eq!(step.transaction_request().total().unwrap(), Some(exp_paid));
         assert!(proposal.check_shielded_action_limits(&network).is_ok());
     }
+}
+
+/// An exact source can use a newer note when the oldest notes exceed the transaction size
+/// bound, within the ZIP 218 action limits.
+pub fn transfer_to_account_pq_reselects_exact_sources_within_the_size_bound(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    /// Old notes enough that their spends alone take twice the bound, and few enough to stay
+    /// within the action limits.
+    const OLD_NOTE_COUNT: usize = 100;
+    const OLD_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+    let max_size = MaxTransactionSize::new(OLD_NOTE_COUNT * SPEND_DESCRIPTION_SIZE / 2)
+        .expect("the bound is smaller than a block");
+    let requested = (OLD_NOTE_VALUE * OLD_NOTE_COUNT as u64).unwrap();
+    let mut values = vec![OLD_NOTE_VALUE; OLD_NOTE_COUNT];
+    values.push(requested);
+    let network = transfer_network_with(true, true);
+    let (mut st, _) = funded_wallet_on(dsf, cache, network, &values);
+    let account = st.test_account().unwrap().id();
+    provision(st.wallet_mut(), account);
+    let policy = ConfirmationsPolicy::MIN;
+    let sources =
+        PqTransferSources::new(None, Some(PqTransferAmount::Exact(requested)), None, None);
+
+    let proposal =
+        propose_move_to_pq_receiver(st.wallet(), &network, account, sources, policy, max_size)
+            .expect("a single newer Sapling note covers the exact source amount");
+
+    let step = proposal.steps().first();
+    assert_eq!(step.input_count_in_pool(PoolType::SAPLING), 1);
+    assert_matches!(proposal.check_transaction_size(&network, max_size), Ok(()));
 }

@@ -31,7 +31,7 @@ use crate::{
         },
     },
     fees::StandardFeeRule,
-    proposal::Proposal,
+    proposal::{MaxTransactionSize, Proposal},
     wallet::{LockOwner, OutputRef, OvkPolicy},
 };
 
@@ -623,6 +623,7 @@ where
             request,
             ConfirmationsPolicy::MIN,
             &SpendPolicy::default(),
+            MaxTransactionSize::default(),
             Some(LockRequest::new(owner, lock_for_blocks)),
             None,
         )
