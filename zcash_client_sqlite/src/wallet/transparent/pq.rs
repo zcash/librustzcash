@@ -618,8 +618,9 @@ pub(crate) fn register_spending_key(
     Ok(())
 }
 
-/// Answers the post-quantum receiver request of each account that `seed` derives: derives,
-/// stores and registers the receivers that [`receiver_request`] names for the account.
+/// Answers the post-quantum receiver request of each account that `seed` derives: registers the
+/// missing public keys of the account's stored receivers, and derives, stores and registers the
+/// receivers that [`receiver_request`] names for the account.
 ///
 /// - Preconditions: the wallet database is fully migrated.
 /// - Inputs: `conn` holds the write. `params` names the network. `gap_limits` gives the size of
@@ -677,22 +678,23 @@ pub(crate) fn provision_requested_receivers_for_seed<P: consensus::Parameters>(
     Ok(())
 }
 
-/// Derives, stores and registers the post-quantum receivers that [`receiver_request`] names for
-/// an account.
+/// Registers the public keys of an account's stored post-quantum receivers that lack one, and
+/// derives, stores and registers the receivers that [`receiver_request`] names for the account.
 ///
 /// - Preconditions: `signer` holds the seed that derives `account_id` at the ZIP 32 account
 ///   index `account_index`.
 /// - Inputs: `conn` holds the write. `params` names the network. `gap_limits` gives the size of
 ///   the ZIP 333 window ([`GapLimits::pq_external`]). `account_id` and `account_index` name the
 ///   account. `signer` derives the keys.
-/// - Outputs: `Ok(())`, [`SqliteClientError::CorruptedData`] if the account records an invalid
-///   key mode, [`SqliteClientError::KeyDerivationError`] if a key cannot be derived, or the
-///   errors of [`receiver_request`], [`store_receivers`] and [`register_spending_key`].
-/// - Side effects: if the account has a receiver request, stores the receiver of each requested
-///   key index with [`store_receivers`], and registers its public key with
-///   [`register_spending_key`], in the key mode that the account's post-quantum rows record, or
-///   in the regular mode. Without a request, changes nothing. After an error, some rows may
-///   remain in `conn`; the caller must roll the transaction back.
+/// - Outputs: `Ok(())`, or the errors of [`account_key_mode`], [`watch_window`],
+///   [`register_stored_receiver_keys`], [`receiver_request`], [`derive_public_key`],
+///   [`store_receivers`] and [`register_spending_key`].
+/// - Side effects: all in the key mode of [`account_key_mode`]. First, the side effects of
+///   [`register_stored_receiver_keys`] for the key indices up to the last index that the account
+///   watches ([`last_watched_index`] of its [`watch_window`]). Then,
+///   if the account has a receiver request, stores the receiver of each requested key index
+///   with [`store_receivers`], and registers its public key with [`register_spending_key`].
+///   After an error, some rows may remain in `conn`; the caller must roll the transaction back.
 #[cfg(feature = "pq-transparent")]
 pub(crate) fn provision_requested_receivers<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
@@ -702,46 +704,25 @@ pub(crate) fn provision_requested_receivers<P: consensus::Parameters>(
     account_index: zip32::AccountId,
     signer: &zcash_keys::keys::transparent::pq::SeedPqSigner,
 ) -> Result<(), SqliteClientError> {
-    use transparent::bundle::pq::Scheme;
-    use zcash_keys::keys::transparent::pq::PqKeyOrigin;
+    let mode = account_key_mode(conn, account_id)?;
+    let derive = |index| derive_public_key(params, account_index, signer, mode, index);
+
+    // An account provisioned from the seed has a full viewing key, so it is not incoming-only.
+    let last_watched = last_watched_index(
+        false,
+        watch_window(conn, account_id, gap_limits.pq_external())?.as_ref(),
+    );
+    register_stored_receiver_keys(conn, account_id, last_watched, mode, derive)?;
 
     let Some(request) = receiver_request(conn, account_id, gap_limits.pq_external())? else {
         return Ok(());
     };
-    let mode = conn
-        .query_row(
-            "SELECT pq_key_mode FROM addresses
-             WHERE account_id = :account_id AND pq_key_mode IS NOT NULL
-             LIMIT 1",
-            named_params![":account_id": account_id.0],
-            |row| row.get::<_, u8>(0),
-        )
-        .optional()?
-        .map(|byte| {
-            KeyMode::from_byte(byte).ok_or_else(|| {
-                SqliteClientError::CorruptedData(format!("Invalid post-quantum key mode {byte}"))
-            })
-        })
-        .transpose()?
-        .unwrap_or_default();
-
     let keys = (request.start().to_u32()..=request.end().to_u32())
         .map(|index| {
             let index = PqKeyIndex::from_u32(index).ok_or_else(|| {
                 SqliteClientError::CorruptedData(format!("Invalid post-quantum key index {index}"))
             })?;
-            let origin = PqKeyOrigin::zip333(
-                params.network_type(),
-                account_index,
-                zip32::Scope::External,
-                index,
-                Scheme::BONSAI,
-                mode,
-            );
-            let public_key = signer
-                .public_key(&origin)
-                .map_err(|_| SqliteClientError::KeyDerivationError(account_index))?;
-            Ok((index, public_key))
+            Ok((index, derive(index)?))
         })
         .collect::<Result<Vec<_>, SqliteClientError>>()?;
 
@@ -752,6 +733,143 @@ pub(crate) fn provision_requested_receivers<P: consensus::Parameters>(
     store_receivers(conn, params, account_id, *request.start(), &receivers)?;
     for (index, public_key) in keys {
         register_spending_key(conn, account_id, index, public_key, mode)?;
+    }
+    Ok(())
+}
+
+/// Returns the key mode in which the wallet registers new post-quantum keys of an account.
+///
+/// - Preconditions: None.
+/// - Inputs: `account_id` names the account.
+/// - Outputs: the key mode that a post-quantum row of the account records, or the default
+///   mode if no row records one. Returns [`SqliteClientError::CorruptedData`] if the recorded
+///   mode is invalid, and [`SqliteClientError::DbError`] if the query fails.
+/// - Side effects: None.
+#[cfg(feature = "pq-transparent")]
+fn account_key_mode(
+    conn: &rusqlite::Connection,
+    account_id: AccountRef,
+) -> Result<KeyMode, SqliteClientError> {
+    conn.query_row(
+        "SELECT pq_key_mode FROM addresses
+         WHERE account_id = :account_id AND pq_key_mode IS NOT NULL
+         LIMIT 1",
+        named_params![":account_id": account_id.0],
+        |row| row.get::<_, u8>(0),
+    )
+    .optional()?
+    .map(|byte| {
+        KeyMode::from_byte(byte).ok_or_else(|| {
+            SqliteClientError::CorruptedData(format!("Invalid post-quantum key mode {byte}"))
+        })
+    })
+    .transpose()
+    .map(Option::unwrap_or_default)
+}
+
+/// Derives the public key of an account's external post-quantum receiver at a key index.
+///
+/// - Preconditions: None.
+/// - Inputs: `params` names the network. `account_index` is the ZIP 32 account index of the
+///   account. `signer` holds the seed. `mode` is the key mode. `index` is the key index.
+/// - Outputs: the public key at [`PqKeyOrigin::zip333`]`(network, account_index, External,
+///   index, Scheme::BONSAI, mode)`, or [`SqliteClientError::KeyDerivationError`] if `signer`
+///   cannot derive it.
+/// - Side effects: None.
+#[cfg(feature = "pq-transparent")]
+fn derive_public_key<P: consensus::Parameters>(
+    params: &P,
+    account_index: zip32::AccountId,
+    signer: &zcash_keys::keys::transparent::pq::SeedPqSigner,
+    mode: KeyMode,
+    index: PqKeyIndex,
+) -> Result<PublicKey, SqliteClientError> {
+    let origin = PqKeyOrigin::zip333(
+        params.network_type(),
+        account_index,
+        zip32::Scope::External,
+        index,
+        Scheme::BONSAI,
+        mode,
+    );
+    signer
+        .public_key(&origin)
+        .map_err(|_| SqliteClientError::KeyDerivationError(account_index))
+}
+
+/// Returns the key index and the receiver of each stored external post-quantum receiver of an
+/// account that has no registered public key, up to a key index.
+///
+/// - Preconditions: None.
+/// - Inputs: `account_id` names the account. `last` is the greatest key index to return.
+/// - Outputs: the receivers in key index order. Returns [`SqliteClientError::CorruptedData`] if
+///   a stored key index or receiver is invalid, and [`SqliteClientError::DbError`] if the query
+///   fails.
+/// - Side effects: None.
+#[cfg(feature = "pq-transparent")]
+fn unregistered_receivers(
+    conn: &rusqlite::Connection,
+    account_id: AccountRef,
+    last: PqKeyIndex,
+) -> Result<Vec<(PqKeyIndex, PqP2shReceiver)>, SqliteClientError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT pq_key_index, cached_pq_p2sh_receiver FROM addresses
+         WHERE account_id = :account_id AND key_scope = :key_scope
+         AND pq_key_index <= :last AND pq_public_key IS NULL
+         ORDER BY pq_key_index",
+    )?;
+    let rows = stmt
+        .query_map(
+            named_params![
+                ":account_id": account_id.0,
+                ":key_scope": KeyScope::PqExternal.encode(),
+                ":last": last.to_u32(),
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(index, receiver)| {
+            Ok((
+                decode_key_index::<PqKeyIndex>(index)?,
+                decode_receiver(&receiver)?,
+            ))
+        })
+        .collect()
+}
+
+/// Registers the public key of each stored external post-quantum receiver of an account that
+/// has none, where `derive` yields that receiver's key.
+///
+/// - Preconditions: None.
+/// - Inputs: `account_id` names the account. `last` is the greatest key index to visit.
+///   `mode` is the key mode to register. `derive` returns the public key at a key index.
+/// - Outputs: `Ok(())`, or the errors of [`unregistered_receivers`], of `derive` and of
+///   [`register_spending_key`].
+/// - Side effects: for each receiver of [`unregistered_receivers`], registers the public key
+///   that `derive` returns with [`register_spending_key`] if that key derives the receiver.
+///   Otherwise, leaves the receiver without a key and logs a warning. After an error, some
+///   keys may remain registered in `conn`; the caller must roll the transaction back.
+#[cfg(feature = "pq-transparent")]
+fn register_stored_receiver_keys(
+    conn: &rusqlite::Transaction,
+    account_id: AccountRef,
+    last: PqKeyIndex,
+    mode: KeyMode,
+    derive: impl Fn(PqKeyIndex) -> Result<PublicKey, SqliteClientError>,
+) -> Result<(), SqliteClientError> {
+    for (index, receiver) in unregistered_receivers(conn, account_id, last)? {
+        let public_key = derive(index)?;
+        if pq_receiver(&public_key) == receiver {
+            register_spending_key(conn, account_id, index, public_key, mode)?;
+        } else {
+            tracing::warn!(
+                "The seed derives a different post-quantum receiver at key index {} of account \
+                 {:?} than the stored one; the stored receiver stays without a key.",
+                index.to_u32(),
+                account_id,
+            );
+        }
     }
     Ok(())
 }
@@ -5383,6 +5501,153 @@ mod tests {
                 .unwrap();
             let (_, receiver_balance) = per_receiver[&TransparentReceiver::from(receiver)];
             assert_eq!(&receiver_balance, balance);
+        }
+    }
+
+    /// Runs [`init_wallet_db`](crate::wallet::init::init_wallet_db) on the test wallet with
+    /// the test seed.
+    #[cfg(feature = "pq-transparent-tests")]
+    fn init_with_the_test_seed(st: &mut TestStateT) {
+        let seed = SecretVec::new(st.test_seed().unwrap().expose_secret().clone());
+        crate::wallet::init::init_wallet_db(st.wallet_mut().db_mut(), Some(seed)).unwrap();
+    }
+
+    /// The public key and the origin that the test seed derives at key index `i` of the test
+    /// account, in the default key mode.
+    #[cfg(feature = "pq-transparent-tests")]
+    fn test_seed_key(st: &TestStateT, i: u32) -> (PublicKey, PqKeyOrigin) {
+        let zip32_account = st
+            .test_account()
+            .unwrap()
+            .account()
+            .source()
+            .key_derivation()
+            .unwrap()
+            .account_index();
+        let origin = PqKeyOrigin::zip333(
+            st.network().network_type(),
+            zip32_account,
+            Scope::External,
+            index(i),
+            Scheme::BONSAI,
+            KeyMode::default(),
+        );
+        let signer = SeedPqSigner::new(SecretVec::new(
+            st.test_seed().unwrap().expose_secret().clone(),
+        ))
+        .unwrap();
+        (signer.public_key(&origin).unwrap(), origin)
+    }
+
+    /// The value of the test account's spendable PQ coins under the minimum confirmations
+    /// policy.
+    #[cfg(feature = "pq-transparent-tests")]
+    fn spendable_pq_value(st: &TestStateT, account: AccountUuid) -> Zatoshis {
+        st.wallet()
+            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap()
+            .unwrap()
+            .account_balances()[&account]
+            .pq_balance()
+            .spendable_value()
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn init_with_the_seed_registers_the_key_of_a_stored_receiver_without_one() {
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        init_with_the_test_seed(&mut st);
+        let (key, origin) = test_seed_key(&st, 0);
+        let receiver = pq_receiver(&key);
+        assert_eq!(stored_receivers(&st, account), [receiver]);
+
+        // Remove the key, as for a receiver that an application stored before provisioning.
+        st.wallet()
+            .db()
+            .conn
+            .execute(
+                "UPDATE addresses SET pq_public_key = NULL, pq_key_mode = NULL
+                 WHERE key_scope = :key_scope AND pq_key_index = 0",
+                named_params![":key_scope": KeyScope::PqExternal.encode()],
+            )
+            .unwrap();
+        assert_eq!(
+            st.wallet().get_pq_spending_key_origins(account).unwrap(),
+            []
+        );
+
+        let target_height = next_height(&st);
+        let value = economic_value(&st, target_height, Zatoshis::const_from_u64(10_000));
+        let mined_height = st.wallet().chain_height().unwrap();
+        let output = WalletTransparentOutput::from_pq_coin(
+            OutPoint::new([3; 32], 0),
+            receiver_output(&receiver, value),
+            mined_height,
+            None,
+            None,
+            None,
+        );
+        st.wallet_mut()
+            .put_received_transparent_utxo(&output)
+            .unwrap();
+        assert_eq!(spendable_pq_value(&st, account), Zatoshis::ZERO);
+
+        // The coin at key index 0 moves the watch window to key index 1, so the request names
+        // only key index 1; the key of key index 0 is registered nonetheless.
+        init_with_the_test_seed(&mut st);
+        let (next_key, next_origin) = test_seed_key(&st, 1);
+        assert_eq!(
+            stored_receivers(&st, account),
+            [receiver, pq_receiver(&next_key)]
+        );
+        assert_eq!(
+            st.wallet().get_pq_spending_key_origins(account).unwrap(),
+            [(key, origin), (next_key, next_origin)]
+        );
+        assert_eq!(spendable_pq_value(&st, account), value);
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn init_with_the_seed_leaves_a_stored_receiver_that_the_seed_does_not_derive_without_a_key() {
+        let limits = GapLimits::default();
+        let mut st = TestBuilder::new()
+            .with_gap_limits(GapLimits::new(
+                limits.external(),
+                limits.internal(),
+                limits.ephemeral(),
+                NonZeroU32::new(3).unwrap(),
+            ))
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let (h0, _) = st.generate_empty_block();
+        st.scan_cached_blocks(h0, 1);
+        let account = st.test_account().unwrap().id();
+
+        // Key index 0 holds the receiver that the seed derives; key index 1 holds a receiver
+        // that the seed does not derive. Neither has a key.
+        let keys = [0, 1, 2].map(|i| test_seed_key(&st, i));
+        let first = pq_receiver(&keys[0].0);
+        let foreign = receiver(9);
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[first, foreign])
+            .unwrap();
+
+        // Provisioning registers the key of key index 0, leaves key index 1 without a key, and
+        // stores and registers the requested key index 2. A second call changes nothing.
+        for _ in 0..2 {
+            init_with_the_test_seed(&mut st);
+            assert_eq!(
+                stored_receivers(&st, account),
+                [first, foreign, pq_receiver(&keys[2].0)]
+            );
+            assert_eq!(
+                st.wallet().get_pq_spending_key_origins(account).unwrap(),
+                [keys[0], keys[2]]
+            );
         }
     }
 }
