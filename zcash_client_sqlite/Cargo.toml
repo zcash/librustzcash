@@ -179,9 +179,10 @@ transparent-inputs = [
   "zcash_client_backend/transparent-inputs"
 ]
 
-## When `init_wallet_db` or `WalletMigrator` receives the wallet seed, stores the
-## post-quantum P2SH receiver at key index 0 of each account that the seed derives, and
-## records the public key of that receiver.
+## When `init_wallet_db` or `WalletMigrator` receives the wallet seed, answers the
+## post-quantum receiver request of each account that the seed derives: stores each requested
+## post-quantum P2SH receiver, and records its public key. Under the initial restrictions of
+## ZIP 333, the request of an account without receivers is key index 0.
 pq-transparent = [
   "transparent-inputs",
   "zcash_keys/pq-transparent",

@@ -728,19 +728,20 @@ fn init_wallet_db_internal<
         }
     }
 
-    // With the seed, store the post-quantum receiver at key index 0 of each account that the
-    // seed derives. This step runs on every call that passes the seed to a fully migrated
-    // database, and skips an account that already stores that receiver. A wallet that was
-    // migrated without the seed, or with an unrelated seed, therefore gets the receiver on a
-    // later call with the right seed.
+    // With the seed, answer the post-quantum receiver request of each account that the seed
+    // derives. This step runs on every call that passes the seed to a fully migrated database.
+    // A wallet that was migrated without the seed, or with an unrelated seed, therefore gets its
+    // requested receivers on a later call with the right seed. Under the initial restrictions of
+    // ZIP 333 (a window of size 1), the request of an account without receivers is key index 0.
     #[cfg(feature = "pq-transparent")]
     if target_migrations.is_empty()
         && let Some(seed) = &seed
     {
         wdb.transactionally(|wdb| {
-            crate::wallet::transparent::pq::provision_key_index_zero_for_seed(
+            crate::wallet::transparent::pq::provision_requested_receivers_for_seed(
                 wdb.conn.0,
                 &wdb.params,
+                &wdb.gap_limits,
                 seed,
             )
         })
@@ -1783,22 +1784,49 @@ mod tests {
 
         /// The row for key index 0 of the account that `SEED` derives at account index 0.
         fn expected_row() -> PqRow {
+            expected_row_at(0)
+        }
+
+        /// The row for `index` of the account that `SEED` derives at account index 0.
+        fn expected_row_at(index: u32) -> PqRow {
             let signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
             let origin = PqKeyOrigin::zip333(
                 NetworkType::Test,
                 zip32::AccountId::ZERO,
                 Scope::External,
-                PqKeyIndex::ZERO,
+                PqKeyIndex::from_u32(index).unwrap(),
                 Scheme::BONSAI,
                 KeyMode::Regular,
             );
             let public_key = signer.public_key(&origin).unwrap();
             (
-                0,
+                index,
                 pq_receiver(&public_key).to_bytes().to_vec(),
                 Some(public_key.as_bytes().to_vec()),
                 Some(KeyMode::Regular.to_byte()),
             )
+        }
+
+        #[test]
+        fn with_a_larger_window_the_seed_provisions_each_requested_key_index() {
+            let data_file = NamedTempFile::new().unwrap();
+            let mut db_data = wallet_with_account(&data_file).with_gap_limits(
+                zcash_keys::keys::transparent::gap_limits::GapLimits::new(
+                    core::num::NonZeroU32::new(10).unwrap(),
+                    core::num::NonZeroU32::new(5).unwrap(),
+                    core::num::NonZeroU32::new(5).unwrap(),
+                    core::num::NonZeroU32::new(3).unwrap(),
+                ),
+            );
+
+            WalletMigrator::new()
+                .with_seed(Secret::new(SEED.to_vec()))
+                .init_or_migrate(&mut db_data)
+                .unwrap();
+            assert_eq!(
+                pq_rows(&db_data.conn),
+                vec![expected_row_at(0), expected_row_at(1), expected_row_at(2)]
+            );
         }
 
         #[test]
