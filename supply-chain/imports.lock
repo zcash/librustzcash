@@ -1,6 +1,10 @@
 
 # cargo-vet imports lock
 
+[[unpublished.pczt]]
+version = "0.11.0"
+audited_as = "0.10.0"
+
 [[unpublished.zcash_address]]
 version = "0.15.1"
 audited_as = "0.15.0"
