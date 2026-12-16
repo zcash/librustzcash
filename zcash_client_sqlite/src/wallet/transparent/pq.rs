@@ -1274,7 +1274,13 @@ mod tests {
     };
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
-    use zcash_client_backend::{fees::ChangeError, proposal::ProposalError};
+    use {
+        zcash_client_backend::{
+            data_api::wallet::ProposeShieldingErrT, fees::ChangeError, proposal::ProposalError,
+        },
+        zcash_keys::keys::transparent::TransparentKeyScope,
+        zcash_protocol::constants::MAX_BLOCK_BYTES,
+    };
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
     use {
@@ -4686,6 +4692,167 @@ mod tests {
             prop_assert_eq!(proposal.proposed_version(), None);
             prop_assert_eq!(spent, legacy_outpoints);
         }
+    }
+
+    /// A wallet that holds the ZIP 333 coin of [`PqSpendFixture`], and legacy coins that are each
+    /// worth more than it, shielded under a transparent input share of one percent of a block.
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    struct ShieldingCapFixture {
+        pq: PqSpendFixture,
+        legacy: Vec<OutPoint>,
+        source_receivers: [TransparentReceiver; 2],
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    impl ShieldingCapFixture {
+        /// The smallest share of a block that the selector can be given, so that few legacy
+        /// coins fill it.
+        const BLOCK_SPACE_PERCENT: u32 = 1;
+        /// The denominator of a percentage.
+        const PERCENT: usize = 100;
+
+        /// Receives the largest number of legacy coins with which the ZIP 333 coin still fits
+        /// the share, plus `extra_legacy_coins`.
+        fn receive(extra_legacy_coins: usize) -> Self {
+            let mut pq = PqSpendFixture::receive();
+            let account = pq.account;
+            let legacy_address = *pq
+                .state
+                .wallet()
+                .get_last_generated_address_matching(
+                    account,
+                    UnifiedAddressRequest::AllAvailableKeys,
+                )
+                .unwrap()
+                .unwrap()
+                .transparent()
+                .and_then(TransparentReceiver::legacy)
+                .unwrap();
+            let mined_height = BlockHeight::from(next_height(&pq.state)) - 1;
+            // More valuable than the ZIP 333 coin, so that the selector considers each legacy
+            // coin before it.
+            let legacy_value = (PqSpendFixture::RECEIPT + PqSpendFixture::PAYMENT).unwrap();
+            let coin = |i: usize| {
+                let mut txid = [0; 32];
+                let i_bytes = u64::try_from(i).unwrap().to_le_bytes();
+                txid[..i_bytes.len()].copy_from_slice(&i_bytes);
+                let outpoint = OutPoint::new(txid, 0);
+                let txout = TxOut::new(legacy_value, legacy_address.script().into());
+                WalletTransparentOutput::from_parts(
+                    outpoint,
+                    txout,
+                    Some(mined_height),
+                    Some(account),
+                    Some(TransparentKeyScope::EXTERNAL),
+                    None,
+                )
+                .unwrap()
+            };
+
+            let InputSize::Legacy(legacy_bytes) = coin(0).serialized_size(TxVersion::V7) else {
+                panic!("a P2PKH coin is a legacy input of known size");
+            };
+            let budget = MAX_BLOCK_BYTES * Self::BLOCK_SPACE_PERCENT as usize / Self::PERCENT;
+            let fitting_count = (budget - SINGLE_KEY_INPUT_BYTES) / legacy_bytes;
+            let legacy = (0..fitting_count + extra_legacy_coins)
+                .map(|i| {
+                    let utxo = coin(i);
+                    pq.state
+                        .wallet_mut()
+                        .put_received_transparent_utxo(&utxo)
+                        .unwrap();
+                    utxo.outpoint().clone()
+                })
+                .collect();
+            let paid_receiver = TransparentReceiver::from(pq_receiver(&pq.paid_key));
+            let source_receivers = [TransparentReceiver::from(legacy_address), paid_receiver];
+
+            Self {
+                pq,
+                legacy,
+                source_receivers,
+            }
+        }
+
+        #[allow(clippy::type_complexity)]
+        fn propose(
+            &mut self,
+            mode: MaxSpendMode,
+        ) -> Result<
+            Proposal<StandardFeeRule, Infallible>,
+            ProposeShieldingErrT<
+                TestDb,
+                Infallible,
+                GreedyInputSelector<TestDb>,
+                SingleOutputChangeStrategy<StandardFeeRule, TestDb>,
+            >,
+        > {
+            let selector = GreedyInputSelector::new()
+                .with_shielding_block_space_percent(Self::BLOCK_SPACE_PERCENT);
+            self.pq.state.propose_shielding_to_pool(
+                &selector,
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &self.source_receivers,
+                self.pq.account,
+                ShieldedPool::Ironwood,
+                mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        }
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    fn selected_outpoints(proposal: &Proposal<StandardFeeRule, Infallible>) -> BTreeSet<OutPoint> {
+        proposal
+            .steps()
+            .head
+            .transparent_inputs()
+            .iter()
+            .map(|input| input.outpoint().clone())
+            .collect()
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    #[test]
+    fn shielding_spends_a_zip333_coin_that_fits_the_share_left_by_legacy_coins() {
+        const EXTRA_LEGACY_COINS: usize = 0;
+        let mut fixture = ShieldingCapFixture::receive(EXTRA_LEGACY_COINS);
+        let exp_selected = fixture
+            .legacy
+            .iter()
+            .chain([&fixture.pq.outpoint])
+            .cloned()
+            .collect::<BTreeSet<_>>();
+
+        let max_spendable = fixture.propose(MaxSpendMode::MaxSpendable).unwrap();
+        let everything = fixture.propose(MaxSpendMode::Everything).unwrap();
+
+        for proposal in [&max_spendable, &everything] {
+            assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+            assert_eq!(selected_outpoints(proposal), exp_selected);
+        }
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    #[test]
+    fn shielding_leaves_behind_a_zip333_coin_that_legacy_coins_crowd_out_of_the_share() {
+        const EXTRA_LEGACY_COINS: usize = 1;
+        let mut fixture = ShieldingCapFixture::receive(EXTRA_LEGACY_COINS);
+        let exp_selected = fixture.legacy.iter().cloned().collect::<BTreeSet<_>>();
+        let exp_value_left = fixture.pq.value;
+
+        let max_spendable = fixture.propose(MaxSpendMode::MaxSpendable).unwrap();
+        let everything = fixture.propose(MaxSpendMode::Everything);
+
+        assert_eq!(selected_outpoints(&max_spendable), exp_selected);
+        assert_matches!(
+            everything,
+            Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+                if value_left == exp_value_left
+        );
     }
 
     #[cfg(feature = "pq-transparent-tests")]

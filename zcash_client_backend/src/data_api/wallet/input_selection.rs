@@ -10,8 +10,7 @@ use {
     transparent::bundle::OutPoint,
     zcash_keys::keys::transparent::TransparentKeyScope,
     zcash_primitives::transaction::fees::{
-        transparent as transparent_fees,
-        transparent::{InputSize, InputView, max_legacy_input_size},
+        transparent as transparent_fees, transparent::InputSize,
     },
     zcash_protocol::constants::MAX_BLOCK_BYTES,
     zip321::Payment,
@@ -2020,10 +2019,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         matches!(input.recipient(), TransparentReceiver::Legacy(_))
                     });
                     let legacy_bytes = legacy_inputs.clone().fold(0usize, |total, input| {
-                        let size = match input.serialized_size(TxVersion::V7) {
-                            InputSize::Legacy(size) | InputSize::Pq(size) => size,
-                            InputSize::Unknown(_) => max_legacy_input_size(TxVersion::V7),
-                        };
+                        let size = estimated_transparent_input_bytes(input, TxVersion::V7);
                         total.saturating_add(size)
                     });
                     let budget = shielding_block_bytes(self.shielding_block_space_percent)
@@ -3682,12 +3678,17 @@ where
 /// - The selected outputs, and the transaction version that spending them requires. The
 ///   function first selects for a version 7 transaction, from the candidates that
 ///   `exclusions.at_v7` does not name, if a post-quantum output is among them. The most valuable
-///   outputs are selected first, of either kind, within the input count and the total
-///   serialized size that the share of the block allows; an output that does not fit is
-///   skipped, and a less valuable output that fits is still selected. If no post-quantum output
-///   is selected that way, the function selects the most valuable legacy outputs that
-///   `exclusions.at_suggested_version` does not name, within the input count of the suggested
-///   version, each counted at the standard P2PKH input size.
+///   outputs are selected first, of either kind, within two limits that the share of the block
+///   sets: an input count, which is the share divided by the standard P2PKH input size at
+///   version 7; and a total serialized size, summed over the selected inputs of both kinds at
+///   their estimated sizes at version 7. A legacy P2SH input counts at the size of its known
+///   redeem script, and an input of unknown size at the largest legacy input size, so a legacy
+///   input can take more of the share than the P2PKH size that the input count assumes. An
+///   output that does not fit is skipped, and a less valuable output that fits is still
+///   selected. If no post-quantum output is selected that way, the function selects the most
+///   valuable legacy outputs that `exclusions.at_suggested_version` does not name, within the
+///   input count of the suggested version, each counted at the standard P2PKH input size, with
+///   no limit on their total serialized size.
 /// - [`InputSelectorError::Proposal`] with [`ProposalError::IncompatibleTxVersion`] if a
 ///   post-quantum output is a candidate for version 7, but a version 7 transaction is not valid
 ///   at `target_height`.
