@@ -44,12 +44,11 @@ env:
   NEXTEST_VERSION: 0.9.154
 
 jobs:
-  required-test:
-    name: Test ${{ matrix.state }} on ${{ matrix.target }}
+  # Builds the tests of the workspace once for each feature state, and archives them for the
+  # `required-test` jobs, which run parts of the archive in parallel.
+  required-test-build:
+    name: Build tests ${{ matrix.state }} on ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      statuses: write
     strategy:
       matrix:
         target:
@@ -112,9 +111,12 @@ jobs:
           # Unstable cfg states have distinct RUSTFLAGS-derived cache keys.
           save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
       - name: Install cargo-nextest
-        shell: bash
-        run: cargo install --locked --version "$NEXTEST_VERSION" cargo-nextest
-      - name: Run tests
+        uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
+        with:
+          uri: https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{ env.NEXTEST_VERSION }}/cargo-nextest-${{ env.NEXTEST_VERSION }}-x86_64-unknown-linux-gnu.tar.gz
+          name: cargo-nextest
+          version: ${{ env.NEXTEST_VERSION }}
+      - name: Build and archive the tests
         shell: bash
         env:
           ALL_FEATURES: ${{ steps.prepare.outputs.all-features }}
@@ -126,15 +128,97 @@ jobs:
           elif [[ -n "$FEATURES" ]]; then
             feature_flags+=(--features "$FEATURES")
           fi
-          cargo nextest run --workspace "${feature_flags[@]}" --profile ci
+          cargo nextest archive --workspace "${feature_flags[@]}" --archive-file nextest-archive.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive-${{ matrix.state }}
+          path: nextest-archive.tar.zst
+          retention-days: 1
+      # nextest does not run doctests, and the archive does not hold them.
+      - name: Run doctests
+        shell: bash
+        env:
+          ALL_FEATURES: ${{ steps.prepare.outputs.all-features }}
+          FEATURES: ${{ steps.prepare.outputs.feature-list }}
+        run: |
+          feature_flags=()
+          if [[ "$ALL_FEATURES" == true ]]; then
+            feature_flags+=(--all-features)
+          elif [[ -n "$FEATURES" ]]; then
+            feature_flags+=(--features "$FEATURES")
+          fi
           cargo test --workspace "${feature_flags[@]}" --doc
+      - name: Verify working directory is clean
+        run: git diff --exit-code
+
+  # Runs one part of the archived tests. The `zcash_client_sqlite` unit tests take most of the
+  # run time of the workspace tests, so they run in parallel with all the other tests.
+  required-test:
+    name: Test ${{ matrix.state }} (${{ matrix.part }}) on ${{ matrix.target }}
+    needs: required-test-build
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      statuses: write
+    strategy:
+      matrix:
+        target:
+          - Linux
+        state: >-
+          ${{
+            fromJSON(
+              github.event_name == 'schedule'
+              && '["transparent", "transparent-inputs-only", "transparent-key-encoding-only", "Sapling-only", "Orchard", "all-pools", "all-features", "NuTachyon"]'
+              || (
+                github.event_name == 'pull_request'
+                && '["all-features"]'
+                || '["transparent", "transparent-inputs-only", "transparent-key-encoding-only", "Sapling-only", "Orchard", "all-pools", "all-features"]'
+              )
+            )
+          }}
+        part:
+          - zcash_client_sqlite
+          - others
+
+        include:
+          - target: Linux
+            os: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-latest' }}
+          - part: zcash_client_sqlite
+            filter: package(zcash_client_sqlite) & kind(lib)
+          - part: others
+            filter: not (package(zcash_client_sqlite) & kind(lib))
+
+    steps:
+      # The tests read files of the workspace at run time, so the archive runs in a checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-nextest
+        uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
+        with:
+          uri: https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{ env.NEXTEST_VERSION }}/cargo-nextest-${{ env.NEXTEST_VERSION }}-x86_64-unknown-linux-gnu.tar.gz
+          name: cargo-nextest
+          version: ${{ env.NEXTEST_VERSION }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: nextest-archive-${{ matrix.state }}
+      # `cargo-nextest` is called directly: `cargo nextest` would install the pinned toolchain,
+      # which running an archive does not need.
+      - name: Run tests
+        shell: bash
+        env:
+          FILTER: ${{ matrix.filter }}
+        run: |
+          cargo-nextest nextest run \
+            --archive-file nextest-archive.tar.zst \
+            --workspace-remap . \
+            --profile ci \
+            -E "$FILTER"
       - name: Report the slowest tests
         if: ${{ always() }}
         run: >-
           python3 .github/helpers/report-slowest-tests.py target/nextest/ci/junit.xml
           >> "$GITHUB_STEP_SUMMARY"
-      - name: Verify working directory is clean
-        run: git diff --exit-code
 
   feature-check:
     name: Check ${{ matrix.state }} test targets
@@ -266,8 +350,16 @@ jobs:
           shared-key: msrv
           save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
       - name: Install cargo-nextest
-        shell: bash
-        run: cargo install --locked --version "$NEXTEST_VERSION" cargo-nextest
+        uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
+        with:
+          uri: >-
+            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{ env.NEXTEST_VERSION }}/cargo-nextest-${{ env.NEXTEST_VERSION }}-${{
+              runner.os == 'Windows' && 'x86_64-pc-windows-msvc.zip'
+              || (runner.os == 'macOS' && 'universal-apple-darwin.tar.gz'
+              || 'x86_64-unknown-linux-gnu.tar.gz')
+            }}
+          name: cargo-nextest
+          version: ${{ env.NEXTEST_VERSION }}
       - name: Run tests
         shell: bash
         env:
@@ -330,8 +422,16 @@ jobs:
           shared-key: msrv
           save-if: "false"
       - name: Install cargo-nextest
-        shell: bash
-        run: cargo install --locked --version "$NEXTEST_VERSION" cargo-nextest
+        uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
+        with:
+          uri: >-
+            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{ env.NEXTEST_VERSION }}/cargo-nextest-${{ env.NEXTEST_VERSION }}-${{
+              runner.os == 'Windows' && 'x86_64-pc-windows-msvc.zip'
+              || (runner.os == 'macOS' && 'universal-apple-darwin.tar.gz'
+              || 'x86_64-unknown-linux-gnu.tar.gz')
+            }}
+          name: cargo-nextest
+          version: ${{ env.NEXTEST_VERSION }}
       - name: Run slow tests
         shell: bash
         env:
@@ -1186,6 +1286,7 @@ jobs:
   required-checks:
     name: Required status checks have passed
     needs:
+      - required-test-build
       - required-test
       - feature-check
       - build-latest
