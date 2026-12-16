@@ -1091,13 +1091,15 @@ struct CompressedTransparentKey {
 ///   uncompressed. The function does not check the spending key of such an
 ///   entry.
 /// - [`CheckedTransparentKey::Compressed`] if the spending key derives the
-///   recorded compressed public key.
+///   recorded compressed public key, and its WIF encoding marks the key as
+///   compressed.
 /// - [`ZewifImportError::InvalidTransparentPubKey`] if the recorded public key
 ///   is not a valid secp256k1 point.
 /// - [`ZewifImportError::InvalidTransparentKeyEncoding`] if the spending key is
 ///   not a valid WIF encoding for the network of `params`.
 /// - [`ZewifImportError::TransparentKeyMismatch`] if the spending key derives
-///   a different public key.
+///   a different public key, or if its WIF encoding marks the key as
+///   uncompressed.
 ///
 /// Side effects: None.
 fn check_transparent_key<P, S>(
@@ -1122,7 +1124,9 @@ where
             address: address.clone(),
         }
     })?;
-    if key.pubkey() != pubkey {
+    // A WIF encoding without the compression flag designates the uncompressed
+    // public key, whose pay-to-public-key-hash address differs from `address`.
+    if !key.compressed() || key.pubkey() != pubkey {
         return Err(ZewifImportError::TransparentKeyMismatch { address });
     }
 
@@ -1740,9 +1744,14 @@ mod tests {
         address::Script,
         bundle::{Authorized, OutPoint, TxIn, TxOut},
     };
+    use ::zewif::{
+        TransparentKeyEntry,
+        transparent::{TransparentPubKey, TransparentSpendingKey},
+    };
     use bech32::{Bech32m, Fe32, Fe32IterExt};
     use bip0039::{English, Mnemonic};
     use incrementalmerkletree::Hashable as _;
+    use proptest::{array::uniform32, prelude::*};
     use std::collections::BTreeMap;
     use tempfile::NamedTempFile;
     use zcash_client_backend::{
@@ -2430,6 +2439,37 @@ mod tests {
                 if claimed == wrong_fingerprint
         );
         assert!(sink.seeds.is_empty());
+    }
+
+    proptest! {
+        #[test]
+        fn uncompressed_wif_for_a_compressed_public_key_is_a_mismatch(
+            secret_key in uniform32(any::<u8>()).prop_filter_map(
+                "not a valid secp256k1 secret key",
+                |bytes| secp256k1::SecretKey::from_secret_bytes(bytes).ok(),
+            ),
+        ) {
+            let pubkey = secret_key.public_key();
+            let exp_address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
+            let pubkey_bytes = pubkey.serialize().to_vec();
+            let recorded_pubkey = TransparentPubKey::from_bytes(pubkey_bytes).unwrap();
+            let uncompressed_wif = Key::new(secret_key, false)
+                .encode_base58(NetworkType::Test)
+                .expose_secret()
+                .to_owned();
+            let spending_key = TransparentSpendingKey::new(uncompressed_wif);
+            let entry = TransparentKeyEntry::new(recorded_pubkey, spending_key);
+
+            let result =
+                check_transparent_key::<_, core::convert::Infallible>(&TEST_NETWORK, &entry);
+
+            let is_exp_mismatch = matches!(
+                result,
+                Err(ZewifImportError::TransparentKeyMismatch { address })
+                    if address == exp_address
+            );
+            prop_assert!(is_exp_mismatch);
+        }
     }
 
     /// Transparent addresses are handed out in child index order, so an address
