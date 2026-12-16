@@ -27,7 +27,7 @@ use crate::{
         chain::ChainState,
         error::{LockError, RewindError},
         scanning::{ScanPriority, ScanRange},
-        wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
         *,
     },
     wallet::{
@@ -166,6 +166,7 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
         addresses: &[TransparentReceiver],
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
         output_filter: CoinbaseFilter,
         lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
@@ -176,6 +177,7 @@ impl<DbT: InputSource> InputSource for InputSnapshots<'_, DbT> {
                 addresses,
                 target_height,
                 confirmations_policy,
+                spend_purpose,
                 output_filter,
                 lock_filter,
             )

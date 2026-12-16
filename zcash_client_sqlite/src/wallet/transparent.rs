@@ -28,7 +28,7 @@ use zcash_client_backend::{
         TransactionDataRequest, TransactionExpiry, TransactionStatusFilter,
         TransactionsInvolvingAddress, TransparentBalances,
         scanning::ScanPriority,
-        wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
     },
     fees::StandardFeeRule,
     wallet::{Exposure, GapMetadata, TransparentAddressMetadata, WalletTransparentOutput},
@@ -58,7 +58,7 @@ use zcash_primitives::transaction::{
     },
 };
 use zcash_protocol::{
-    TxId,
+    PoolType, TxId,
     consensus::{
         self, BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade,
         default_tx_expiry_delta,
@@ -2149,6 +2149,150 @@ pub(crate) fn tx_unexpired_condition_minconf_0(tx: &str) -> String {
     )
 }
 
+/// The confirmations that [`ConfirmationsPolicy::confirmations_until_spendable`] requires of a
+/// transparent output of an unmined transaction, for a trusted output and for an untrusted output.
+///
+/// An output of a mined transaction is spendable once it has this many confirmations, because
+/// `confirmations_until_spendable` returns, for an unmined output, the full number of
+/// confirmations that applies to it. [`transparent_confirmations_condition`] reads these values as
+/// the named arguments `:trusted_confirmations` and `:untrusted_confirmations`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RequiredConfirmations {
+    trusted: u32,
+    untrusted: u32,
+}
+
+impl RequiredConfirmations {
+    /// No confirmations: under this requirement, [`transparent_confirmations_condition`] holds
+    /// for an output of a mined transaction at any depth, and for an output of an unexpired
+    /// unmined transaction.
+    pub(crate) const NONE: Self = RequiredConfirmations {
+        trusted: 0,
+        untrusted: 0,
+    };
+
+    /// Returns the confirmations that `confirmations_policy` requires of trusted and untrusted
+    /// transparent outputs spent at `target_height` in a transaction of the kind
+    /// `spend_purpose`, as [`ConfirmationsPolicy::confirmations_until_spendable`] computes them.
+    pub(crate) fn for_spend(
+        confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
+        target_height: TargetHeight,
+    ) -> Self {
+        let required = |trusted: bool| {
+            confirmations_policy.confirmations_until_spendable(
+                target_height,
+                spend_purpose,
+                PoolType::Transparent,
+                None,
+                None,
+                trusted,
+                false,
+                None,
+                false,
+            )
+        };
+        RequiredConfirmations {
+            trusted: required(true),
+            untrusted: required(false),
+        }
+    }
+}
+
+/// Generates an SQL condition that a transparent output is trusted in the sense of
+/// [`ConfirmationsPolicy::confirmations_until_spendable`]: it was received at a receiver of
+/// internal key scope, or its transaction spends an output of the account that received it (so
+/// that the wallet sent the output to itself), or the user explicitly marked its transaction as
+/// trusted.
+///
+/// # Usage requirements
+/// - `transparent_received_outputs` must be set to the alias of the
+///   `transparent_received_outputs` table in the enclosing scope.
+/// - `addresses` must be set to the alias of the `addresses` table in the enclosing scope such
+///   that `addresses.id = transparent_received_outputs.address_id`.
+/// - `tx` must be set to the alias of the `transactions` table in the enclosing scope such that
+///   `tx.id_tx = transparent_received_outputs.transaction_id`.
+/// - The parent is responsible for enclosing this condition in parentheses as appropriate.
+fn transparent_output_trusted_condition(
+    transparent_received_outputs: &str,
+    addresses: &str,
+    tx: &str,
+) -> String {
+    let internal_key_scope = KeyScope::INTERNAL.encode();
+    format!(
+        r#"
+        -- the output was received at a receiver of internal key scope
+        {addresses}.key_scope = {internal_key_scope}
+        -- or the output's transaction spends an output of the same account, any pool
+        OR EXISTS (
+            SELECT 1
+            FROM v_received_output_spends wallet_spends
+            WHERE wallet_spends.transaction_id = {tx}.id_tx
+            AND wallet_spends.account_id = {transparent_received_outputs}.account_id
+        )
+        -- or the user explicitly marked the output's transaction as trusted
+        OR IFNULL({tx}.trust_status, 0) != 0
+        "#
+    )
+}
+
+/// Generates an SQL condition that a transparent output has the confirmations that
+/// [`ConfirmationsPolicy::confirmations_until_spendable`] requires of it, evaluated from the
+/// facts of that output: the mined height of its transaction, and whether it is trusted (see
+/// [`transparent_output_trusted_condition`]). An output that requires no confirmations also
+/// needs its transaction to be mined or unexpired.
+///
+/// # Usage requirements
+/// - `transparent_received_outputs`, `addresses` and `tx` are as for
+///   [`transparent_output_trusted_condition`].
+/// - The parent must provide `:target_height` as a named argument.
+/// - The parent must provide `:trusted_confirmations` and `:untrusted_confirmations` as named
+///   arguments, from a [`RequiredConfirmations`] (see [`push_required_confirmations_params`]).
+/// - The parent is responsible for enclosing this condition in parentheses as appropriate.
+fn transparent_confirmations_condition(
+    transparent_received_outputs: &str,
+    addresses: &str,
+    tx: &str,
+) -> String {
+    let has_confirmations = |required: &str| {
+        format!(
+            r#"
+            -- the transaction is mined with at least the required confirmations
+            (
+                {tx}.mined_height < :target_height
+                AND {tx}.mined_height <= MAX(:target_height - {required}, 0)
+            )
+            -- or the output requires no confirmations and the transaction is unexpired
+            OR (
+                {required} = 0
+                AND ({tx}.expiry_height = 0 OR {tx}.expiry_height >= :target_height)
+            )
+            "#
+        )
+    };
+    format!(
+        r#"
+        CASE
+            WHEN ({}) THEN ({})
+            ELSE ({})
+        END
+        "#,
+        transparent_output_trusted_condition(transparent_received_outputs, addresses, tx),
+        has_confirmations(":trusted_confirmations"),
+        has_confirmations(":untrusted_confirmations"),
+    )
+}
+
+/// Appends to `sql_params` the named arguments that [`transparent_confirmations_condition`]
+/// reads from `required`.
+fn push_required_confirmations_params<'a>(
+    sql_params: &mut Vec<(&'a str, &'a dyn ToSql)>,
+    required: &'a RequiredConfirmations,
+) {
+    sql_params.push((":trusted_confirmations", &required.trusted));
+    sql_params.push((":untrusted_confirmations", &required.untrusted));
+}
+
 /// Generates a SQL condition that checks that if a TXO was received at an ephemeral
 /// address, it either had no inputs belonging to the wallet, or has been confirmed
 /// to be unspent after the transaction that created it would have expired.
@@ -2365,6 +2509,11 @@ pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
 /// Builds the SQL query body shared by `get_spendable_transparent_outputs[_for_addresses]`
 /// and `select_spendable_transparent_outputs`.
 ///
+/// The query admits only outputs that satisfy [`transparent_confirmations_condition`], so the
+/// parent must bind its named arguments. Because the condition is part of the `WHERE` clause, the
+/// query excludes an output that lacks the confirmations it requires before ordering the results,
+/// and a caller that accumulates the results never reads such an output.
+///
 /// The query body is parameterized over the address-predicate SQL fragment, the lock-eligibility
 /// fragment (see [`output_eligible_condition`]), and the `ORDER BY` fragment, so callers can match
 /// on a single address, a set of addresses, or an account; and can order by address+index
@@ -2400,7 +2549,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
                  AND addresses.pq_public_key IS NOT NULL AND accounts.has_spend_key)
          )
          AND u.value_zat > :min_value
-         AND ({}) -- the transaction is mined or unexpired with minconf 0
+         AND ({}) -- the output has the confirmations that the policy requires of it
          AND u.id NOT IN ({}) -- and the output is unspent
          AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
          AND ({coinbase_maturity_sql}) -- the output is as mature as required
@@ -2419,7 +2568,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
          ) -- exclude outputs of addresses imported without key material: no
            -- key material exists with which a spend could be constructed
          ORDER BY {order_by_sql}",
-        tx_unexpired_condition_minconf_0("t"),
+        transparent_confirmations_condition("u", "addresses", "t"),
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
         foreign_scope = KeyScope::Foreign.encode(),
@@ -2459,7 +2608,9 @@ fn receiver_values<P: consensus::Parameters>(
 }
 
 /// Returns the list of spendable transparent outputs received by this wallet at any of the
-/// given `addresses`, whose confirmations, maturity and lock state satisfy the filters.
+/// given `addresses`, whose confirmations, maturity and lock state satisfy the filters. Each
+/// output has the confirmations that `confirmations_policy` requires of it in a transaction of the
+/// kind `spend_purpose`, evaluated from the facts of that output.
 ///
 /// This issues a single query over the entire set of provided addresses, which avoids
 /// a per-address database round-trip (and, for each empty address, a wasted query) when shielding
@@ -2467,29 +2618,23 @@ fn receiver_values<P: consensus::Parameters>(
 /// identifies its receiving address, so a caller that needs to group results by address can do so
 /// from the returned values.
 ///
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn get_spendable_transparent_outputs_for_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
     addresses: &[TransparentReceiver],
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
+    spend_purpose: SpendPurpose,
     output_filter: CoinbaseFilter,
     lock_filter: LockFilter<'_>,
 ) -> Result<Vec<WalletTransparentOutput<AccountUuid>>, SqliteClientError> {
-    // We treat all transparent UTXOs as untrusted; however, if zero-conf shielding
-    // is enabled, we set the minimum number of confirmations to zero.
-    let min_confirmations = if confirmations_policy.allow_zero_conf_shielding() {
-        0u32
-    } else {
-        u32::from(confirmations_policy.untrusted())
-    };
-
     transparent_outputs_for_addresses(
         conn,
         params,
         addresses,
         target_height,
-        min_confirmations,
+        RequiredConfirmations::for_spend(confirmations_policy, spend_purpose, target_height),
         output_filter,
         lock_filter,
         &excluding_immature_coinbase_outputs("t"),
@@ -2512,7 +2657,7 @@ pub(crate) fn get_immature_coinbase_outputs_for_addresses<P: consensus::Paramete
         params,
         addresses,
         target_height,
-        0,
+        RequiredConfirmations::NONE,
         output_filter,
         LockFilter::Unfiltered,
         &format!("NOT ({})", excluding_immature_coinbase_outputs("t")),
@@ -2520,16 +2665,16 @@ pub(crate) fn get_immature_coinbase_outputs_for_addresses<P: consensus::Paramete
 }
 
 /// Returns the unspent transparent outputs received by this wallet at any of the given
-/// `addresses` that have at least `min_confirmations` confirmations as of `target_height`, are
-/// admitted by `output_filter` and `lock_filter`, satisfy `coinbase_maturity_sql`, and are worth
-/// more than the ZIP 317 marginal fee at `target_height`.
+/// `addresses` that have the confirmations that `required_confirmations` requires of each as of
+/// `target_height`, are admitted by `output_filter` and `lock_filter`, satisfy
+/// `coinbase_maturity_sql`, and are worth more than the ZIP 317 marginal fee at `target_height`.
 #[allow(clippy::too_many_arguments)]
 fn transparent_outputs_for_addresses<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
     addresses: &[TransparentReceiver],
     target_height: TargetHeight,
-    min_confirmations: u32,
+    required_confirmations: RequiredConfirmations,
     output_filter: CoinbaseFilter,
     lock_filter: LockFilter<'_>,
     coinbase_maturity_sql: &str,
@@ -2560,12 +2705,12 @@ fn transparent_outputs_for_addresses<P: consensus::Parameters>(
     let mut sql_params: Vec<(&str, &dyn ToSql)> = vec![
         (":addresses", &addresses_ptr),
         (":target_height", &target_height_arg),
-        (":min_confirmations", &min_confirmations),
         (":min_value", &min_value),
         (":coinbase_filter", &coinbase_filter),
         (":legacy_allowed", &true),
         (":pq_allowed", &pq_allowed),
     ];
+    push_required_confirmations_params(&mut sql_params, &required_confirmations);
     push_lock_params(&mut sql_params, lock_filter, &overridable_owners);
 
     let mut rows = stmt_utxos.query(&sql_params[..])?;
@@ -2746,6 +2891,11 @@ pub(crate) enum GatherLimit {
 /// When `address_allow_list` is `Some`, the eligible set is additionally restricted (within
 /// the query, so that ineligible outputs do not consume the value bound) to outputs received
 /// at one of the given transparent addresses.
+///
+/// The gathered outputs are the inputs of a payment. Each returned output has the confirmations
+/// that `confirmations_policy` requires of it for [`SpendPurpose::Payment`], evaluated from the
+/// facts of that output; the query applies this condition, so an output that lacks its
+/// confirmations neither counts toward `target_value` nor displaces another output.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
@@ -2800,13 +2950,14 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
         &order_by_sql,
     ))?;
 
-    // We treat all transparent UTXOs as untrusted; however, if zero-conf shielding
-    // is enabled, we set the minimum number of confirmations to zero.
-    let min_confirmations = if confirmations_policy.allow_zero_conf_shielding() {
-        0u32
-    } else {
-        u32::from(confirmations_policy.untrusted())
-    };
+    // This gathers the inputs of a payment, so the zero-confirmation shielding allowance does
+    // not apply. The query admits only outputs that have the confirmations that the policy
+    // requires of each, before ordering and before the accumulation below.
+    let required_confirmations = RequiredConfirmations::for_spend(
+        confirmations_policy,
+        SpendPurpose::Payment,
+        target_height,
+    );
 
     let addresses_ptr = receiver_values(params, address_allow_list.unwrap_or(&[]));
     let legacy_allowed = matches!(limit, GatherLimit::Count(_));
@@ -2822,7 +2973,6 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     let mut sql_params: Vec<(&str, &dyn ToSql)> = vec![
         (":account_uuid", &account_uuid),
         (":target_height", &target_height_arg),
-        (":min_confirmations", &min_confirmations),
         (":min_value", &min_value),
         (":coinbase_filter", &coinbase_filter),
         (":has_address_allow_list", &has_address_allow_list),
@@ -2830,6 +2980,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
         (":legacy_allowed", &legacy_allowed),
         (":pq_allowed", &pq_allowed),
     ];
+    push_required_confirmations_params(&mut sql_params, &required_confirmations);
     push_lock_params(&mut sql_params, lock_filter, &overridable_owners);
 
     let mut rows = stmt_utxos.query(&sql_params[..])?;
@@ -5488,6 +5639,22 @@ mod tests {
     }
 
     #[test]
+    fn transparent_confirmations_apply_per_output() {
+        zcash_client_backend::data_api::testing::transparent::transparent_confirmations_apply_per_output(
+            TestDbFactory::default(),
+            BlockCache::new(),
+        );
+    }
+
+    #[test]
+    fn payment_requires_untrusted_transparent_confirmations() {
+        zcash_client_backend::data_api::testing::transparent::payment_requires_untrusted_transparent_confirmations(
+            TestDbFactory::default(),
+            BlockCache::new(),
+        );
+    }
+
+    #[test]
     fn propose_t2t_any_account_taddr() {
         zcash_client_backend::data_api::testing::transparent::propose_t2t_any_account_taddr(
             TestDbFactory::default(),
@@ -7772,5 +7939,216 @@ mod tests {
                 "the largest contributor funds the output, whichever pool it contributed from",
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod confirmations_condition_tests {
+    use std::num::NonZeroU32;
+
+    use rusqlite::{Connection, ToSql, named_params};
+    use zcash_client_backend::data_api::wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight};
+    use zcash_protocol::{PoolType, consensus::BlockHeight};
+    use zip32::Scope;
+
+    use super::{
+        KeyScope, RequiredConfirmations, push_required_confirmations_params,
+        transparent_confirmations_condition,
+    };
+
+    /// The account that receives every output of these cases.
+    const ACCOUNT: i64 = 1;
+    /// Another account of the wallet.
+    const OTHER_ACCOUNT: i64 = 2;
+
+    /// The facts that may make a transparent output trusted.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TrustSource {
+        /// The output was received at a receiver of internal key scope.
+        InternalScope,
+        /// The output's transaction spends an output of the receiving account.
+        SpendsOwnOutput,
+        /// The output's transaction spends an output of another account only.
+        SpendsOtherAccountOutput,
+        /// The user explicitly marked the output's transaction as trusted.
+        ExplicitMark,
+        /// None of the above.
+        Untrusted,
+    }
+
+    /// Creates the tables and columns that [`transparent_confirmations_condition`] reads, with
+    /// the names of the wallet schema. Selector tests of the backend cover the full schema.
+    fn create_tables(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TABLE transactions (
+                 id_tx INTEGER PRIMARY KEY,
+                 mined_height INTEGER,
+                 expiry_height INTEGER NOT NULL,
+                 trust_status INTEGER
+             );
+             CREATE TABLE addresses (id INTEGER PRIMARY KEY, key_scope INTEGER NOT NULL);
+             CREATE TABLE transparent_received_outputs (
+                 id INTEGER PRIMARY KEY,
+                 transaction_id INTEGER NOT NULL,
+                 address_id INTEGER NOT NULL,
+                 account_id INTEGER NOT NULL
+             );
+             CREATE TABLE v_received_output_spends (
+                 transaction_id INTEGER NOT NULL,
+                 account_id INTEGER NOT NULL
+             );",
+        )
+        .unwrap();
+    }
+
+    /// Stores a single output with the given facts, replacing any stored before.
+    fn store_output(
+        conn: &Connection,
+        trust: TrustSource,
+        mined_height: Option<u32>,
+        expiry_height: u32,
+    ) {
+        conn.execute_batch(
+            "DELETE FROM transactions;
+             DELETE FROM addresses;
+             DELETE FROM transparent_received_outputs;
+             DELETE FROM v_received_output_spends;",
+        )
+        .unwrap();
+        let key_scope = if trust == TrustSource::InternalScope {
+            KeyScope::INTERNAL
+        } else {
+            KeyScope::EXTERNAL
+        };
+        conn.execute(
+            "INSERT INTO transactions (id_tx, mined_height, expiry_height, trust_status)
+             VALUES (1, :mined_height, :expiry_height, :trust_status)",
+            named_params![
+                ":mined_height": mined_height,
+                ":expiry_height": expiry_height,
+                ":trust_status": trust == TrustSource::ExplicitMark,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO addresses (id, key_scope) VALUES (1, :key_scope)",
+            named_params![":key_scope": key_scope.encode()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO transparent_received_outputs (id, transaction_id, address_id, account_id)
+             VALUES (1, 1, 1, :account)",
+            named_params![":account": ACCOUNT],
+        )
+        .unwrap();
+        let spending_account = match trust {
+            TrustSource::SpendsOwnOutput => Some(ACCOUNT),
+            TrustSource::SpendsOtherAccountOutput => Some(OTHER_ACCOUNT),
+            _ => None,
+        };
+        if let Some(account) = spending_account {
+            conn.execute(
+                "INSERT INTO v_received_output_spends (transaction_id, account_id)
+                 VALUES (1, :account)",
+                named_params![":account": account],
+            )
+            .unwrap();
+        }
+    }
+
+    /// Returns whether the selectors' condition admits the stored output.
+    fn condition_admits(
+        conn: &Connection,
+        target_height: TargetHeight,
+        required: &RequiredConfirmations,
+    ) -> bool {
+        let target_height_arg = u32::from(target_height);
+        let mut sql_params: Vec<(&str, &dyn ToSql)> = vec![(":target_height", &target_height_arg)];
+        push_required_confirmations_params(&mut sql_params, required);
+        conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM transparent_received_outputs u
+                 JOIN transactions t ON t.id_tx = u.transaction_id
+                 JOIN addresses ON addresses.id = u.address_id
+                 WHERE {}",
+                transparent_confirmations_condition("u", "addresses", "t")
+            ),
+            &sql_params[..],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    }
+
+    /// The SQL condition of the transparent selectors admits an output exactly when
+    /// [`ConfirmationsPolicy::confirmations_until_spendable`] returns zero for that output, across
+    /// spend purposes, zero-confirmation shielding allowances, sources of trust and confirmation
+    /// depths. The condition also requires the transaction of an output that needs no
+    /// confirmations to be mined or unexpired.
+    #[test]
+    fn sql_condition_agrees_with_confirmations_until_spendable() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_tables(&conn);
+
+        let trusted = 3u32;
+        let untrusted = 10u32;
+        let target = 1_000u32;
+        let target_height = TargetHeight::from(BlockHeight::from_u32(target));
+        let trust_sources = [
+            TrustSource::InternalScope,
+            TrustSource::SpendsOwnOutput,
+            TrustSource::SpendsOtherAccountOutput,
+            TrustSource::ExplicitMark,
+            TrustSource::Untrusted,
+        ];
+        // (mined height, expiry height): mined at each depth through `untrusted + 1`
+        // confirmations, then unmined with no expiry, unexpired, and expired.
+        let heights = (1..=untrusted + 1)
+            .map(|confirmations| (Some(target - confirmations), target + 40))
+            .chain([(None, 0), (None, target), (None, target - 1)]);
+
+        let mut cases = 0;
+        for allow_zero_conf_shielding in [false, true] {
+            let policy = ConfirmationsPolicy::new(
+                NonZeroU32::new(trusted).unwrap(),
+                NonZeroU32::new(untrusted).unwrap(),
+                allow_zero_conf_shielding,
+            )
+            .unwrap();
+            for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+                let required =
+                    RequiredConfirmations::for_spend(policy, spend_purpose, target_height);
+                for trust in trust_sources {
+                    for (mined_height, expiry_height) in heights.clone() {
+                        store_output(&conn, trust, mined_height, expiry_height);
+                        let rule_admits = policy.confirmations_until_spendable(
+                            target_height,
+                            spend_purpose,
+                            PoolType::Transparent,
+                            Some(if trust == TrustSource::InternalScope {
+                                Scope::Internal
+                            } else {
+                                Scope::External
+                            }),
+                            mined_height.map(BlockHeight::from_u32),
+                            trust == TrustSource::ExplicitMark,
+                            trust == TrustSource::SpendsOwnOutput,
+                            None,
+                            false,
+                        ) == 0;
+                        let unexpired_or_mined =
+                            mined_height.is_some() || expiry_height == 0 || expiry_height >= target;
+                        assert_eq!(
+                            condition_admits(&conn, target_height, &required),
+                            rule_admits && unexpired_or_mined,
+                            "allowance {allow_zero_conf_shielding}, {spend_purpose:?}, \
+                             {trust:?}, mined at {mined_height:?}, expiring at {expiry_height}",
+                        );
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 2 * 2 * 5 * (untrusted as usize + 1 + 3));
     }
 }

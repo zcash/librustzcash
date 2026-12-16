@@ -1313,6 +1313,7 @@ pub(crate) mod tests {
                 &[address.into()],
                 target_height,
                 ConfirmationsPolicy::MIN,
+                zcash_client_backend::data_api::wallet::SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 lock_filter,
             ),
@@ -1904,7 +1905,7 @@ pub(crate) mod tests {
     }
 
     /// Mines the transaction `txid`, and checks that the account received `change_value` at
-    /// its internal address `change_index`.
+    /// its internal address `change_index`, spendable with one confirmation.
     #[cfg(feature = "pczt-tests")]
     fn check_change_received(
         st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
@@ -1925,6 +1926,14 @@ pub(crate) mod tests {
         );
         let (height, _) = st.generate_next_block_including(txid);
         st.scan_cached_blocks(height, 1);
+        // Scanning the block does not record this transparent-only transaction as mined, so the
+        // test sets its status; a payment spends the change only once it is mined.
+        st.wallet_mut()
+            .set_transaction_status(
+                txid,
+                zcash_client_backend::data_api::TransactionStatus::Mined(height),
+            )
+            .unwrap();
         assert_matches!(
             st.wallet()
                 .get_transparent_balances(
