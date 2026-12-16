@@ -2211,8 +2211,9 @@ fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// The number of cases of [`legacy_streaming_writers_match_owned_bytes`]. Each case generates
+/// The number of cases of `legacy_streaming_writers_match_owned_bytes`. Each case generates
 /// a whole NU5 or NU7 transaction, as in the serialization round-trip properties.
+#[cfg(test)]
 const STREAMING_WRITER_CASES: u32 = 10;
 
 proptest! {
