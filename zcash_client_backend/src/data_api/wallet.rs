@@ -1000,6 +1000,7 @@ where
             change_strategy,
             &orchard_only,
             proposed_version,
+            max_transaction_size,
         )
     });
 
@@ -1043,6 +1044,7 @@ where
             change_strategy,
             spend_policy,
             proposed_version,
+            max_transaction_size,
         )?,
     };
     // Record the requested version on the proposal so that it is carried through to transaction
@@ -1381,6 +1383,7 @@ where
             &wallet_db.pool_migration_params(params),
             confirmations_policy,
             output_filter,
+            max_transaction_size,
         )
         .map_err(Error::from)?;
 
@@ -1568,6 +1571,7 @@ where
                 confirmations_policy,
                 output_filter,
                 &uneconomic,
+                max_transaction_size,
             )
             .map_err(Error::from)?;
         check_shielding_complete(&candidate_utxos, &selectable.inputs, is_economic)?;
@@ -1592,6 +1596,7 @@ where
             &wallet_db.pool_migration_params(params),
             confirmations_policy,
             output_filter,
+            max_transaction_size,
         )
         .map_err(Error::from)?;
 
@@ -1951,6 +1956,7 @@ where
             limit,
             target_height,
             anchor_height,
+            max_transaction_size,
         )
         .map_err(Error::from)?;
     proposal.check_transaction_size(params, max_transaction_size)?;

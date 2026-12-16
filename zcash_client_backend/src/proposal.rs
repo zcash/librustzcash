@@ -1710,12 +1710,6 @@ impl<NoteRef> Step<NoteRef> {
 
         // Transparent outputs. A transparent payment may be to a legacy address or to a
         // post-quantum P2SH receiver, so charge each one the larger of the two sizes.
-        const TRANSPARENT_PAYMENT_OUTPUT_SIZE: usize =
-            if pq::OUTPUT_BYTES > P2PKH_STANDARD_OUTPUT_SIZE {
-                pq::OUTPUT_BYTES
-            } else {
-                P2PKH_STANDARD_OUTPUT_SIZE
-            };
         let transparent_payment_outputs =
             self.output_count_in_pool(PoolType::Transparent) * TRANSPARENT_PAYMENT_OUTPUT_SIZE;
         let pays_pq_change = self
@@ -1775,6 +1769,19 @@ impl<NoteRef> Step<NoteRef> {
     }
 }
 
+/// The number of shielded outputs of a shielding transaction, its payment and its padding,
+/// that [`TransactionSizeEstimate::shielding_input_allowance`] reserves room for.
+#[cfg(feature = "transparent-inputs")]
+const SHIELDING_OUTPUT_COUNT: usize = 2;
+
+/// The size charged for a transparent payment output, which may be to a legacy address or to a
+/// post-quantum P2SH receiver: the larger of the two sizes.
+const TRANSPARENT_PAYMENT_OUTPUT_SIZE: usize = if pq::OUTPUT_BYTES > P2PKH_STANDARD_OUTPUT_SIZE {
+    pq::OUTPUT_BYTES
+} else {
+    P2PKH_STANDARD_OUTPUT_SIZE
+};
+
 /// Returns the input's known size, or the consensus maximum for an unknown legacy input.
 pub(crate) fn estimated_transparent_input_bytes(
     input: &impl transparent_fees::InputView,
@@ -1806,6 +1813,94 @@ pub(crate) struct TransactionSizeEstimate {
 }
 
 impl TransactionSizeEstimate {
+    /// Returns the estimate for a transaction that spends the given transparent inputs and
+    /// `spends(pool)` notes of each shielded pool, has `transparent_outputs` transparent
+    /// outputs (payments, ephemeral outputs, and change), and sends `shielded_outputs(pool)`
+    /// outputs, payments and change, to each shielded pool. It has no dummy outputs beyond the
+    /// default padding.
+    pub(crate) fn for_shape(
+        version: TxVersion,
+        transparent_inputs: &[impl transparent_fees::InputView],
+        transparent_outputs: usize,
+        spends: impl Fn(ShieldedPool) -> usize,
+        shielded_outputs: impl Fn(ShieldedPool) -> usize,
+    ) -> Self {
+        let bundle = |pool| BundleSizeEstimate {
+            spends: spends(pool),
+            outputs: shielded_outputs(pool),
+            dummy: 0,
+        };
+        #[cfg(not(feature = "orchard"))]
+        let _ = (
+            spends(ShieldedPool::Orchard),
+            spends(ShieldedPool::Ironwood),
+        );
+        TransactionSizeEstimate {
+            transparent_input_bytes: transparent_inputs
+                .iter()
+                .map(|input| estimated_transparent_input_bytes(input, version))
+                .sum(),
+            transparent_output_bytes: transparent_outputs * TRANSPARENT_PAYMENT_OUTPUT_SIZE,
+            transparent_present: !transparent_inputs.is_empty() || transparent_outputs > 0,
+            sapling: bundle(ShieldedPool::Sapling),
+            #[cfg(feature = "orchard")]
+            orchard: bundle(ShieldedPool::Orchard),
+            #[cfg(feature = "orchard")]
+            ironwood: bundle(ShieldedPool::Ironwood),
+        }
+    }
+
+    /// Returns the estimate for a transaction that spends transparent inputs (counted
+    /// separately) and sends a shielding transaction's two outputs, its payment and its
+    /// padding, to `pool`.
+    #[cfg(feature = "transparent-inputs")]
+    fn shielding_outputs(pool: ShieldedPool) -> Self {
+        let bundle = |bundle_pool| BundleSizeEstimate {
+            spends: 0,
+            outputs: if bundle_pool == pool {
+                SHIELDING_OUTPUT_COUNT
+            } else {
+                0
+            },
+            dummy: 0,
+        };
+        TransactionSizeEstimate {
+            transparent_input_bytes: 0,
+            transparent_output_bytes: 0,
+            transparent_present: true,
+            sapling: bundle(ShieldedPool::Sapling),
+            #[cfg(feature = "orchard")]
+            orchard: bundle(ShieldedPool::Orchard),
+            #[cfg(feature = "orchard")]
+            ironwood: bundle(ShieldedPool::Ironwood),
+        }
+    }
+
+    /// Returns the bytes that the transparent inputs of a shielding transaction may occupy within
+    /// `max_size`: the bound less the size of the rest of the transaction, framing and outputs,
+    /// for the shielded pool and transaction version that make it largest.
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) fn shielding_input_allowance(max_size: MaxTransactionSize) -> usize {
+        let pools = [
+            ShieldedPool::Sapling,
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Orchard,
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Ironwood,
+        ];
+        let versions = [TxVersion::V5, TxVersion::V6, TxVersion::V7];
+        let overhead = pools
+            .iter()
+            .flat_map(|pool| {
+                versions
+                    .iter()
+                    .map(|version| Self::shielding_outputs(*pool).serialized_size(*version))
+            })
+            .max()
+            .unwrap_or(0);
+        max_size.bytes().saturating_sub(overhead)
+    }
+
     /// Returns the bytes that remain below `max_size` after the estimated serialized size of the
     /// transaction.
     pub(crate) fn remaining_bytes(

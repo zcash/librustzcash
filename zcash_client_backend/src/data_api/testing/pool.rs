@@ -6031,7 +6031,10 @@ pub fn shield_transparent_to_pool_input_cap<T: ShieldedPoolTester, Dsf>(
     // The cap for the version of the shielding transaction, which sets no proposed version.
     let max_inputs = u32::try_from(
         crate::data_api::wallet::input_selection::shielding_max_inputs(
-            BLOCK_SPACE_PERCENT,
+            crate::data_api::wallet::input_selection::transparent_input_bytes(
+                BLOCK_SPACE_PERCENT,
+                MaxTransactionSize::default(),
+            ),
             TxVersion::suggested_for_height(st.network(), h),
         ),
     )
@@ -7482,7 +7485,10 @@ pub fn shield_transparent_to_pool_drains_input_cap_across_addresses<T: ShieldedP
     // The cap for the version of the shielding transaction, which sets no proposed version.
     let max_inputs = u32::try_from(
         crate::data_api::wallet::input_selection::shielding_max_inputs(
-            BLOCK_SPACE_PERCENT,
+            crate::data_api::wallet::input_selection::transparent_input_bytes(
+                BLOCK_SPACE_PERCENT,
+                MaxTransactionSize::default(),
+            ),
             TxVersion::suggested_for_height(st.network(), h),
         ),
     )

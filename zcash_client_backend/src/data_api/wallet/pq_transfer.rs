@@ -52,7 +52,7 @@ use super::{
         ReplacementSearch, SHIELDED_POOLS, TransparentPayment, cap_transparent_inputs,
         check_ephemeral_input_linkability, check_pq_payment_dust, pool_index,
         positive_payment_after_fee, pq_receivers_supported, select_within_action_limits,
-        shielded_fee_counts, shielding_max_inputs,
+        shielded_fee_counts, shielding_max_inputs, transparent_input_bytes,
     },
     transparent_spend_candidates,
 };
@@ -457,6 +457,7 @@ where
             target_height,
             confirmations_policy,
             mode,
+            max_transaction_size,
             remaining_bytes,
             &shielded,
             change,
@@ -632,6 +633,7 @@ fn select_legacy_source<DbT>(
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
     mode: MaxSpendMode,
+    max_transaction_size: MaxTransactionSize,
     remaining_bytes: usize,
     shielded: &ReceivedNotes<DbT::NoteRef>,
     change: Zatoshis,
@@ -694,7 +696,10 @@ where
             selected.push(utxo.redact_account_data());
         }
     }
-    let max_inputs = shielding_max_inputs(DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT, VERSION);
+    let max_inputs = shielding_max_inputs(
+        transparent_input_bytes(DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT, max_transaction_size),
+        VERSION,
+    );
     cap_transparent_inputs(&mut selected, max_inputs, Some((VERSION, remaining_bytes)));
 
     if !selected.is_empty() {
