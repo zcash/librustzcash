@@ -137,7 +137,7 @@ pub(crate) mod tests {
     use zcash_client_backend::{
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, TransactionExpiry,
-            TransactionStatus, WalletRead, WalletWrite,
+            WalletRead, WalletWrite,
             chain::ChainState,
             error::Error,
             testing::{
@@ -235,6 +235,7 @@ pub(crate) mod tests {
         zcash_address::unified::{Address as EncodedUa, PqP2shReceiver, PqScheme, Receiver},
         zcash_client_backend::{
             data_api::{
+                TransactionStatus,
                 error::PcztError,
                 testing::transparent::settle_payment_at,
                 wallet::{
