@@ -7,6 +7,12 @@ use tokio_rustls::rustls::crypto::{CryptoProvider, ring};
 use tor_rtcompat::PreferredRuntime;
 use tracing::debug;
 
+// `tor` enables `tower` for the gRPC client in `grpc`, which also needs the
+// `lightwalletd-tonic-tls-webpki-roots` feature. Cargo cannot enable a dependency only when
+// two features are enabled, so with `tor` alone the crate is linked but unused.
+#[cfg(not(feature = "lightwalletd-tonic-tls-webpki-roots"))]
+use tower as _;
+
 #[cfg(feature = "lightwalletd-tonic-tls-webpki-roots")]
 mod grpc;
 

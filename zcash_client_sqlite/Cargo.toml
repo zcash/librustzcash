@@ -6,7 +6,6 @@ authors = [
     "Jack Grigg <jack@z.cash>",
     "Kris Nuttycombe <kris@electriccoin.co>"
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true
@@ -94,7 +93,7 @@ maybe-rayon.workspace = true
 pastey = { workspace = true, optional = true }
 pczt.workspace = true
 rand_core.workspace = true
-rand_distr.workspace = true
+rand_distr = { workspace = true, optional = true }
 rand.workspace = true
 
 ambassador = { workspace = true, optional = true }
@@ -176,6 +175,7 @@ test-dependencies = [
 ## Enables receiving transparent funds and sending to transparent recipients
 transparent-inputs = [
   "dep:bip32",
+  "dep:rand_distr",
   "dep:secp256k1",
   "transparent/transparent-inputs",
   "zcash_keys/transparent-inputs",

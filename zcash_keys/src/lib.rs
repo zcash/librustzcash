@@ -61,6 +61,14 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+// The code that uses these crates is compiled only when a feature that enables them and a
+// feature that enables the `keys` module are both enabled, for example `zcashd-compat` and
+// `orchard`. Cargo cannot enable a dependency only when two features are enabled, so with one
+// of them alone the crates are linked but unused.
+use secrecy as _;
+#[cfg(feature = "zcashd-compat")]
+use {bip0039 as _, regex as _};
+
 pub mod address;
 pub mod constants;
 pub mod encoding;

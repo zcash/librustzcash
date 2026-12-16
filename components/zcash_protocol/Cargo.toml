@@ -6,7 +6,6 @@ authors = [
     "Jack Grigg <jack@electriccoin.co>",
     "Kris Nuttycombe <kris@nutty.land>",
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true

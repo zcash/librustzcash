@@ -21,7 +21,7 @@
 //! This crate depends on no other crate in this workspace.
 //!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
-#![cfg_attr(feature = "std", doc = document_features::document_features!())]
+#![cfg_attr(feature = "document-features", doc = document_features::document_features!())]
 //!
 //! References
 //! ==========

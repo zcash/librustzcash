@@ -3,7 +3,6 @@ name = "equihash"
 description = "The Equihash Proof-of-Work function"
 version = "0.3.1"
 authors = ["Jack Grigg <jack@z.cash>"]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 license.workspace = true
 edition.workspace = true
