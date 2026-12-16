@@ -7503,7 +7503,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_client_backend"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "ambassador",
  "arti-client",
