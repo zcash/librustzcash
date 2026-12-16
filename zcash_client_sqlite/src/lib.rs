@@ -1678,7 +1678,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
             )
             .collect::<Vec<_>>();
 
-        Ok(wallet::transparent::get_transparent_receivers(
+        let legacy_receivers = wallet::transparent::get_transparent_receivers(
             self.conn.borrow(),
             &self.params,
             &self.gap_limits,
@@ -1686,10 +1686,24 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
             &key_scopes[..],
             None,
             false,
-        )?
-        .into_iter()
-        .map(|(address, metadata)| (address.into(), metadata))
-        .collect())
+        )?;
+        // The wallet stores post-quantum P2SH receivers only in the external key scope, so the
+        // result holds them whatever the values of `include_change` and `include_standalone`.
+        let pq_receivers = wallet::transparent::pq::watched_receivers(
+            self.conn.borrow(),
+            wallet::get_account_ref(self.conn.borrow(), account)?,
+            self.gap_limits.pq_external(),
+        )?;
+
+        Ok(legacy_receivers
+            .into_iter()
+            .map(|(address, metadata)| (address.into(), metadata))
+            .chain(
+                pq_receivers
+                    .into_iter()
+                    .map(|(receiver, metadata)| (receiver.into(), metadata)),
+            )
+            .collect())
     }
 
     #[cfg(feature = "transparent-inputs")]

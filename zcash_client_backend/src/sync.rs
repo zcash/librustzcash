@@ -508,6 +508,9 @@ where
     DbT: WalletWrite,
     <DbT as WalletRead>::Error: std::error::Error + Send + Sync + 'static,
 {
+    // `GetAddressUtxosReply` defines no encoding of a post-quantum coin, so this refresh asks only
+    // for the coins of legacy receivers. A wallet finds the coins of post-quantum P2SH receivers
+    // through the history requests of `WalletRead::transaction_data_requests`.
     let request = service::GetAddressUtxosArg {
         addresses: db_data
             .get_transparent_receivers(account_id, true, true)

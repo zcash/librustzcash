@@ -6713,21 +6713,16 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
         .get_transparent_receivers(account.id(), true, false)
         .unwrap()
         .into_iter()
-        .map(|(address, metadata)| {
+        .filter_map(|(address, metadata)| {
+            // The account's transparent key signs only for its legacy receivers.
+            let address = address.legacy()?;
             let sk = account
                 .usk()
                 .transparent()
                 .unwrap()
                 .derive_secret_key(metadata.scope().unwrap(), metadata.address_index().unwrap())
                 .unwrap();
-            (
-                address
-                    .legacy()
-                    .expect("legacy signing key")
-                    .script()
-                    .into(),
-                sk,
-            )
+            Some((address.script().into(), sk))
         })
         .collect::<Vec<(Script, _)>>();
 
