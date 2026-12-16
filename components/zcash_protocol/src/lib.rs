@@ -16,6 +16,7 @@
 //! - the transaction identifier [`TxId`];
 //! - the value pool identifiers [`PoolType`] and [`ShieldedPool`];
 //! - transaction version constants and SLIP 44 coin types ([`constants`]);
+//! - the shielded action limits of [ZIP 218] ([`zip218`]);
 //! - the parameters for [ZIP 318] pool migrations ([`zip318`]).
 //!
 //! None of these items needs a cryptographic dependency.
@@ -33,6 +34,7 @@
 //! workspace, this crate depends on `zcash_encoding` only. This crate depends on no
 //! payment protocol crate (`zcash_transparent`, `sapling-crypto`, or `orchard`).
 //!
+//! [ZIP 218]: https://zips.z.cash/zip-0218
 //! [ZIP 318]: https://zips.z.cash/zip-0318
 //!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
@@ -59,6 +61,7 @@ pub mod constants;
 pub mod local_consensus;
 pub mod memo;
 pub mod value;
+pub mod zip218;
 pub mod zip318;
 
 mod txid;
