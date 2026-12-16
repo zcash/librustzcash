@@ -496,6 +496,144 @@ pub(crate) fn register_spending_key(
     Ok(())
 }
 
+/// Answers the post-quantum receiver request of each account that `seed` derives: derives,
+/// stores and registers the receivers that [`receiver_request`] names for the account.
+///
+/// - Preconditions: the wallet database is fully migrated.
+/// - Inputs: `conn` holds the write. `params` names the network. `gap_limits` gives the size of
+///   the ZIP 333 window ([`GapLimits::pq_external`]). `seed` is the wallet seed.
+/// - Outputs: `Ok(())`, or the errors of [`provision_requested_receivers`]. A seed that is not
+///   a ZIP 32 seed derives no account, and changes nothing.
+/// - Side effects: those of [`provision_requested_receivers`], for each account whose
+///   `hd_seed_fingerprint` is the fingerprint of `seed` and that is not a zcashd legacy account.
+///   After an error, some rows may remain in `conn`; the caller must roll the transaction back.
+#[cfg(feature = "pq-transparent")]
+pub(crate) fn provision_requested_receivers_for_seed<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    gap_limits: &GapLimits,
+    seed: &secrecy::SecretVec<u8>,
+) -> Result<(), SqliteClientError> {
+    use secrecy::ExposeSecret;
+    use zcash_keys::keys::transparent::pq::SeedPqSigner;
+
+    let Ok(signer) = SeedPqSigner::new(secrecy::SecretVec::new(seed.expose_secret().clone()))
+    else {
+        return Ok(());
+    };
+
+    // A zcashd legacy account has a `zcashd_legacy_address_index` other than -1. Several such
+    // accounts can share one ZIP 32 account index, and so one ZIP 333 key.
+    let mut stmt_accounts = conn.prepare(
+        "SELECT id, hd_account_index FROM accounts
+         WHERE hd_seed_fingerprint = :fingerprint
+         AND hd_account_index IS NOT NULL
+         AND zcashd_legacy_address_index = -1",
+    )?;
+    let accounts = stmt_accounts
+        .query_map(
+            named_params![":fingerprint": signer.seed_fingerprint().to_bytes()],
+            |row| Ok((AccountRef(row.get(0)?), row.get::<_, u32>(1)?)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for (account_id, account_index) in accounts {
+        let account_index = zip32::AccountId::try_from(account_index).map_err(|_| {
+            SqliteClientError::CorruptedData(format!(
+                "Invalid ZIP 32 account index {account_index}"
+            ))
+        })?;
+        provision_requested_receivers(
+            conn,
+            params,
+            gap_limits,
+            account_id,
+            account_index,
+            &signer,
+        )?;
+    }
+    Ok(())
+}
+
+/// Derives, stores and registers the post-quantum receivers that [`receiver_request`] names for
+/// an account.
+///
+/// - Preconditions: `signer` holds the seed that derives `account_id` at the ZIP 32 account
+///   index `account_index`.
+/// - Inputs: `conn` holds the write. `params` names the network. `gap_limits` gives the size of
+///   the ZIP 333 window ([`GapLimits::pq_external`]). `account_id` and `account_index` name the
+///   account. `signer` derives the keys.
+/// - Outputs: `Ok(())`, [`SqliteClientError::CorruptedData`] if the account records an invalid
+///   key mode, [`SqliteClientError::KeyDerivationError`] if a key cannot be derived, or the
+///   errors of [`receiver_request`], [`store_receivers`] and [`register_spending_key`].
+/// - Side effects: if the account has a receiver request, stores the receiver of each requested
+///   key index with [`store_receivers`], and registers its public key with
+///   [`register_spending_key`], in the key mode that the account's post-quantum rows record, or
+///   in the regular mode. Without a request, changes nothing. After an error, some rows may
+///   remain in `conn`; the caller must roll the transaction back.
+#[cfg(feature = "pq-transparent")]
+pub(crate) fn provision_requested_receivers<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    gap_limits: &GapLimits,
+    account_id: AccountRef,
+    account_index: zip32::AccountId,
+    signer: &zcash_keys::keys::transparent::pq::SeedPqSigner,
+) -> Result<(), SqliteClientError> {
+    use transparent::bundle::pq::Scheme;
+    use zcash_keys::keys::transparent::pq::PqKeyOrigin;
+
+    let Some(request) = receiver_request(conn, account_id, gap_limits.pq_external())? else {
+        return Ok(());
+    };
+    let mode = conn
+        .query_row(
+            "SELECT pq_key_mode FROM addresses
+             WHERE account_id = :account_id AND pq_key_mode IS NOT NULL
+             LIMIT 1",
+            named_params![":account_id": account_id.0],
+            |row| row.get::<_, u8>(0),
+        )
+        .optional()?
+        .map(|byte| {
+            KeyMode::from_byte(byte).ok_or_else(|| {
+                SqliteClientError::CorruptedData(format!("Invalid post-quantum key mode {byte}"))
+            })
+        })
+        .transpose()?
+        .unwrap_or_default();
+
+    let keys = (request.start().to_u32()..=request.end().to_u32())
+        .map(|index| {
+            let index = PqKeyIndex::from_u32(index).ok_or_else(|| {
+                SqliteClientError::CorruptedData(format!("Invalid post-quantum key index {index}"))
+            })?;
+            let origin = PqKeyOrigin::zip333(
+                params.network_type(),
+                account_index,
+                zip32::Scope::External,
+                index,
+                Scheme::BONSAI,
+                mode,
+            );
+            let public_key = signer
+                .public_key(&origin)
+                .map_err(|_| SqliteClientError::KeyDerivationError(account_index))?;
+            Ok((index, public_key))
+        })
+        .collect::<Result<Vec<_>, SqliteClientError>>()?;
+
+    let receivers = keys
+        .iter()
+        .map(|(_, public_key)| pq_receiver(public_key))
+        .collect::<Vec<_>>();
+    store_receivers(conn, params, account_id, *request.start(), &receivers)?;
+    for (index, public_key) in keys {
+        register_spending_key(conn, account_id, index, public_key, mode)?;
+    }
+    Ok(())
+}
+
 /// Returns the wallet account that stores `receiver`, if any.
 pub(crate) fn account_for_receiver(
     conn: &rusqlite::Connection,

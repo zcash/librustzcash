@@ -179,6 +179,15 @@ transparent-inputs = [
   "zcash_client_backend/transparent-inputs"
 ]
 
+## When `init_wallet_db` or `WalletMigrator` receives the wallet seed, answers the
+## post-quantum receiver request of each account that the seed derives: stores each requested
+## post-quantum P2SH receiver, and records its public key. Under the initial restrictions of
+## ZIP 333, the request of an account without receivers is key index 0.
+pq-transparent = [
+  "transparent-inputs",
+  "zcash_keys/pq-transparent",
+]
+
 ## Emits per-outpoint `TransactionDataRequest::SpendsOfTransparentOutput` requests
 ## (instead of address-based `TransactionsInvolvingAddress`) for transparent spend
 ## detection, for wallets whose chain-data source has a spent-outpoint index.
@@ -240,12 +249,8 @@ expensive-tests = []
 ## Marks expensive tests as ignored without removing them from compilation. Test-only.
 ignore-expensive-tests = []
 
-## Enables tests that derive post-quantum transparent keys from a seed, through
-## `zcash_keys/pq-transparent`. Test-only: the wallet never derives post-quantum keys.
-pq-transparent-tests = [
-    "transparent-inputs",
-    "zcash_keys/pq-transparent",
-]
+## Enables tests that derive post-quantum transparent keys from a seed. Test-only.
+pq-transparent-tests = ["pq-transparent"]
 
 ## A feature used to enable PCZT-specific tests. Test-only.
 ##
