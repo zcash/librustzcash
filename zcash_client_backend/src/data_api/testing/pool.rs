@@ -2236,6 +2236,92 @@ pub fn send_max_fails_when_balance_is_consumed_by_fees<T: ShieldedPoolTester>(
     );
 }
 
+/// Returns a number of spends from `pool` whose serialized size alone exceeds the maximum
+/// serialized size of a block.
+///
+/// The count divides the block size by a lower bound on the size of one spend: a Sapling spend
+/// description, or an Orchard-family action with its share of the bundle proof.
+fn spend_count_exceeding_block_size(pool: ShieldedPool) -> usize {
+    use zcash_primitives::transaction::components::sapling::SPEND_DESCRIPTION_SIZE;
+    use zcash_protocol::constants::MAX_BLOCK_BYTES;
+
+    let spend_size = match pool {
+        ShieldedPool::Sapling => SPEND_DESCRIPTION_SIZE,
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => {
+            zcash_primitives::transaction::components::orchard::ACTION_SIZE
+                + orchard::Proof::expected_proof_size(2)
+                - orchard::Proof::expected_proof_size(1)
+        }
+        #[cfg(not(feature = "orchard"))]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => {
+            panic!("{pool:?} spends require the `orchard` feature")
+        }
+    };
+    MAX_BLOCK_BYTES / spend_size + 1
+}
+
+/// Tests that a send-max proposal whose transaction would exceed the block size limit returns
+/// [`ProposalError::TransactionTooLarge`], and locks none of the notes it selected.
+///
+/// [`ProposalError::TransactionTooLarge`]: crate::proposal::ProposalError::TransactionTooLarge
+pub fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester>(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<T>();
+    let account = st.test_account().cloned().unwrap();
+
+    // Each note is worth twice its marginal fee, so the payment after fees is positive.
+    let note_count = spend_count_exceeding_block_size(T::SHIELDED_PROTOCOL);
+    let note_value = Zatoshis::const_from_u64(10_000);
+    st.add_notes_checking_balance([vec![note_value; note_count]]);
+
+    let to = T::sk_default_address(&T::sk(&[0xf5; 32])).to_zcash_address(st.network());
+    let network = *st.network();
+    let lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x13; 32]),
+        10,
+    );
+    let result = crate::data_api::wallet::propose_send_max_transfer::<_, _, _, Infallible>(
+        st.wallet_mut(),
+        &network,
+        account.id(),
+        &[T::SHIELDED_PROTOCOL],
+        &StandardFeeRule::Zip317,
+        to,
+        None,
+        MaxSpendMode::Everything,
+        ConfirmationsPolicy::MIN,
+        &crate::data_api::wallet::input_selection::LockedInputPolicy::Exclude,
+        Some(lock),
+    );
+    match result {
+        Err(Error::Proposal(crate::proposal::ProposalError::TransactionTooLarge {
+            estimated_size,
+            limit,
+            sapling_input_count,
+            #[cfg(feature = "orchard")]
+            orchard_input_count,
+            #[cfg(feature = "orchard")]
+            ironwood_input_count,
+        })) => {
+            #[cfg(feature = "orchard")]
+            let input_count = sapling_input_count + orchard_input_count + ironwood_input_count;
+            #[cfg(not(feature = "orchard"))]
+            let input_count = sapling_input_count;
+            assert!(estimated_size > limit);
+            assert_eq!(input_count, note_count);
+        }
+        other => panic!("expected `TransactionTooLarge`, got {other:?}"),
+    }
+    assert!(
+        crate::data_api::OutputLockStore::get_locked_outputs(st.wallet(), account.id())
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Tests that attempting to send all the spendable funds within the given shielded pool in a
 /// single transaction fail if there are funds that are not yet confirmed.
 ///

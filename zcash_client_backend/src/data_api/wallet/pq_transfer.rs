@@ -127,7 +127,9 @@ pub type PqTransferError<DbT> = ProposeSendMaxErrT<DbT, Infallible, StandardFeeR
 /// [`ProposalError::PqTransferNoIronwoodReceiver`] if there is change but no Ironwood receiver.
 /// See [`quote_move_to_pq_receiver`] for selection errors. Insufficient value to cover the fee and
 /// make a positive payment returns [`Error::InsufficientFunds`]; a positive payment below the
-/// relay dust threshold returns [`ProposalError::PqPaymentBelowDustThreshold`].
+/// relay dust threshold returns [`ProposalError::PqPaymentBelowDustThreshold`]. Returns
+/// [`ProposalError::TransactionTooLarge`] if the proposed transaction would exceed the block size
+/// limit.
 pub fn propose_move_to_pq_receiver<DbT>(
     wallet_db: &DbT,
     params: &impl Parameters,
@@ -182,8 +184,10 @@ where
         false,
         #[cfg(feature = "orchard")]
         true,
-    )?;
-    Ok(proposal.with_proposed_version(Some(VERSION)))
+    )?
+    .with_proposed_version(Some(VERSION));
+    proposal.check_transaction_size(params)?;
+    Ok(proposal)
 }
 
 /// Quotes the fee for [`propose_move_to_pq_receiver`] without modifying the wallet.
@@ -196,6 +200,8 @@ where
 /// Selection can fail if the wallet needs to scan, or if the backend cannot supply the inputs
 /// required by [`MaxSpendMode::Everything`]. If legacy transparent funds would be left behind in
 /// that mode, returns [`ProposalError::ShieldingIncomplete`] with their total economic value.
+/// Returns [`ProposalError::TransactionTooLarge`], in place of a fee, if the transaction of the
+/// transfer would exceed the block size limit.
 /// An exact legacy request returns [`ProposalError::PqTransferExactLegacyUnsupported`].
 /// [`ProposalError::PqTransferInsufficientSource`] reports a shortfall in a shielded pool when
 /// an exact amount is requested or the selection leaves economic notes behind in `Everything`
@@ -418,6 +424,9 @@ where
             dummy: 0,
         },
     };
+    // The size check shared by the quote and the proposal: a selection whose shielded bundles
+    // alone exceed the block size limit is refused, and legacy inputs are selected only within
+    // the bytes that the shielded bundles leave.
     let remaining_block_bytes = shape.remaining_block_bytes(VERSION)?;
     let transparent = match legacy_mode {
         Some(mode) => select_legacy_source(

@@ -1160,6 +1160,9 @@ where
 /// The wallet must have been scanned far enough to establish target and anchor heights;
 /// otherwise [`InputSelectorError::SyncRequired`] is returned.
 ///
+/// If a transaction of the proposal would exceed the block size limit, this returns
+/// [`Error::Proposal`] wrapping [`ProposalError::TransactionTooLarge`], and locks no inputs.
+///
 /// Parameters:
 /// * `wallet_db`: A read/write reference to the wallet database.
 /// * `params`: Consensus parameters.
@@ -1238,6 +1241,7 @@ where
         memo,
         locked_input_policy,
     )?;
+    proposal.check_transaction_size(params)?;
     proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
