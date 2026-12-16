@@ -47,7 +47,6 @@ use {
         address::Script,
         bundle::{OutPoint, TxOut},
     },
-    zcash_keys::encoding::AddressCodec as _,
     zcash_protocol::value::Zatoshis,
     zcash_script::script,
 };
@@ -508,53 +507,75 @@ where
     DbT: WalletWrite,
     <DbT as WalletRead>::Error: std::error::Error + Send + Sync + 'static,
 {
-    // `GetAddressUtxosReply` defines no encoding of a post-quantum coin, so this refresh asks only
-    // for the coins of legacy receivers. A wallet finds the coins of post-quantum P2SH receivers
-    // through the history requests of `WalletRead::transaction_data_requests`.
-    let request = service::GetAddressUtxosArg {
-        addresses: db_data
+    // The server finds the coins of each receiver by the address that the wallet looks up for
+    // it: the transparent address of a legacy receiver, or the post-quantum-only Unified Address
+    // of a post-quantum P2SH receiver (see `TransactionsInvolvingAddress::lookup_address`). Each
+    // reply names the address that it pays, which identifies the receiver.
+    let receivers: std::collections::HashMap<String, zcash_keys::address::TransparentReceiver> =
+        db_data
             .get_transparent_receivers(account_id, true, true)
             .map_err(Error::Wallet)?
             .into_keys()
-            .filter_map(|receiver| receiver.legacy().map(|addr| addr.encode(params)))
-            .collect(),
-        start_height: start_height.into(),
-        max_entries: 0,
-    };
+            .map(|receiver| {
+                (
+                    zcash_keys::address::Address::from(receiver)
+                        .to_zcash_address(params)
+                        .encode(),
+                    receiver,
+                )
+            })
+            .collect();
 
-    if request.addresses.is_empty() {
+    if receivers.is_empty() {
         info!("{:?} has no transparent receivers", account_id);
     } else {
+        let request = service::GetAddressUtxosArg {
+            addresses: receivers.keys().cloned().collect(),
+            start_height: start_height.into(),
+            max_entries: 0,
+        };
+        let receivers = &receivers;
         client
             .get_address_utxos_stream(request)
             .await?
             .into_inner()
             .map_err(Error::Server)
             .and_then(|reply| async move {
-                WalletTransparentOutput::from_parts(
-                    OutPoint::new(
-                        reply.txid[..]
-                            .try_into()
-                            .map_err(|_| Error::MisbehavingServer)?,
-                        reply
-                            .index
-                            .try_into()
-                            .map_err(|_| Error::MisbehavingServer)?,
-                    ),
-                    TxOut::new(
-                        Zatoshis::from_nonnegative_i64(reply.value_zat)
-                            .map_err(|_| Error::MisbehavingServer)?,
-                        Script(script::Code(reply.script)),
-                    ),
-                    Some(
-                        BlockHeight::try_from(reply.height)
-                            .map_err(|_| Error::MisbehavingServer)?,
-                    ),
-                    Some(account_id),
-                    None,
-                    None,
-                )
-                .ok_or(Error::MisbehavingServer)
+                let outpoint = OutPoint::new(
+                    reply.txid[..]
+                        .try_into()
+                        .map_err(|_| Error::MisbehavingServer)?,
+                    reply
+                        .index
+                        .try_into()
+                        .map_err(|_| Error::MisbehavingServer)?,
+                );
+                let value = Zatoshis::from_nonnegative_i64(reply.value_zat)
+                    .map_err(|_| Error::MisbehavingServer)?;
+                let height = Some(
+                    BlockHeight::try_from(reply.height).map_err(|_| Error::MisbehavingServer)?,
+                );
+                match receivers.get(&reply.address).and_then(|r| r.pq_p2sh()) {
+                    // A post-quantum coin is not a script output: the wallet rebuilds it from
+                    // the receiver that the reply pays and the value that the reply states.
+                    Some(pq) => Ok(WalletTransparentOutput::from_pq_coin(
+                        outpoint,
+                        zcash_keys::keys::transparent::pq::receiver_output(pq, value),
+                        height,
+                        Some(account_id),
+                        None,
+                        None,
+                    )),
+                    None => WalletTransparentOutput::from_parts(
+                        outpoint,
+                        TxOut::new(value, Script(script::Code(reply.script))),
+                        height,
+                        Some(account_id),
+                        None,
+                        None,
+                    )
+                    .ok_or(Error::MisbehavingServer),
+                }
             })
             .try_for_each(|output| {
                 let res = db_data.put_received_transparent_utxo(&output).map(|_| ());
