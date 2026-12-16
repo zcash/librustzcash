@@ -5768,6 +5768,155 @@ mod tests {
         fixture.assert_spend(txid);
     }
 
+    /// [`WalletRead::get_received_outputs`] reports the confirmations that a payment requires of
+    /// ZIP 333 outputs, with and without the zero-confirmation shielding allowance: the trusted
+    /// confirmations of the change that the wallet sends to its own external post-quantum
+    /// receiver, counting down with depth in step with the payment gather, and the untrusted
+    /// confirmations of the third-party coin that the change transaction spends. Under the
+    /// allowance, it reports no confirmations of the third-party coin for shielding.
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_received_outputs_report_payment_confirmations() {
+        use zcash_client_backend::data_api::wallet::SpendPurpose;
+
+        let mut fixture = PqSpendFixture::receive();
+        // `PqSpendFixture::receive` mines the third-party coin at the chain tip.
+        let coin_height = fixture.state.wallet().chain_height().unwrap().unwrap();
+        let proposal = fixture.proposal();
+        let params = *fixture.state.network();
+        let usk = fixture.state.test_account().unwrap().usk().clone();
+        let mut signer = PqSpendFixture::signer(&fixture.state);
+        signer.register(fixture.paid_origin, fixture.paid_key);
+        let keys = SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer);
+        let txid = create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
+            fixture.state.wallet_mut(),
+            &params,
+            &test_clock(),
+            &mut test_rng(),
+            &MockSpendProver,
+            &MockOutputProver,
+            &keys,
+            OvkPolicy::Sender,
+            &proposal,
+            None,
+        )
+        .unwrap()
+        .head;
+        // Mines the spend at the next height, and stores its change.
+        let mined_height = BlockHeight::from(next_height(&fixture.state));
+        fixture.assert_spend(txid);
+        let change_index = fixture
+            .state
+            .wallet()
+            .get_transaction(txid)
+            .unwrap()
+            .unwrap()
+            .transparent_bundle()
+            .unwrap()
+            .pq_output_index(1)
+            .unwrap();
+        let change = OutPoint::new(txid.into(), change_index);
+        let change_receiver = TransparentReceiver::from(pq_receiver(&fixture.change_key));
+
+        let default_policy = ConfirmationsPolicy::default();
+        assert!(default_policy.allow_zero_conf_shielding());
+        let no_allowance_policy =
+            ConfirmationsPolicy::new(default_policy.trusted(), default_policy.untrusted(), false)
+                .unwrap();
+        let trusted = u32::from(default_policy.trusted());
+        let untrusted = u32::from(default_policy.untrusted());
+        assert!(trusted < untrusted);
+        let reported = |target_height, policy, spend_purpose, outpoint: &OutPoint| {
+            let output_index = usize::try_from(outpoint.n()).unwrap();
+            fixture
+                .state
+                .wallet()
+                .get_received_outputs(
+                    TxId::from_bytes(*outpoint.hash()),
+                    target_height,
+                    policy,
+                    spend_purpose,
+                )
+                .unwrap()
+                .into_iter()
+                .find(|output| {
+                    output.pool_type() == PoolType::Transparent
+                        && output.output_index() == output_index
+                })
+                .expect("the wallet received the output")
+                .confirmations_until_spendable()
+        };
+        for confirmations in 1..=untrusted {
+            let target_height = TargetHeight::from(mined_height + confirmations);
+            let coin_confirmations = u32::from(target_height) - u32::from(coin_height);
+            for policy in [default_policy, no_allowance_policy] {
+                let context = format!(
+                    "{confirmations} confirmations, allowance {}",
+                    policy.allow_zero_conf_shielding()
+                );
+
+                // The wallet sent the change to itself, so a payment requires the trusted
+                // confirmations of it, and the payment gather returns it exactly when none
+                // remain.
+                let change_confirmations =
+                    reported(target_height, policy, SpendPurpose::Payment, &change);
+                assert_eq!(
+                    change_confirmations,
+                    trusted.saturating_sub(confirmations),
+                    "change, {context}"
+                );
+                let gathered = fixture
+                    .state
+                    .wallet()
+                    .select_spendable_pq_outputs(
+                        fixture.account,
+                        target_height,
+                        policy,
+                        CoinbaseFilter::NonCoinbaseOnly,
+                        Some(&[change_receiver]),
+                        &BTreeSet::new(),
+                        TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                        SINGLE_KEY_INPUT_BYTES,
+                        LockFilter::Policy(&LockedInputPolicy::Exclude),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    gathered.iter().any(|output| output.outpoint() == &change),
+                    change_confirmations == 0,
+                    "change gather, {context}"
+                );
+
+                // The spent coin came from a third party, so a payment requires the untrusted
+                // confirmations of it; under the allowance, shielding requires none.
+                let coin_payment_confirmations = untrusted.saturating_sub(coin_confirmations);
+                assert_eq!(
+                    reported(
+                        target_height,
+                        policy,
+                        SpendPurpose::Payment,
+                        &fixture.outpoint
+                    ),
+                    coin_payment_confirmations,
+                    "third-party coin, {context}"
+                );
+                assert_eq!(
+                    reported(
+                        target_height,
+                        policy,
+                        SpendPurpose::Shielding,
+                        &fixture.outpoint
+                    ),
+                    if policy.allow_zero_conf_shielding() {
+                        0
+                    } else {
+                        coin_payment_confirmations
+                    },
+                    "third-party coin shielding, {context}"
+                );
+            }
+        }
+    }
+
     #[cfg(feature = "pq-transparent-tests")]
     #[test]
     fn invalid_zip333_change_rolls_back_sent_transaction_and_spend_link() {

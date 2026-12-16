@@ -196,6 +196,32 @@ pub(crate) fn spent_notes_clause<P: consensus::Parameters>(
     )
 }
 
+/// Generates an SQL condition that a transaction spends an output, in any pool, that an account
+/// received. An output of that transaction that the same account receives is one that the wallet
+/// sent to itself, in the sense of the `sent_by_wallet_to_self` input of
+/// [`ConfirmationsPolicy::confirmations_until_spendable`].
+///
+/// # Usage requirements
+/// - `transaction_id` must be an SQL expression for the `transactions.id_tx` value of the
+///   transaction in the parent.
+/// - `account_id` must be an SQL expression for the `accounts.id` value of the account in the
+///   parent.
+/// - The parent is responsible for enclosing this condition in parentheses as appropriate.
+///
+/// [`ConfirmationsPolicy::confirmations_until_spendable`]: zcash_client_backend::data_api::wallet::ConfirmationsPolicy::confirmations_until_spendable
+pub(crate) fn tx_spends_account_output_condition(transaction_id: &str, account_id: &str) -> String {
+    format!(
+        r#"
+        EXISTS (
+            SELECT 1
+            FROM v_received_output_spends wallet_spends
+            WHERE wallet_spends.transaction_id = {transaction_id}
+            AND wallet_spends.account_id = {account_id}
+        )
+        "#
+    )
+}
+
 /// Retrieves the set of nullifiers for "potentially spendable" notes that the wallet is tracking.
 ///
 /// "Potentially spendable" means:

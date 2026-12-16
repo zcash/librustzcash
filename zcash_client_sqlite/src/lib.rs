@@ -95,7 +95,7 @@ use zcash_client_backend::{
             ReceivedSaplingOutput, wallet::store_decrypted_tx,
         },
         scanning::{ScanPriority, ScanRange},
-        wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
     },
     proto::compact_formats::CompactBlock,
     wallet::{LockOwner, Note, NoteId, OutputRef, ReceivedNote, WalletTransparentOutput, WalletTx},
@@ -153,7 +153,6 @@ use {
         data_api::{
             CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
             TransparentBalances, ll::wallet::generate_transparent_gap_addresses,
-            wallet::SpendPurpose,
         },
         fees::StandardFeeRule,
         wallet::{TransparentAddressMetadata, TransparentAddressObservation},
@@ -1889,12 +1888,14 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         txid: TxId,
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
     ) -> Result<Vec<ReceivedTransactionOutput>, Self::Error> {
         wallet::get_received_outputs(
             self.conn.borrow(),
             txid,
             target_height,
             confirmations_policy,
+            spend_purpose,
         )
     }
 }

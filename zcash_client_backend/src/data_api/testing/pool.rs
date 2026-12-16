@@ -52,7 +52,8 @@ use crate::{
             single_output_change_strategy,
         },
         wallet::{
-            ConfirmationsPolicy, TargetHeight, TransferErrT, decrypt_and_store_transaction,
+            ConfirmationsPolicy, SpendPurpose, TargetHeight, TransferErrT,
+            decrypt_and_store_transaction,
             input_selection::{GreedyInputSelector, LockFilter},
         },
     },
@@ -120,7 +121,7 @@ use {
         data_api::{
             CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionExpiry,
             TransactionStatus,
-            wallet::{SpendPurpose, SpendingKeys, input_selection::TransparentSpendPolicy},
+            wallet::{SpendingKeys, input_selection::TransparentSpendPolicy},
         },
         fees::ChangeValue,
         proposal::{Proposal, ProposalError, StepOutput, StepOutputIndex},
@@ -1294,20 +1295,29 @@ pub fn zip_315_confirmations_test_steps<T: ShieldedPoolTester>(
     let add_confirmation = |i: u32| {
         let (h, _) = st.generate_empty_block();
         st.scan_cached_blocks(h, 1);
-        let outputs = st
-            .wallet()
-            .get_received_outputs(txid, TargetHeight::from(h + 1), confirmations_policy)
-            .unwrap();
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(
-            outputs[0].confirmations_until_spendable(),
-            u32::from(if trusted {
-                confirmations_policy.trusted()
-            } else {
-                confirmations_policy.untrusted()
-            })
-            .saturating_sub(i + 1)
-        );
+        // The purpose of the spend has no effect on the confirmations of a shielded output.
+        for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+            let outputs = st
+                .wallet()
+                .get_received_outputs(
+                    txid,
+                    TargetHeight::from(h + 1),
+                    confirmations_policy,
+                    spend_purpose,
+                )
+                .unwrap();
+            assert_eq!(outputs.len(), 1);
+            assert_eq!(
+                outputs[0].confirmations_until_spendable(),
+                u32::from(if trusted {
+                    confirmations_policy.trusted()
+                } else {
+                    confirmations_policy.untrusted()
+                })
+                .saturating_sub(i + 1),
+                "{spend_purpose:?}",
+            );
+        }
         ConfirmationStep {
             i,
             confirmation_requirement: min_confirmations,
