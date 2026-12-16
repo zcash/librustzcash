@@ -4,6 +4,7 @@ use std::convert::Infallible;
 
 use assert_matches::assert_matches;
 use prost::Message;
+use zcash_address::unified::PqP2shReceiver;
 use zcash_keys::{
     address::TransparentReceiver,
     keys::{
@@ -46,7 +47,7 @@ use crate::{
     wallet::{LockOwner, OutputRef, OvkPolicy},
 };
 
-use super::{super::receive_utxo, NOTE_VALUE, PAYMENT, pq_only_address, pq_receiver};
+use super::{super::receive_utxo, NOTE_VALUE, PAYMENT, pq_only_address_for, pq_receiver};
 
 #[cfg(feature = "test-dependencies")]
 use {
@@ -130,10 +131,33 @@ fn funded_wallet<Dsf: DataStoreFactory, C: TestCache>(
     (st, OutputRef::new(txid, PoolType::TRANSPARENT, 0))
 }
 
-fn provision<W: WalletWrite>(wallet: &mut W, account: <W as WalletRead>::AccountId) {
-    wallet
-        .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[pq_receiver()])
-        .unwrap();
+/// Returns the post-quantum P2SH receiver that an account stores at key index 0, and stores
+/// [`pq_receiver`] there first if the account stores none.
+///
+/// A backend may store a receiver at key index 0 when it adds an account. `zcash_client_sqlite`
+/// does so with its `pq-transparent` feature.
+///
+/// - Preconditions: none.
+/// - Inputs: `wallet` holds the account, and `account` names it.
+/// - Outputs: the receiver at key index 0 of the account.
+/// - Side effects: stores [`pq_receiver`] at key index 0 if the account stores no receiver
+///   there.
+fn provision<W: WalletWrite>(
+    wallet: &mut W,
+    account: <W as WalletRead>::AccountId,
+) -> PqP2shReceiver {
+    match wallet
+        .get_pq_receiver_for_index(account, PqKeyIndex::ZERO)
+        .unwrap()
+    {
+        Some(receiver) => receiver,
+        None => {
+            wallet
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[pq_receiver()])
+                .unwrap();
+            pq_receiver()
+        }
+    }
 }
 
 /// Checks fee parity, source isolation, value conservation, proposal encoding, and the normal
@@ -146,7 +170,7 @@ pub fn transfer_to_account_pq(
 ) {
     let (mut st, _) = funded_wallet(dsf, cache, true, &[NOTE_VALUE]);
     let account = st.test_account().cloned().unwrap();
-    provision(st.wallet_mut(), account.id());
+    let receiver = provision(st.wallet_mut(), account.id());
 
     let sapling = if exact_sapling {
         Some(PqTransferAmount::Exact((NOTE_VALUE - PAYMENT).unwrap()))
@@ -219,7 +243,10 @@ pub fn transfer_to_account_pq(
     }
     let exp_paid = ((NOTE_VALUE * pools.len()).unwrap() - exp_change - fee).unwrap();
     let payment = &step.transaction_request().payments()[&0];
-    assert_eq!(payment.recipient_address(), &pq_only_address(&chain));
+    assert_eq!(
+        payment.recipient_address(),
+        &pq_only_address_for(&chain, receiver)
+    );
     assert_eq!(payment.amount(), Some(exp_paid));
     let txid = st
         .create_proposed_transactions::<Infallible, _, Infallible, _>(
@@ -234,7 +261,7 @@ pub fn transfer_to_account_pq(
     let transparent = tx.transparent_bundle().unwrap();
     assert!(transparent.vout().is_empty());
     assert!(transparent.pq_inputs().is_empty());
-    let exp_output = receiver_output(&pq_receiver(), exp_paid);
+    let exp_output = receiver_output(&receiver, exp_paid);
     assert_eq!(transparent.pq_outputs(), &[exp_output]);
 
     // An unmined payment counts as issuance.
@@ -250,15 +277,7 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     let account = st.test_account().unwrap().id();
     let chain = *st.network();
     let policy = ConfirmationsPolicy::MIN;
-    assert_matches!(
-        quote_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy),
-        Err(Error::Proposal(ProposalError::PqTransferNoReceiver))
-    );
-    assert_matches!(
-        propose_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy),
-        Err(Error::Proposal(ProposalError::PqTransferNoReceiver))
-    );
-    provision(st.wallet_mut(), account);
+    let receiver = provision(st.wallet_mut(), account);
     let exp_addr_count = st.wallet().list_addresses(account).unwrap().len();
     let exact = |value| Some(PqTransferAmount::Exact(value));
     let exact_legacy = PqTransferSources::new(exact(NOTE_VALUE), None, None, None);
@@ -353,7 +372,7 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
         .get_next_available_address(account, UnifiedAddressRequest::PQ_P2SH_ONLY)
         .unwrap()
         .unwrap();
-    let exp_recipient = pq_only_address(&chain);
+    let exp_recipient = pq_only_address_for(&chain, receiver);
     assert_eq!(issued.to_zcash_address(chain.network_type()), exp_recipient);
     let second = propose_move_to_pq_receiver(st.wallet(), &chain, account, mixed, policy).unwrap();
     for proposal in [&proposal, &second] {
@@ -390,6 +409,53 @@ pub fn transfer_to_account_pq_selection_errors(dsf: impl DataStoreFactory, cache
     assert!(
         quote_move_to_pq_receiver(st.wallet(), &chain, account, sapling_spendable, policy).is_ok()
     );
+
+    // A backend may store a receiver at key index 0 of the test account when it adds the
+    // account. The missing receiver is therefore checked on an imported account without
+    // post-quantum receivers. This check comes last: a wallet may rewind its scanned blocks to
+    // the birthday of an account that it imports, so the test rescans the cached blocks.
+    let unprovisioned = account_without_pq_receivers(st.wallet_mut(), &chain);
+    let first = st.sapling_activation_height();
+    let last = st.latest_cached_block().unwrap().height();
+    st.scan_cached_blocks(first, usize::try_from(last - first + 1).unwrap());
+    assert_matches!(
+        quote_move_to_pq_receiver(st.wallet(), &chain, unprovisioned, SAPLING_ALL, policy),
+        Err(Error::Proposal(ProposalError::PqTransferNoReceiver))
+    );
+    assert_matches!(
+        propose_move_to_pq_receiver(st.wallet(), &chain, unprovisioned, SAPLING_ALL, policy),
+        Err(Error::Proposal(ProposalError::PqTransferNoReceiver))
+    );
+}
+
+/// Imports an account that stores no post-quantum P2SH receiver.
+///
+/// - Preconditions: `wallet` holds no account with the viewing key of the seed `[0x2d; 32]`,
+///   and `chain` activates Sapling.
+/// - Inputs: `wallet` is the wallet, and `chain` gives its network.
+/// - Outputs: the ID of the new account. Its viewing key holds a transparent and a Sapling key.
+/// - Side effects: adds the account to the wallet, with a birthday at Sapling activation.
+fn account_without_pq_receivers<W: WalletWrite>(
+    wallet: &mut W,
+    chain: &LocalNetwork,
+) -> <W as WalletRead>::AccountId {
+    let sapling = chain.activation_height(NetworkUpgrade::Sapling).unwrap();
+    let birthday =
+        AccountBirthday::from_parts(ChainState::empty(sapling - 1, BlockHash([0; 32])), None);
+    let usk = UnifiedSpendingKey::from_seed(chain, &[0x2d; 32], zip32::AccountId::ZERO).unwrap();
+    let full = usk.to_unified_full_viewing_key();
+    let ufvk =
+        UnifiedFullViewingKey::new(full.p2pkh().cloned(), full.sapling().cloned(), None).unwrap();
+    wallet
+        .import_account_ufvk(
+            "Account without post-quantum receivers",
+            &ufvk,
+            &birthday,
+            AccountPurpose::Spending { derivation: None },
+            None,
+        )
+        .unwrap()
+        .id()
 }
 
 /// Checks that a post-quantum transfer requires NU8 at the target height.

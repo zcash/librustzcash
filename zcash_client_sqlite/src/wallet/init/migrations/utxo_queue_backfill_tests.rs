@@ -5,7 +5,7 @@ use transparent::{
 };
 use zcash_client_backend::{
     data_api::{
-        Account as _, TransactionDataRequest, WalletRead, WalletWrite,
+        TransactionDataRequest, WalletRead, WalletWrite,
         testing::{TestBuilder, TestState},
     },
     wallet::WalletTransparentOutput,
@@ -14,10 +14,7 @@ use zcash_keys::{
     address::TransparentReceiver,
     keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
 };
-use zcash_primitives::{
-    block::BlockHash,
-    transaction::{Authorized, TransactionData, TxVersion},
-};
+use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion};
 use zcash_protocol::{TxId, consensus::BranchId, local_consensus::LocalNetwork, value::Zatoshis};
 
 use crate::{
@@ -25,7 +22,7 @@ use crate::{
     testing::db::{TestDb, TestDbFactory},
     wallet::{
         TxQueryType,
-        init::WalletMigrator,
+        init::{WalletMigrator, migrations::tests::add_seed_account_without_pq_receivers},
         queue_tx_retrieval, queue_tx_status,
         transparent::{
             GapAdvance, mark_transparent_utxo_spent, put_transparent_output,
@@ -46,11 +43,9 @@ fn utxo_only_wallet() -> (
         .with_data_store_factory(TestDbFactory::for_migrations(vec![
             super::zip48_account_descriptors::MIGRATION_ID,
         ]))
-        .with_account_from_sapling_activation(BlockHash([0; 32]))
         .build();
-    let account = st.test_account().unwrap();
-    let account_id = account.id();
-    let mined_at = account.birthday().height() + 100;
+    let (account_id, birthday) = add_seed_account_without_pq_receivers(st.wallet_mut());
+    let mined_at = birthday.height() + 100;
     let address = *st
         .wallet()
         .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)

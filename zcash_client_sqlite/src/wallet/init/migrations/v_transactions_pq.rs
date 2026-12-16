@@ -292,6 +292,9 @@ mod tests {
     use crate::wallet::init::migrations::tests::test_migrate;
 
     #[cfg(feature = "transparent-inputs")]
+    use crate::wallet::init::migrations::tests::add_seed_account_without_pq_receivers;
+
+    #[cfg(feature = "transparent-inputs")]
     use {
         crate::{
             testing::{BlockCache, db::TestDbFactory},
@@ -301,13 +304,12 @@ mod tests {
         rusqlite::named_params,
         transparent::bundle::OutPoint,
         zcash_client_backend::{
-            data_api::{Account as _, WalletRead, WalletWrite, testing::TestBuilder},
+            data_api::{WalletRead, WalletWrite, testing::TestBuilder},
             wallet::{
                 WalletTransparentCoin, WalletTransparentOutput, testing::arb_pq_wallet_output,
             },
         },
         zcash_keys::{address::TransparentReceiver, keys::transparent::pq::PqKeyIndex},
-        zcash_primitives::block::BlockHash,
         zcash_protocol::value::{Zatoshis, testing::arb_zatoshis},
     };
 
@@ -331,11 +333,10 @@ mod tests {
             let mut st = TestBuilder::new()
                 .with_data_store_factory(factory)
                 .with_block_cache(BlockCache::new())
-                .with_account_from_sapling_activation(BlockHash([0; 32]))
                 .build();
+            let (account, _) = add_seed_account_without_pq_receivers(st.wallet_mut());
             let (h0, _) = st.generate_empty_block();
             st.scan_cached_blocks(h0, 1);
-            let account = st.test_account().unwrap().id();
             let TransparentReceiver::PqP2sh(receiver) = generated.recipient() else {
                 panic!("expected a PQ receiver");
             };
