@@ -7756,7 +7756,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_primitives"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "assert_matches",
  "blake2b_simd",
