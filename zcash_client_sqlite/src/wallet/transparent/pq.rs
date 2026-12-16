@@ -32,12 +32,10 @@ use zcash_keys::{
         },
     },
 };
-use zcash_protocol::consensus::{self, BlockHeight, NetworkType};
+use zcash_protocol::consensus::{self, BlockHeight, NetworkType, NetworkUpgrade};
 use zip32::DiversifierIndex;
 
-use super::{
-    decode_key_index, mined_address_history_request, settled_at_or_below, used_key_indices,
-};
+use super::{decode_key_index, settled_at_or_below, used_key_indices};
 use crate::{
     AccountRef, AccountUuid,
     error::SqliteClientError,
@@ -273,27 +271,68 @@ pub(crate) fn watched_receivers(
     Ok(receivers)
 }
 
-/// Requests the next unchecked range for every watched PQ receiver.
+/// The first block height of a receiver's unchecked history, in the `addresses` row `a` of the
+/// receiver joined to its row `account` in `accounts`, with the NU8 activation height bound to
+/// `:nu8_activation`.
+///
+/// No PQ coin exists below the NU8 activation height, so a receiver's history starts at the
+/// later of its account birthday and that height, and continues from the end of the contiguous
+/// range already checked.
+macro_rules! pq_history_start {
+    () => {
+        "MAX(account.birthday_height, :nu8_activation, \
+         COALESCE(a.pq_history_end, account.birthday_height))"
+    };
+}
+
+/// Returns the height at which NU8 activates on the network of `params`, below which no block
+/// holds a PQ coin, or `None` if NU8 does not activate on that network.
+fn nu8_activation<P: consensus::Parameters>(params: &P) -> Option<BlockHeight> {
+    params.activation_height(NetworkUpgrade::Nu8)
+}
+
+/// Requests the unchecked history of every watched PQ receiver.
 ///
 /// Full viewing accounts watch the provisioned indices up to the end of the ZIP 333 watch
 /// window, including earlier indices. Incoming viewing accounts watch their stored list.
 /// [`watched_receivers`] returns the watched receivers of one account.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `params`: the network parameters.
+/// - `chain_tip`: the height of the chain tip.
+/// - `window_size`: the size of the watch window in the external post-quantum key scope.
+///
+/// Outputs: one [`TransactionDataRequest::TransactionsInvolvingAddress`] request for the mined
+/// history of each watched receiver whose history is unchecked at some height up to
+/// `chain_tip`. A request covers the range from the first unchecked height to `chain_tip`,
+/// inclusive. The first unchecked height is the latest of the account birthday height, the
+/// NU8 activation height, and the end of the contiguous range already checked. If NU8 does not
+/// activate on the network, no PQ coin exists, and the result is empty. Returns
+/// [`SqliteClientError::DbError`] if a query fails, and [`SqliteClientError::CorruptedData`]
+/// if a stored receiver or check time does not decode.
+///
+/// Side effects: None.
 pub(crate) fn history_requests<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
     chain_tip: BlockHeight,
     window_size: NonZeroU32,
 ) -> Result<Vec<TransactionDataRequest>, SqliteClientError> {
+    let Some(nu8_activation) = nu8_activation(params) else {
+        return Ok(vec![]);
+    };
     let mut accounts = conn.prepare_cached(
         "SELECT DISTINCT accounts.id, accounts.ufvk IS NULL
          FROM accounts
          JOIN addresses ON addresses.account_id = accounts.id
          WHERE addresses.key_scope = :key_scope",
     )?;
-    let mut receivers = conn.prepare_cached(
-        "SELECT a.cached_pq_p2sh_receiver, a.transparent_receiver_next_check_time,
-                MAX(account.birthday_height, COALESCE(a.pq_history_end, account.birthday_height))
-                    AS start
+    let mut receivers = conn.prepare_cached(concat!(
+        "SELECT a.cached_pq_p2sh_receiver, a.transparent_receiver_next_check_time, ",
+        pq_history_start!(),
+        " AS start
          FROM addresses a
          JOIN accounts account ON account.id = a.account_id
          WHERE a.account_id = :account_id
@@ -301,7 +340,7 @@ pub(crate) fn history_requests<P: consensus::Parameters>(
          AND a.pq_key_index <= :last
          AND start <= :chain_tip
          ORDER BY a.pq_key_index",
-    )?;
+    ))?;
     let key_scope = KeyScope::PqExternal.encode();
     let mut rows = accounts.query(named_params![":key_scope": key_scope])?;
     let mut requests = vec![];
@@ -317,6 +356,7 @@ pub(crate) fn history_requests<P: consensus::Parameters>(
             ":key_scope": key_scope,
             ":last": last.to_u32(),
             ":chain_tip": u32::from(chain_tip),
+            ":nu8_activation": u32::from(nu8_activation),
         ])?;
         while let Some(row) = rows.next()? {
             let receiver = decode_receiver(&row.get::<_, Vec<u8>>(0)?)?;
@@ -325,12 +365,13 @@ pub(crate) fn history_requests<P: consensus::Parameters>(
                 .map(decode_epoch_seconds)
                 .transpose()?;
             let start = BlockHeight::from(row.get::<_, u32>(2)?);
-            requests.push(mined_address_history_request(
-                params,
+            requests.push(TransactionDataRequest::transactions_involving_address(
                 TransparentReceiver::from(receiver),
                 start,
-                chain_tip,
+                Some(chain_tip + 1),
                 request_at,
+                TransactionStatusFilter::Mined,
+                OutputStatusFilter::All,
             ));
         }
     }
@@ -338,8 +379,28 @@ pub(crate) fn history_requests<P: consensus::Parameters>(
 }
 
 /// Records completion of a contiguous part of a receiver's full mined history.
-pub(crate) fn complete_history_request(
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `params`: the network parameters.
+/// - `receiver`: the receiver whose history `request` asked for.
+/// - `request`: the request that the caller answered.
+/// - `checked_at`: the last height of the answered range.
+///
+/// Outputs: `Ok(())`, or one of these errors:
+/// - [`SqliteClientError::PqHistoryFilterMismatch`], if `request` is not for mined
+///   transactions and all outputs.
+/// - [`SqliteClientError::ChainHeightUnknown`], if the wallet knows no chain tip.
+/// - [`SqliteClientError::DbError`], if a statement fails.
+///
+/// Side effects: if `request` starts at or before the first unchecked height of `receiver`,
+/// as [`history_requests`] computes it, and the answered range ends after that height, records
+/// the history of `receiver` as checked up to the lower of `checked_at` and the chain tip.
+/// Otherwise records nothing. If NU8 does not activate on the network, records nothing.
+pub(crate) fn complete_history_request<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
+    params: &P,
     receiver: PqP2shReceiver,
     request: TransactionsInvolvingAddress,
     checked_at: BlockHeight,
@@ -349,6 +410,9 @@ pub(crate) fn complete_history_request(
     {
         return Err(SqliteClientError::PqHistoryFilterMismatch);
     }
+    let Some(nu8_activation) = nu8_activation(params) else {
+        return Ok(());
+    };
     let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
     let end = checked_at.min(chain_tip) + 1;
     let receiver_bytes = receiver.to_bytes();
@@ -356,16 +420,21 @@ pub(crate) fn complete_history_request(
     // response starting after the first unchecked block cannot advance progress, even if it
     // found a coin. The account birthday may have moved since the request was issued.
     conn.execute(
-        "UPDATE addresses AS a SET pq_history_end = :end
-         FROM accounts account
-         WHERE account.id = a.account_id
-         AND a.cached_pq_p2sh_receiver = :receiver
-         AND :start <= MAX(account.birthday_height, COALESCE(a.pq_history_end, account.birthday_height))
-         AND :end > MAX(account.birthday_height, COALESCE(a.pq_history_end, account.birthday_height))",
+        concat!(
+            "UPDATE addresses AS a SET pq_history_end = :end
+             FROM accounts account
+             WHERE account.id = a.account_id
+             AND a.cached_pq_p2sh_receiver = :receiver
+             AND :start <= ",
+            pq_history_start!(),
+            " AND :end > ",
+            pq_history_start!(),
+        ),
         named_params![
             ":receiver": &receiver_bytes[..],
             ":start": u32::from(request.block_range_start()),
             ":end": u32::from(end),
+            ":nu8_activation": u32::from(nu8_activation),
         ],
     )?;
     Ok(())
@@ -1327,7 +1396,10 @@ mod tests {
     };
     use zcash_protocol::{
         PoolType, TxId,
-        consensus::{BlockHeight, BranchId, Network, Parameters as _, default_tx_expiry_delta},
+        consensus::{
+            BlockHeight, BranchId, Network, NetworkUpgrade, Parameters as _,
+            default_tx_expiry_delta,
+        },
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
     };
@@ -1382,11 +1454,7 @@ mod tests {
             },
             zip317::marginal_fee,
         },
-        zcash_protocol::{
-            ShieldedPool,
-            consensus::{COINBASE_MATURITY_BLOCKS, NetworkUpgrade},
-            value::BalanceError,
-        },
+        zcash_protocol::{ShieldedPool, consensus::COINBASE_MATURITY_BLOCKS, value::BalanceError},
         zip32::Scope,
         zip321::{Payment, TransactionRequest},
     };
@@ -1420,10 +1488,43 @@ mod tests {
         PqKeyIndex::from_u32(i).unwrap()
     }
 
-    /// A wallet with one account derived from a seed, whose UIVK has no post-quantum list, and
-    /// with one scanned block.
+    /// The Sapling activation height of [`TestBuilder::DEFAULT_NETWORK`], and the NU8 activation
+    /// height of [`NU8_NETWORK`].
+    const SAPLING_ACTIVATION: BlockHeight = BlockHeight::from_u32(100_000);
+
+    /// A network on which every network upgrade through NU8 activates at [`SAPLING_ACTIVATION`].
+    const NU8_NETWORK: LocalNetwork =
+        match LocalNetwork::new(&[(NetworkUpgrade::Nu8, SAPLING_ACTIVATION)]) {
+            Ok(network) => network,
+            Err(_) => panic!("the network's upgrades activate in order"),
+        };
+
+    /// The NU8 activation height of [`LATE_NU8_NETWORK`].
+    const LATE_NU8_ACTIVATION: BlockHeight = BlockHeight::from_u32(101_000);
+
+    /// A network on which every network upgrade through NU5 activates at [`SAPLING_ACTIVATION`],
+    /// and every later network upgrade through NU8 at [`LATE_NU8_ACTIVATION`].
+    const LATE_NU8_NETWORK: LocalNetwork = match LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu5, SAPLING_ACTIVATION),
+        (NetworkUpgrade::Nu8, LATE_NU8_ACTIVATION),
+    ]) {
+        Ok(network) => network,
+        Err(_) => panic!("the network's upgrades activate in order"),
+    };
+
+    /// A wallet on [`TestBuilder::DEFAULT_NETWORK`], on which NU8 does not activate, with one
+    /// account derived from a seed, whose UIVK has no post-quantum list, and with one scanned
+    /// block.
     fn setup() -> TestStateT {
+        setup_on(TestBuilder::DEFAULT_NETWORK)
+    }
+
+    /// A wallet on `network` with one account derived from a seed and born at the Sapling
+    /// activation height, whose UIVK has no post-quantum list, and with one scanned block.
+    fn setup_on(network: LocalNetwork) -> TestStateT {
         let mut st = TestBuilder::new()
+            .with_network(network)
             .with_data_store_factory(TestDbFactory::default())
             .with_block_cache(BlockCache::new())
             .with_account_from_sapling_activation(BlockHash([0; 32]))
@@ -3112,37 +3213,42 @@ mod tests {
     /// The expected delay, in seconds, of a scheduled history check.
     const CHECK_OFFSET_SECONDS: u32 = 30;
 
-    /// A wallet whose test account watches a list of PQ receivers, with its chain tip one block
-    /// past the end of the first history request.
+    /// A wallet whose test account watches a list of PQ receivers, with its chain tip more than
+    /// one default expiry delta past the first height of the receivers' history.
     struct WatchedReceiver {
         st: TestStateT,
         account_id: AccountUuid,
         /// The first receiver of the list.
         receiver: TransparentReceiver,
         birthday: BlockHeight,
-        /// The exclusive end of the first history request.
-        first_end: BlockHeight,
+        /// The first height of the receivers' history: the later of the account birthday and
+        /// the NU8 activation height.
+        start: BlockHeight,
         tip: BlockHeight,
     }
 
-    fn watched_receiver(receivers: &[PqP2shReceiver]) -> WatchedReceiver {
-        let mut st = setup();
+    /// Stores `receivers` for the test account of a wallet on `network`, on which NU8 activates,
+    /// and moves the chain tip past one default expiry delta from the first height of their
+    /// history.
+    fn watched_receiver(network: LocalNetwork, receivers: &[PqP2shReceiver]) -> WatchedReceiver {
+        let mut st = setup_on(network);
         let account = st.test_account().unwrap();
         let account_id = account.id();
         let birthday = account.birthday().height();
         st.wallet_mut()
             .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, receivers)
             .unwrap();
-        let expiry_delta = default_tx_expiry_delta(BranchId::for_height(st.network(), birthday));
-        let first_end = birthday + expiry_delta + 1;
-        let tip = first_end + 1;
+        let nu8_activation = network.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let start = birthday.max(nu8_activation);
+        let expiry_delta = default_tx_expiry_delta(BranchId::for_height(&network, start));
+        let tip = start + 2 * expiry_delta;
         st.wallet_mut().update_chain_tip(tip).unwrap();
         WatchedReceiver {
             st,
             account_id,
             receiver: TransparentReceiver::from(receivers[0]),
             birthday,
-            first_end,
+            start,
             tip,
         }
     }
@@ -3608,11 +3714,11 @@ mod tests {
         }
 
         #[test]
-        fn pq_history_is_requested_from_the_account_birthday(
+        fn pq_history_is_requested_to_the_chain_tip_in_one_request(
             receivers in arb_distinct_pq_p2sh_receivers(),
         ) {
-            let WatchedReceiver { mut st, account_id, receiver, birthday, first_end, .. } =
-                watched_receiver(&receivers);
+            let WatchedReceiver { mut st, account_id, receiver, start, tip, .. } =
+                watched_receiver(NU8_NETWORK, &receivers);
             let exp_time = st
                 .wallet_mut()
                 .schedule_next_check(&receiver, CHECK_OFFSET_SECONDS)
@@ -3624,33 +3730,151 @@ mod tests {
             prop_assert_eq!(requests.len(), 1);
             let first = &requests[0];
             prop_assert_eq!(first.address(), receiver);
-            prop_assert_eq!(first.block_range_start(), birthday);
-            prop_assert_eq!(first.block_range_end(), Some(first_end));
+            prop_assert_eq!(first.block_range_start(), start);
+            prop_assert_eq!(first.block_range_end(), Some(tip + 1));
             prop_assert_eq!(first.request_at(), exp_time);
             prop_assert_eq!(first.tx_status_filter(), &TransactionStatusFilter::Mined);
             prop_assert_eq!(first.output_status_filter(), &OutputStatusFilter::All);
             prop_assert_eq!(exposure_height(&st, account_id, KeyScope::PqExternal, 0), None);
             prop_assert_eq!(coin_count(&st), 0);
+
+            // After the whole range is checked, the wallet requests no history until the chain
+            // tip advances, and then requests only the new blocks.
+            complete_request(&mut st, first.clone());
+            prop_assert!(pq_history(&st).is_empty());
+            st.wallet_mut().update_chain_tip(tip + 1).unwrap();
+            let requests = pq_history(&st);
+            prop_assert_eq!(requests.len(), 1);
+            prop_assert_eq!(requests[0].block_range_start(), tip + 1);
+            prop_assert_eq!(requests[0].block_range_end(), Some(tip + 2));
+        }
+
+        #[test]
+        fn pq_history_of_an_account_born_before_nu8_is_requested_from_nu8_activation(
+            receivers in arb_distinct_pq_p2sh_receivers(),
+        ) {
+            let WatchedReceiver { st, receiver, birthday, tip, .. } =
+                watched_receiver(LATE_NU8_NETWORK, &receivers);
+            prop_assert!(birthday < LATE_NU8_ACTIVATION);
+
+            let requests = pq_history(&st);
+
+            prop_assert_eq!(requests.len(), 1);
+            prop_assert_eq!(requests[0].address(), receiver);
+            prop_assert_eq!(requests[0].block_range_start(), LATE_NU8_ACTIVATION);
+            prop_assert_eq!(requests[0].block_range_end(), Some(tip + 1));
+        }
+
+        #[test]
+        fn pq_history_of_an_account_born_before_nu8_is_not_requested_below_the_activation_height(
+            receivers in arb_distinct_pq_p2sh_receivers(),
+        ) {
+            let mut st = setup_on(LATE_NU8_NETWORK);
+            let account_id = st.test_account().unwrap().id();
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, &receivers)
+                .unwrap();
+            st.wallet_mut().update_chain_tip(LATE_NU8_ACTIVATION - 1).unwrap();
+
+            prop_assert!(pq_history(&st).is_empty());
+
+            st.wallet_mut().update_chain_tip(LATE_NU8_ACTIVATION).unwrap();
+            let requests = pq_history(&st);
+            prop_assert_eq!(requests.len(), 1);
+            prop_assert_eq!(requests[0].block_range_start(), LATE_NU8_ACTIVATION);
+            prop_assert_eq!(requests[0].block_range_end(), Some(LATE_NU8_ACTIVATION + 1));
+        }
+
+        #[test]
+        fn pq_history_of_an_account_born_after_nu8_is_requested_from_its_birthday(
+            receivers in arb_distinct_pq_p2sh_receivers(),
+        ) {
+            let mut st = setup_on(NU8_NETWORK);
+            let chain_state = st.latest_cached_block().unwrap().chain_state().clone();
+            let birthday = AccountBirthday::from_parts(chain_state, None);
+            let uivk = pq_only_uivk(&st, &receivers);
+            st.wallet_mut().db_mut().transactionally(|wdb| {
+                add_account(
+                    wdb.conn.0,
+                    &wdb.params,
+                    "view-only",
+                    &AccountSource::Imported { purpose: AccountPurpose::ViewOnly, key_source: None },
+                    ViewingKey::Incoming(Box::new(uivk)),
+                    &birthday,
+                    &GapLimits::default(),
+                )
+            }).unwrap();
+            let exp_start = birthday.height();
+            prop_assert!(exp_start > SAPLING_ACTIVATION);
+            let tip = exp_start + 1_000;
+            st.wallet_mut().update_chain_tip(tip).unwrap();
+
+            let requests = pq_history(&st);
+
+            prop_assert_eq!(requests.len(), receivers.len());
+            for request in requests {
+                prop_assert_eq!(request.block_range_start(), exp_start);
+                prop_assert_eq!(request.block_range_end(), Some(tip + 1));
+            }
+        }
+
+        #[test]
+        fn pq_history_is_not_requested_without_nu8_activation(
+            receivers in arb_distinct_pq_p2sh_receivers(),
+        ) {
+            let mut st = setup();
+            prop_assert_eq!(st.network().activation_height(NetworkUpgrade::Nu8), None);
+            let account_id = st.test_account().unwrap().id();
+            let birthday = st.test_account().unwrap().birthday().height();
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, &receivers)
+                .unwrap();
+            let tip = birthday + 1_000;
+            st.wallet_mut().update_chain_tip(tip).unwrap();
+
+            prop_assert!(pq_history(&st).is_empty());
+
+            // A notification for a receiver's history records nothing.
+            let request = history_request(
+                TransparentReceiver::from(receivers[0]),
+                birthday,
+                tip + 1,
+                TransactionStatusFilter::Mined,
+                OutputStatusFilter::All,
+            );
+            complete_request(&mut st, request);
+            let recorded_ends = st
+                .wallet()
+                .db()
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM addresses WHERE pq_history_end IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap();
+            prop_assert_eq!(recorded_ends, 0);
         }
 
         #[test]
         fn pq_history_advances_only_after_a_complete_contiguous_range(
             receivers in arb_distinct_pq_p2sh_receivers(),
         ) {
-            let WatchedReceiver { mut st, receiver, birthday, first_end, tip, .. } =
-                watched_receiver(&receivers);
+            let WatchedReceiver { mut st, receiver, start, tip, .. } =
+                watched_receiver(LATE_NU8_NETWORK, &receivers);
             let first = pq_history(&st).remove(0);
+            let first_end = tip + 1;
 
             // A notification must cover the whole requested range.
-            let result = st.wallet_mut().notify_address_checked(first.clone(), first_end - 2);
+            let result = st.wallet_mut().notify_address_checked(first.clone(), tip - 1);
             let mismatched = matches!(result, Err(SqliteClientError::NotificationMismatch { .. }));
             prop_assert!(mismatched);
             prop_assert_eq!(pq_history(&st), vec![first.clone()]);
 
             // A complete range that starts after the first unchecked block does not establish
-            // the missing history from the birthday.
+            // the missing history from the first height.
             let later = history_request(
-                receiver, birthday + 1, first_end, TransactionStatusFilter::Mined, OutputStatusFilter::All,
+                receiver, start + 1, first_end, TransactionStatusFilter::Mined, OutputStatusFilter::All,
             );
             complete_request(&mut st, later);
             prop_assert_eq!(pq_history(&st), vec![first.clone()]);
@@ -3664,30 +3888,56 @@ mod tests {
                 (TransactionStatusFilter::All, OutputStatusFilter::All),
                 (TransactionStatusFilter::All, OutputStatusFilter::Unspent),
             ] {
-                let filtered = history_request(receiver, birthday, first_end, tx_filter, output_filter);
-                let result = st.wallet_mut().notify_address_checked(filtered, first_end - 1);
+                let filtered = history_request(receiver, start, first_end, tx_filter, output_filter);
+                let result = st.wallet_mut().notify_address_checked(filtered, tip);
                 prop_assert!(matches!(result, Err(SqliteClientError::PqHistoryFilterMismatch)));
                 prop_assert_eq!(pq_history(&st), vec![first.clone()]);
             }
 
-            // Completing the first range requests the next one, to the chain tip. Repeating a
-            // completed range changes nothing.
-            complete_request(&mut st, first.clone());
+            // A range that starts below the NU8 activation height and ends within the
+            // requested range advances the history to its end. The wallet then requests the rest
+            // of the range, to the chain tip.
+            let partial_end = start + 10;
+            let partial = history_request(
+                receiver, start - 5, partial_end, TransactionStatusFilter::Mined, OutputStatusFilter::All,
+            );
+            complete_request(&mut st, partial);
             let next = pq_history(&st).remove(0);
-            prop_assert_eq!(next.block_range_start(), first_end);
-            prop_assert_eq!(next.block_range_end(), Some(tip + 1));
+            prop_assert_eq!(next.block_range_start(), partial_end);
+            prop_assert_eq!(next.block_range_end(), Some(first_end));
+
+            // Repeating a completed range changes nothing.
             complete_request(&mut st, next);
             complete_request(&mut st, first);
             prop_assert!(pq_history(&st).is_empty());
         }
 
         #[test]
+        fn a_response_from_before_a_truncation_records_pq_history_only_to_the_new_tip(
+            receivers in arb_distinct_pq_p2sh_receivers(),
+        ) {
+            let WatchedReceiver { mut st, start, tip, .. } =
+                watched_receiver(NU8_NETWORK, &receivers);
+            let first = pq_history(&st).remove(0);
+
+            st.truncate_to_height(start);
+            complete_request(&mut st, first);
+            st.wallet_mut().update_chain_tip(tip).unwrap();
+
+            let requests = pq_history(&st);
+            prop_assert_eq!(requests.len(), 1);
+            prop_assert_eq!(requests[0].block_range_start(), start + 1);
+            prop_assert_eq!(requests[0].block_range_end(), Some(tip + 1));
+        }
+
+        #[test]
         fn a_failed_truncation_keeps_pq_history(receivers in arb_distinct_pq_p2sh_receivers()) {
-            let WatchedReceiver { mut st, birthday, tip, .. } = watched_receiver(&receivers);
+            let WatchedReceiver { mut st, start, tip, .. } =
+                watched_receiver(NU8_NETWORK, &receivers);
             complete_all_history(&mut st);
 
             let result = st.wallet_mut().db_mut().transactionally(|wdb| {
-                wdb.truncate_to_height(birthday)?;
+                wdb.truncate_to_height(start)?;
                 Err::<(), _>(SqliteClientError::CorruptedData("forced rollback".into()))
             });
 
@@ -3700,9 +3950,10 @@ mod tests {
         fn rewinding_requests_only_the_discarded_pq_history(
             receivers in arb_distinct_pq_p2sh_receivers(),
         ) {
-            let WatchedReceiver { mut st, birthday, tip, .. } = watched_receiver(&receivers);
+            let WatchedReceiver { mut st, start, tip, .. } =
+                watched_receiver(NU8_NETWORK, &receivers);
             complete_all_history(&mut st);
-            let exp_start = birthday + 1;
+            let exp_start = start + 1;
 
             let chain_state = st.latest_cached_block().unwrap().chain_state().clone();
             st.wallet_mut().rewind_to_chain_state(chain_state, Default::default()).unwrap();
@@ -3711,19 +3962,37 @@ mod tests {
             prop_assert_eq!(requests.len(), 1);
             prop_assert_eq!(requests[0].block_range_start(), exp_start);
 
-            st.truncate_to_height(birthday);
+            st.truncate_to_height(start);
             st.wallet_mut().update_chain_tip(tip).unwrap();
 
             let requests = pq_history(&st);
             prop_assert_eq!(requests.len(), 1);
             prop_assert_eq!(requests[0].block_range_start(), exp_start);
+            prop_assert_eq!(requests[0].block_range_end(), Some(tip + 1));
+        }
+
+        #[test]
+        fn rewinding_below_nu8_activation_requests_pq_history_from_nu8_activation(
+            receivers in arb_distinct_pq_p2sh_receivers(),
+        ) {
+            let WatchedReceiver { mut st, birthday, tip, .. } =
+                watched_receiver(LATE_NU8_NETWORK, &receivers);
+            complete_all_history(&mut st);
+
+            st.truncate_to_height(birthday);
+            st.wallet_mut().update_chain_tip(tip).unwrap();
+
+            let requests = pq_history(&st);
+            prop_assert_eq!(requests.len(), 1);
+            prop_assert_eq!(requests[0].block_range_start(), LATE_NU8_ACTIVATION);
+            prop_assert_eq!(requests[0].block_range_end(), Some(tip + 1));
         }
 
         #[test]
         fn pq_history_watches_the_entire_imported_list_from_its_account_birthday(
             receivers in arb_several_distinct_pq_p2sh_receivers(),
         ) {
-            let mut st = setup();
+            let mut st = setup_on(NU8_NETWORK);
             let chain_state = st.latest_cached_block().unwrap().chain_state().clone();
             let birthday = AccountBirthday::from_parts(chain_state, None);
             let uivk = pq_only_uivk(&st, &receivers);
@@ -3879,7 +4148,7 @@ mod tests {
         fn transaction_data_requests_admit_a_pq_coin(
             generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
         ) {
-            let mut st = setup();
+            let mut st = setup_on(NU8_NETWORK);
             let account = st.test_account().unwrap().id();
             let receiver = paid_receiver(&generated);
             st.wallet_mut()
@@ -5464,7 +5733,7 @@ mod tests {
         // A non-dust payment.
         const PAYMENT: Zatoshis = Zatoshis::const_from_u64(100_000);
 
-        let mut original = setup();
+        let mut original = setup_on(NU8_NETWORK);
         let account = original.test_account().unwrap();
         let account_id = account.id();
         let birthday = account.birthday().height();
@@ -5524,7 +5793,7 @@ mod tests {
 
         // This wallet knows the same seed and chain tip, with no PQ receiver or transaction
         // records carried over. The server supplies only the history of each requested receiver.
-        let mut restored = setup();
+        let mut restored = setup_on(NU8_NETWORK);
         let account_id = restored.test_account().unwrap().id();
         let exp_scan_height = restored
             .wallet()
