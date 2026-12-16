@@ -40,8 +40,6 @@ env:
   # this caps the Rayon pool of each test, and the number of concurrent tests in
   # `.config/nextest.toml` caps the number of pools.
   RAYON_NUM_THREADS: 2
-  # The version of `cargo-nextest` that the test jobs install.
-  NEXTEST_VERSION: 0.9.154
 
 jobs:
   # Builds the tests of the workspace once for each feature state, and archives them for the
@@ -111,11 +109,7 @@ jobs:
           # Unstable cfg states have distinct RUSTFLAGS-derived cache keys.
           save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
       - name: Install cargo-nextest
-        uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
-        with:
-          uri: https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{ env.NEXTEST_VERSION }}/cargo-nextest-${{ env.NEXTEST_VERSION }}-x86_64-unknown-linux-gnu.tar.gz
-          name: cargo-nextest
-          version: ${{ env.NEXTEST_VERSION }}
+        uses: $/.github/actions/install-nextest
       - name: Build and archive the tests
         shell: bash
         env:
@@ -194,11 +188,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-nextest
-        uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
-        with:
-          uri: https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{ env.NEXTEST_VERSION }}/cargo-nextest-${{ env.NEXTEST_VERSION }}-x86_64-unknown-linux-gnu.tar.gz
-          name: cargo-nextest
-          version: ${{ env.NEXTEST_VERSION }}
+        uses: $/.github/actions/install-nextest
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: nextest-archive-${{ matrix.state }}
@@ -350,16 +340,7 @@ jobs:
           shared-key: msrv
           save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
       - name: Install cargo-nextest
-        uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
-        with:
-          uri: >-
-            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{ env.NEXTEST_VERSION }}/cargo-nextest-${{ env.NEXTEST_VERSION }}-${{
-              runner.os == 'Windows' && 'x86_64-pc-windows-msvc.zip'
-              || (runner.os == 'macOS' && 'universal-apple-darwin.tar.gz'
-              || 'x86_64-unknown-linux-gnu.tar.gz')
-            }}
-          name: cargo-nextest
-          version: ${{ env.NEXTEST_VERSION }}
+        uses: $/.github/actions/install-nextest
       - name: Run tests
         shell: bash
         env:
@@ -422,16 +403,7 @@ jobs:
           shared-key: msrv
           save-if: "false"
       - name: Install cargo-nextest
-        uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
-        with:
-          uri: >-
-            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{ env.NEXTEST_VERSION }}/cargo-nextest-${{ env.NEXTEST_VERSION }}-${{
-              runner.os == 'Windows' && 'x86_64-pc-windows-msvc.zip'
-              || (runner.os == 'macOS' && 'universal-apple-darwin.tar.gz'
-              || 'x86_64-unknown-linux-gnu.tar.gz')
-            }}
-          name: cargo-nextest
-          version: ${{ env.NEXTEST_VERSION }}
+        uses: $/.github/actions/install-nextest
       - name: Run slow tests
         shell: bash
         env:
