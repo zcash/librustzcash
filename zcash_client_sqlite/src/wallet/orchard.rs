@@ -2147,7 +2147,7 @@ pub(crate) mod tests {
             data_api::{
                 Account, TargetValue, WalletCommitmentTrees, WalletRead, WalletWrite,
                 testing::{
-                    AddressType, IronwoodFvk, TestBuilder, orchard::OrchardPoolTester,
+                    AddressType, IronwoodFvk, TestBuilder, TestState, orchard::OrchardPoolTester,
                     pool::ShieldedPoolTester, sapling::SaplingPoolTester,
                 },
                 wallet::{
@@ -2159,6 +2159,7 @@ pub(crate) mod tests {
             },
             decrypt_transaction,
             fees::{DustOutputPolicy, StandardFeeRule, standard},
+            proposal::Proposal,
             proto::{ProposalDecodingError, proposal},
             wallet::OvkPolicy,
         };
@@ -2180,6 +2181,7 @@ pub(crate) mod tests {
         use zip321::{Payment, TransactionRequest};
 
         use crate::{
+            ReceivedNoteId,
             error::SqliteClientError,
             testing::{
                 BlockCache,
@@ -2223,6 +2225,80 @@ pub(crate) mod tests {
                 proposal.input_count_in_pool(PoolType::ORCHARD),
                 proposal.input_count_in_pool(PoolType::IRONWOOD),
             )
+        }
+
+        /// The pool of the second note of the wallet in [`combined_pool_proposal`]. The first
+        /// note is in the Orchard pool.
+        #[derive(Clone, Copy)]
+        enum SecondNotePool {
+            Sapling,
+            Ironwood,
+        }
+
+        /// Builds a wallet that holds two notes and proposes a payment that needs both of them.
+        ///
+        /// Preconditions: each note alone is too small to fund the payment and its fee, and the
+        /// two notes together fund both.
+        ///
+        /// Inputs:
+        /// - `second_pool`: the pool of the second note. The first note is in the Orchard pool.
+        /// - `pool_zats`: the value of each note, in zatoshis.
+        /// - `payment_zats`: the value of the payment to an Orchard receiver, in zatoshis.
+        ///
+        /// Outputs: the test state, on [`ironwood_active_network`], and the proposal of the
+        /// payment, with [`orchard_change_strategy`] and the greedy input selector.
+        ///
+        /// Side effects: None outside the returned test state.
+        fn combined_pool_proposal(
+            second_pool: SecondNotePool,
+            pool_zats: u64,
+            payment_zats: u64,
+        ) -> (
+            TestState<BlockCache, TestDb, LocalNetwork>,
+            Proposal<StandardFeeRule, ReceivedNoteId>,
+        ) {
+            let mut st = TestBuilder::new()
+                .with_network(ironwood_active_network())
+                .with_data_store_factory(TestDbFactory::default())
+                .with_block_cache(BlockCache::new())
+                .with_account_from_sapling_activation(BlockHash([0; 32]))
+                .build();
+            let account_id = st.test_account().unwrap().id();
+            let note_value = Zatoshis::from_u64(pool_zats).unwrap();
+
+            let orchard_fvk = OrchardPoolTester::test_account_fvk(&st);
+            let (h, _, _) =
+                st.generate_next_block(&orchard_fvk, AddressType::DefaultExternal, note_value);
+            match second_pool {
+                SecondNotePool::Sapling => {
+                    let sapling_fvk = SaplingPoolTester::test_account_fvk(&st);
+                    st.generate_next_block(&sapling_fvk, AddressType::DefaultExternal, note_value);
+                }
+                SecondNotePool::Ironwood => {
+                    let ironwood_fvk = IronwoodFvk(orchard_fvk);
+                    st.generate_next_block(&ironwood_fvk, AddressType::DefaultExternal, note_value);
+                }
+            }
+            st.scan_cached_blocks(h, 2);
+
+            for _ in 0..5 {
+                let (h, _) = st.generate_empty_block();
+                st.scan_cached_blocks(h, 1);
+            }
+
+            let request = orchard_payment_request(st.network(), payment_zats);
+            let change_strategy = orchard_change_strategy();
+            let input_selector = GreedyInputSelector::new();
+            let proposal = st
+                .propose_transfer(
+                    account_id,
+                    &input_selector,
+                    &change_strategy,
+                    request,
+                    ConfirmationsPolicy::MIN,
+                )
+                .unwrap();
+            (st, proposal)
         }
 
         // Requests a payment of `payment_zats` to an Orchard receiver that is not owned by the
@@ -2932,52 +3008,15 @@ pub(crate) mod tests {
 
             /// An amount that no single pool can cover is funded by combining pools — including
             /// the legacy Orchard pool. The wallet holds an Orchard note and a Sapling note, each
-            /// too small to fund the payment alone; the transaction spends both, observes the
-            /// turnstile (strictly less value returns to the Orchard pool as change than the
-            /// Orchard inputs remove from it), and builds successfully.
+            /// too small to fund the payment alone; the proposal spends both, and observes the
+            /// turnstile: strictly less value returns to the Orchard pool as change than the
+            /// Orchard inputs remove from it.
             #[test]
             fn orchard_combines_with_other_pools_within_turnstile(
                 (pool_zats, payment_zats) in arb_combined_amounts(),
             ) {
-                let mut st = TestBuilder::new()
-                    .with_network(ironwood_active_network())
-                    .with_data_store_factory(TestDbFactory::default())
-                    .with_block_cache(BlockCache::new())
-                    .with_account_from_sapling_activation(BlockHash([0; 32]))
-                    .build();
-
-                let account = st.test_account().cloned().unwrap();
-                let account_id = account.id();
-
-                let (h, _, _) = st.generate_next_block(
-                    &OrchardPoolTester::test_account_fvk(&st),
-                    AddressType::DefaultExternal,
-                    Zatoshis::from_u64(pool_zats).unwrap(),
-                );
-                st.generate_next_block(
-                    &SaplingPoolTester::test_account_fvk(&st),
-                    AddressType::DefaultExternal,
-                    Zatoshis::from_u64(pool_zats).unwrap(),
-                );
-                st.scan_cached_blocks(h, 2);
-
-                for _ in 0..5 {
-                    let (h, _) = st.generate_empty_block();
-                    st.scan_cached_blocks(h, 1);
-                }
-
-                let request = orchard_payment_request(st.network(), payment_zats);
-                let change_strategy = orchard_change_strategy();
-                let input_selector = GreedyInputSelector::new();
-                let proposal = st
-                    .propose_transfer(
-                        account_id,
-                        &input_selector,
-                        &change_strategy,
-                        request,
-                        ConfirmationsPolicy::MIN,
-                    )
-                    .unwrap();
+                let (_, proposal) =
+                    combined_pool_proposal(SecondNotePool::Sapling, pool_zats, payment_zats);
 
                 let (sapling, orchard, ironwood) = input_pool_counts(&proposal);
                 prop_assert!(
@@ -3018,66 +3057,17 @@ pub(crate) mod tests {
                         );
                     }
                 }
-
-                // The mixed-pool transaction builds: the same-address Orchard change output is
-                // anchored by the transaction's real Orchard spend.
-                let created = st
-                    .create_proposed_transactions::<Infallible, _, Infallible, _>(
-                        account.usk(),
-                        OvkPolicy::Sender,
-                        &proposal,
-                    )
-                    .unwrap();
-                prop_assert_eq!(created.len(), 1);
             }
 
-            /// Orchard and Ironwood inputs may be combined in a single transaction, with both
-            /// Orchard-family bundles carrying spends: the Orchard bundle carries the legacy
-            /// spend and its same-address change, and the Ironwood bundle carries the Ironwood
-            /// spend and the routed payment output.
+            /// Orchard and Ironwood inputs may be combined in a single proposal: the wallet holds
+            /// an Orchard note and an Ironwood note, each too small to fund the payment alone,
+            /// and the proposal spends both.
             #[test]
-            fn orchard_and_ironwood_inputs_combine_and_build(
+            fn orchard_and_ironwood_inputs_are_combined(
                 (pool_zats, payment_zats) in arb_combined_amounts(),
             ) {
-                let mut st = TestBuilder::new()
-                    .with_network(ironwood_active_network())
-                    .with_data_store_factory(TestDbFactory::default())
-                    .with_block_cache(BlockCache::new())
-                    .with_account_from_sapling_activation(BlockHash([0; 32]))
-                    .build();
-
-                let account = st.test_account().cloned().unwrap();
-                let account_id = account.id();
-
-                let (h, _, _) = st.generate_next_block(
-                    &OrchardPoolTester::test_account_fvk(&st),
-                    AddressType::DefaultExternal,
-                    Zatoshis::from_u64(pool_zats).unwrap(),
-                );
-                st.generate_next_block(
-                    &IronwoodFvk(OrchardPoolTester::test_account_fvk(&st)),
-                    AddressType::DefaultExternal,
-                    Zatoshis::from_u64(pool_zats).unwrap(),
-                );
-                st.scan_cached_blocks(h, 2);
-
-                for _ in 0..5 {
-                    let (h, _) = st.generate_empty_block();
-                    st.scan_cached_blocks(h, 1);
-                }
-
-                let request = orchard_payment_request(st.network(), payment_zats);
-                let change_strategy = orchard_change_strategy();
-                let input_selector = GreedyInputSelector::new();
-                let proposal = st
-                    .propose_transfer(
-                        account_id,
-                        &input_selector,
-                        &change_strategy,
-                        request,
-                        ConfirmationsPolicy::MIN,
-                    )
-                    .unwrap();
+                let (_, proposal) =
+                    combined_pool_proposal(SecondNotePool::Ironwood, pool_zats, payment_zats);
 
                 let (sapling, orchard, ironwood) = input_pool_counts(&proposal);
                 prop_assert!(
@@ -3086,6 +3076,28 @@ pub(crate) mod tests {
                      Ironwood note ({ironwood})",
                 );
                 prop_assert_eq!(sapling, 0, "no Sapling note is present to spend");
+            }
+        }
+
+        /// The number of cases of each property that creates the proofs of a transaction. Each
+        /// case takes seconds to prove. The generated amounts change which notes a proposal
+        /// selects, and the properties of proposals in this module check that selection over
+        /// more cases.
+        const BUILD_CASES: u32 = 1;
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(BUILD_CASES))]
+
+            /// A proposal that spends an Orchard note and a Sapling note builds into one
+            /// transaction: the same-address Orchard change output is anchored by the real
+            /// Orchard spend of the transaction.
+            #[test]
+            fn a_proposal_combining_orchard_and_sapling_inputs_builds(
+                (pool_zats, payment_zats) in arb_combined_amounts(),
+            ) {
+                let (mut st, proposal) =
+                    combined_pool_proposal(SecondNotePool::Sapling, pool_zats, payment_zats);
+                let account = st.test_account().cloned().unwrap();
 
                 let created = st
                     .create_proposed_transactions::<Infallible, _, Infallible, _>(
@@ -3094,13 +3106,36 @@ pub(crate) mod tests {
                         &proposal,
                     )
                     .unwrap();
-                prop_assert_eq!(created.len(), 1);
 
+                prop_assert_eq!(created.len(), 1);
+            }
+
+            /// A proposal that spends an Orchard note and an Ironwood note builds into one
+            /// transaction with both Orchard-family bundles: the Orchard bundle carries the legacy
+            /// spend and its same-address change, and the Ironwood bundle carries the Ironwood
+            /// spend and the routed payment output.
+            #[test]
+            fn a_proposal_combining_orchard_and_ironwood_inputs_builds_both_bundles(
+                (pool_zats, payment_zats) in arb_combined_amounts(),
+            ) {
+                let (mut st, proposal) =
+                    combined_pool_proposal(SecondNotePool::Ironwood, pool_zats, payment_zats);
+                let account = st.test_account().cloned().unwrap();
+
+                let created = st
+                    .create_proposed_transactions::<Infallible, _, Infallible, _>(
+                        account.usk(),
+                        OvkPolicy::Sender,
+                        &proposal,
+                    )
+                    .unwrap();
                 let tx = st
                     .wallet()
                     .get_transaction(created[0])
                     .unwrap()
                     .expect("the sent transaction was stored");
+
+                prop_assert_eq!(created.len(), 1);
                 prop_assert!(
                     tx.orchard_bundle().is_some(),
                     "the Orchard spend must be carried by the Orchard bundle",
@@ -3256,7 +3291,7 @@ pub(crate) mod tests {
         }
 
         proptest! {
-            #![proptest_config(ProptestConfig::with_cases(2))]
+            #![proptest_config(ProptestConfig::with_cases(BUILD_CASES))]
 
             /// Rule 4 at the built-transaction level: when the wallet spends an Orchard note to pay
             /// an Orchard receiver, the payment is carried by the Ironwood bundle while the change
