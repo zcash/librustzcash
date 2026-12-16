@@ -251,6 +251,14 @@ pub(crate) fn send_max_fails_when_balance_is_consumed_by_fees<T: ShieldedPoolTes
     >(TestDbFactory::default(), BlockCache::new())
 }
 
+// Registered for Orchard only: a Sapling wallet needs about 5,200 notes to exceed the block size.
+#[cfg(feature = "orchard")]
+pub(crate) fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::send_max_exceeding_the_block_size_limit_is_an_error::<
+        T,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
 pub(crate) fn send_max_proposal_fails_when_unconfirmed_funds_present<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::spend_everything_proposal_fails_when_unconfirmed_funds_present::<T>(
         TestDbFactory::default(),

@@ -1214,6 +1214,9 @@ where
 /// The wallet must have been scanned far enough to establish target and anchor heights;
 /// otherwise [`InputSelectorError::SyncRequired`] is returned.
 ///
+/// If a transaction of the proposal would exceed the block size limit, this returns
+/// [`Error::Proposal`] wrapping [`ProposalError::TransactionTooLarge`], and locks no inputs.
+///
 /// Parameters:
 /// * `wallet_db`: A read/write reference to the wallet database.
 /// * `params`: Consensus parameters.
@@ -1292,6 +1295,7 @@ where
         memo,
         locked_input_policy,
     )?;
+    proposal.check_transaction_size(params)?;
     proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
@@ -1867,6 +1871,8 @@ pub type ProposeShieldingCoinbaseErrT<DbT, CommitmentTreeErrT, InputsT, FeeRuleT
 ///   most `n`, keeping the highest-value UTXOs (with a stable tiebreaker by
 ///   outpoint). `Some(0)` selects no inputs and therefore returns
 ///   [`InputSelectorError::InsufficientFunds`].
+/// - Returns [`ProposalError::TransactionTooLarge`] if the transaction would exceed the block
+///   size limit, before it locks any input.
 ///
 /// When `lock_inputs` is `Some(request)`, the coinbase inputs selected by the proposal are
 /// locked on behalf of the request's owner until `target_height + request.for_blocks()` to
@@ -1881,6 +1887,7 @@ pub type ProposeShieldingCoinbaseErrT<DbT, CommitmentTreeErrT, InputsT, FeeRuleT
 ///
 /// [`InputSelectorError::InsufficientFunds`]: crate::data_api::wallet::input_selection::InputSelectorError::InsufficientFunds
 /// [`ProposalError::ShieldingRequiresShieldedRecipient`]: crate::proposal::ProposalError::ShieldingRequiresShieldedRecipient
+/// [`ProposalError::TransactionTooLarge`]: crate::proposal::ProposalError::TransactionTooLarge
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
@@ -1924,6 +1931,7 @@ where
             anchor_height,
         )
         .map_err(Error::from)?;
+    proposal.check_transaction_size(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();

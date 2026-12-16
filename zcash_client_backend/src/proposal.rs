@@ -718,10 +718,10 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
     /// the first step that does not.
     ///
     /// `params` selects the version implied by the target height when no version is
-    /// explicitly proposed. This is called by the public `propose_transfer` / `propose_shielding`
-    /// wrappers and the `create_proposed_transactions` / `create_pczt_from_proposal` build
-    /// entry points, so it protects all input selectors (including third-party ones)
-    /// and all build paths. It is not called during proposal deserialization, so
+    /// explicitly proposed. This is called by the public proposal functions of
+    /// `data_api::wallet` and the `create_proposed_transactions` /
+    /// `create_pczt_from_proposal` build entry points, so it protects all input selectors
+    /// (including third-party ones) and all build paths. It is not called during proposal deserialization, so
     /// previously-persisted proposals remain recoverable.
     pub fn check_transaction_size<P: consensus::Parameters>(
         &self,
