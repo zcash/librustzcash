@@ -10,6 +10,12 @@ workspace.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-16
+
+### Added
+- `zcash_protocol::consensus::testing::arb_network_type`
+- `zcash_protocol::zip218`, with the ZIP 218 constants `GLOBAL_SHIELDED_BUDGET`, `ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT`, `SAPLING_BLOCK_IO_LIMIT` and `SPROUT_BLOCK_JOINSPLIT_LIMIT`, and `action_limits_apply`, `ShieldedCounts`, `ShieldedLimit` and `ShieldedLimitExceeded`
+
 ## [0.12.0] - 2026-12-13
 
 This release sets the NU8 mainnet activation height to 3685000.
