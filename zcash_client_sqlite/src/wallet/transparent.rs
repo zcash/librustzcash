@@ -2712,6 +2712,8 @@ pub(crate) enum GatherLimit {
 /// When `address_allow_list` is `Some`, the eligible set is additionally restricted (within
 /// the query, so that ineligible outputs do not consume the value bound) to outputs received
 /// at one of the given transparent addresses.
+///
+/// Every returned output was mined at least `min_confirmations` blocks below `target_height`.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
@@ -2720,7 +2722,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     account: AccountUuid,
     target_height: TargetHeight,
     tx_version: TxVersion,
-    confirmations_policy: ConfirmationsPolicy,
+    min_confirmations: NonZeroU32,
     output_filter: CoinbaseFilter,
     address_allow_list: Option<&[TransparentReceiver]>,
     target_value: TargetValue,
@@ -2766,13 +2768,7 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
         &order_by_sql,
     ))?;
 
-    // We treat all transparent UTXOs as untrusted; however, if zero-conf shielding
-    // is enabled, we set the minimum number of confirmations to zero.
-    let min_confirmations = if confirmations_policy.allow_zero_conf_shielding() {
-        0u32
-    } else {
-        u32::from(confirmations_policy.untrusted())
-    };
+    let min_confirmations = u32::from(min_confirmations);
 
     let addresses_ptr = receiver_values(params, address_allow_list.unwrap_or(&[]));
     let legacy_allowed = matches!(limit, GatherLimit::Count(_));
@@ -5437,6 +5433,14 @@ mod tests {
     #[test]
     fn propose_t2t_shielded_only_is_insufficient() {
         zcash_client_backend::data_api::testing::transparent::propose_t2t_shielded_only_is_insufficient(
+            TestDbFactory::default(),
+            BlockCache::new(),
+        );
+    }
+
+    #[test]
+    fn payment_requires_untrusted_transparent_confirmations() {
+        zcash_client_backend::data_api::testing::transparent::payment_requires_untrusted_transparent_confirmations(
             TestDbFactory::default(),
             BlockCache::new(),
         );

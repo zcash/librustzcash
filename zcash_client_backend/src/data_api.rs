@@ -2331,6 +2331,12 @@ pub trait InputSource {
     /// *within* the gather (not to its results), so that outputs excluded by the allow list
     /// do not consume the value bound.
     ///
+    /// Each returned output was mined at least `min_confirmations` blocks below `target_height`;
+    /// an output of an unmined transaction is never returned. A caller gathering the inputs of a
+    /// payment passes [`ConfirmationsPolicy::untrusted`]. The zero-confirmation allowance of
+    /// [`ConfirmationsPolicy::allow_zero_conf_shielding`] applies only to shielding, which gathers
+    /// its inputs with [`InputSource::get_spendable_transparent_outputs_for_addresses`].
+    ///
     /// This is the value-bounded counterpart to [`InputSource::get_spendable_transparent_outputs`]
     /// and [`InputSource::get_spendable_transparent_outputs_for_addresses`], intended for use by
     /// general (non-shielding) input selection in `propose_transaction`.
@@ -2343,7 +2349,7 @@ pub trait InputSource {
         account: Self::AccountId,
         target_height: TargetHeight,
         tx_version: zcash_primitives::transaction::TxVersion,
-        confirmations_policy: ConfirmationsPolicy,
+        min_confirmations: NonZeroU32,
         output_filter: CoinbaseFilter,
         address_allow_list: Option<&[TransparentReceiver]>,
         target_value: TargetValue,
@@ -2355,7 +2361,7 @@ pub trait InputSource {
             account,
             target_height,
             tx_version,
-            confirmations_policy,
+            min_confirmations,
             output_filter,
             address_allow_list,
             target_value,
@@ -2370,8 +2376,9 @@ pub trait InputSource {
     }
 
     /// Gathers spendable ZIP 333 outputs of `account` for a v7 transaction, using the
-    /// confirmation, coinbase and lock rules of [`Self::select_spendable_transparent_outputs`].
-    /// The post-fee value bound uses the ZIP 317 fee at `target_height`.
+    /// confirmation, coinbase and lock rules of [`Self::select_spendable_transparent_outputs`]:
+    /// each returned output was mined at least `min_confirmations` blocks below
+    /// `target_height`. The post-fee value bound uses the ZIP 317 fee at `target_height`.
     ///
     /// `receivers` restricts eligible receivers when supplied. `exclude` names outpoints to
     /// skip before accumulating value. `max_input_bytes` bounds the sum of the serialized
@@ -2383,7 +2390,7 @@ pub trait InputSource {
         &self,
         _account: Self::AccountId,
         _target_height: TargetHeight,
-        _confirmations_policy: ConfirmationsPolicy,
+        _min_confirmations: NonZeroU32,
         _output_filter: CoinbaseFilter,
         _receivers: Option<&[TransparentReceiver]>,
         _exclude: &std::collections::BTreeSet<OutPoint>,

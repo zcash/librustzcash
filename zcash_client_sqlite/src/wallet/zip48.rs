@@ -137,7 +137,7 @@ pub(crate) mod tests {
     use zcash_client_backend::{
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, TransactionExpiry,
-            WalletRead, WalletWrite,
+            TransactionStatus, WalletRead, WalletWrite,
             chain::ChainState,
             error::Error,
             testing::{
@@ -1323,7 +1323,7 @@ pub(crate) mod tests {
                 account,
                 target_height,
                 TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height)),
-                ConfirmationsPolicy::MIN,
+                ConfirmationsPolicy::MIN.untrusted(),
                 CoinbaseFilter::AllTransparentOutputs,
                 None,
                 TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
@@ -1403,7 +1403,7 @@ pub(crate) mod tests {
                 account,
                 target_height,
                 TxVersion::V7,
-                ConfirmationsPolicy::MIN,
+                ConfirmationsPolicy::MIN.untrusted(),
                 CoinbaseFilter::AllTransparentOutputs,
                 None,
                 TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
@@ -1482,7 +1482,7 @@ pub(crate) mod tests {
                     account,
                     target_height,
                     version,
-                    ConfirmationsPolicy::MIN,
+                    ConfirmationsPolicy::MIN.untrusted(),
                     CoinbaseFilter::AllTransparentOutputs,
                     None,
                     TargetValue::AtLeast(target),
@@ -1904,7 +1904,7 @@ pub(crate) mod tests {
     }
 
     /// Mines the transaction `txid`, and checks that the account received `change_value` at
-    /// its internal address `change_index`.
+    /// its internal address `change_index`, spendable with one confirmation.
     #[cfg(feature = "pczt-tests")]
     fn check_change_received(
         st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
@@ -1925,6 +1925,11 @@ pub(crate) mod tests {
         );
         let (height, _) = st.generate_next_block_including(txid);
         st.scan_cached_blocks(height, 1);
+        // Scanning does not detect transparent outputs, so the wallet learns from its status that
+        // the transaction was mined.
+        st.wallet_mut()
+            .set_transaction_status(txid, TransactionStatus::Mined(height))
+            .unwrap();
         assert_matches!(
             st.wallet()
                 .get_transparent_balances(

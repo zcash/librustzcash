@@ -6,6 +6,7 @@ use {
         fees::{ChangeValue, StandardFeeRule},
         proposal::{Step, StepOutput, StepOutputIndex, estimated_transparent_input_bytes},
     },
+    core::num::NonZeroU32,
     std::convert::Infallible,
     transparent::bundle::OutPoint,
     zcash_keys::keys::transparent::TransparentKeyScope,
@@ -930,7 +931,7 @@ impl<DbT> GreedyInputSelector<DbT> {
         wallet_db: &DbT,
         target_height: TargetHeight,
         tx_version: TxVersion,
-        confirmations_policy: ConfirmationsPolicy,
+        min_confirmations: NonZeroU32,
         account: <DbT as InputSource>::AccountId,
         address_allow_list: Option<&[TransparentReceiver]>,
         // Which coinbase outputs are eligible for selection.
@@ -989,7 +990,7 @@ impl<DbT> GreedyInputSelector<DbT> {
                 account,
                 target_height,
                 tx_version,
-                confirmations_policy,
+                min_confirmations,
                 coinbase,
                 address_allow_list,
                 target_value,
@@ -1213,6 +1214,11 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         let transparent_inputs: Vec<WalletTransparentOutput<()>> = vec![];
         #[cfg(feature = "transparent-inputs")]
         let mut amount_at_transparent_gather = Zatoshis::ZERO;
+        // The selector treats every transparent coin that a payment spends as untrusted. The
+        // zero-confirmation allowance of `ConfirmationsPolicy::allow_zero_conf_shielding` applies
+        // only to shielding.
+        #[cfg(feature = "transparent-inputs")]
+        let transparent_min_confirmations = confirmations_policy.untrusted();
         #[cfg(feature = "transparent-inputs")]
         let legacy_source = spend_policy
             .transparent()
@@ -1236,7 +1242,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     wallet_db,
                     target_height,
                     base_tx_version,
-                    confirmations_policy,
+                    transparent_min_confirmations,
                     account,
                     receivers.as_deref(),
                     coinbase,
@@ -1715,7 +1721,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 account,
                                 target_height,
                                 tx_version,
-                                confirmations_policy,
+                                transparent_min_confirmations,
                                 coinbase,
                                 receivers.as_deref(),
                                 target_value,
@@ -1832,7 +1838,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             .select_spendable_pq_outputs(
                                 account,
                                 target_height,
-                                confirmations_policy,
+                                transparent_min_confirmations,
                                 CoinbaseFilter::from(policy.coinbase()),
                                 receivers.as_deref(),
                                 &transparent_dust,

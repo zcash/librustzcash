@@ -1358,7 +1358,7 @@ pub fn transparent_dust_threshold_follows_marginal_fee_at_target_height<DSF>(
                             st.network(),
                             BlockHeight::from(target_height)
                         ),
-                        policy,
+                        policy.untrusted(),
                         CoinbaseFilter::AllTransparentOutputs,
                         None,
                         TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
@@ -2489,7 +2489,7 @@ where
             account_id,
             target_height,
             tx_version,
-            ConfirmationsPolicy::MIN,
+            ConfirmationsPolicy::MIN.untrusted(),
             CoinbaseFilter::AllTransparentOutputs,
             None,
             TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
@@ -3590,6 +3590,109 @@ where
     assert!(!step.balance().proposed_change().is_empty());
 }
 
+/// Under [`ConfirmationsPolicy::default`], a payment whose [`SpendPolicy`] permits transparent
+/// spending selects a transparent coin only once the coin has
+/// [`ConfirmationsPolicy::untrusted`] confirmations. Shielding spends the same coin with a single
+/// confirmation, as [`ConfirmationsPolicy::allow_zero_conf_shielding`] permits.
+pub fn payment_requires_untrusted_transparent_confirmations<DSF>(dsf: DSF, cache: impl TestCache)
+where
+    DSF: DataStoreFactory,
+{
+    let utxo_value = Zatoshis::const_from_u64(100_000);
+    let (mut st, account, outpoint) = setup_transparent_only_account(dsf, cache, utxo_value);
+    let taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+
+    let confirmations_policy = ConfirmationsPolicy::default();
+    assert!(confirmations_policy.allow_zero_conf_shielding());
+    let untrusted = u32::from(confirmations_policy.untrusted());
+    assert!(untrusted > 2);
+
+    let network = *st.network();
+    let input_selector = GreedyInputSelector::new();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Sapling);
+    let spend_policy =
+        SpendPolicy::default().with_transparent(TransparentSpendPolicy::any_account_addr());
+    macro_rules! pay {
+        () => {
+            st.propose_transfer_with_policy(
+                account.id(),
+                &input_selector,
+                &change_strategy,
+                t2t_request(&network, Zatoshis::const_from_u64(40_000)),
+                confirmations_policy,
+                &spend_policy,
+            )
+        };
+    }
+    // `setup_transparent_only_account` mines the coin at the chain tip.
+    let mined_height = st.wallet().chain_height().unwrap().unwrap();
+    let confirmations = |chain_height: BlockHeight| chain_height + 1 - mined_height;
+
+    // With one confirmation, the payment does not select the coin.
+    assert_eq!(
+        confirmations(st.wallet().chain_height().unwrap().unwrap()),
+        1
+    );
+    assert_matches!(
+        pay!(),
+        Err(crate::data_api::error::Error::InsufficientFunds { .. })
+    );
+
+    // Shielding selects the coin at the same height.
+    let shielding = st
+        .propose_shielding(
+            &input_selector,
+            &change_strategy,
+            Zatoshis::const_from_u64(10_000),
+            &[taddr],
+            account.id(),
+            confirmations_policy,
+            CoinbaseFilter::NonCoinbaseOnly,
+        )
+        .expect("shielding may spend a coin with one confirmation");
+    assert_eq!(
+        shielding
+            .steps()
+            .head
+            .transparent_inputs()
+            .iter()
+            .map(WalletTransparentOutput::outpoint)
+            .collect::<Vec<_>>(),
+        [&outpoint]
+    );
+
+    // With one confirmation fewer than required, the payment still does not select the coin.
+    let tip = st.generate_and_scan_empty_blocks(usize::try_from(untrusted - 2).unwrap());
+    assert_eq!(confirmations(tip), untrusted - 1);
+    assert_matches!(
+        pay!(),
+        Err(crate::data_api::error::Error::InsufficientFunds { .. })
+    );
+
+    // With the required confirmations, the payment selects the coin.
+    let tip = st.generate_and_scan_empty_blocks(1);
+    assert_eq!(confirmations(tip), untrusted);
+    let payment = pay!().expect("the coin has the required confirmations");
+    assert_eq!(
+        payment
+            .steps()
+            .head
+            .transparent_inputs()
+            .iter()
+            .map(WalletTransparentOutput::outpoint)
+            .collect::<Vec<_>>(),
+        [&outpoint]
+    );
+}
+
 /// Verifies that `GreedyInputSelector::propose_transaction` successfully re-gathers
 /// transparent inputs when the initial fee-aware gather's estimate (which accounts only
 /// for the transparent side of the transaction) turns out to be insufficient once the
@@ -3698,7 +3801,7 @@ where
                 st.network(),
                 BlockHeight::from(TargetHeight::from(height + 1)),
             ),
-            ConfirmationsPolicy::MIN,
+            ConfirmationsPolicy::MIN.untrusted(),
             CoinbaseFilter::NonCoinbaseOnly,
             None,
             TargetValue::AtLeast(payment_amount),
@@ -4063,7 +4166,7 @@ where
             account.id(),
             target_height,
             TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height)),
-            ConfirmationsPolicy::MIN,
+            ConfirmationsPolicy::MIN.untrusted(),
             CoinbaseFilter::AllTransparentOutputs,
             None,
             TargetValue::AtLeast(target),
@@ -4113,7 +4216,7 @@ where
             account.id(),
             target_height,
             TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height)),
-            ConfirmationsPolicy::MIN,
+            ConfirmationsPolicy::MIN.untrusted(),
             CoinbaseFilter::AllTransparentOutputs,
             None,
             TargetValue::AllFunds(MaxSpendMode::MaxSpendable),

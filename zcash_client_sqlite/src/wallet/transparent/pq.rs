@@ -2771,7 +2771,7 @@ mod tests {
                     exp_account,
                     target_height,
                     TxVersion::V7,
-                    ConfirmationsPolicy::MIN,
+                    ConfirmationsPolicy::MIN.untrusted(),
                     CoinbaseFilter::AllTransparentOutputs,
                     None,
                     TargetValue::AtLeast(Zatoshis::const_from_u64(zcash_protocol::value::MAX_MONEY)),
@@ -3618,7 +3618,21 @@ mod tests {
             receiver(255)
         }
 
-        fn proposal(&mut self) -> Proposal<StandardFeeRule, <TestDb as InputSource>::NoteRef> {
+        /// Proposes the fixture's payment under `confirmations_policy`, permitting the spend of
+        /// any post-quantum coin of the account.
+        #[allow(clippy::type_complexity)]
+        fn propose(
+            &mut self,
+            confirmations_policy: ConfirmationsPolicy,
+        ) -> Result<
+            Proposal<StandardFeeRule, <TestDb as InputSource>::NoteRef>,
+            zcash_client_backend::data_api::wallet::ProposeTransferErrT<
+                TestDb,
+                Infallible,
+                GreedyInputSelector<TestDb>,
+                SingleOutputChangeStrategy<StandardFeeRule, TestDb>,
+            >,
+        > {
             let params = *self.state.network();
             let pq_address = Address::from(TransparentReceiver::from(Self::payment_receiver()));
             let legacy_address = Address::Transparent(TransparentAddress::PublicKeyHash([3; 20]));
@@ -3636,17 +3650,19 @@ mod tests {
             .with_transparent_change_policy(TransparentChangePolicy::TransparentChangeAllowed);
             let spend = SpendPolicy::shielded_pools([])
                 .with_transparent(TransparentSpendPolicy::any_account_pq_receiver());
-            let proposal = self
-                .state
-                .propose_transfer_with_policy(
-                    self.account,
-                    &GreedyInputSelector::new(),
-                    &change_strategy,
-                    request,
-                    ConfirmationsPolicy::MIN,
-                    &spend,
-                )
-                .unwrap();
+            self.state.propose_transfer_with_policy(
+                self.account,
+                &GreedyInputSelector::new(),
+                &change_strategy,
+                request,
+                confirmations_policy,
+                &spend,
+            )
+        }
+
+        fn proposal(&mut self) -> Proposal<StandardFeeRule, <TestDb as InputSource>::NoteRef> {
+            let params = *self.state.network();
+            let proposal = self.propose(ConfirmationsPolicy::MIN).unwrap();
             assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
 
             let wire = proposal::Proposal::from_standard_proposal(&proposal);
@@ -3907,7 +3923,7 @@ mod tests {
         let selected = gather(
             &fixture.state,
             SINGLE_KEY_INPUT_BYTES,
-            ConfirmationsPolicy::MIN,
+            ConfirmationsPolicy::MIN.untrusted(),
             normal,
             lock_filter,
         );
@@ -3922,13 +3938,13 @@ mod tests {
             gather(
                 &fixture.state,
                 SINGLE_KEY_INPUT_BYTES - 1,
-                ConfirmationsPolicy::MIN,
+                ConfirmationsPolicy::MIN.untrusted(),
                 normal,
                 lock_filter
             )
             .is_empty()
         );
-        let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+        let two_confirmations = NonZeroU32::new(2).unwrap();
         assert!(
             gather(
                 &fixture.state,
@@ -3943,7 +3959,7 @@ mod tests {
             gather(
                 &fixture.state,
                 SINGLE_KEY_INPUT_BYTES,
-                ConfirmationsPolicy::MIN,
+                ConfirmationsPolicy::MIN.untrusted(),
                 CoinbaseFilter::CoinbaseOnly,
                 lock_filter
             )
@@ -3965,11 +3981,65 @@ mod tests {
             gather(
                 &fixture.state,
                 SINGLE_KEY_INPUT_BYTES,
-                ConfirmationsPolicy::MIN,
+                ConfirmationsPolicy::MIN.untrusted(),
                 normal,
                 lock_filter
             )
             .is_empty()
+        );
+    }
+
+    /// A payment spends a post-quantum coin only once the coin has the confirmations required
+    /// of an untrusted output, although the policy permits zero-confirmation shielding.
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_payment_requires_untrusted_confirmations() {
+        let mut fixture = PqSpendFixture::receive();
+        // The fixture's chain holds a single block, so the policy requires a single confirmation
+        // of trusted outputs, which places the anchor at that block. The other settings are those
+        // of the default policy.
+        let confirmations_policy = ConfirmationsPolicy::new(
+            NonZeroU32::MIN,
+            ConfirmationsPolicy::default().untrusted(),
+            true,
+        )
+        .unwrap();
+        let untrusted = u32::from(confirmations_policy.untrusted());
+        // `PqSpendFixture::receive` mines the coin at the chain tip.
+        let mined_height = fixture.state.wallet().chain_height().unwrap().unwrap();
+        let confirmations = |fixture: &PqSpendFixture| {
+            u32::from(next_height(&fixture.state)) - u32::from(mined_height)
+        };
+
+        assert_eq!(confirmations(&fixture), 1);
+        assert_matches!(
+            fixture.propose(confirmations_policy),
+            Err(Error::InsufficientFunds { .. })
+        );
+
+        fixture
+            .state
+            .generate_and_scan_empty_blocks(usize::try_from(untrusted - 2).unwrap());
+        assert_eq!(confirmations(&fixture), untrusted - 1);
+        assert_matches!(
+            fixture.propose(confirmations_policy),
+            Err(Error::InsufficientFunds { .. })
+        );
+
+        fixture.state.generate_and_scan_empty_blocks(1);
+        assert_eq!(confirmations(&fixture), untrusted);
+        let proposal = fixture
+            .propose(confirmations_policy)
+            .expect("the coin has the required confirmations");
+        assert_eq!(
+            proposal
+                .steps()
+                .head
+                .transparent_inputs()
+                .iter()
+                .map(WalletTransparentOutput::outpoint)
+                .collect::<Vec<_>>(),
+            [&fixture.outpoint]
         );
     }
 
