@@ -213,6 +213,11 @@ codegen-units = 1
 # Since we have many computationally expensive tests, this changes the test profile to
 # compile with optimizations by default, but keep full debug info.
 #
+# The dependencies are compiled with `opt-level = 3`, because the expensive operations of
+# the tests, such as proving, run in them. The crates of this workspace are compiled with
+# `opt-level = 1`: compared with `opt-level = 3` for every crate, this compiles the
+# workspace in about a third less time, and runs the tests about 1% slower.
+#
 # This differs from the release profile in the following ways:
 # - it does not set `lto = true`, which increases compile times without substantially
 #   speeding up tests;
@@ -223,8 +228,11 @@ codegen-units = 1
 # To get results as close as possible to a release build, use `cargo test --release`.
 # To speed up compilation and avoid optimizations potentially resulting in lower-quality
 # debug info, use `cargo test --profile=dev`.
-opt-level = 3
+opt-level = 1
 debug = true
+
+[profile.test.package."*"]
+opt-level = 3
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [

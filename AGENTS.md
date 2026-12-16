@@ -428,8 +428,9 @@ cargo test --workspace --features transparent-inputs
 
 ### Test Performance
 
-Tests are computationally expensive (cryptographic proofs). The `[profile.test]` uses
-`opt-level = 3` by default. This means compilation is slow but test execution is fast.
+Tests are computationally expensive (cryptographic proofs). The `[profile.test]` compiles
+the dependencies, where proving runs, with `opt-level = 3`, and the workspace crates with
+`opt-level = 1`. This means compilation is slow but test execution is fast.
 
 Using `--profile=dev` trades this: compilation is fast but tests run ~10x slower because
 cryptographic operations are unoptimized. Only use it when iterating on compilation errors,
