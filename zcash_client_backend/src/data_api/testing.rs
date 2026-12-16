@@ -51,7 +51,11 @@ use {
     zcash_address::unified::PqP2shReceiver,
     zcash_keys::{
         address::TransparentReceiver,
-        keys::transparent::{TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex},
+        keys::transparent::{
+            TransparentKeyScope,
+            gap_limits::GapLimits,
+            pq::{PqKeyIndex, PqKeyOrigin},
+        },
     },
     zcash_protocol::value::BalanceError,
 };
@@ -3654,6 +3658,14 @@ impl WalletRead for MockWalletDb {
         _index: PqKeyIndex,
     ) -> Result<Option<PqP2shReceiver>, Self::Error> {
         Ok(None)
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn get_pq_spending_key_origins(
+        &self,
+        _account: Self::AccountId,
+    ) -> Result<Vec<(bonsai::PublicKey, PqKeyOrigin)>, Self::Error> {
+        Ok(vec![])
     }
 
     #[cfg(feature = "transparent-inputs")]

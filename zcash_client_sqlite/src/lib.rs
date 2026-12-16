@@ -162,7 +162,7 @@ use {
         keys::transparent::{
             NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
-            pq::PqKeyIndex,
+            pq::{PqKeyIndex, PqKeyOrigin},
             window::Window,
         },
     },
@@ -1699,6 +1699,18 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         index: PqKeyIndex,
     ) -> Result<Option<PqP2shReceiver>, Self::Error> {
         wallet::transparent::pq::receiver_for_index(self.conn.borrow(), account, index)
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn get_pq_spending_key_origins(
+        &self,
+        account: Self::AccountId,
+    ) -> Result<Vec<(bonsai::PublicKey, PqKeyOrigin)>, Self::Error> {
+        wallet::transparent::pq::spending_key_origins(
+            self.conn.borrow(),
+            self.params.network_type(),
+            account,
+        )
     }
 
     #[cfg(feature = "transparent-inputs")]
