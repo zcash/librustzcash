@@ -3993,6 +3993,23 @@ mod tests {
             .unwrap(),
             Some(exp_fee)
         );
+
+        let (mined_height, _) = fixture.state.generate_next_block_including(txid);
+        fixture.state.scan_cached_blocks(mined_height, 1);
+
+        let balance_mined = balance(&fixture.state);
+        let unspent = fixture
+            .state
+            .wallet()
+            .get_unspent_transparent_output(&fixture.outpoint, next_height(&fixture.state))
+            .unwrap();
+        assert_eq!(balance_mined.pq_balance().total(), Zatoshis::ZERO);
+        assert_eq!(
+            balance_mined.ironwood_balance().spendable_value(),
+            exp_shielded
+        );
+        assert_eq!(balance_mined.total(), exp_shielded);
+        assert_eq!(unspent, None);
     }
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
