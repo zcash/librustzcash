@@ -50,6 +50,7 @@ use zcash_keys::{
 };
 use zcash_primitives::transaction::{
     TxVersion,
+    coinbase::is_coinbase,
     fees::{
         FeeRule,
         transparent::{InputSize, InputView, max_legacy_input_size, p2sh_input_serialized_len},
@@ -2207,7 +2208,7 @@ pub(crate) fn excluding_wallet_internal_ephemeral_outputs(
 ///   outputs that have already otherwise been verified to be spendable, i.e. it must be
 ///   used as a strictly constricting clause on the set of outputs.
 pub(crate) fn excluding_immature_coinbase_outputs(tx: &str) -> String {
-    // FIXME: If a coinbase transaction is discovered via the get_compact_utxos RPC call
+    // FIXME: If a legacy coinbase output is discovered via the UTXO RPC,
     // we won't have sufficient info to identify it as coinbase, so it may not be excluded
     // unless decrypt_and_store_transaction has been called on the transaction that produced it.
     //
@@ -2224,6 +2225,30 @@ pub(crate) fn excluding_immature_coinbase_outputs(tx: &str) -> String {
         )
         "#
     )
+}
+
+/// When the block index of a PQ receipt is unknown, only the funding
+/// transaction can establish that the coin may be spent before maturity.
+fn pq_origin_allows_spend(
+    conn: &Connection,
+    row: &Row,
+    target_height: TargetHeight,
+) -> Result<bool, SqliteClientError> {
+    let kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
+    if kind == TransparentCoinKind::Legacy || row.get::<_, Option<u32>>("tx_index")?.is_some() {
+        // The query already checks maturity for known coinbase transactions.
+        return Ok(true);
+    }
+    let mined: Option<u32> = row.get("received_height")?;
+    if mined.is_some_and(|h| u32::from(target_height).saturating_sub(h) >= COINBASE_MATURITY_BLOCKS)
+    {
+        return Ok(true);
+    }
+    if !row.get::<_, bool>("has_raw")? {
+        return Ok(false);
+    }
+    let txid = TxId::from_bytes(row.get("txid")?);
+    Ok(observations::stored_transaction(conn, txid)?.is_some_and(|tx| !is_coinbase(&tx)))
 }
 
 /// Returns the value of the transparent output that the wallet received at `outpoint`, if any.
@@ -2279,7 +2304,8 @@ pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
                 u.value_zat, addresses.key_scope,
                 accounts.uuid AS account_uuid,
                 u.transaction_id AS creating_tx_id,
-                t.mined_height AS received_height, addresses.pq_public_key, addresses.pq_key_mode
+                t.mined_height AS received_height, t.tx_index, t.raw IS NOT NULL AS has_raw,
+                addresses.pq_public_key, addresses.pq_key_mode
          FROM transparent_received_outputs u
          JOIN transactions t ON t.id_tx = u.transaction_id
          JOIN accounts ON accounts.id = u.account_id
@@ -2324,14 +2350,16 @@ pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
         (":pq_allowed", &pq_allowed),
     ];
 
-    let result: Result<Option<WalletTransparentOutput<_>>, SqliteClientError> = stmt_select_utxo
-        .query_and_then(&sql_params[..], |row| {
-            to_unspent_transparent_output(conn, row)
-        })?
-        .next()
-        .transpose();
-
-    result
+    let mut rows = stmt_select_utxo.query(&sql_params[..])?;
+    if let Some(row) = rows.next()? {
+        if let Some(height) = target_height
+            && !pq_origin_allows_spend(conn, row, height)?
+        {
+            return Ok(None);
+        }
+        return to_unspent_transparent_output(conn, row).map(Some);
+    }
+    Ok(None)
 }
 
 /// Builds the SQL query body shared by `get_spendable_transparent_outputs[_for_addresses]`
@@ -2360,7 +2388,7 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
                     AS account_ufvk,
                 accounts.p2sh_ivk_item_cache IS NOT NULL AS has_p2sh_item,
                 t.mined_height AS received_height, addresses.pq_public_key, addresses.pq_key_mode,
-                IFNULL(t.tx_index > 0, FALSE) AS known_non_coinbase
+                t.tx_index, t.raw IS NOT NULL AS has_raw
          FROM transparent_received_outputs u
          JOIN transactions t ON t.id_tx = u.transaction_id
          JOIN accounts ON accounts.id = u.account_id
@@ -2545,8 +2573,14 @@ fn transparent_outputs_for_addresses<P: consensus::Parameters>(
     let mut p2sh_items = P2shItemCache::new();
     let mut utxos = Vec::<WalletTransparentOutput<_>>::new();
     while let Some(row) = rows.next()? {
+        if !pq_origin_allows_spend(conn, row, target_height)? {
+            continue;
+        }
         let output = to_unspent_transparent_output(conn, row)?;
-        let output = if row.get("known_non_coinbase")? {
+        let output = if row
+            .get::<_, Option<u32>>("tx_index")?
+            .is_some_and(|i| i > 0)
+        {
             output.with_known_non_coinbase()
         } else {
             output
@@ -2817,6 +2851,9 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
         // inputs to satisfy even a modest request.
         if matches!(limit, GatherLimit::Count(n) if utxos.len() >= n) {
             break;
+        }
+        if !pq_origin_allows_spend(conn, row, target_height)? {
+            continue;
         }
 
         // `propose_transfer` gathers the inputs of a ZIP 48 account here, so the size of a

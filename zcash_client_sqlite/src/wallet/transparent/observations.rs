@@ -142,7 +142,7 @@ pub(crate) fn put_observations<P: consensus::Parameters>(
 
 /// Returns the stored transaction with the given txid, or `None` if the wallet does not hold it
 /// or cannot parse what it holds. See [`parse_stored`] for why the two are not distinguished.
-fn stored_transaction(
+pub(super) fn stored_transaction(
     conn: &rusqlite::Connection,
     txid: TxId,
 ) -> Result<Option<Transaction>, SqliteClientError> {
