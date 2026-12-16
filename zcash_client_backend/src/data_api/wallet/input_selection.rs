@@ -4,7 +4,7 @@ use {
     crate::{
         data_api::CoinbaseFilter,
         fees::{ChangeValue, StandardFeeRule},
-        proposal::{Step, StepOutput, StepOutputIndex, estimated_transparent_input_bytes},
+        proposal::{StepOutput, StepOutputIndex, estimated_transparent_input_bytes},
     },
     std::convert::Infallible,
     transparent::bundle::OutPoint,
@@ -20,6 +20,7 @@ use {
 use core::marker::PhantomData;
 use nonempty::NonEmpty;
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     error,
     fmt::{self, Debug, Display},
@@ -33,6 +34,7 @@ use zcash_address::{ConversionError, ZcashAddress};
 use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
 use zcash_primitives::transaction::{
     TxVersion,
+    builder::BundlePadding,
     fees::{
         FeeRule,
         transparent::{OutputView, PQ_OUTPUT_DUST_THRESHOLD},
@@ -44,6 +46,7 @@ use zcash_protocol::{
     consensus::{self, BlockHeight},
     memo::MemoBytes,
     value::{BalanceError, MAX_MONEY, Zatoshis},
+    zip218::{self, ShieldedLimitExceeded},
 };
 use zip321::TransactionRequest;
 
@@ -55,7 +58,7 @@ use crate::{
     fees::{
         ChangeError, ChangeStrategy, DustAction, EphemeralBalance, TransactionBalance, sapling,
     },
-    proposal::{Proposal, ProposalError, ShieldedInputs},
+    proposal::{Proposal, ProposalError, ShieldedInputs, Step},
     wallet::{ReceivedNote, WalletTransparentOutput},
 };
 
@@ -1296,6 +1299,55 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         // which case input selection reports `InsufficientFunds`.
         pool_preference.retain(|pool| spend_policy.permits_shielded(*pool));
 
+        // Set when a balanced selection breaks a ZIP 218 shielded action limit. From then on,
+        // select notes most valuable first, from one scope of pools and lock tiers at a time.
+        let mut limited: Option<LimitedSelection<DbT::NoteRef>> = None;
+        let payment_outputs = SHIELDED_POOLS.map(|pool| {
+            payment_pools
+                .values()
+                .filter(|&&output_pool| output_pool == PoolType::Shielded(pool))
+                .count()
+        });
+        let start_limited_selection = |exceeded, exclude: &[DbT::NoteRef]| {
+            let read_all_funds = |policy: &LockedInputPolicy| {
+                wallet_db
+                    .select_spendable_notes(
+                        account,
+                        TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                        &pool_preference,
+                        target_height,
+                        confirmations_policy,
+                        exclude,
+                        LockFilter::Policy(policy),
+                    )
+                    .map_err(InputSelectorError::DataSource)
+            };
+            let policy = spend_policy.locked_input_policy();
+            let candidates = read_all_funds(policy)?;
+            check_selection(&candidates, &pool_preference, exclude)?;
+            let outside_preferred_tier = if policy.admits_locked() {
+                let unlocked = read_all_funds(&LockedInputPolicy::Exclude)?;
+                check_selection(&unlocked, &pool_preference, exclude)?;
+                let unlocked_ids = note_ids(&unlocked);
+                note_ids(&candidates)
+                    .into_iter()
+                    .filter(|id| unlocked_ids.contains(id) == policy.prefers_locked())
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            let scopes = selection_scopes(&pool_preference, policy.admits_locked());
+            Ok::<_, InputSelectorError<_, _, _, _>>(LimitedSelection {
+                payment_outputs,
+                change_outputs: None,
+                exceeded,
+                candidates,
+                outside_preferred_tier,
+                scopes,
+                scope: 0,
+            })
+        };
+
         // Every pass that continues advances a bounded measure. After `InsufficientFunds` the
         // requirement exceeds the value the balance was computed over, so the next selection,
         // trimmed to the pools in use, is worth more. After `DustInputs` a note the change
@@ -1346,7 +1398,12 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         .expect("all shielded pools are present in pool_values")
                 };
 
-                let (use_pools, trimmed_value) = if let Some(single) = pool_preference
+                // A selection within the ZIP 218 limits already uses as few pools as it can, and
+                // trimming it by value could drop the notes that pay its fee.
+                let (use_pools, trimmed_value) = if limited.is_some() {
+                    let total = shielded_inputs.total_value()?;
+                    (pool_preference.clone(), total)
+                } else if let Some(single) = pool_preference
                     .iter()
                     .find(|p| value_of(**p) >= amount_required)
                 {
@@ -1570,6 +1627,11 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             // selection lacks that note and may be worth less than this one, yet it has not
             // been balanced, so this too is progress.
             let mut shielded_dust_excluded = false;
+            // Set when this balanced selection broke a ZIP 218 limit that no earlier selection
+            // broke, or when selection moved to the next scope of pools and lock tiers. The next
+            // selection may be worth less than this one, yet it has not been balanced, so this
+            // too is progress.
+            let mut limit_newly_applied = false;
 
             // In the ZIP 320 case, this is the balance for transaction 0, taking into account
             // the ephemeral output.
@@ -1608,16 +1670,18 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         }))
                         .map(ShieldedInputs::from_parts);
 
-                    return build_proposal(
+                    // The request, the payment pools and the transparent inputs are cloned,
+                    // because a proposal that breaks a ZIP 218 limit leads to another pass.
+                    let proposal = build_proposal(
                         change_strategy.fee_rule(),
                         tr0_balance,
                         target_height,
                         anchor_height,
                         confirmations_policy,
                         shielded_inputs,
-                        transparent_inputs,
-                        transaction_request,
-                        payment_pools,
+                        transparent_inputs.clone(),
+                        transaction_request.clone(),
+                        payment_pools.clone(),
                         #[cfg(feature = "orchard")]
                         ironwood_active_at(params, target_height),
                         #[cfg(feature = "transparent-inputs")]
@@ -1625,8 +1689,8 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             |(ephemeral_output_value, tr1_balance)| EphemeralStepConfig {
                                 ephemeral_output_value,
                                 tr1_balance,
-                                tr1_payments,
-                                tr1_payment_pools,
+                                tr1_payments: tr1_payments.clone(),
+                                tr1_payment_pools: tr1_payment_pools.clone(),
                             },
                         ),
                     )
@@ -1635,7 +1699,39 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             proposed_version.or(uses_pq.then_some(TxVersion::V7)),
                         )
                     })
-                    .map_err(InputSelectorError::Proposal);
+                    .map_err(InputSelectorError::Proposal)?;
+
+                    let exceeded = match proposal.check_shielded_action_limits(params) {
+                        Ok(()) => return Ok(proposal),
+                        Err(ProposalError::ShieldedActionLimitExceeded(exceeded)) => exceeded,
+                        Err(other) => return Err(InputSelectorError::Proposal(other)),
+                    };
+                    match &mut limited {
+                        Some(limited) => {
+                            limited.exceeded = exceeded;
+                            if limited.change_outputs.is_none() {
+                                // Only retry with this change shape once, and only in this
+                                // scope. A new selection can send change to a different pool.
+                                let step = proposal.steps().first();
+                                limited.change_outputs = Some(SHIELDED_POOLS.map(|pool| {
+                                    step.change_count_in_pool(PoolType::Shielded(pool))
+                                }));
+                            } else if limited.scope + 1 < limited.scopes.len() {
+                                limited.advance_scope();
+                            } else {
+                                return Err(
+                                    ProposalError::ShieldedActionLimitExceeded(exceeded).into()
+                                );
+                            }
+                        }
+                        None => {
+                            limited = Some(start_limited_selection(exceeded, &exclude)?);
+                        }
+                    }
+                    limit_newly_applied = true;
+                    // The required amount includes the fee for the notes of the selection that
+                    // broke the limit, so the passes that follow determine it again.
+                    amount_required = Zatoshis::ZERO;
                 }
                 Err(ChangeError::DustInputs {
                     #[cfg(feature = "transparent-inputs")]
@@ -1767,51 +1863,157 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             // amount alone is tried first; when no pool holds one, selection falls back to
             // ordinary accumulation, which still funds the payment but cannot produce the
             // single-input shape the caller preferred.
-            let single_note = match spend_policy.note_selection() {
-                NoteSelection::PreferSingle => Some(
-                    wallet_db
-                        .select_single_spendable_note(
-                            account,
-                            amount_required,
-                            &pool_preference,
-                            target_height,
-                            confirmations_policy,
-                            &exclude,
-                            LockFilter::Policy(spend_policy.locked_input_policy()),
+            //
+            // Within each ZIP 218 selection scope, start with the counts implied by only the
+            // requested payments. Balance the new selection to determine its actual change and
+            // padding. When the notes in one scope cannot pay, try the next scope. The last scope
+            // keeps its most valuable selection for the post-quantum gather below.
+            shielded_inputs = match &mut limited {
+                Some(limited) => {
+                    let branch_id = consensus::BranchId::for_height(params, target_height.into());
+                    let excluded = exclude.iter().cloned().collect::<BTreeSet<_>>();
+                    let transparent_value = available_value(Zatoshis::ZERO, &transparent_inputs)?;
+                    loop {
+                        // The transparent inputs pay part of the required amount.
+                        let target =
+                            (amount_required - transparent_value).unwrap_or(Zatoshis::ZERO);
+                        let (pools, preferred_tier_only) = match limited.scopes.get(limited.scope) {
+                            Some(current) => (&current.pools[..], current.preferred_tier_only),
+                            None => (&[][..], false),
+                        };
+                        let change_outputs = limited.change_outputs.unwrap_or_default();
+                        // Start with a lower bound: a canonical crossing may omit the default
+                        // Ironwood floor. For a retry with change, model the ordinary padding,
+                        // never the dummy outputs recorded for the rejected spends.
+                        let ironwood_padding = if limited.change_outputs.is_some() {
+                            BundlePadding::DEFAULT
+                        } else {
+                            BundlePadding::UNPADDED
+                        };
+                        let fits = |spends: &PoolCounts| {
+                            let spend_count = |pool| spends[pool_index(pool)];
+                            let output_count = |pool| {
+                                let index = pool_index(pool);
+                                limited.payment_outputs[index] + change_outputs[index]
+                            };
+                            Step::<DbT::NoteRef>::shielded_counts_for_shape(
+                                branch_id,
+                                spend_count,
+                                output_count,
+                                BundlePadding::DEFAULT,
+                                ironwood_padding,
+                            )
+                            .map(|counts| counts.check_transaction_limits().is_ok())
+                            .map_err(InputSelectorError::Proposal)
+                        };
+                        let (selection, reached) = select_within_action_limits(
+                            &limited.candidates,
+                            |id| {
+                                excluded.contains(id)
+                                    || (preferred_tier_only
+                                        && limited.outside_preferred_tier.contains(id))
+                            },
+                            pools,
+                            if preferred_tier_only
+                                || !spend_policy.locked_input_policy().admits_locked()
+                            {
+                                None
+                            } else {
+                                Some(&limited.outside_preferred_tier)
+                            },
+                            target,
+                            ReplacementSearch::AtActionLimit,
+                            fits,
+                        )?;
+                        if reached || limited.scope + 1 >= limited.scopes.len() {
+                            break selection;
+                        }
+                        limited.advance_scope();
+                        amount_required = Zatoshis::ZERO;
+                        limit_newly_applied = true;
+                    }
+                }
+                None => {
+                    let single_note = match spend_policy.note_selection() {
+                        NoteSelection::PreferSingle => Some(
+                            wallet_db
+                                .select_single_spendable_note(
+                                    account,
+                                    amount_required,
+                                    &pool_preference,
+                                    target_height,
+                                    confirmations_policy,
+                                    &exclude,
+                                    LockFilter::Policy(spend_policy.locked_input_policy()),
+                                )
+                                .map_err(InputSelectorError::DataSource)?,
                         )
-                        .map_err(InputSelectorError::DataSource)?,
-                )
-                .filter(|notes| !notes.is_empty()),
-                NoteSelection::Accumulate => None,
-            };
-            shielded_inputs = match single_note {
-                Some(single) => single,
-                None => wallet_db
-                    .select_spendable_notes(
-                        account,
-                        TargetValue::AtLeast(amount_required),
-                        &pool_preference,
-                        target_height,
-                        confirmations_policy,
-                        &exclude,
-                        LockFilter::Policy(spend_policy.locked_input_policy()),
-                    )
-                    .map_err(InputSelectorError::DataSource)?,
+                        .filter(|notes| !notes.is_empty()),
+                        NoteSelection::Accumulate => None,
+                    };
+                    let selection = match single_note {
+                        Some(single) => single,
+                        None => wallet_db
+                            .select_spendable_notes(
+                                account,
+                                TargetValue::AtLeast(amount_required),
+                                &pool_preference,
+                                target_height,
+                                confirmations_policy,
+                                &exclude,
+                                LockFilter::Policy(spend_policy.locked_input_policy()),
+                            )
+                            .map_err(InputSelectorError::DataSource)?,
+                    };
+                    // The loop rests on the data source selecting from the pools asked for and
+                    // withholding excluded notes: a note outside those pools is never balanced
+                    // yet counts below, and a note named as dust and returned again would be
+                    // named again.
+                    check_selection(&selection, &pool_preference, &exclude)?;
+                    selection
+                }
             };
 
-            // The loop rests on the data source selecting from the pools asked for and
-            // withholding excluded notes: a note outside those pools is never balanced yet
-            // counts below, and a note named as dust and returned again would be named again.
-            check_selection(&shielded_inputs, &pool_preference, &exclude)?;
-
-            // Loop again only when selection offers more value than the balance above was
-            // computed over, a given shielded note was excluded, or the transparent input set
-            // changed this iteration.
+            // Loop again only when selection progressed, a given shielded note was excluded,
+            // the transparent input set changed this iteration, or a ZIP 218 limit newly
+            // applied or selection moved to its next scope. Selection progresses when it offers
+            // more value than the balance above was computed over.
             let new_available = shielded_inputs.total_value()?;
             if new_available <= balance_input_value
                 && !transparent_inputs_changed
                 && !shielded_dust_excluded
+                && !limit_newly_applied
             {
+                // An over-limit selection can stall in balancing before it produces a proposal,
+                // for example if the last spend pays for itself but leaves dust change. Retry
+                // from the capped scopes before treating that shortfall as insufficient funds.
+                let height = target_height.into();
+                if limited.is_none() && zip218::action_limits_apply(params, height) {
+                    let spends = |pool| match pool {
+                        ShieldedPool::Sapling => sapling_inputs.len(),
+                        #[cfg(feature = "orchard")]
+                        ShieldedPool::Orchard => orchard_inputs.len(),
+                        #[cfg(feature = "orchard")]
+                        ShieldedPool::Ironwood => ironwood_inputs.len(),
+                        #[cfg(not(feature = "orchard"))]
+                        ShieldedPool::Orchard | ShieldedPool::Ironwood => 0,
+                    };
+                    let branch_id = consensus::BranchId::for_height(params, height);
+                    let counts = Step::<DbT::NoteRef>::shielded_counts_for_shape(
+                        branch_id,
+                        spends,
+                        |pool| payment_outputs[pool_index(pool)],
+                        BundlePadding::DEFAULT,
+                        BundlePadding::UNPADDED,
+                    )
+                    .map_err(InputSelectorError::Proposal)?;
+                    if let Err(exceeded) = counts.check_transaction_limits() {
+                        limited = Some(start_limited_selection(exceeded, &exclude)?);
+                        amount_required = Zatoshis::ZERO;
+                        shielded_inputs = ReceivedNotes::empty();
+                        continue;
+                    }
+                }
                 #[cfg(feature = "transparent-inputs")]
                 if let Some((policy, receivers)) = &pq_source {
                     let legacy_inputs = transparent_inputs.iter().filter(|input| {
@@ -1856,13 +2058,25 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 matches!(input.recipient(), TransparentReceiver::Legacy(_))
                             });
                             transparent_inputs.extend(pq_inputs);
+                            // The new inputs can move change to another pool, invalidating the
+                            // action-count shape cached for the previous transparent input set.
+                            if let Some(limited) = &mut limited {
+                                limited.change_outputs = None;
+                            }
                             continue;
                         }
                     }
                 }
-                return Err(InputSelectorError::InsufficientFunds {
-                    required: amount_required,
-                    available: available_value(balance_input_value, &transparent_inputs)?,
+                // Funds that one transaction cannot spend within the limits need several
+                // transactions.
+                return Err(match &limited {
+                    Some(limited) => InputSelectorError::Proposal(
+                        ProposalError::ShieldedActionLimitExceeded(limited.exceeded),
+                    ),
+                    None => InputSelectorError::InsufficientFunds {
+                        required: amount_required,
+                        available: available_value(balance_input_value, &transparent_inputs)?,
+                    },
                 });
             }
         }
@@ -1914,6 +2128,416 @@ fn check_selection<NoteRef: PartialEq>(
         check_pool(notes.ironwood(), ShieldedPool::Ironwood, sources, exclude)?;
     }
     Ok(())
+}
+
+/// A set of notes that a selection within the [ZIP 218] shielded action limits draws upon: the
+/// notes of some pools, from one lock tier or from both.
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelectionScope {
+    /// The pools to select from, in the order of preference.
+    pools: Vec<ShieldedPool>,
+    /// Whether the selection draws only on the lock tier that the locked-input policy prefers.
+    preferred_tier_only: bool,
+}
+
+/// Returns the scopes that a selection within the ZIP 218 limits tries, in order.
+///
+/// The selection tries single pools, then pairs, then all pools, in preference order. If
+/// `tiered`, it tries these scopes first in the preferred lock tier, then in both tiers.
+fn selection_scopes(pool_preference: &[ShieldedPool], tiered: bool) -> Vec<SelectionScope> {
+    let scopes_of_tier = |preferred_tier_only| {
+        let mut scopes = pool_preference
+            .iter()
+            .map(|pool| SelectionScope {
+                pools: vec![*pool],
+                preferred_tier_only,
+            })
+            .collect::<Vec<_>>();
+        if pool_preference.len() > 2 {
+            for (index, first) in pool_preference.iter().enumerate() {
+                for second in &pool_preference[index + 1..] {
+                    scopes.push(SelectionScope {
+                        pools: vec![*first, *second],
+                        preferred_tier_only,
+                    });
+                }
+            }
+        }
+        if pool_preference.len() > 1 {
+            scopes.push(SelectionScope {
+                pools: pool_preference.to_vec(),
+                preferred_tier_only,
+            });
+        }
+        scopes
+    };
+    let mut scopes = if tiered { scopes_of_tier(true) } else { vec![] };
+    scopes.extend(scopes_of_tier(false));
+    scopes
+}
+
+/// The state of a note selection after a balanced selection broke a [ZIP 218] shielded action
+/// limit.
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
+struct LimitedSelection<NoteRef> {
+    payment_outputs: PoolCounts,
+    /// The change shape to try if the scope's first balanced selection exceeded a limit.
+    change_outputs: Option<PoolCounts>,
+    /// The limit that the latest balanced selection exceeded.
+    exceeded: ShieldedLimitExceeded,
+    /// Every spendable note of the pools that the selection may draw upon.
+    candidates: ReceivedNotes<NoteRef>,
+    /// The notes of `candidates` outside the lock tier that the locked-input policy prefers.
+    /// The set is empty if the policy admits one tier only.
+    outside_preferred_tier: BTreeSet<NoteRef>,
+    /// The scopes that the selection tries, in order.
+    scopes: Vec<SelectionScope>,
+    /// The index in `scopes` of the scope that the selection draws upon.
+    scope: usize,
+}
+
+impl<NoteRef> LimitedSelection<NoteRef> {
+    fn advance_scope(&mut self) {
+        self.scope += 1;
+        self.change_outputs = None;
+    }
+}
+
+/// Returns the identifiers of `notes`, in every pool.
+fn note_ids<NoteRef: Clone + Ord>(notes: &ReceivedNotes<NoteRef>) -> BTreeSet<NoteRef> {
+    let ids = notes
+        .sapling()
+        .iter()
+        .map(|note| note.internal_note_id().clone());
+    #[cfg(feature = "orchard")]
+    let ids = ids
+        .chain(
+            notes
+                .orchard()
+                .iter()
+                .map(|note| note.internal_note_id().clone()),
+        )
+        .chain(
+            notes
+                .ironwood()
+                .iter()
+                .map(|note| note.internal_note_id().clone()),
+        );
+    ids.collect()
+}
+
+pub(super) const SHIELDED_POOLS: [ShieldedPool; 3] = [
+    ShieldedPool::Sapling,
+    ShieldedPool::Orchard,
+    ShieldedPool::Ironwood,
+];
+
+/// The number of inputs or outputs in each pool, in [`SHIELDED_POOLS`] order.
+pub(super) type PoolCounts = [usize; SHIELDED_POOLS.len()];
+
+/// Returns the index of `pool` in [`SHIELDED_POOLS`].
+pub(super) fn pool_index(pool: ShieldedPool) -> usize {
+    match pool {
+        ShieldedPool::Sapling => 0,
+        ShieldedPool::Orchard => 1,
+        ShieldedPool::Ironwood => 2,
+    }
+}
+
+pub(super) enum ReplacementSearch {
+    AtActionLimit,
+    #[cfg(feature = "transparent-inputs")]
+    MinimizeChange,
+}
+
+/// The maximum number of successive value-reducing swaps per candidate. This is a bounded
+/// local search: exact selections that require a non-greedy sequence of swaps can be missed.
+const MAX_REPLACEMENT_ROUNDS: usize = 8;
+
+/// Selects spendable notes, most valuable first, that a transaction can spend within the
+/// [ZIP 218] shielded action limits.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `candidates`: the spendable notes.
+/// - `excluded`: returns whether a note is not to be selected.
+/// - `pools`: the pools to select from.
+/// - `outside_preferred_tier`: the notes outside the lock tier to minimize in a mixed-tier scope,
+///   or `None` if selection is not scoped by lock tier.
+/// - `target`: the value to select.
+/// - `replacement_search`: when to look for a lower-change selection at the same spend count.
+/// - `fits`: returns whether a transaction that spends the given number of notes from each pool
+///   is within the limits. Its result depends only on those counts for this call.
+///
+/// Outputs:
+/// - The selected eligible notes from `pools`, and whether they reach `target`. Each candidate
+///   starts with value-ordered selection up to `target` or the action limits.
+/// - The error of `fits`, or [`BalanceError::Overflow`] if the total value overflows.
+///
+/// In a single pool and a fixed lock scope without a separate outside-tier cap, the `k` most
+/// valuable eligible notes maximize gross value for any admissible spend count `k`. With the
+/// outputs (including change) and other inputs fixed, the [ZIP 317] fee is the same for every
+/// selection of that size. The first greedy prefix to cover payment plus its own fee thus
+/// uses the fewest spends to cover that amount. If that prefix leaves zero or non-dust change,
+/// it also uses the fewest spends for that output shape under the dust condition.
+///
+/// A more valuable prefix can leave dust even when another selection pays exactly. The bounded
+/// same-count replacement search is best effort and can miss exact payments. Across pools the
+/// fee can also vary at a fixed spend count, so the single-pool guarantee does not apply.
+///
+/// A pool's first spend can add padding, with subsequent spends filling already paid slots.
+/// In a mixed scope, also try reserving the first spend in each pool before allocating the
+/// remaining budget by value. Scopes with fewer pools are tried separately.
+///
+/// Side effects: None, except the calls of `fits`.
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
+/// [ZIP 317]: https://zips.z.cash/zip-0317
+pub(super) fn select_within_action_limits<NoteRef, E>(
+    candidates: &ReceivedNotes<NoteRef>,
+    excluded: impl Fn(&NoteRef) -> bool,
+    pools: &[ShieldedPool],
+    outside_preferred_tier: Option<&BTreeSet<NoteRef>>,
+    target: Zatoshis,
+    replacement_search: ReplacementSearch,
+    mut fits: impl FnMut(&PoolCounts) -> Result<bool, E>,
+) -> Result<(ReceivedNotes<NoteRef>, bool), E>
+where
+    NoteRef: Clone + Ord,
+    E: From<BalanceError>,
+{
+    // Each entry is a note: its value, its pool, its index in the notes of that pool, and whether
+    // it is outside the preferred lock tier.
+    let mut entries: Vec<(Zatoshis, ShieldedPool, usize, bool)> = vec![];
+    for pool in pools {
+        let notes: Vec<(&NoteRef, Zatoshis)> = match pool {
+            ShieldedPool::Sapling => candidates
+                .sapling()
+                .iter()
+                .map(|note| Ok((note.internal_note_id(), note.note_value()?)))
+                .collect::<Result<_, BalanceError>>()?,
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Orchard => candidates
+                .orchard()
+                .iter()
+                .map(|note| Ok((note.internal_note_id(), note.note_value()?)))
+                .collect::<Result<_, BalanceError>>()?,
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Ironwood => candidates
+                .ironwood()
+                .iter()
+                .map(|note| Ok((note.internal_note_id(), note.note_value()?)))
+                .collect::<Result<_, BalanceError>>()?,
+            #[cfg(not(feature = "orchard"))]
+            ShieldedPool::Orchard | ShieldedPool::Ironwood => vec![],
+        };
+        for (index, (note_ref, value)) in notes.into_iter().enumerate() {
+            if !excluded(note_ref) {
+                let outside_preferred =
+                    outside_preferred_tier.is_some_and(|outside| outside.contains(note_ref));
+                entries.push((value, *pool, index, outside_preferred));
+            }
+        }
+    }
+    // A stable sort keeps the order of `pools` among notes of equal value.
+    entries.sort_by_key(|entry| Reverse(entry.0));
+
+    let mut choose = |reserved: PoolCounts, outside_limit: Option<usize>| -> Result<_, E> {
+        let mut spends = PoolCounts::default();
+        let mut rejected_pools = [false; SHIELDED_POOLS.len()];
+        let mut chosen = vec![];
+        let mut outside_count = 0usize;
+        let mut total = Zatoshis::ZERO;
+        for &(value, pool, index, outside_preferred) in &entries {
+            if total >= target {
+                break;
+            }
+            let pool_idx = pool_index(pool);
+            if rejected_pools[pool_idx]
+                || (outside_preferred && outside_limit == Some(outside_count))
+            {
+                continue;
+            }
+            let mut with_note = spends;
+            with_note[pool_idx] += 1;
+            let budgeted = std::array::from_fn(|i| with_note[i].max(reserved[i]));
+            if fits(&budgeted)? {
+                spends = with_note;
+                rejected_pools.fill(false);
+                chosen.push((value, pool, index, outside_preferred));
+                outside_count += usize::from(outside_preferred);
+                total = (total + value).ok_or(BalanceError::Overflow)?;
+            } else {
+                // Until the spend counts change, another note in this pool has the same shape.
+                rejected_pools[pool_idx] = true;
+            }
+        }
+
+        // When no further note fits, try reducing change without raising the fee-only target to
+        // the dust floor. PQ transfers can also benefit from eliminating a separate change bundle.
+        if total > target {
+            let selected_key = |pool, index| (pool_index(pool), index);
+            let mut selected = chosen
+                .iter()
+                .map(|&(_, pool, index, _)| selected_key(pool, index))
+                .collect::<BTreeSet<_>>();
+            let mut at_cap = true;
+            if matches!(replacement_search, ReplacementSearch::AtActionLimit) {
+                for &(_, pool, index, outside_preferred) in &entries {
+                    let pool_idx = pool_index(pool);
+                    if rejected_pools[pool_idx]
+                        || selected.contains(&selected_key(pool, index))
+                        || (outside_preferred && outside_limit == Some(outside_count))
+                    {
+                        continue;
+                    }
+                    let mut with_note = spends;
+                    with_note[pool_idx] += 1;
+                    let budgeted = std::array::from_fn(|i| with_note[i].max(reserved[i]));
+                    if fits(&budgeted)? {
+                        at_cap = false;
+                        break;
+                    }
+                    rejected_pools[pool_idx] = true;
+                }
+            }
+
+            if !at_cap {
+                return Ok((chosen, total));
+            }
+            for _ in 0..MAX_REPLACEMENT_ROUNDS {
+                let mut best_swap = None;
+                'swaps: for &(value, pool, index, outside_preferred) in &entries {
+                    if selected.contains(&selected_key(pool, index)) {
+                        continue;
+                    }
+                    for (position, &(old_value, old_pool, _, old_outside)) in
+                        chosen.iter().enumerate()
+                    {
+                        if value >= old_value
+                            || (outside_preferred
+                                && !old_outside
+                                && outside_limit == Some(outside_count))
+                        {
+                            continue;
+                        }
+                        let Some(new_total) =
+                            (total - old_value).and_then(|remaining| remaining + value)
+                        else {
+                            continue;
+                        };
+                        if new_total < target {
+                            continue;
+                        }
+                        if let Some((_, _, best_total, _)) = &best_swap
+                            && new_total >= *best_total
+                        {
+                            continue;
+                        }
+                        let mut with_swap = spends;
+                        with_swap[pool_index(old_pool)] -= 1;
+                        with_swap[pool_index(pool)] += 1;
+                        let budgeted = std::array::from_fn(|i| with_swap[i].max(reserved[i]));
+                        if fits(&budgeted)? {
+                            best_swap = Some((
+                                position,
+                                (value, pool, index, outside_preferred),
+                                new_total,
+                                with_swap,
+                            ));
+                            if new_total == target {
+                                break 'swaps;
+                            }
+                        }
+                    }
+                }
+                let Some((position, entry, new_total, new_spends)) = best_swap else {
+                    break;
+                };
+                let (_, old_pool, old_index, old_outside) = chosen[position];
+                selected.remove(&selected_key(old_pool, old_index));
+                selected.insert(selected_key(entry.1, entry.2));
+                outside_count = outside_count - usize::from(old_outside) + usize::from(entry.3);
+                chosen[position] = entry;
+                spends = new_spends;
+                total = new_total;
+                if total == target {
+                    break;
+                }
+            }
+        }
+
+        Ok((chosen, total))
+    };
+
+    let mut reserved = PoolCounts::default();
+    if pools.len() > 1 {
+        for &(_, pool, _, _) in &entries {
+            reserved[pool_index(pool)] = 1;
+        }
+    }
+    let mut choose_candidate = |outside_limit| -> Result<_, E> {
+        let (mut chosen, mut total) = choose(PoolCounts::default(), outside_limit)?;
+        if pools.len() > 1 {
+            let (alternative, alternative_total) = choose(reserved, outside_limit)?;
+            // A lower-gross candidate can cost less in fees. Balance it rather than rejecting it
+            // on gross value alone; if neither reaches the target, retain the larger one.
+            if alternative_total >= target || alternative_total > total {
+                chosen = alternative;
+                total = alternative_total;
+            }
+        }
+        Ok((chosen, total))
+    };
+
+    // In a mixed lock-tier scope, use fewer notes outside the preferred tier when they can reach
+    // the target before falling back to value-first selection across both tiers.
+    // The number of caps is bounded by the spend count of the unrestricted candidate. A failed
+    // cap only scans entries: swaps start above the target and cannot take a candidate below it.
+    // Thus only the unrestricted attempt and the first successful cap can search for swaps,
+    // each in at most two reservation modes.
+    let fallback = choose_candidate(None)?;
+    let mut choice = fallback;
+    if outside_preferred_tier.is_some() && choice.1 >= target {
+        let outside_count = choice
+            .0
+            .iter()
+            .filter(|(_, _, _, outside)| *outside)
+            .count();
+        for outside_limit in 1..outside_count {
+            let candidate = choose_candidate(Some(outside_limit))?;
+            if candidate.1 >= target {
+                choice = candidate;
+                break;
+            }
+        }
+    }
+    let (chosen, total) = choice;
+
+    let notes_of = |pool| {
+        chosen
+            .iter()
+            .filter(move |(_, chosen_pool, _, _)| *chosen_pool == pool)
+            .map(|(_, _, index, _)| *index)
+    };
+    let notes = ReceivedNotes::new(
+        notes_of(ShieldedPool::Sapling)
+            .map(|index| candidates.sapling()[index].clone())
+            .collect(),
+        #[cfg(feature = "orchard")]
+        notes_of(ShieldedPool::Orchard)
+            .map(|index| candidates.orchard()[index].clone())
+            .collect(),
+        #[cfg(feature = "orchard")]
+        notes_of(ShieldedPool::Ironwood)
+            .map(|index| candidates.ironwood()[index].clone())
+            .collect(),
+    );
+    Ok((notes, total >= target))
 }
 
 /// Returns the shielded pools from which the greedy input selector may spend at the
@@ -3548,6 +4172,1174 @@ mod greedy_selection_tests {
                 InputSelectorError::Selection(e) => Failure::Selection(e),
                 other => panic!("unexpected input selection error: {other:?}"),
             })
+    }
+
+    /// The scenario in which the notes that the source returns first are too many to spend in one
+    /// transaction within the ZIP 218 shielded action limits.
+    mod action_limits {
+        use assert_matches::assert_matches;
+        use proptest::prelude::*;
+        use zcash_primitives::transaction::fees::zip317::marginal_fee;
+        use zcash_protocol::zip218::{GLOBAL_SHIELDED_BUDGET, SAPLING_BLOCK_IO_LIMIT};
+
+        #[cfg(feature = "non-standard-fees")]
+        use zcash_primitives::transaction::fees::zip317::{
+            GRACE_ACTIONS, P2PKH_STANDARD_INPUT_SIZE,
+        };
+
+        use super::*;
+        use crate::{data_api::testing::FixedNotesError, wallet::LockOwner};
+
+        #[cfg(feature = "orchard")]
+        use zcash_keys::keys::{UnifiedAddressRequest, UnifiedSpendingKey};
+
+        #[cfg(feature = "transparent-inputs")]
+        use {
+            transparent::{address::TransparentAddress, bundle::testing::arb_outpoint},
+            zcash_address::unified::{PqP2shReceiver, PqScheme},
+            zcash_primitives::transaction::fees::transparent::testing::SINGLE_KEY_INPUT_BYTES,
+        };
+
+        /// More small notes than one transaction can spend within the limits.
+        const SMALL_NOTE_COUNT: u32 = 400;
+        /// The number of large notes, listed after the small notes.
+        const LARGE_NOTE_COUNT: u32 = 3;
+        /// The smallest and largest value of a small note: each is worth well over its fee.
+        const SMALL_VALUES: core::ops::RangeInclusive<u64> = 100_000..=200_000;
+        /// The smallest and largest multiple of the small note value that the payment is: more
+        /// small notes than the global shielded budget admits, and fewer than the wallet holds.
+        const PAYMENT_MULTIPLES: core::ops::RangeInclusive<u64> = 340..=360;
+        /// The smallest and largest amount by which a large note exceeds the payment: more than
+        /// the fee of a transaction that spends one note, with change above the dust threshold,
+        /// so that a large note covers the payment alone.
+        const LARGE_EXCESSES: core::ops::RangeInclusive<u64> = 100_000..=1_000_000;
+        /// More selections than the selector makes: the selection of the source, and the read of
+        /// every spendable note once a limit applies.
+        const LIMITED_SELECTION_LIMIT: usize = 8;
+
+        /// `SMALL_NOTE_COUNT` notes of `small_value` in `pool`, then a note of each of
+        /// `large_values` in `pool`, with consecutive ids.
+        fn wallet(
+            pool: ShieldedPool,
+            small_value: Zatoshis,
+            large_values: &[Zatoshis],
+        ) -> FixedNotes {
+            let small = (0..SMALL_NOTE_COUNT).map(|id| (pool, id, small_value));
+            let large = large_values
+                .iter()
+                .zip(SMALL_NOTE_COUNT..)
+                .map(|(value, id)| (pool, id, *value));
+            let notes = small.chain(large).collect::<Vec<_>>();
+            FixedNotes::new(&notes).with_selection_limit(LIMITED_SELECTION_LIMIT)
+        }
+
+        /// A shielded pool that a wallet can spend from at NU7.
+        fn arb_pool() -> impl Strategy<Value = ShieldedPool> {
+            #[cfg(feature = "orchard")]
+            return prop_oneof![Just(ShieldedPool::Sapling), Just(ShieldedPool::Ironwood)];
+            #[cfg(not(feature = "orchard"))]
+            return Just(ShieldedPool::Sapling);
+        }
+
+        type ProposalResult = Result<
+            Proposal<Zip317FeeRule, u32>,
+            InputSelectorError<
+                FixedNotesError,
+                GreedyInputSelectorError,
+                <Zip317FeeRule as FeeRule>::Error,
+                u32,
+            >,
+        >;
+
+        /// Proposes a payment of `payment` to a Sapling address from `wallet`, at the activation
+        /// height of `upgrade` on testnet, under the default spend policy.
+        fn propose_at(
+            wallet: &FixedNotes,
+            payment: Zatoshis,
+            upgrade: NetworkUpgrade,
+        ) -> ProposalResult {
+            propose_under(wallet, payment, upgrade, &SpendPolicy::default())
+        }
+
+        /// Proposes a payment of `payment` to a Sapling address from `wallet`, at the activation
+        /// height of `upgrade` on testnet, under `spend_policy`.
+        fn propose_under(
+            wallet: &FixedNotes,
+            payment: Zatoshis,
+            upgrade: NetworkUpgrade,
+            spend_policy: &SpendPolicy,
+        ) -> ProposalResult {
+            propose_with(wallet, payment, upgrade, spend_policy, &standard_strategy())
+        }
+
+        /// Proposes a payment of `payment` to a Sapling address from `wallet`, at the activation
+        /// height of `upgrade` on testnet, under `spend_policy`, with `change_strategy`.
+        fn propose_with(
+            wallet: &FixedNotes,
+            payment: Zatoshis,
+            upgrade: NetworkUpgrade,
+            spend_policy: &SpendPolicy,
+            change_strategy: &SingleOutputChangeStrategy<Zip317FeeRule, FixedNotes>,
+        ) -> ProposalResult {
+            let params = Network::TestNetwork;
+            let target_height = params
+                .activation_height(upgrade)
+                .expect("the upgrade activates on testnet");
+            let (_, recipient) = ExtendedSpendingKey::master(&[])
+                .expect("the master key of the empty seed is valid")
+                .default_address();
+            let recipient = Address::from(recipient).to_zcash_address(&params);
+            let request = TransactionRequest::new(vec![Payment::without_memo(recipient, payment)])
+                .expect("a single payment is a valid request");
+
+            propose_request(
+                wallet,
+                request,
+                target_height,
+                spend_policy,
+                change_strategy,
+            )
+        }
+
+        fn propose_request(
+            wallet: &FixedNotes,
+            request: TransactionRequest,
+            target_height: BlockHeight,
+            spend_policy: &SpendPolicy,
+            change_strategy: &SingleOutputChangeStrategy<Zip317FeeRule, FixedNotes>,
+        ) -> ProposalResult {
+            GreedyInputSelector::new().propose_transaction(
+                &Network::TestNetwork,
+                wallet,
+                TargetHeight::from(target_height),
+                target_height - 1,
+                &PoolMigrationParams::new(
+                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                    AnchorRetentionInterval::ZIP_318,
+                ),
+                ConfirmationsPolicy::default(),
+                ACCOUNT,
+                request,
+                change_strategy,
+                spend_policy,
+                None,
+            )
+        }
+
+        fn spent_ids(proposal: &Proposal<Zip317FeeRule, u32>) -> Vec<u32> {
+            proposal
+                .steps()
+                .iter()
+                .flat_map(|step| step.shielded_inputs())
+                .flat_map(|inputs| inputs.notes().iter().map(|n| *n.internal_note_id()))
+                .collect()
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn regression_limit_selection_prices_the_lower_gross_value_candidate() {
+            const IRONWOOD_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            const SAPLING_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(99_500);
+            const PAYMENT: Zatoshis = Zatoshis::const_from_u64(32_470_500);
+            const EXPECTED_FEE: Zatoshis = Zatoshis::const_from_u64(329_000);
+            const IRONWOOD_SPENDS: u32 = 327;
+            let policy =
+                SpendPolicy::shielded_pools([ShieldedPool::Sapling, ShieldedPool::Ironwood]);
+
+            // The two Sapling outputs are already charged for, so the Sapling spend can
+            // displace an Ironwood spend and save more in fees than it loses in gross value.
+            let ironwood_notes =
+                (0..IRONWOOD_SPENDS).map(|id| (ShieldedPool::Ironwood, id, IRONWOOD_NOTE_VALUE));
+            let sapling_note = (ShieldedPool::Sapling, IRONWOOD_SPENDS, SAPLING_NOTE_VALUE);
+            let witness_notes = ironwood_notes
+                .clone()
+                .chain([sapling_note])
+                .collect::<Vec<_>>();
+            let all_notes = ironwood_notes
+                .chain(
+                    (IRONWOOD_SPENDS + 1..=IRONWOOD_SPENDS + 2)
+                        .map(|id| (ShieldedPool::Ironwood, id, IRONWOOD_NOTE_VALUE)),
+                )
+                .chain([sapling_note])
+                .collect::<Vec<_>>();
+
+            let witness = propose_under(
+                &FixedNotes::new(&witness_notes),
+                PAYMENT,
+                NetworkUpgrade::Nu7,
+                &policy,
+            )
+            .expect("the smaller wallet can pay");
+            let step = witness.steps().first();
+            assert_eq!(step.input_count_in_pool(PoolType::SAPLING), 1);
+            assert_eq!(
+                step.input_count_in_pool(PoolType::IRONWOOD),
+                IRONWOOD_SPENDS as usize
+            );
+            assert_eq!(step.balance().fee_required(), EXPECTED_FEE);
+            witness
+                .check_shielded_action_limits(&Network::TestNetwork)
+                .unwrap();
+
+            let proposal = propose_under(
+                &FixedNotes::new(&all_notes),
+                PAYMENT,
+                NetworkUpgrade::Nu7,
+                &policy,
+            )
+            .expect("adding spendable notes must not make the same payment impossible");
+            proposal
+                .check_shielded_action_limits(&Network::TestNetwork)
+                .unwrap();
+        }
+
+        #[test]
+        fn regression_limit_selection_can_replace_notes_to_avoid_dust_change() {
+            const OLDER_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(90_000);
+            const EXACT_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            const ONE_ZATOSHI_LARGER: Zatoshis = Zatoshis::const_from_u64(100_001);
+            const PAYMENT: Zatoshis = Zatoshis::const_from_u64(29_502_000);
+            const EXPECTED_FEE: Zatoshis = Zatoshis::const_from_u64(298_000);
+            let larger_note_id = SMALL_NOTE_COUNT + SAPLING_SPENDS_WITHIN_LIMIT as u32;
+            let exact_notes = newer_note_ids()
+                .map(|id| (ShieldedPool::Sapling, id, EXACT_NOTE_VALUE))
+                .collect::<Vec<_>>();
+            let all_notes = (0..SMALL_NOTE_COUNT)
+                .map(|id| (ShieldedPool::Sapling, id, OLDER_NOTE_VALUE))
+                .chain(exact_notes.iter().copied())
+                .chain(
+                    [larger_note_id, larger_note_id + 1]
+                        .map(|id| (ShieldedPool::Sapling, id, ONE_ZATOSHI_LARGER)),
+                )
+                .collect::<Vec<_>>();
+
+            let witness = propose_at(&FixedNotes::new(&exact_notes), PAYMENT, NetworkUpgrade::Nu7)
+                .expect("298 equal notes can pay exactly");
+            let step = witness.steps().first();
+            assert_eq!(step.balance().fee_required(), EXPECTED_FEE);
+            assert_eq!(step.balance().total(), EXPECTED_FEE);
+            witness
+                .check_shielded_action_limits(&Network::TestNetwork)
+                .unwrap();
+
+            let proposal = propose_at(&FixedNotes::new(&all_notes), PAYMENT, NetworkUpgrade::Nu7)
+                .expect("both larger notes can be replaced to avoid dust change");
+            let step = proposal.steps().first();
+            assert_eq!(step.balance().fee_required(), EXPECTED_FEE);
+            assert_eq!(step.balance().total(), EXPECTED_FEE);
+            proposal
+                .check_shielded_action_limits(&Network::TestNetwork)
+                .unwrap();
+        }
+
+        #[test]
+        fn regression_limit_selection_retries_after_uncapped_dust_stall() {
+            const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            const OLDEST_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(1_001);
+            const PAYMENT: Zatoshis = Zatoshis::const_from_u64(29_502_000);
+            let exp_fee = Zatoshis::const_from_u64(298_000);
+            let notes = std::iter::once((ShieldedPool::Sapling, 0, OLDEST_NOTE_VALUE))
+                .chain(newer_note_ids().map(|id| (ShieldedPool::Sapling, id, NOTE_VALUE)))
+                .collect::<Vec<_>>();
+            let wallet = FixedNotes::new(&notes);
+
+            let proposal = propose_at(&wallet, PAYMENT, NetworkUpgrade::Nu7)
+                .expect("dropping the oldest note funds the payment exactly");
+            let step = proposal.steps().first();
+
+            assert_eq!(
+                step.input_count_in_pool(PoolType::SAPLING),
+                SAPLING_SPENDS_WITHIN_LIMIT as usize
+            );
+            assert_eq!(step.balance().fee_required(), exp_fee);
+            assert_eq!(step.balance().total(), exp_fee);
+            proposal
+                .check_shielded_action_limits(&Network::TestNetwork)
+                .unwrap();
+        }
+
+        #[test]
+        fn regression_limit_selection_uses_only_the_locks_needed() {
+            const UNLOCKED_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            const LOCKED_VALUE: Zatoshis = Zatoshis::const_from_u64(20_000_000);
+            const PAYMENT: Zatoshis = Zatoshis::const_from_u64(34_000_000);
+            let locked_ids = [SMALL_NOTE_COUNT, SMALL_NOTE_COUNT + 1];
+            let locked_notes = locked_ids.map(|id| (ShieldedPool::Sapling, id, LOCKED_VALUE));
+            let unlocked_notes =
+                (0..SMALL_NOTE_COUNT).map(|id| (ShieldedPool::Sapling, id, UNLOCKED_VALUE));
+            let policy = SpendPolicy::shielded_pools([ShieldedPool::Sapling])
+                .with_locked_input_policy(LockedInputPolicy::PreferUnlocked(
+                    NonEmptyBTreeSet::singleton(LockOwner::new([1; 32])),
+                ));
+
+            let witness_notes = unlocked_notes
+                .clone()
+                .take(142)
+                .chain([locked_notes[0]])
+                .collect::<Vec<_>>();
+            let witness_wallet =
+                FixedNotes::new(&witness_notes).with_locked_notes(&locked_ids[..1]);
+            let witness = propose_under(&witness_wallet, PAYMENT, NetworkUpgrade::Nu7, &policy)
+                .expect("one lock and 142 unlocked notes can pay");
+            assert_eq!(
+                witness
+                    .steps()
+                    .first()
+                    .input_count_in_pool(PoolType::SAPLING),
+                143
+            );
+            witness
+                .check_shielded_action_limits(&Network::TestNetwork)
+                .unwrap();
+
+            let all_notes = unlocked_notes.chain(locked_notes).collect::<Vec<_>>();
+            let wallet = FixedNotes::new(&all_notes).with_locked_notes(&locked_ids);
+            let proposal = propose_under(&wallet, PAYMENT, NetworkUpgrade::Nu7, &policy).unwrap();
+            proposal
+                .check_shielded_action_limits(&Network::TestNetwork)
+                .unwrap();
+            let spent_locks = spent_ids(&proposal)
+                .into_iter()
+                .filter(|id| locked_ids.contains(id))
+                .count();
+            assert_eq!(spent_locks, 1, "PreferUnlocked needed only one lock");
+
+            // Filling the preferred tier to the spend cap first would leave no room for the one
+            // lock that makes up the shortfall. The newer notes are worth more than the older
+            // ones, so value-first selection within the preferred tier spends only the former.
+            const OLDER_UNLOCKED_VALUE: Zatoshis = Zatoshis::const_from_u64(50_000);
+            const CAP_LOCKED_VALUE: Zatoshis = Zatoshis::const_from_u64(16_000_000);
+            const CAP_PAYMENT: Zatoshis = Zatoshis::const_from_u64(30_000_000);
+            let locked_ids = [
+                SMALL_NOTE_COUNT + SAPLING_SPENDS_WITHIN_LIMIT as u32,
+                SMALL_NOTE_COUNT + SAPLING_SPENDS_WITHIN_LIMIT as u32 + 1,
+            ];
+            let locked_notes = locked_ids.map(|id| (ShieldedPool::Sapling, id, CAP_LOCKED_VALUE));
+            let notes = (0..SMALL_NOTE_COUNT)
+                .map(|id| (ShieldedPool::Sapling, id, OLDER_UNLOCKED_VALUE))
+                .chain(newer_note_ids().map(|id| (ShieldedPool::Sapling, id, UNLOCKED_VALUE)))
+                .chain(locked_notes)
+                .collect::<Vec<_>>();
+            let wallet = FixedNotes::new(&notes).with_locked_notes(&locked_ids);
+
+            let proposal =
+                propose_under(&wallet, CAP_PAYMENT, NetworkUpgrade::Nu7, &policy).unwrap();
+            assert_eq!(
+                proposal
+                    .steps()
+                    .first()
+                    .input_count_in_pool(PoolType::SAPLING),
+                143
+            );
+            let spent_locks = spent_ids(&proposal)
+                .into_iter()
+                .filter(|id| locked_ids.contains(id))
+                .count();
+            assert_eq!(
+                spent_locks, 1,
+                "PreferUnlocked admitted only the needed lock"
+            );
+        }
+
+        #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+        #[test]
+        fn regression_limit_selection_retries_change_shape_after_pq_gather() {
+            const PAYMENT: Zatoshis = Zatoshis::const_from_u64(32_620_000);
+            const PQ_VALUE: Zatoshis = Zatoshis::const_from_u64(40_000_000);
+            const OLD_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(50_000);
+            const NEW_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            let params = Network::TestNetwork;
+            let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let commitment = [1; pq::COMMITMENT_BYTES];
+            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            let outpoint = OutPoint::new([1; 32], 0);
+            let output = WalletTransparentOutput::from_pq_parts(
+                outpoint,
+                pq::Output::new(
+                    PQ_VALUE,
+                    pq::Scheme::BONSAI,
+                    pq::Commitment::from_bytes(commitment),
+                ),
+                receiver,
+                None,
+                Some(ACCOUNT),
+                None,
+                None,
+            )
+            .unwrap()
+            .with_known_input_size(SINGLE_KEY_INPUT_BYTES);
+            let source = TransparentSpendPolicy::from_receivers(NonEmpty::singleton(
+                TransparentReceiver::from(receiver),
+            ));
+            let policy =
+                SpendPolicy::shielded_pools([ShieldedPool::Orchard]).with_transparent(source);
+            let recipient = Address::Transparent(TransparentAddress::PublicKeyHash([2; 20]))
+                .to_zcash_address(&params);
+            let request =
+                TransactionRequest::new(vec![Payment::without_memo(recipient, PAYMENT)]).unwrap();
+            let orchard_spends = GLOBAL_SHIELDED_BUDGET - 2;
+            let newer_notes = (SMALL_NOTE_COUNT..)
+                .take(GLOBAL_SHIELDED_BUDGET)
+                .map(|id| (ShieldedPool::Orchard, id, NEW_NOTE_VALUE))
+                .collect::<Vec<_>>();
+
+            let witness_wallet = FixedNotes::new(&newer_notes[..orchard_spends])
+                .with_transparent_outputs(vec![output.clone()]);
+            let witness = propose_request(
+                &witness_wallet,
+                request.clone(),
+                nu8,
+                &policy,
+                &standard_strategy(),
+            )
+            .expect("328 Orchard spends and one padded Ironwood change bundle fit");
+            let step = witness.steps().first();
+            assert_eq!(step.input_count_in_pool(PoolType::ORCHARD), orchard_spends);
+            assert_eq!(step.change_count_in_pool(PoolType::IRONWOOD), 1);
+            witness.check_shielded_action_limits(&params).unwrap();
+
+            let all_notes = (0..SMALL_NOTE_COUNT)
+                .map(|id| (ShieldedPool::Orchard, id, OLD_NOTE_VALUE))
+                .chain(newer_notes)
+                .collect::<Vec<_>>();
+            let wallet = FixedNotes::new(&all_notes).with_transparent_outputs(vec![output]);
+            let result = propose_request(&wallet, request, nu8, &policy, &standard_strategy());
+            assert!(!wallet.transparent_gathers().is_empty());
+            let proposal = result.expect("the PQ gather changes where the proposal sends change");
+            proposal.check_shielded_action_limits(&params).unwrap();
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn a_selection_beyond_a_limit_can_skip_an_expensive_bundle() {
+            // Three slots remain after the Ironwood spends. One Sapling spend would use
+            // all three without paying enough; two Orchard spends and their change fit.
+            const REMAINING_ACTIONS: usize = 3;
+            const IRONWOOD_SPENDS: usize = GLOBAL_SHIELDED_BUDGET - REMAINING_ACTIONS;
+            const OLDER_IRONWOOD_COUNT: usize = REMAINING_ACTIONS + 1;
+            const IRONWOOD_VALUE: Zatoshis = Zatoshis::const_from_u64(10_000_000);
+            const SAPLING_VALUE: Zatoshis = Zatoshis::const_from_u64(9_000_000);
+            const ORCHARD_VALUE: Zatoshis = Zatoshis::const_from_u64(8_000_000);
+            const OLDER_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            const REMAINING_PAYMENT: Zatoshis = Zatoshis::const_from_u64(13_000_000);
+
+            let params = Network::TestNetwork;
+            let nu7 = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+            let usk =
+                UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
+            let (recipient, _) = usk
+                .to_unified_full_viewing_key()
+                .default_address(UnifiedAddressRequest::ORCHARD)
+                .unwrap();
+            let recipient = Address::from(recipient).to_zcash_address(&params);
+            let payment =
+                ((IRONWOOD_VALUE * IRONWOOD_SPENDS).unwrap() + REMAINING_PAYMENT).unwrap();
+            let request =
+                TransactionRequest::new(vec![Payment::without_memo(recipient, payment)]).unwrap();
+
+            let notes =
+                std::iter::repeat_n((ShieldedPool::Ironwood, OLDER_VALUE), OLDER_IRONWOOD_COUNT)
+                    .chain(std::iter::repeat_n(
+                        (ShieldedPool::Ironwood, IRONWOOD_VALUE),
+                        IRONWOOD_SPENDS,
+                    ))
+                    .chain([
+                        (ShieldedPool::Sapling, SAPLING_VALUE),
+                        (ShieldedPool::Orchard, ORCHARD_VALUE),
+                        (ShieldedPool::Orchard, ORCHARD_VALUE),
+                    ])
+                    .zip(0..)
+                    .map(|((pool, value), id)| (pool, id, value))
+                    .collect::<Vec<_>>();
+            let wallet = FixedNotes::new(&notes).with_selection_limit(LIMITED_SELECTION_LIMIT);
+
+            let proposal = propose_request(
+                &wallet,
+                request,
+                nu7,
+                &SpendPolicy::default(),
+                &standard_strategy(),
+            )
+            .unwrap();
+
+            let step = proposal.steps().first();
+            assert_eq!(step.input_count_in_pool(PoolType::SAPLING), 0);
+            assert_eq!(step.input_count_in_pool(PoolType::ORCHARD), 2);
+            assert_eq!(
+                step.input_count_in_pool(PoolType::IRONWOOD),
+                IRONWOOD_SPENDS
+            );
+            assert_eq!(step.change_count_in_pool(PoolType::ORCHARD), 1);
+            assert!(proposal.check_shielded_action_limits(&params).is_ok());
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn a_selection_beyond_a_limit_can_drop_the_ironwood_bundle() {
+            // The oldest-first selection uses enough Ironwood notes that retaining their
+            // old padding would leave fewer than SAPLING_SPENDS_WITHIN_LIMIT Sapling spends.
+            const OLDER_SAPLING_COUNT: u32 = 310;
+            const OLDER_IRONWOOD_COUNT: u32 = 80;
+            const OLDER_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            const NEWER_VALUE: Zatoshis = Zatoshis::const_from_u64(125_000);
+            let params = Network::TestNetwork;
+            let nu7 = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+            let newer_net = (NEWER_VALUE - marginal_fee(&params, nu7)).unwrap();
+            let payment = (newer_net * SAPLING_SPENDS_WITHIN_LIMIT).unwrap();
+            let notes = std::iter::repeat_n(
+                (ShieldedPool::Sapling, OLDER_VALUE),
+                OLDER_SAPLING_COUNT as usize,
+            )
+            .chain(std::iter::repeat_n(
+                (ShieldedPool::Ironwood, OLDER_VALUE),
+                OLDER_IRONWOOD_COUNT as usize,
+            ))
+            .chain(std::iter::repeat_n(
+                (ShieldedPool::Sapling, NEWER_VALUE),
+                SAPLING_SPENDS_WITHIN_LIMIT as usize,
+            ))
+            .zip(0..)
+            .map(|((pool, value), id)| (pool, id, value))
+            .collect::<Vec<_>>();
+            let wallet = FixedNotes::new(&notes).with_selection_limit(LIMITED_SELECTION_LIMIT);
+
+            let proposal = propose_at(&wallet, payment, NetworkUpgrade::Nu7).unwrap();
+
+            let step = proposal.steps().first();
+            assert_eq!(
+                step.input_count_in_pool(PoolType::SAPLING),
+                SAPLING_SPENDS_WITHIN_LIMIT as usize
+            );
+            assert_eq!(step.input_count_in_pool(PoolType::IRONWOOD), 0);
+            assert_eq!(step.change_count_in_pool(PoolType::IRONWOOD), 0);
+            assert!(proposal.check_shielded_action_limits(&params).is_ok());
+        }
+
+        /// A small note value, a payment of more small notes than the Sapling limit admits, and
+        /// the values of the large notes, each of which covers the payment alone.
+        fn arb_payment_and_notes() -> impl Strategy<Value = (Zatoshis, Zatoshis, Vec<Zatoshis>)> {
+            (SMALL_VALUES, PAYMENT_MULTIPLES).prop_flat_map(|(small_value, multiple)| {
+                let payment = small_value * multiple;
+                let large_values = prop::collection::vec(
+                    LARGE_EXCESSES
+                        .prop_map(move |excess| Zatoshis::const_from_u64(payment + excess)),
+                    LARGE_NOTE_COUNT as usize,
+                );
+                (
+                    Just(Zatoshis::const_from_u64(small_value)),
+                    Just(Zatoshis::const_from_u64(payment)),
+                    large_values,
+                )
+            })
+        }
+
+        /// The outputs of a Sapling payment with Sapling change, or with the padding of a
+        /// bundle without change.
+        const SAPLING_PAYMENT_OUTPUTS: u64 = 2;
+        /// The Sapling spends that a transaction with `SAPLING_PAYMENT_OUTPUTS` can hold within
+        /// the Sapling limit.
+        const SAPLING_SPENDS_WITHIN_LIMIT: u64 =
+            SAPLING_BLOCK_IO_LIMIT as u64 - SAPLING_PAYMENT_OUTPUTS;
+        /// The smallest and largest number of marginal fees by which the payment falls short of
+        /// the value of `SAPLING_SPENDS_WITHIN_LIMIT` small notes: more than the fee for the
+        /// outputs, and less than the fee for the spends.
+        #[cfg(any(feature = "orchard", feature = "non-standard-fees"))]
+        const RAW_REACH_SHORTFALL_FEES: core::ops::RangeInclusive<u64> =
+            8..=SAPLING_SPENDS_WITHIN_LIMIT / 2;
+
+        /// A small note value; a payment that the value of `SAPLING_SPENDS_WITHIN_LIMIT` small
+        /// notes reaches, and their value less their fees does not; and the value of a note
+        /// that covers the payment alone.
+        #[cfg(feature = "orchard")]
+        fn arb_payment_within_raw_reach() -> impl Strategy<Value = (Zatoshis, Zatoshis, Zatoshis)> {
+            let params = Network::TestNetwork;
+            let nu7 = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+            let marginal = marginal_fee(&params, nu7).into_u64();
+            (SMALL_VALUES, RAW_REACH_SHORTFALL_FEES, LARGE_EXCESSES).prop_map(
+                move |(small_value, shortfall_fees, excess)| {
+                    let payment =
+                        small_value * SAPLING_SPENDS_WITHIN_LIMIT - shortfall_fees * marginal;
+                    (
+                        Zatoshis::const_from_u64(small_value),
+                        Zatoshis::const_from_u64(payment),
+                        Zatoshis::const_from_u64(payment + excess),
+                    )
+                },
+            )
+        }
+
+        /// The ids of the notes of [`exact_payment_notes`] that pay the payment exactly.
+        fn newer_note_ids() -> impl Iterator<Item = u32> {
+            SMALL_NOTE_COUNT..SMALL_NOTE_COUNT + SAPLING_SPENDS_WITHIN_LIMIT as u32
+        }
+
+        /// `SMALL_NOTE_COUNT` notes of `older_value` in `pool`, then `SAPLING_SPENDS_WITHIN_LIMIT`
+        /// notes of `newer_value` in `pool`, with consecutive ids.
+        fn exact_payment_notes(
+            pool: ShieldedPool,
+            older_value: Zatoshis,
+            newer_value: Zatoshis,
+        ) -> impl Iterator<Item = (ShieldedPool, u32, Zatoshis)> {
+            let older = (0..SMALL_NOTE_COUNT).map(move |id| (pool, id, older_value));
+            let newer = newer_note_ids().map(move |id| (pool, id, newer_value));
+            older.chain(newer)
+        }
+
+        /// An older note value, a newer note value, and the payment that
+        /// `SAPLING_SPENDS_WITHIN_LIMIT` newer notes pay exactly with the fee for their spends,
+        /// at NU7 on testnet. The older notes are worth less, so that the oldest-first selection
+        /// breaks the Sapling limit.
+        fn arb_exact_payment() -> impl Strategy<Value = (Zatoshis, Zatoshis, Zatoshis)> {
+            let params = Network::TestNetwork;
+            let nu7 = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+            let marginal = marginal_fee(&params, nu7).into_u64();
+            SMALL_VALUES.prop_flat_map(move |newer_value| {
+                (SMALL_VALUES.start() / 2..newer_value).prop_map(move |older_value| {
+                    let payment = (newer_value - marginal) * SAPLING_SPENDS_WITHIN_LIMIT;
+                    (
+                        Zatoshis::const_from_u64(older_value),
+                        Zatoshis::const_from_u64(newer_value),
+                        Zatoshis::const_from_u64(payment),
+                    )
+                })
+            })
+        }
+
+        proptest! {
+            // Each case balances selections of hundreds of notes.
+            #![proptest_config(ProptestConfig::with_cases(16))]
+
+            #[test]
+            fn a_selection_beyond_a_limit_is_replaced_by_the_most_valuable_note(
+                pool in arb_pool(),
+                (small_value, payment, large_values) in arb_payment_and_notes(),
+            ) {
+                let wallet = wallet(pool, small_value, &large_values);
+                // The most valuable large note, and the first of equal value.
+                let (exp_index, _) = large_values
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .max_by_key(|(_, value)| **value)
+                    .unwrap();
+                let exp_spent = vec![SMALL_NOTE_COUNT + u32::try_from(exp_index).unwrap()];
+
+                let proposal = propose_at(&wallet, payment, NetworkUpgrade::Nu7);
+
+                let proposal = proposal.unwrap();
+                prop_assert_eq!(spent_ids(&proposal), exp_spent);
+                prop_assert!(proposal.check_shielded_action_limits(&Network::TestNetwork).is_ok());
+            }
+
+            /// When the notes within the limits cannot pay, a post-quantum output that the spend
+            /// policy admits pays instead.
+            #[cfg(feature = "transparent-inputs")]
+            #[test]
+            fn a_pq_output_pays_when_the_notes_within_the_limits_cannot(
+                (small_value, payment, large_values) in arb_payment_and_notes(),
+                pq_commitment in any::<[u8; pq::COMMITMENT_BYTES]>(),
+                pq_outpoint in arb_outpoint(),
+                payment_key_hash in any::<[u8; 20]>(),
+            ) {
+                let params = Network::TestNetwork;
+                let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+                let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, pq_commitment);
+                let coin = pq::Output::new(
+                    large_values[0],
+                    pq::Scheme::BONSAI,
+                    pq::Commitment::from_bytes(pq_commitment),
+                );
+                let pq_output = WalletTransparentOutput::from_pq_parts(
+                    pq_outpoint.clone(), coin, receiver, None, Some(ACCOUNT), None, None,
+                )
+                .unwrap()
+                .with_known_input_size(SINGLE_KEY_INPUT_BYTES);
+                let notes = (0..SMALL_NOTE_COUNT)
+                    .map(|id| (ShieldedPool::Sapling, id, small_value))
+                    .collect::<Vec<_>>();
+                let wallet = FixedNotes::new(&notes)
+                    .with_selection_limit(LIMITED_SELECTION_LIMIT)
+                    .with_transparent_outputs(vec![pq_output]);
+                let source = TransparentSpendPolicy::from_receivers(NonEmpty::singleton(
+                    TransparentReceiver::from(receiver),
+                ));
+                let spend_policy =
+                    SpendPolicy::shielded_pools([ShieldedPool::Sapling]).with_transparent(source);
+                let recipient = Address::Transparent(TransparentAddress::PublicKeyHash(
+                    payment_key_hash,
+                ))
+                .to_zcash_address(&params);
+                let request =
+                    TransactionRequest::new(vec![Payment::without_memo(recipient, payment)])
+                        .unwrap();
+
+                let proposal = GreedyInputSelector::new().propose_transaction(
+                    &params,
+                    &wallet,
+                    TargetHeight::from(nu8),
+                    nu8 - 1,
+                    &PoolMigrationParams::new(
+                        zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                        AnchorRetentionInterval::ZIP_318,
+                    ),
+                    ConfirmationsPolicy::MIN,
+                    ACCOUNT,
+                    request,
+                    &standard_strategy(),
+                    &spend_policy,
+                    None,
+                );
+
+                let proposal = proposal.unwrap();
+                let spends_pq_output = proposal.steps().head.transparent_inputs().iter().any(
+                    |input| input.outpoint() == &pq_outpoint,
+                );
+                prop_assert!(spends_pq_output);
+                prop_assert!(proposal.check_shielded_action_limits(&params).is_ok());
+            }
+
+            /// A selection within the limits prices a pool's notes against their own fees, so
+            /// it does not combine pools when one note of a later pool pays alone.
+            #[cfg(feature = "orchard")]
+            #[test]
+            fn a_selection_beyond_a_limit_does_not_cross_pools_needlessly(
+                (small_value, payment, large_value) in arb_payment_within_raw_reach(),
+            ) {
+                let small = (0..SMALL_NOTE_COUNT).map(|id| (ShieldedPool::Sapling, id, small_value));
+                let large = (ShieldedPool::Ironwood, SMALL_NOTE_COUNT, large_value);
+                let notes = small.chain([large]).collect::<Vec<_>>();
+                let wallet = FixedNotes::new(&notes).with_selection_limit(LIMITED_SELECTION_LIMIT);
+                let exp_spent = vec![SMALL_NOTE_COUNT];
+
+                let proposal = propose_at(&wallet, payment, NetworkUpgrade::Nu7);
+
+                prop_assert_eq!(spent_ids(&proposal.unwrap()), exp_spent);
+            }
+
+            /// A selection within the limits draws on the lock tier that the locked-input
+            /// policy prefers when that tier pays alone.
+            #[test]
+            fn a_selection_beyond_a_limit_keeps_the_preferred_lock_tier(
+                (small_value, payment, large_values) in arb_payment_and_notes(),
+                prefers_locked in any::<bool>(),
+                lock_owner in any::<[u8; 32]>().prop_map(LockOwner::new),
+            ) {
+                // Two large notes that each pay alone; the less valuable is in the preferred tier.
+                let mut large_values = large_values[..2].to_vec();
+                large_values.sort();
+                let preferred_id = SMALL_NOTE_COUNT;
+                let other_id = SMALL_NOTE_COUNT + 1;
+                let small = (0..SMALL_NOTE_COUNT).map(|id| (ShieldedPool::Sapling, id, small_value));
+                let large = [
+                    (ShieldedPool::Sapling, preferred_id, large_values[0]),
+                    (ShieldedPool::Sapling, other_id, large_values[1]),
+                ];
+                let notes = small.chain(large).collect::<Vec<_>>();
+                let locked_id = if prefers_locked { preferred_id } else { other_id };
+                let wallet = FixedNotes::new(&notes)
+                    .with_selection_limit(LIMITED_SELECTION_LIMIT)
+                    .with_locked_notes(&[locked_id]);
+                let owners = NonEmptyBTreeSet::singleton(lock_owner);
+                let policy = if prefers_locked {
+                    LockedInputPolicy::PreferLocked(owners)
+                } else {
+                    LockedInputPolicy::PreferUnlocked(owners)
+                };
+                let spend_policy = SpendPolicy::default().with_locked_input_policy(policy);
+                let exp_spent = vec![preferred_id];
+
+                let proposal = propose_under(&wallet, payment, NetworkUpgrade::Nu7, &spend_policy);
+
+                prop_assert_eq!(spent_ids(&proposal.unwrap()), exp_spent);
+            }
+
+            /// Under a policy that prefers unlocked notes, a selection within the limits spends
+            /// unlocked notes that pay the payment and its fee exactly, rather than a locked
+            /// note that pays alone.
+            #[test]
+            fn a_selection_beyond_a_limit_spends_unlocked_notes_that_pay_exactly(
+                (older_value, newer_value, payment) in arb_exact_payment(),
+                locked_excess in LARGE_EXCESSES,
+                lock_owner in any::<[u8; 32]>().prop_map(LockOwner::new),
+            ) {
+                let locked_value = Zatoshis::const_from_u64(payment.into_u64() + locked_excess);
+                let locked_id = SMALL_NOTE_COUNT + SAPLING_SPENDS_WITHIN_LIMIT as u32;
+                let notes = exact_payment_notes(ShieldedPool::Sapling, older_value, newer_value)
+                    .chain([(ShieldedPool::Sapling, locked_id, locked_value)])
+                    .collect::<Vec<_>>();
+                let wallet = FixedNotes::new(&notes)
+                    .with_selection_limit(LIMITED_SELECTION_LIMIT)
+                    .with_locked_notes(&[locked_id]);
+                let owners = NonEmptyBTreeSet::singleton(lock_owner);
+                let spend_policy = SpendPolicy::default()
+                    .with_locked_input_policy(LockedInputPolicy::PreferUnlocked(owners));
+                let exp_spent = newer_note_ids().collect::<BTreeSet<_>>();
+
+                let proposal = propose_under(&wallet, payment, NetworkUpgrade::Nu7, &spend_policy);
+
+                let spent = spent_ids(&proposal.unwrap()).into_iter().collect::<BTreeSet<_>>();
+                prop_assert_eq!(spent, exp_spent);
+            }
+
+            /// A selection within the limits spends notes of one pool that pay the payment and
+            /// its fee exactly, rather than combining them with a note of another pool.
+            #[cfg(feature = "orchard")]
+            #[test]
+            fn a_selection_beyond_a_limit_does_not_cross_pools_for_an_exact_payment(
+                (older_value, newer_value, payment) in arb_exact_payment(),
+                ironwood_value in (1..=*SMALL_VALUES.start()).prop_map(Zatoshis::const_from_u64),
+            ) {
+                let ironwood_id = SMALL_NOTE_COUNT + SAPLING_SPENDS_WITHIN_LIMIT as u32;
+                let notes = exact_payment_notes(ShieldedPool::Sapling, older_value, newer_value)
+                    .chain([(ShieldedPool::Ironwood, ironwood_id, ironwood_value)])
+                    .collect::<Vec<_>>();
+                let wallet = FixedNotes::new(&notes).with_selection_limit(LIMITED_SELECTION_LIMIT);
+                let exp_spent = newer_note_ids().collect::<BTreeSet<_>>();
+
+                let proposal = propose_at(&wallet, payment, NetworkUpgrade::Nu7);
+
+                let spent = spent_ids(&proposal.unwrap()).into_iter().collect::<BTreeSet<_>>();
+                prop_assert_eq!(spent, exp_spent);
+            }
+
+            /// A selection within the limits prices notes with the fee rule of the change
+            /// strategy, so notes that are economic under that rule stay selectable.
+            #[cfg(feature = "non-standard-fees")]
+            #[test]
+            fn a_selection_beyond_a_limit_uses_the_fee_rule_of_the_strategy(
+                shortfall_fees in RAW_REACH_SHORTFALL_FEES,
+            ) {
+                /// The marginal fee of the fee rule: less than the standard one.
+                const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(100);
+                /// The value of the newer notes: above `MARGINAL_FEE` and below the standard
+                /// marginal fee.
+                const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(750);
+                /// The value of the older notes: less than `NOTE_VALUE` by more than the payment
+                /// leaves the newer notes after their fees.
+                const OLDER_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(600);
+                let fee_rule = Zip317FeeRule::non_standard(
+                    MARGINAL_FEE,
+                    GRACE_ACTIONS,
+                    P2PKH_STANDARD_INPUT_SIZE,
+                    P2PKH_STANDARD_OUTPUT_SIZE,
+                )
+                .unwrap();
+                let change_strategy = SingleOutputChangeStrategy::new(
+                    fee_rule,
+                    None,
+                    ShieldedPool::Sapling,
+                    DustOutputPolicy::default(),
+                );
+                // `SAPLING_SPENDS_WITHIN_LIMIT` newer notes pay the payment and their fees, and as
+                // many older notes do not, so the oldest-first selection breaks the limit.
+                let newer_net = (NOTE_VALUE - MARGINAL_FEE).unwrap();
+                let payment = ((newer_net * SAPLING_SPENDS_WITHIN_LIMIT).unwrap()
+                    - (MARGINAL_FEE * shortfall_fees).unwrap())
+                .unwrap();
+                let notes = (0..SMALL_NOTE_COUNT)
+                    .map(|id| (ShieldedPool::Sapling, id, OLDER_NOTE_VALUE))
+                    .chain(newer_note_ids().map(|id| (ShieldedPool::Sapling, id, NOTE_VALUE)))
+                    .collect::<Vec<_>>();
+                let wallet = FixedNotes::new(&notes).with_selection_limit(LIMITED_SELECTION_LIMIT);
+
+                let proposal = propose_with(
+                    &wallet,
+                    payment,
+                    NetworkUpgrade::Nu7,
+                    &SpendPolicy::default(),
+                    &change_strategy,
+                );
+
+                let proposal = proposal.unwrap();
+                prop_assert!(proposal.check_shielded_action_limits(&Network::TestNetwork).is_ok());
+            }
+
+            #[test]
+            fn before_nu7_the_selection_of_the_source_is_kept(
+                pool in arb_pool(),
+                (small_value, payment, large_values) in arb_payment_and_notes(),
+            ) {
+                let wallet = wallet(pool, small_value, &large_values);
+
+                let proposal = propose_at(&wallet, payment, NetworkUpgrade::Nu6_3);
+
+                let spent = spent_ids(&proposal.unwrap());
+                prop_assert!(spent.iter().all(|id| *id < SMALL_NOTE_COUNT));
+                prop_assert!(spent.len() > GLOBAL_SHIELDED_BUDGET);
+            }
+
+            #[test]
+            fn a_payment_that_only_too_many_notes_cover_is_rejected(
+                pool in arb_pool(),
+                (small_value, payment, _) in arb_payment_and_notes(),
+            ) {
+                let wallet = wallet(pool, small_value, &[]);
+
+                let proposal = propose_at(&wallet, payment, NetworkUpgrade::Nu7);
+
+                assert_matches!(
+                    proposal,
+                    Err(InputSelectorError::Proposal(ProposalError::ShieldedActionLimitExceeded(_)))
+                );
+            }
+        }
+
+        #[test]
+        fn a_large_mixed_lock_scope_bounds_shape_checks() {
+            const UNLOCKED_NOTES: u32 = 4_000;
+            const LOCKED_VALUE: Zatoshis = Zatoshis::const_from_u64(300_000);
+            const UNLOCKED_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            let cap = SAPLING_BLOCK_IO_LIMIT - SAPLING_PAYMENT_OUTPUTS as usize;
+            let exp_locked_count = cap - 2;
+            let target = ((LOCKED_VALUE * exp_locked_count).unwrap() + UNLOCKED_VALUE).unwrap();
+            let locked = (0..cap as u32).collect::<BTreeSet<_>>();
+            let notes = locked
+                .iter()
+                .map(|&id| (ShieldedPool::Sapling, id, LOCKED_VALUE))
+                .chain(
+                    (cap as u32..cap as u32 + UNLOCKED_NOTES)
+                        .map(|id| (ShieldedPool::Sapling, id, UNLOCKED_VALUE)),
+                )
+                .collect::<Vec<_>>();
+            let pools = [ShieldedPool::Sapling];
+            let candidates = FixedNotes::new(&notes)
+                .select_spendable_notes(
+                    ACCOUNT,
+                    TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                    &pools,
+                    TargetHeight::from(BlockHeight::from_u32(1)),
+                    ConfirmationsPolicy::default(),
+                    &[],
+                    LockFilter::Policy(&LockedInputPolicy::Exclude),
+                )
+                .unwrap();
+
+            let mut shape_checks = 0;
+            let (selection, reached) = select_within_action_limits::<_, BalanceError>(
+                &candidates,
+                |_| false,
+                &pools,
+                Some(&locked),
+                target,
+                ReplacementSearch::AtActionLimit,
+                |spends| {
+                    shape_checks += 1;
+                    Ok(spends[pool_index(ShieldedPool::Sapling)] <= cap)
+                },
+            )
+            .unwrap();
+
+            assert!(reached);
+            assert_eq!(selection.total_value().unwrap(), target);
+            assert_eq!(
+                selection
+                    .sapling()
+                    .iter()
+                    .filter(|note| locked.contains(note.internal_note_id()))
+                    .count(),
+                exp_locked_count,
+            );
+            // At most `cap` attempts, with one check per accepted spend and at most one
+            // rejection per attempt: subsequent notes cannot change that rejected shape.
+            assert!(shape_checks <= cap * (cap + 1), "{shape_checks} checks");
+        }
+
+        /// The largest number of notes that the oracle of the selection enumerates the subsets of.
+        const MAX_ENUMERATED_NOTES: usize = 10;
+        /// The largest spend count per pool that the linear limits admit.
+        const MAX_POOL_CAP: usize = 4;
+        /// The largest total spend count that the linear limits admit.
+        const MAX_GLOBAL_CAP: usize = 6;
+        /// The largest value of a note of the enumerated sets.
+        const MAX_NOTE_VALUE: u64 = 10_000;
+        /// More than the value of any enumerated set.
+        const MAX_TARGET: u64 = MAX_ENUMERATED_NOTES as u64 * MAX_NOTE_VALUE + 1;
+
+        /// The shielded pools that a wallet can hold notes in.
+        fn all_pools() -> Vec<ShieldedPool> {
+            #[cfg(feature = "orchard")]
+            return vec![
+                ShieldedPool::Sapling,
+                ShieldedPool::Orchard,
+                ShieldedPool::Ironwood,
+            ];
+            #[cfg(not(feature = "orchard"))]
+            return vec![ShieldedPool::Sapling];
+        }
+
+        /// At most `MAX_ENUMERATED_NOTES` notes in any of the pools, with distinct ids.
+        fn arb_small_note_set() -> impl Strategy<Value = Vec<(ShieldedPool, u32, Zatoshis)>> {
+            prop::collection::vec(
+                (prop::sample::select(all_pools()), 1..=MAX_NOTE_VALUE),
+                0..=MAX_ENUMERATED_NOTES,
+            )
+            .prop_map(|notes| {
+                notes
+                    .into_iter()
+                    .zip(0u32..)
+                    .map(|((pool, value), id)| (pool, id, Zatoshis::const_from_u64(value)))
+                    .collect()
+            })
+        }
+
+        proptest! {
+            #[test]
+            fn a_single_pool_greedy_prefix_covers_zip317_fees_with_the_fewest_spends(
+                values in prop::collection::vec(1..=MAX_NOTE_VALUE, 0..=MAX_ENUMERATED_NOTES),
+                cap in 0..=MAX_ENUMERATED_NOTES,
+                payment in 1..=MAX_TARGET,
+            ) {
+                let params = Network::TestNetwork;
+                let nu7 = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+                let fee_rule = Zip317FeeRule::standard();
+                let dust_floor = marginal_fee(&params, nu7).into_u64();
+                let targets = (0..=cap)
+                    .map(|count| {
+                        let fee = fee_rule
+                            .fee_required(&params, nu7, [], [], count, SAPLING_PAYMENT_OUTPUTS as usize, 0, 0)
+                            .unwrap();
+                        payment + fee.into_u64()
+                    })
+                    .collect::<Vec<_>>();
+                let dust_feasible = |change: u64| change == 0 || change >= dust_floor;
+                let pools = [ShieldedPool::Sapling];
+                let notes = values
+                    .iter()
+                    .zip(0u32..)
+                    .map(|(&value, id)| (ShieldedPool::Sapling, id, Zatoshis::const_from_u64(value)))
+                    .collect::<Vec<_>>();
+                let candidates = FixedNotes::new(&notes)
+                    .select_spendable_notes(
+                        ACCOUNT,
+                        TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                        &pools,
+                        TargetHeight::from(nu7),
+                        ConfirmationsPolicy::default(),
+                        &[],
+                        LockFilter::Policy(&LockedInputPolicy::Exclude),
+                    )
+                    .unwrap();
+
+                // Use an unreachable target to obtain all greedy prefixes, without swaps.
+                let (selection, _) = select_within_action_limits::<_, BalanceError>(
+                    &candidates,
+                    |_| false,
+                    &pools,
+                    None,
+                    Zatoshis::const_from_u64(MAX_TARGET),
+                    ReplacementSearch::AtActionLimit,
+                    |spends| Ok(spends[pool_index(ShieldedPool::Sapling)] <= cap),
+                )
+                .unwrap();
+                let prefix_values = selection.sapling().iter().scan(0u64, |total, note| {
+                    *total += note.note_value().unwrap().into_u64();
+                    Some(*total)
+                });
+                let prefix_change = std::iter::once(0)
+                    .chain(prefix_values)
+                    .zip(&targets)
+                    .map(|(total, &target)| total.checked_sub(target))
+                    .collect::<Vec<_>>();
+
+                let mut exp_fewest_covering = None;
+                let mut exp_fewest_feasible = None;
+                for subset in 0u32..1 << values.len() {
+                    let count = subset.count_ones() as usize;
+                    let Some(&target) = targets.get(count) else {
+                        continue;
+                    };
+                    let total = values
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| subset & (1 << index) != 0)
+                        .map(|(_, value)| value)
+                        .sum::<u64>();
+                    if let Some(change) = total.checked_sub(target) {
+                        exp_fewest_covering = Some(exp_fewest_covering.map_or(count, |k: usize| k.min(count)));
+                        if dust_feasible(change) {
+                            exp_fewest_feasible = Some(exp_fewest_feasible.map_or(count, |k: usize| k.min(count)));
+                        }
+                        // If a subset leaves non-dust change, the same-length greedy prefix does too.
+                        if change >= dust_floor {
+                            prop_assert!(prefix_change[count].is_some_and(|greedy| greedy >= dust_floor));
+                        }
+                    }
+                }
+
+                let fewest_covering = prefix_change.iter().position(Option::is_some);
+                prop_assert_eq!(fewest_covering, exp_fewest_covering);
+                // Exact alternatives can leave a dust remainder in the greedy prefix.
+                // The fee-covering minimum is also the dust-feasible minimum if it passes the dust check.
+                if let Some(count) = fewest_covering
+                    && prefix_change[count].is_some_and(dust_feasible)
+                {
+                    prop_assert_eq!(Some(count), exp_fewest_feasible);
+                }
+            }
+
+            #[test]
+            fn under_linear_limits_the_selection_reaches_the_target_if_any_selection_does(
+                notes in arb_small_note_set(),
+                caps in prop::array::uniform3(0..=MAX_POOL_CAP),
+                global_cap in 0..=MAX_GLOBAL_CAP,
+                target in (0..=MAX_TARGET).prop_map(Zatoshis::const_from_u64),
+            ) {
+                let wallet = FixedNotes::new(&notes);
+                let pools = all_pools();
+                let candidates = wallet
+                    .select_spendable_notes(
+                        ACCOUNT,
+                        TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                        &pools,
+                        TargetHeight::from(BlockHeight::from_u32(1)),
+                        ConfirmationsPolicy::default(),
+                        &[],
+                        LockFilter::Policy(&LockedInputPolicy::Exclude),
+                    )
+                    .unwrap();
+                let fits_counts = |spends: &PoolCounts| {
+                    spends.iter().zip(caps).all(|(count, cap)| *count <= cap)
+                        && spends.iter().sum::<usize>() <= global_cap
+                };
+                // Whether some selection of the notes fits the limits and reaches the target.
+                let exp_reachable = (0u32..1 << notes.len()).any(|subset| {
+                    let chosen = notes
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| subset & (1 << index) != 0);
+                    let mut spends = PoolCounts::default();
+                    let mut total = 0u64;
+                    for (_, (pool, _, value)) in chosen {
+                        spends[pool_index(*pool)] += 1;
+                        total += value.into_u64();
+                    }
+                    fits_counts(&spends) && total >= target.into_u64()
+                });
+
+                let (selection, reached) = select_within_action_limits::<_, BalanceError>(
+                    &candidates,
+                    |_| false,
+                    &pools,
+                    None,
+                    target,
+                    ReplacementSearch::AtActionLimit,
+                    |spends| Ok(fits_counts(spends)),
+                )
+                .unwrap();
+
+                let mut spends = PoolCounts::default();
+                spends[pool_index(ShieldedPool::Sapling)] = selection.sapling().len();
+                #[cfg(feature = "orchard")]
+                {
+                    spends[pool_index(ShieldedPool::Orchard)] = selection.orchard().len();
+                    spends[pool_index(ShieldedPool::Ironwood)] = selection.ironwood().len();
+                }
+                prop_assert!(fits_counts(&spends));
+                prop_assert_eq!(reached, exp_reachable);
+                prop_assert_eq!(selection.total_value().unwrap() >= target, exp_reachable);
+            }
+
+        }
     }
 
     /// The scenario in which the change from the preferred pool's note alone would be dust, so

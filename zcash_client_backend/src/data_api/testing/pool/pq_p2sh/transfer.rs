@@ -20,6 +20,7 @@ use zcash_protocol::{
     consensus::{NetworkUpgrade, Parameters as _},
     local_consensus::LocalNetwork,
     value::Zatoshis,
+    zip218::SAPLING_BLOCK_IO_LIMIT,
 };
 
 use crate::{
@@ -70,6 +71,12 @@ const SAPLING_ALL: PqTransferSources = PqTransferSources::new(None, ALL, None, N
 const LEGACY_ALL: PqTransferSources = PqTransferSources::new(ALL, None, None, None);
 
 fn transfer_network(nu8: bool) -> LocalNetwork {
+    transfer_network_with(nu8, false)
+}
+
+/// The network of [`transfer_network`], on which NU7 also activates, one block before NU8, if
+/// `nu7` is true.
+fn transfer_network_with(nu8: bool, nu7: bool) -> LocalNetwork {
     let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
     let overwinter = default_network
         .activation_height(NetworkUpgrade::Overwinter)
@@ -84,6 +91,9 @@ fn transfer_network(nu8: bool) -> LocalNetwork {
         (NetworkUpgrade::Nu6_2, sapling + 1),
         (NetworkUpgrade::Nu6_3, sapling + 2),
     ];
+    if nu7 {
+        upgrades.push((NetworkUpgrade::Nu7, sapling + 3));
+    }
     if nu8 {
         upgrades.push((NetworkUpgrade::Nu8, sapling + 4));
     }
@@ -96,10 +106,20 @@ fn funded_wallet<Dsf: DataStoreFactory, C: TestCache>(
     nu8: bool,
     sapling_values: &[Zatoshis],
 ) -> (TransferWallet<Dsf, C>, OutputRef) {
+    funded_wallet_on(dsf, cache, transfer_network(nu8), sapling_values)
+}
+
+/// The wallet of [`funded_wallet`], on `network`.
+fn funded_wallet_on<Dsf: DataStoreFactory, C: TestCache>(
+    dsf: Dsf,
+    cache: C,
+    network: LocalNetwork,
+    sapling_values: &[Zatoshis],
+) -> (TransferWallet<Dsf, C>, OutputRef) {
     let mut st = TestBuilder::new()
         .with_data_store_factory(dsf)
         .with_block_cache(cache)
-        .with_network(transfer_network(nu8))
+        .with_network(network)
         .with_account_from_sapling_activation(BlockHash([0; 32]))
         .build();
     let ufvk = st
@@ -517,4 +537,74 @@ pub fn transfer_to_account_pq_combined_size_cap(dsf: impl DataStoreFactory, cach
             if first.outpoint() == high.outpoint() && second.outpoint() == small.outpoint()
     );
     snapshots.assert_snapshots_consumed();
+}
+
+/// Checks that a quote and a proposal that spend more notes than the ZIP 218 shielded action
+/// limits admit in one transaction are rejected.
+pub fn transfer_to_account_pq_beyond_the_action_limits(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    /// More Sapling notes than the Sapling limit admits spends of in one transaction.
+    const NOTE_COUNT: usize = SAPLING_BLOCK_IO_LIMIT + 1;
+    let network = transfer_network_with(true, true);
+    let (mut st, _) = funded_wallet_on(dsf, cache, network, &[NOTE_VALUE; NOTE_COUNT]);
+    let account = st.test_account().unwrap().id();
+    provision(st.wallet_mut(), account);
+    let chain = *st.network();
+    let policy = ConfirmationsPolicy::MIN;
+
+    let quote = quote_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy);
+    let proposal = propose_move_to_pq_receiver(st.wallet(), &chain, account, SAPLING_ALL, policy);
+
+    assert_matches!(
+        quote,
+        Err(Error::Proposal(ProposalError::ShieldedActionLimitExceeded(
+            _
+        )))
+    );
+    assert_matches!(
+        proposal,
+        Err(Error::Proposal(ProposalError::ShieldedActionLimitExceeded(
+            _
+        )))
+    );
+}
+
+/// An exact source can use a newer note when the oldest notes exceed the action limits.
+pub fn transfer_to_account_pq_reselects_exact_sources(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    const OLD_NOTE_COUNT: usize = SAPLING_BLOCK_IO_LIMIT + 1;
+    const OLD_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+    let requested = (OLD_NOTE_VALUE * OLD_NOTE_COUNT as u64).unwrap();
+    let mut values = vec![OLD_NOTE_VALUE; OLD_NOTE_COUNT];
+    values.push(requested);
+    let network = transfer_network_with(true, true);
+    let (mut st, _) = funded_wallet_on(dsf, cache, network, &values);
+    let account = st.test_account().unwrap().id();
+    provision(st.wallet_mut(), account);
+    let policy = ConfirmationsPolicy::MIN;
+    let exact_sapling = Some(PqTransferAmount::Exact(requested));
+    let exact_ironwood = Some(PqTransferAmount::Exact((NOTE_VALUE - PAYMENT).unwrap()));
+    for (ironwood, exp_change) in [(None, Zatoshis::ZERO), (exact_ironwood, PAYMENT)] {
+        let sources = PqTransferSources::new(None, exact_sapling, None, ironwood);
+        let quote = quote_move_to_pq_receiver(st.wallet(), &network, account, sources, policy);
+        let proposal = propose_move_to_pq_receiver(st.wallet(), &network, account, sources, policy)
+            .expect("a single newer Sapling note covers the exact source amount");
+        let step = proposal.steps().first();
+        let exp_fee = quote.unwrap();
+        let exp_paid = ((requested
+            + ironwood.map_or(Zatoshis::ZERO, |_| (NOTE_VALUE - PAYMENT).unwrap()))
+        .unwrap()
+            - exp_fee)
+            .unwrap();
+
+        assert_eq!(step.input_count_in_pool(PoolType::SAPLING), 1);
+        assert_eq!(step.balance().fee_required(), exp_fee);
+        assert_eq!(step.balance().total(), (exp_fee + exp_change).unwrap());
+        assert_eq!(step.transaction_request().total().unwrap(), Some(exp_paid));
+        assert!(proposal.check_shielded_action_limits(&network).is_ok());
+    }
 }

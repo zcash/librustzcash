@@ -992,6 +992,7 @@ where
     let version = proposed_version.or(proposal.proposed_version());
     let proposal = proposal.with_proposed_version(version);
     proposal.check_transaction_size(params)?;
+    proposal.check_shielded_action_limits(params)?;
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
         lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
@@ -1237,6 +1238,7 @@ where
         memo,
         locked_input_policy,
     )?;
+    proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -1306,6 +1308,7 @@ where
         .map_err(Error::from)?;
 
     proposal.check_transaction_size(params)?;
+    proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -1566,6 +1569,7 @@ where
     }
 
     proposal.check_transaction_size(params)?;
+    proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -2065,6 +2069,7 @@ where
     // proposal from a third-party input selector or a deserialized proposal that
     // bypassed the `propose_*` wrappers cannot reach the expensive proving path.
     proposal.check_transaction_size(params)?;
+    proposal.check_shielded_action_limits(params)?;
 
     if let Some(expiry_height) = expiry_height {
         let min_target_height = BlockHeight::from(proposal.min_target_height());
@@ -3876,6 +3881,7 @@ where
 
     // Defense-in-depth: reject oversized proposals at the build entry point.
     proposal.check_transaction_size(params)?;
+    proposal.check_shielded_action_limits_with_padding(params, orchard_pool_padding)?;
 
     let fee_rule = proposal.fee_rule();
     let min_target_height = proposal.min_target_height();
@@ -5697,7 +5703,100 @@ mod tests {
     };
 
     #[cfg(all(feature = "transparent-inputs", feature = "pczt"))]
-    use crate::util::testing::FixedClock;
+    use {
+        crate::util::testing::FixedClock,
+        zcash_primitives::transaction::fees::transparent::{InputSize, standard_p2pkh_input_size},
+        zcash_protocol::zip218::GLOBAL_SHIELDED_BUDGET,
+    };
+
+    #[cfg(feature = "pczt")]
+    #[test]
+    fn pczt_checks_the_orchard_padding_requested_by_the_caller() {
+        const PADDED_ORCHARD_ACTIONS: u8 = 3;
+        const IRONWOOD_OUTPUTS: usize = GLOBAL_SHIELDED_BUDGET - 2;
+        const CHANGE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+        let params = Network::TestNetwork;
+        let nu7 = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+        let usk = UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
+        let account_id = 0;
+        let mut wallet = MockWalletDb::from_account_ufvks(
+            params,
+            [(account_id, usk.to_unified_full_viewing_key())],
+        );
+        let fee_rule = StandardFeeRule::Zip317;
+        let input_size = [InputSize::Legacy(standard_p2pkh_input_size(TxVersion::V6))];
+        let fee = fee_rule
+            .fee_required(
+                &params,
+                nu7,
+                input_size,
+                [],
+                0,
+                0,
+                usize::from(PADDED_ORCHARD_ACTIONS),
+                IRONWOOD_OUTPUTS,
+            )
+            .unwrap();
+        let value = ((CHANGE_VALUE * IRONWOOD_OUTPUTS).unwrap() + fee).unwrap();
+        let (address, _) = usk.default_transparent_address();
+        let coin = TxOut::new(value, address.script().into());
+        let input = WalletTransparentOutput::from_parts(
+            OutPoint::new([0; 32], 0),
+            coin,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut change = vec![ChangeValue::ironwood(CHANGE_VALUE, None); IRONWOOD_OUTPUTS];
+        // A zero-valued Orchard output requires a bundle without crossing the turnstile.
+        change.push(ChangeValue::orchard(Zatoshis::ZERO, None));
+        let balance = TransactionBalance::new(change, fee).unwrap();
+        let proposal = Proposal::<_, u32>::single_step(
+            TransactionRequest::empty(),
+            BTreeMap::new(),
+            vec![input],
+            None,
+            nu7 - 1,
+            balance,
+            fee_rule,
+            TargetHeight::from(nu7),
+            ConfirmationsPolicy::MIN,
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(proposal.check_shielded_action_limits(&params).is_ok());
+
+        let padding = BundlePadding {
+            bundle_required: false,
+            pad_to_minimum: Some(PADDED_ORCHARD_ACTIONS),
+        };
+        let clock = FixedClock::new(SystemTime::UNIX_EPOCH);
+        let mut rng = ChaChaRng::seed_from_u64(0);
+        let result = create_pczt_from_proposal::<_, _, Infallible, _, Infallible, _>(
+            &mut wallet,
+            &params,
+            &clock,
+            &mut rng,
+            account_id,
+            OvkPolicy::Sender,
+            &proposal,
+            None,
+            padding,
+        );
+
+        let exp_orchard_actions = usize::from(PADDED_ORCHARD_ACTIONS);
+        assert_matches::assert_matches!(
+            result,
+            Err(Error::Proposal(ProposalError::ShieldedActionLimitExceeded(exceeded))) => {
+                assert_eq!(exceeded.counts().orchard_actions(), exp_orchard_actions);
+                assert_eq!(exceeded.counts().ironwood_actions(), IRONWOOD_OUTPUTS);
+            }
+        );
+    }
 
     #[cfg(feature = "transparent-inputs")]
     #[test]

@@ -10,22 +10,35 @@ use std::convert::Infallible;
 use assert_matches::assert_matches;
 use proptest::prelude::{Just, Strategy, prop_oneof};
 
-use zcash_protocol::{PoolType, TxId, consensus::BlockHeight, value::Zatoshis};
+use zcash_primitives::block::BlockHash;
+use zcash_protocol::{
+    PoolType, TxId,
+    consensus::{BlockHeight, NetworkUpgrade, Parameters as _},
+    value::Zatoshis,
+    zip218::GLOBAL_SHIELDED_BUDGET,
+};
 use zip321::Payment;
 
 use crate::{
     data_api::{
-        self, Account as _, InputSource, OutputLockStore, WalletRead, WalletTest,
-        error::LockError,
-        testing::{DataStoreFactory, TestCache, single_output_change_strategy},
+        self, Account as _, InputSource, MaxSpendMode, OutputLockStore, TargetValue, WalletRead,
+        WalletTest,
+        error::{Error, LockError},
+        locking::LockRequest,
+        testing::{
+            AddressType, DataStoreFactory, FakeCompactOutput, TestBuilder, TestCache,
+            single_output_change_strategy,
+        },
         wallet::{
             ConfirmationsPolicy, TargetHeight,
             input_selection::{
                 GreedyInputSelector, LockFilter, LockedInputPolicy, NonEmptyBTreeSet, SpendPolicy,
             },
+            propose_send_max_transfer,
         },
     },
     fees::StandardFeeRule,
+    proposal::ProposalError,
     wallet::{LockOwner, OutputRef, OvkPolicy},
 };
 
@@ -34,7 +47,7 @@ use super::{ShieldedPoolTester, dsl::TestDsl};
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::{
-        data_api::{CoinbaseFilter, WalletWrite, testing::TestBuilder},
+        data_api::{CoinbaseFilter, WalletWrite},
         wallet::WalletTransparentOutput,
     },
     transparent::bundle::{OutPoint, TxOut},
@@ -42,7 +55,6 @@ use {
         address::TransparentReceiver,
         keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
     },
-    zcash_primitives::block::BlockHash,
 };
 
 pub fn spend_fails_on_locked_notes<T: ShieldedPoolTester>(
@@ -1333,4 +1345,77 @@ pub fn single_note_selection_honors_lock_tier_preference<T: ShieldedPoolTester>(
         newer_unlocked_value,
         "Exclude must never surface a locked note"
     );
+}
+
+/// Tests that a send-max proposal that breaks a ZIP 218 shielded action limit is rejected before
+/// its inputs are locked, so that its notes stay spendable.
+pub fn send_max_beyond_the_action_limits_locks_nothing<T: ShieldedPoolTester>(
+    ds_factory: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    /// More notes than any ZIP 218 limit admits spends of in one transaction.
+    const NOTE_COUNT: usize = GLOBAL_SHIELDED_BUDGET + 1;
+    const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+    /// The number of blocks for which the send-max proposal asks to lock its inputs.
+    const LOCK_BLOCKS: u32 = 10;
+    let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let sapling = default_network
+        .activation_height(NetworkUpgrade::Sapling)
+        .unwrap();
+    let network = default_network
+        .activating_through(NetworkUpgrade::Nu7, sapling)
+        .unwrap();
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(ds_factory)
+            .with_block_cache(cache)
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<T>();
+    let fvk = T::test_account_fvk(&st);
+    let outputs = (0..NOTE_COUNT)
+        .map(|_| FakeCompactOutput::new(&fvk, AddressType::DefaultExternal, NOTE_VALUE))
+        .collect::<Vec<_>>();
+    let (height, _, _) = st.generate_next_block_multi(&outputs);
+    st.scan_cached_blocks(height, 1);
+    let account = st.test_account().unwrap().id();
+    let network = *st.network();
+    let recipient = T::sk_default_address(&T::sk(&[0xf5; 32])).to_zcash_address(&network);
+    let lock = LockRequest::new(LockOwner::new([0x55; 32]), LOCK_BLOCKS);
+    let exp_spendable = (NOTE_VALUE * NOTE_COUNT).unwrap();
+
+    let result = propose_send_max_transfer::<_, _, _, Infallible>(
+        st.wallet_mut(),
+        &network,
+        account,
+        &[T::SHIELDED_PROTOCOL],
+        &StandardFeeRule::Zip317,
+        recipient,
+        None,
+        MaxSpendMode::Everything,
+        ConfirmationsPolicy::MIN,
+        &LockedInputPolicy::Exclude,
+        Some(lock),
+    );
+
+    assert_matches!(
+        result,
+        Err(Error::Proposal(ProposalError::ShieldedActionLimitExceeded(
+            _
+        )))
+    );
+    let spendable = st
+        .wallet()
+        .select_spendable_notes(
+            account,
+            TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+            &[T::SHIELDED_PROTOCOL],
+            TargetHeight::from(height + 1),
+            ConfirmationsPolicy::MIN,
+            &[],
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )
+        .unwrap();
+    assert_eq!(spendable.total_value().unwrap(), exp_spendable);
 }

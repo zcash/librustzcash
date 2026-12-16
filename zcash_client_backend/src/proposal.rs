@@ -16,6 +16,7 @@ use zcash_primitives::transaction::components::orchard::{
 };
 use zcash_primitives::transaction::{
     TxId, TxVersion,
+    builder::BundlePadding,
     components::sapling::{
         BUNDLE_OVERHEAD as SAPLING_BUNDLE_OVERHEAD, OUTPUT_DESCRIPTION_SIZE, SPEND_DESCRIPTION_SIZE,
     },
@@ -27,11 +28,13 @@ use zcash_protocol::{
     consensus::{self, BlockHeight, BranchId},
     constants::MAX_BLOCK_BYTES,
     value::Zatoshis,
+    zip218::{self, ShieldedCounts, ShieldedLimitExceeded},
 };
 use zip321::{TransactionRequest, Zip321Error};
 #[cfg(feature = "orchard")]
 use {
-    orchard::Proof, zcash_primitives::transaction::builder::BundlePadding,
+    orchard::{Proof, ValuePool},
+    zcash_primitives::transaction::components::orchard::bundle_version_for_branch,
     zcash_protocol::zip318::PoolMigrationConstants,
 };
 
@@ -40,6 +43,9 @@ use crate::{
     fees::TransactionBalance,
     wallet::{Note, OutputRef, ReceivedNote, WalletTransparentOutput},
 };
+
+#[cfg(feature = "orchard")]
+use crate::fees::orchard as orchard_fees;
 
 /// Errors that can occur in construction of a [`Step`].
 #[derive(Debug, Clone)]
@@ -226,6 +232,14 @@ pub enum ProposalError {
         #[cfg(feature = "orchard")]
         ironwood_input_count: usize,
     },
+    /// At a target height where NU7 is active, the transaction that a step describes exceeds a
+    /// shielded action limit of [ZIP 218], and so cannot be included in any block.
+    ///
+    /// A caller that receives this error must pay the amount in several smaller transactions,
+    /// or consolidate small notes first, so that each transaction spends fewer notes.
+    ///
+    /// [ZIP 218]: https://zips.z.cash/zip-0218#transactions-exceeding-a-block-limit
+    ShieldedActionLimitExceeded(ShieldedLimitExceeded),
 }
 
 impl Display for ProposalError {
@@ -439,6 +453,7 @@ impl Display for ProposalError {
                     "; reduce the payment amount or consolidate small notes before retrying."
                 )
             }
+            ProposalError::ShieldedActionLimitExceeded(exceeded) => write!(f, "{exceeded}"),
         }
     }
 }
@@ -723,11 +738,45 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         Ok(())
     }
 
+    /// Checks every step against the shielded action limits of [ZIP 218], if the limits apply
+    /// at the target height of the proposal: if NU7 is active there.
+    ///
+    /// Returns [`ProposalError::ShieldedActionLimitExceeded`] for the first step whose
+    /// transaction exceeds a limit, and [`ProposalError::IncompatibleTxVersion`] if the counts of
+    /// a step cannot form the bundles of the consensus branch; see [`Step::shielded_counts`].
+    /// This is called wherever [`Self::check_transaction_size`] is called.
+    ///
+    /// [ZIP 218]: https://zips.z.cash/zip-0218#transactions-exceeding-a-block-limit
+    pub fn check_shielded_action_limits<P: consensus::Parameters>(
+        &self,
+        params: &P,
+    ) -> Result<(), ProposalError> {
+        self.check_shielded_action_limits_with_padding(params, BundlePadding::DEFAULT)
+    }
+
+    pub(crate) fn check_shielded_action_limits_with_padding<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        orchard_padding: BundlePadding,
+    ) -> Result<(), ProposalError> {
+        let height = BlockHeight::from(self.min_target_height);
+        if !zip218::action_limits_apply(params, height) {
+            return Ok(());
+        }
+        let branch_id = BranchId::for_height(params, height);
+        let steps = self.steps();
+        for step in steps {
+            step.shielded_counts_with_padding(branch_id, orchard_padding, |reference| {
+                Self::resolve_prior_output_pool(steps, reference)
+            })?
+            .check_transaction_limits()
+            .map_err(ProposalError::ShieldedActionLimitExceeded)?;
+        }
+        Ok(())
+    }
+
     /// Resolves the pool of a prior-step output referenced by `s_ref`, by looking up
-    /// the referenced step in the proposal's step list. Shared by
-    /// [`estimated_serialized_size`](Self::estimated_serialized_size) and
-    /// [`check_transaction_size`](Self::check_transaction_size) to avoid duplicating the
-    /// `StepOutput`-to-`PoolType` resolution logic.
+    /// the referenced step in the proposal's step list.
     fn resolve_prior_output_pool(steps: &NonEmpty<Step<NoteRef>>, s_ref: &StepOutput) -> PoolType {
         let prior = &steps[s_ref.step_index()];
         match s_ref.output_index() {
@@ -1272,6 +1321,7 @@ impl<NoteRef> Step<NoteRef> {
             return BundlePadding::DEFAULT;
         };
 
+        let ironwood_spends = self.input_count_in_pool(PoolType::IRONWOOD);
         let real_outputs = self.output_count_in_pool(PoolType::IRONWOOD)
             + self.change_count_in_pool(PoolType::IRONWOOD);
         let target_actions = real_outputs + dummy_outputs.ironwood();
@@ -1280,9 +1330,7 @@ impl<NoteRef> Step<NoteRef> {
         // that, its real spends and outputs already force the required action count, so no floor
         // is needed.
         u8::try_from(target_actions).map_or(BundlePadding::UNPADDED, |minimum| BundlePadding {
-            bundle_required: target_actions > 0
-                && self.input_count_in_pool(PoolType::IRONWOOD) == 0
-                && real_outputs == 0,
+            bundle_required: target_actions > 0 && ironwood_spends == 0 && real_outputs == 0,
             pad_to_minimum: Some(minimum.max(1)),
         })
     }
@@ -1291,13 +1339,14 @@ impl<NoteRef> Step<NoteRef> {
     fn orchard_style_action_count(
         &self,
         pool_type: PoolType,
+        spends: usize,
         padding: BundlePadding,
         bundle_version: ::orchard::bundle::BundleVersion,
     ) -> Result<usize, &'static str> {
-        crate::fees::orchard::transactional_action_count(
+        orchard_fees::transactional_action_count(
             padding.bundle_type(),
             bundle_version,
-            self.input_count_in_pool(pool_type),
+            spends,
             self.output_count_in_pool(pool_type) + self.change_count_in_pool(pool_type),
         )
     }
@@ -1314,8 +1363,9 @@ impl<NoteRef> Step<NoteRef> {
     /// The caller must pass the same padding and version the transaction builder will be
     /// configured with, otherwise the count will not match the bundle that is built.
     /// [`bundle_version_for_branch`] returns the version applicable to a given consensus branch
-    /// and pool. The Orchard bundle is always padded to the default floor; only the Ironwood
-    /// bundle's padding varies, and [`Step::ironwood_bundle_padding`] derives it.
+    /// and pool. Standard transactions use [`BundlePadding::DEFAULT`] for Orchard; PCZT
+    /// creation accepts Orchard padding from the caller. [`Step::ironwood_bundle_padding`]
+    /// derives the Ironwood padding.
     ///
     /// A step describes a wallet spend, which is never a coinbase transaction, so this takes a
     /// [`BundlePadding`] rather than a full bundle type: coinbase construction is a property of the
@@ -1333,7 +1383,8 @@ impl<NoteRef> Step<NoteRef> {
         padding: BundlePadding,
         bundle_version: ::orchard::bundle::BundleVersion,
     ) -> Result<usize, &'static str> {
-        self.orchard_style_action_count(PoolType::ORCHARD, padding, bundle_version)
+        let spends = self.input_count_in_pool(PoolType::ORCHARD);
+        self.orchard_style_action_count(PoolType::ORCHARD, spends, padding, bundle_version)
     }
 
     /// Returns the number of actions the transaction builder will produce for this step's
@@ -1353,7 +1404,152 @@ impl<NoteRef> Step<NoteRef> {
         padding: BundlePadding,
         bundle_version: ::orchard::bundle::BundleVersion,
     ) -> Result<usize, &'static str> {
-        self.orchard_style_action_count(PoolType::IRONWOOD, padding, bundle_version)
+        let spends = self.input_count_in_pool(PoolType::IRONWOOD);
+        self.orchard_style_action_count(PoolType::IRONWOOD, spends, padding, bundle_version)
+    }
+
+    /// Returns the counts of the shielded components of the transaction that this step
+    /// describes, as [ZIP 218] counts them, for a transaction in the consensus branch
+    /// `branch_id`.
+    ///
+    /// The counts are those of the bundles that the transaction builder produces:
+    /// - the Sapling bundle with the padding of `sapling::builder::BundleType::DEFAULT`, counting
+    ///   the dummy Sapling outputs that the change strategy recorded;
+    /// - the Orchard bundle with [`BundlePadding::DEFAULT`];
+    /// - the Ironwood bundle with the padding of [`Step::ironwood_bundle_padding`].
+    ///
+    /// A step creates no Sprout JoinSplit.
+    /// This counts only direct inputs. Use [`Proposal::check_shielded_action_limits`] to
+    /// account for references to prior steps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProposalError::IncompatibleTxVersion`] if the Orchard or Ironwood spends and
+    /// outputs of the step cannot form a bundle of the version that `branch_id` uses for that
+    /// pool.
+    ///
+    /// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`BundlePadding::DEFAULT`]: Step"
+    )]
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "[`Step::ironwood_bundle_padding`]: Step"
+    )]
+    pub fn shielded_counts(&self, branch_id: BranchId) -> Result<ShieldedCounts, ProposalError> {
+        self.shielded_counts_with_padding(branch_id, BundlePadding::DEFAULT, |_| {
+            PoolType::Transparent
+        })
+    }
+
+    fn shielded_counts_with_padding(
+        &self,
+        branch_id: BranchId,
+        orchard_padding: BundlePadding,
+        resolve_prior_pool: impl Fn(&StepOutput) -> PoolType,
+    ) -> Result<ShieldedCounts, ProposalError> {
+        let spends = |pool| {
+            let pool = PoolType::Shielded(pool);
+            self.input_count_in_pool(pool)
+                + self
+                    .prior_step_inputs()
+                    .iter()
+                    .filter(|reference| resolve_prior_pool(reference) == pool)
+                    .count()
+        };
+        let outputs = |pool| {
+            let pool_type = PoolType::Shielded(pool);
+            self.output_count_in_pool(pool_type)
+                + self.change_count_in_pool(pool_type)
+                + if pool == ShieldedPool::Sapling {
+                    self.balance()
+                        .dummy_outputs()
+                        .map_or(0, |dummy| dummy.sapling())
+                } else {
+                    0
+                }
+        };
+        #[cfg(feature = "orchard")]
+        let ironwood_padding = self.ironwood_bundle_padding();
+        #[cfg(not(feature = "orchard"))]
+        let ironwood_padding = BundlePadding::DEFAULT;
+        Self::shielded_counts_for_shape(
+            branch_id,
+            spends,
+            outputs,
+            orchard_padding,
+            ironwood_padding,
+        )
+    }
+
+    /// Counts the padded bundles for the given spends, outputs, and padding policies.
+    /// `outputs` includes any explicitly requested dummy Sapling outputs.
+    pub(crate) fn shielded_counts_for_shape(
+        branch_id: BranchId,
+        spends: impl Fn(ShieldedPool) -> usize,
+        outputs: impl Fn(ShieldedPool) -> usize,
+        _orchard_padding: BundlePadding,
+        _ironwood_padding: BundlePadding,
+    ) -> Result<ShieldedCounts, ProposalError> {
+        let sapling_type = ::sapling::builder::BundleType::DEFAULT;
+        let incompatible = |_| ProposalError::IncompatibleTxVersion(branch_id);
+        let requested_sapling_spends = spends(ShieldedPool::Sapling);
+        let requested_sapling_outputs = outputs(ShieldedPool::Sapling);
+        let sapling_spends = sapling_type
+            .num_spends(requested_sapling_spends)
+            .map_err(incompatible)?;
+        let sapling_outputs = sapling_type
+            .num_outputs(requested_sapling_spends, requested_sapling_outputs)
+            .map_err(incompatible)?;
+
+        // A pool without a bundle version in `branch_id` can carry no spend or output.
+        #[cfg(feature = "orchard")]
+        let (orchard_actions, ironwood_actions) = {
+            let orchard_spends = spends(ShieldedPool::Orchard);
+            let ironwood_spends = spends(ShieldedPool::Ironwood);
+            let orchard_outputs = outputs(ShieldedPool::Orchard);
+            let ironwood_outputs = outputs(ShieldedPool::Ironwood);
+            let has_orchard_bundle = orchard_spends + orchard_outputs > 0;
+            let orchard_actions = match bundle_version_for_branch(branch_id, ValuePool::Orchard) {
+                Some(version) if has_orchard_bundle => orchard_fees::transactional_action_count(
+                    _orchard_padding.bundle_type(),
+                    version,
+                    orchard_spends,
+                    orchard_outputs,
+                )
+                .map_err(incompatible)?,
+                None if has_orchard_bundle => {
+                    return Err(ProposalError::IncompatibleTxVersion(branch_id));
+                }
+                Some(_) | None => 0,
+            };
+            let ironwood_actions = match bundle_version_for_branch(branch_id, ValuePool::Ironwood) {
+                Some(version) => orchard_fees::transactional_action_count(
+                    _ironwood_padding.bundle_type(),
+                    version,
+                    ironwood_spends,
+                    ironwood_outputs,
+                )
+                .map_err(incompatible)?,
+                None if ironwood_spends + ironwood_outputs > 0 => {
+                    return Err(ProposalError::IncompatibleTxVersion(branch_id));
+                }
+                None => 0,
+            };
+            (orchard_actions, ironwood_actions)
+        };
+        #[cfg(not(feature = "orchard"))]
+        let (orchard_actions, ironwood_actions) = (0, 0);
+
+        Ok(ShieldedCounts::new(
+            sapling_spends,
+            sapling_outputs,
+            orchard_actions,
+            ironwood_actions,
+            0,
+        ))
     }
 
     /// Returns a conservative upper-bound estimate of the serialized byte size of the
@@ -1803,6 +1999,7 @@ mod tests {
         consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters},
         constants::MAX_BLOCK_BYTES,
         value::{COIN, Zatoshis},
+        zip218::ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
         zip318::PoolMigrationConstants,
     };
     use zip321::{Payment, TransactionRequest};
@@ -2999,6 +3196,140 @@ mod tests {
                 proposal.input_count_in_pool(PoolType::IRONWOOD),
                 n_ironwood + m_ironwood
             );
+        }
+    }
+
+    /// The actions of an Orchard or Ironwood bundle with `spends` spends and no outputs, from
+    /// NU6.3: one action per spend, padded to the two actions of `BundlePadding::DEFAULT`.
+    fn spend_only_bundle_actions(spends: usize) -> usize {
+        /// The minimum number of actions in a padded Orchard-protocol bundle.
+        const PADDED_MINIMUM_ACTIONS: usize = 2;
+        if spends == 0 {
+            0
+        } else {
+            spends.max(PADDED_MINIMUM_ACTIONS)
+        }
+    }
+
+    /// A proposal with one step spending `orchard_spends` Orchard notes and `ironwood_spends`
+    /// Ironwood notes, with no outputs, at the activation height of `upgrade` on the test network.
+    fn spend_only_proposal(
+        orchard_spends: usize,
+        ironwood_spends: usize,
+        upgrade: NetworkUpgrade,
+    ) -> Proposal<(), u32> {
+        /// Every note of these proposals is worth one zatoshi; an action count does not depend
+        /// on note values.
+        const NOTE_VALUE: u64 = 1;
+        let notes =
+            orchard_and_ironwood_notes((orchard_spends, NOTE_VALUE), (ironwood_spends, NOTE_VALUE));
+        let step = step_with_notes(notes);
+        let height = Network::TestNetwork.activation_height(upgrade).unwrap();
+        Proposal::multi_step(
+            (),
+            TargetHeight::from(height),
+            ConfirmationsPolicy::default(),
+            NonEmpty::singleton(step),
+        )
+        .unwrap()
+    }
+
+    /// Spend counts that reach past the ZIP 218 limits.
+    fn arb_limit_spend_count() -> impl Strategy<Value = usize> {
+        0..=2 * zcash_protocol::zip218::GLOBAL_SHIELDED_BUDGET
+    }
+
+    #[test]
+    fn unpadded_orchard_can_fit_at_the_shielded_action_limit() {
+        const ORCHARD_SPENDS: usize = 1;
+        const IRONWOOD_SPENDS: usize =
+            zcash_protocol::zip218::GLOBAL_SHIELDED_BUDGET - ORCHARD_SPENDS;
+        let proposal = spend_only_proposal(ORCHARD_SPENDS, IRONWOOD_SPENDS, NetworkUpgrade::Nu7);
+        let params = Network::TestNetwork;
+
+        assert_matches::assert_matches!(
+            proposal.check_shielded_action_limits(&params),
+            Err(ProposalError::ShieldedActionLimitExceeded(_))
+        );
+        assert!(
+            proposal
+                .check_shielded_action_limits_with_padding(&params, BundlePadding::UNPADDED)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn zip218_counts_prior_step_shielded_payments_as_spends() {
+        const NOTE_VALUE: u64 = 1;
+        let params = Network::TestNetwork;
+        let height = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+        let prior = orchard_payment_step(PoolType::IRONWOOD, true).unwrap();
+        let prior_value = prior.transaction_request().total().unwrap().unwrap();
+        let direct_spends = ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT;
+        let notes = orchard_and_ironwood_notes((0, 0), (direct_spends, NOTE_VALUE));
+        let direct_value = Zatoshis::from_u64(direct_spends as u64 * NOTE_VALUE).unwrap();
+        let fee = (prior_value + direct_value).unwrap();
+        let prior_steps = [prior];
+        let spender = Step::from_parts(
+            &prior_steps,
+            TransactionRequest::empty(),
+            BTreeMap::new(),
+            vec![],
+            shielded_inputs_for(notes),
+            Some(height - 1),
+            vec![StepOutput::new(0, StepOutputIndex::Payment(0))],
+            TransactionBalance::new(vec![], fee).unwrap(),
+            false,
+            true,
+        )
+        .unwrap();
+        let [prior] = prior_steps;
+        let proposal = Proposal::multi_step(
+            (),
+            TargetHeight::from(height),
+            ConfirmationsPolicy::default(),
+            NonEmpty::from_vec(vec![prior, spender]).unwrap(),
+        )
+        .unwrap();
+        let exp_actions = direct_spends + 1;
+
+        assert_matches::assert_matches!(
+            proposal.check_shielded_action_limits(&params),
+            Err(ProposalError::ShieldedActionLimitExceeded(exceeded))
+                if exceeded.counts().ironwood_actions() == exp_actions
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn a_proposal_is_checked_against_the_zip218_limits_from_nu7(
+            orchard_spends in arb_limit_spend_count(),
+            ironwood_spends in arb_limit_spend_count(),
+        ) {
+            use zcash_protocol::zip218::{GLOBAL_SHIELDED_BUDGET, ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT};
+            let exp_orchard_actions = spend_only_bundle_actions(orchard_spends);
+            let exp_ironwood_actions = spend_only_bundle_actions(ironwood_spends);
+            let exp_within_limits = exp_orchard_actions <= ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
+                && exp_ironwood_actions <= ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
+                && exp_orchard_actions + exp_ironwood_actions <= GLOBAL_SHIELDED_BUDGET;
+            let at_nu7 = spend_only_proposal(orchard_spends, ironwood_spends, NetworkUpgrade::Nu7);
+            let before_nu7 =
+                spend_only_proposal(orchard_spends, ironwood_spends, NetworkUpgrade::Nu6_3);
+
+            let at_nu7_result = at_nu7.check_shielded_action_limits(&Network::TestNetwork);
+            let before_nu7_result =
+                before_nu7.check_shielded_action_limits(&Network::TestNetwork);
+
+            prop_assert!(before_nu7_result.is_ok());
+            match at_nu7_result {
+                Ok(()) => prop_assert!(exp_within_limits),
+                Err(ProposalError::ShieldedActionLimitExceeded(exceeded)) => {
+                    prop_assert!(!exp_within_limits);
+                    prop_assert_eq!(exceeded.counts().orchard_actions(), exp_orchard_actions);
+                    prop_assert_eq!(exceeded.counts().ironwood_actions(), exp_ironwood_actions);
+                }
+                Err(other) => prop_assert!(false, "unexpected error: {other}"),
+            }
         }
     }
 }

@@ -145,7 +145,7 @@ since Mermaid layout is hard to reason about in plain text.
 
 | Crate | Role |
 | --- | --- |
-| `zcash_protocol` | Constants, consensus parameters, bounded value types (`Zatoshis`, `ZatBalance`), memo types, `TxId`, pool identifiers, ZIP 318 parameters |
+| `zcash_protocol` | Constants, consensus parameters, bounded value types (`Zatoshis`, `ZatBalance`), memo types, `TxId`, pool identifiers, ZIP 218 shielded action limits, ZIP 318 parameters |
 | `zcash_transparent` | Transparent value-transfer protocol: addresses, scripts, inputs, outputs, bundles, the bundle builder; transparent PCZT support |
 | `zcash_primitives` | Transaction and block types and their encodings, transaction IDs and signature hashes, the transaction builder, fee rules, coinbase rules |
 | `zcash_proofs` | Sprout circuit and proofs; loading of the Sapling proving parameters |
@@ -282,6 +282,7 @@ Look first in the crate that provides each kind of item:
 | Amounts and their bounds: `Zatoshis`, `ZatBalance`, `COIN`, `MAX_MONEY` | `zcash_protocol::value` |
 | `TxId`, `PoolType`, `ShieldedPool`, memo types | `zcash_protocol` |
 | Transaction version numbers, version group IDs, SLIP 44 coin types | `zcash_protocol::constants` |
+| ZIP 218 shielded action limits (`GLOBAL_SHIELDED_BUDGET`, ...) | `zcash_protocol::zip218` |
 | ZIP 318 parameters (`DENOM_CAP`, `PREP_TX_ACTIONS`, ...) | `zcash_protocol::zip318` |
 | `CompactSize`, length-prefixed vectors, optional values | `zcash_encoding` |
 | String-encoding prefixes for addresses and Unified containers; Unified typecodes | `zcash_address::constants`, `zcash_address::unified` |
