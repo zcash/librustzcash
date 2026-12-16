@@ -762,6 +762,8 @@ pub(crate) mod tests {
         note::{Note, NoteVersion, RandomSeed, Rho},
         value::NoteValue,
     };
+    #[cfg(feature = "transparent-inputs")]
+    use proptest::test_runner::Config as ProptestConfig;
     use rusqlite::named_params;
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::{ShieldedPool, memo::MemoBytes};
@@ -1316,10 +1318,18 @@ pub(crate) mod tests {
         testing::pool::shield_transparent_to_pool_reads_source_list_as_set::<OrchardPoolTester>()
     }
 
+    /// The number of cases of the shielding model test for the Orchard pool. The model concerns
+    /// the transparent inputs, and the Sapling test runs the full number of cases, so the Orchard
+    /// test checks only that a shielding transaction to the Orchard pool satisfies the model.
+    #[cfg(feature = "transparent-inputs")]
+    const SHIELD_MODEL_ORCHARD_CASES: u32 = 16;
+
     #[test]
     #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_matches_model() {
-        testing::pool::shield_transparent_to_pool_matches_model::<OrchardPoolTester>()
+        testing::pool::shield_transparent_to_pool_matches_model::<OrchardPoolTester>(
+            ProptestConfig::with_cases(SHIELD_MODEL_ORCHARD_CASES),
+        )
     }
 
     #[test]
