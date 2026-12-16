@@ -15,6 +15,7 @@ use zcash_keys::{
 };
 use zcash_primitives::transaction::{
     TxVersion,
+    builder::BundlePadding,
     coinbase::is_coinbase,
     fees::{FeeRule, transparent::InputView},
 };
@@ -22,6 +23,7 @@ use zcash_protocol::{
     PoolType, ShieldedPool, TxId,
     consensus::{BlockHeight, BranchId, Parameters},
     value::{BalanceError, Zatoshis},
+    zip218,
 };
 use zip321::{Payment, TransactionRequest};
 
@@ -36,7 +38,7 @@ use crate::{
         zip317::Zip317FeeRule,
     },
     proposal::{
-        BundleSizeEstimate, Proposal, ProposalError, ShieldedInputs, TransactionSizeEstimate,
+        BundleSizeEstimate, Proposal, ProposalError, ShieldedInputs, Step, TransactionSizeEstimate,
     },
     wallet::{ReceivedNote, WalletTransparentOutput},
 };
@@ -45,10 +47,11 @@ use super::{
     ConfirmationsPolicy, ProposeSendMaxErrT, TargetHeight, check_shielding_complete,
     check_shielding_inputs_owned,
     input_selection::{
-        DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT, LockFilter, LockedInputPolicy, TransparentPayment,
-        cap_transparent_inputs, check_ephemeral_input_linkability, check_pq_payment_dust,
-        positive_payment_after_fee, pq_receivers_supported, shielded_fee_counts,
-        shielding_max_inputs,
+        DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT, LockFilter, LockedInputPolicy, PoolCounts,
+        ReplacementSearch, SHIELDED_POOLS, TransparentPayment, cap_transparent_inputs,
+        check_ephemeral_input_linkability, check_pq_payment_dust, pool_index,
+        positive_payment_after_fee, pq_receivers_supported, select_within_action_limits,
+        shielded_fee_counts, shielding_max_inputs,
     },
     transparent_spend_candidates,
 };
@@ -59,7 +62,6 @@ use {
         ironwood_bundle_version_for_height, orchard_bundle_version_for_height,
     },
     crate::fees::ChangeValue,
-    zcash_primitives::transaction::builder::BundlePadding,
 };
 
 const VERSION: TxVersion = TxVersion::V7;
@@ -197,8 +199,9 @@ where
 /// An exact legacy request returns [`ProposalError::PqTransferExactLegacyUnsupported`].
 /// [`ProposalError::PqTransferInsufficientSource`] reports a shortfall in a shielded pool when
 /// an exact amount is requested or the selection leaves economic notes behind in `Everything`
-/// mode. Other errors include insufficient block space, an unsupported source pool, an ephemeral
-/// address link, and the consensus and receiver checks of [`propose_move_to_pq_receiver`].
+/// mode. Other errors include exceeding a shielded action limit, insufficient block space,
+/// an unsupported source pool, an ephemeral address link, and the consensus and receiver checks
+/// of [`propose_move_to_pq_receiver`].
 pub fn quote_move_to_pq_receiver<DbT>(
     wallet_db: &DbT,
     params: &impl Parameters,
@@ -280,16 +283,97 @@ where
             return Err(ProposalError::PqTransferSourceUnsupported(pool).into());
         }
     }
-    let (sapling, sapling_change) = select_pool(ShieldedPool::Sapling, sources.sapling)?;
-    #[cfg(feature = "orchard")]
-    let (orchard, orchard_change) = select_pool(ShieldedPool::Orchard, sources.orchard)?;
-    #[cfg(feature = "orchard")]
-    let (ironwood, ironwood_change) = select_pool(ShieldedPool::Ironwood, sources.ironwood)?;
-    #[cfg(feature = "orchard")]
-    let change = (sapling_change + orchard_change + ironwood_change)
+    let source_amounts = [sources.sapling, sources.orchard, sources.ironwood];
+    let mut selected = [
+        select_pool(ShieldedPool::Sapling, sources.sapling)?,
+        select_pool(ShieldedPool::Orchard, sources.orchard)?,
+        select_pool(ShieldedPool::Ironwood, sources.ironwood)?,
+    ];
+    let note_count = |pool, notes: &ReceivedNotes<DbT::NoteRef>| match pool {
+        ShieldedPool::Sapling => notes.sapling().len(),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Orchard => notes.orchard().len(),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Ironwood => notes.ironwood().len(),
+        #[cfg(not(feature = "orchard"))]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => 0,
+    };
+    if zip218::action_limits_apply(params, height) {
+        let branch_id = BranchId::for_height(params, height);
+        let check_counts = |spends: &PoolCounts, has_change| {
+            Step::<DbT::NoteRef>::shielded_counts_for_shape(
+                branch_id,
+                |pool| spends[pool_index(pool)],
+                |pool| usize::from(has_change && pool == ShieldedPool::Ironwood),
+                BundlePadding::DEFAULT,
+                BundlePadding::DEFAULT,
+            )
+            .map(|counts| counts.check_transaction_limits())
+        };
+        let check_selection = |selection: &[(ReceivedNotes<DbT::NoteRef>, Zatoshis)]| {
+            check_counts(
+                &SHIELDED_POOLS.map(|pool| note_count(pool, &selection[pool_index(pool)].0)),
+                selection.iter().any(|(_, change)| change.is_positive()),
+            )
+        };
+        if let Err(exceeded) = check_selection(&selected)? {
+            // Keep all notes from All sources. For each Exact source, use the largest notes
+            // first to minimize spends, then look for less change at the same spend count.
+            // Allow for the possibility of zero change when selecting; check the combined
+            // budget again with every source and the actual change output before pricing.
+            let fixed_spends = SHIELDED_POOLS.map(|pool| {
+                let index = pool_index(pool);
+                if matches!(source_amounts[index], Some(PqTransferAmount::All(_))) {
+                    note_count(pool, &selected[index].0)
+                } else {
+                    0
+                }
+            });
+            for (pool, amount) in SHIELDED_POOLS.into_iter().zip(source_amounts) {
+                if let Some(PqTransferAmount::Exact(required)) = amount
+                    && required.is_positive()
+                {
+                    let candidates = wallet_db
+                        .select_spendable_notes(
+                            account,
+                            TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                            &[pool],
+                            target_height,
+                            confirmations_policy,
+                            &[],
+                            LockFilter::Policy(&LockedInputPolicy::Exclude),
+                        )
+                        .map_err(Error::DataSource)?;
+                    let (notes, reached) = select_within_action_limits::<_, PqTransferError<DbT>>(
+                        &candidates,
+                        |_| false,
+                        &[pool],
+                        None,
+                        required,
+                        ReplacementSearch::MinimizeChange,
+                        |spends| {
+                            let budgeted = std::array::from_fn(|i| fixed_spends[i] + spends[i]);
+                            Ok(check_counts(&budgeted, false)?.is_ok())
+                        },
+                    )?;
+                    if !reached {
+                        return Err(ProposalError::ShieldedActionLimitExceeded(exceeded).into());
+                    }
+                    let value = notes.total_value().map_err(Error::BalanceError)?;
+                    selected[pool_index(pool)] = (
+                        notes,
+                        (value - required).ok_or(Error::BalanceError(BalanceError::Underflow))?,
+                    );
+                }
+            }
+            check_selection(&selected)?.map_err(ProposalError::ShieldedActionLimitExceeded)?;
+        }
+    }
+    let change = selected
+        .iter()
+        .map(|(_, change)| *change)
+        .sum::<Option<_>>()
         .ok_or(Error::BalanceError(BalanceError::Overflow))?;
-    #[cfg(not(feature = "orchard"))]
-    let change = sapling_change;
     let has_change = change > Zatoshis::ZERO;
     if has_change {
         let can_receive = cfg!(feature = "orchard")
@@ -301,6 +385,9 @@ where
             return Err(ProposalError::PqTransferNoIronwoodReceiver.into());
         }
     }
+    let [(sapling, _), (orchard, _), (ironwood, _)] = selected;
+    #[cfg(not(feature = "orchard"))]
+    let _ = (orchard, ironwood);
     let shielded = ReceivedNotes::new(
         sapling.take_sapling(),
         #[cfg(feature = "orchard")]

@@ -929,6 +929,22 @@ pub(crate) mod tests {
                 BlockCache::new(),
             );
         }
+
+        #[test]
+        fn beyond_the_action_limits() {
+            transfer::transfer_to_account_pq_beyond_the_action_limits(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            );
+        }
+
+        #[test]
+        fn reselects_exact_sources() {
+            transfer::transfer_to_account_pq_reselects_exact_sources(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            );
+        }
     }
 
     #[test]

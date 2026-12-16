@@ -1237,6 +1237,7 @@ where
         memo,
         locked_input_policy,
     )?;
+    proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
