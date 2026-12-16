@@ -5477,9 +5477,49 @@ mod tests {
         );
     }
 
+    /// Checks that, at the chain tip under `confirmations_policy`, the wallet snapshot (the
+    /// balances of the wallet summary, without scan progress) reports `expected` as the
+    /// post-quantum balance of `account`, and that [`WalletRead::get_transparent_balances`]
+    /// reports `expected` as the balance of `receiver`.
+    ///
+    /// Precondition: `receiver` is the only post-quantum receiver of `account` that holds funds.
+    #[cfg(feature = "pq-transparent-tests")]
+    fn assert_pq_balance(
+        st: &TestStateT,
+        account: AccountUuid,
+        receiver: PqP2shReceiver,
+        confirmations_policy: ConfirmationsPolicy,
+        expected: Balance,
+        context: &str,
+    ) {
+        let snapshot = st
+            .wallet()
+            .db()
+            .get_wallet_snapshot(confirmations_policy)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            snapshot.account_balances()[&account].pq_balance(),
+            &expected,
+            "snapshot, {context}"
+        );
+        let per_receiver = st
+            .wallet()
+            .get_transparent_balances(account, next_height(st), confirmations_policy)
+            .unwrap();
+        assert_eq!(
+            per_receiver
+                .get(&TransparentReceiver::from(receiver))
+                .map(|(_, balance)| *balance),
+            Some(expected),
+            "receiver balance, {context}"
+        );
+    }
+
     /// A payment spends a third-party post-quantum coin only once the coin has the
     /// confirmations required of an untrusted output, although the policy permits
-    /// zero-confirmation shielding.
+    /// zero-confirmation shielding. Until then, the wallet summary and the receiver's balance
+    /// report the coin's value as pending spendability, and from then on as spendable.
     #[cfg(feature = "pq-transparent-tests")]
     #[test]
     fn zip333_payment_requires_untrusted_confirmations() {
@@ -5499,11 +5539,24 @@ mod tests {
         let confirmations = |fixture: &PqSpendFixture| {
             u32::from(next_height(&fixture.state)) - u32::from(mined_height)
         };
+        let paid_receiver = pq_receiver(&fixture.paid_key);
+        let mut pending = Balance::ZERO;
+        pending.add_pending_spendable_value(fixture.value).unwrap();
+        let mut spendable = Balance::ZERO;
+        spendable.add_spendable_value(fixture.value).unwrap();
 
         assert_eq!(confirmations(&fixture), 1);
         assert_matches!(
             fixture.propose(confirmations_policy),
             Err(Error::InsufficientFunds { .. })
+        );
+        assert_pq_balance(
+            &fixture.state,
+            fixture.account,
+            paid_receiver,
+            confirmations_policy,
+            pending,
+            "1 confirmation",
         );
 
         fixture
@@ -5514,9 +5567,25 @@ mod tests {
             fixture.propose(confirmations_policy),
             Err(Error::InsufficientFunds { .. })
         );
+        assert_pq_balance(
+            &fixture.state,
+            fixture.account,
+            paid_receiver,
+            confirmations_policy,
+            pending,
+            "untrusted - 1 confirmations",
+        );
 
         fixture.state.generate_and_scan_empty_blocks(1);
         assert_eq!(confirmations(&fixture), untrusted);
+        assert_pq_balance(
+            &fixture.state,
+            fixture.account,
+            paid_receiver,
+            confirmations_policy,
+            spendable,
+            "untrusted confirmations",
+        );
         let proposal = fixture
             .propose(confirmations_policy)
             .expect("the coin has the required confirmations");
@@ -5534,7 +5603,9 @@ mod tests {
 
     /// The change that the wallet sends to its own external post-quantum receiver is trusted: a
     /// payment gathers it once it has the confirmations required of a trusted output, which are
-    /// fewer than those required of the third-party coin that it spends.
+    /// fewer than those required of the third-party coin that it spends. Until then, the wallet
+    /// summary and the receiver's balance report its value as change pending confirmation, and
+    /// from then on as spendable.
     #[cfg(feature = "pq-transparent-tests")]
     #[test]
     fn zip333_own_change_is_spendable_at_trusted_depth() {
@@ -5573,7 +5644,13 @@ mod tests {
             .pq_output_index(1)
             .unwrap();
         let change = OutPoint::new(txid.into(), change_index);
-        let change_receiver = TransparentReceiver::from(pq_receiver(&fixture.change_key));
+        let change_value =
+            get_wallet_transparent_output(fixture.state.wallet().conn(), &params, &change, None)
+                .unwrap()
+                .unwrap()
+                .value();
+        let change_pq_receiver = pq_receiver(&fixture.change_key);
+        let change_receiver = TransparentReceiver::from(change_pq_receiver);
 
         let confirmations_policy = ConfirmationsPolicy::default();
         assert!(confirmations_policy.allow_zero_conf_shielding());
@@ -5581,7 +5658,18 @@ mod tests {
         let untrusted = u32::from(confirmations_policy.untrusted());
         assert!(trusted < untrusted);
         for confirmations in 1..=untrusted {
-            let target_height = TargetHeight::from(mined_height + confirmations);
+            // Moves the chain tip so that the next block gives the change `confirmations`
+            // confirmations.
+            fixture
+                .state
+                .wallet_mut()
+                .update_chain_tip(mined_height + (confirmations - 1))
+                .unwrap();
+            let target_height = next_height(&fixture.state);
+            assert_eq!(
+                target_height,
+                TargetHeight::from(mined_height + confirmations)
+            );
             let gathered = fixture
                 .state
                 .wallet()
@@ -5609,6 +5697,23 @@ mod tests {
                     .collect::<Vec<_>>(),
                 expected,
                 "{confirmations} confirmations"
+            );
+
+            let mut expected_balance = Balance::ZERO;
+            if confirmations >= trusted {
+                expected_balance.add_spendable_value(change_value).unwrap();
+            } else {
+                expected_balance
+                    .add_pending_change_value(change_value)
+                    .unwrap();
+            }
+            assert_pq_balance(
+                &fixture.state,
+                fixture.account,
+                change_pq_receiver,
+                confirmations_policy,
+                expected_balance,
+                &format!("{confirmations} confirmations"),
             );
         }
     }

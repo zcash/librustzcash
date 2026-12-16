@@ -60,8 +60,8 @@ use super::TestAccount;
 use crate::{
     data_api::{
         Account as _, AccountBalance, Balance, BlockMetadata, CoinbaseFilter, InputSource as _,
-        MaxSpendMode, ScannedBlock, TargetValue, TransactionExpiry, WalletRead, WalletTest as _,
-        WalletWrite,
+        MaxSpendMode, ScannedBlock, TargetValue, TransactionExpiry, TransactionStatus, WalletRead,
+        WalletTest as _, WalletWrite,
         chain::ChainState,
         testing::{
             AddressType, DataStoreFactory, ShieldedPool, TestBuilder, TestCache, TestState,
@@ -130,7 +130,9 @@ pub fn settle_payment_at<DSF>(
 }
 
 /// Checks whether the transparent balance of the given test `account` is as `expected`
-/// considering the `confirmations_policy`.
+/// considering the `confirmations_policy`, in the wallet summary and in the balance of `taddr`,
+/// which must be the only receiver of the account that holds transparent funds. Checks also that
+/// the outputs that a payment may spend sum to the spendable value.
 fn check_balance<DSF>(
     st: &TestState<impl TestCache, <DSF as DataStoreFactory>::DataStore, LocalNetwork>,
     account: &TestAccount<<DSF as DataStoreFactory>::Account>,
@@ -162,9 +164,8 @@ fn check_balance<DSF>(
             .get_transparent_balances(account.id(), target_height, confirmations_policy)
             .unwrap()
             .get(&(*taddr).into())
-            .cloned()
-            .map_or(Zatoshis::ZERO, |(_, b)| b.spendable_value()),
-        expected.total(),
+            .map_or(Balance::ZERO, |(_, b)| *b),
+        *expected,
     );
     assert_eq!(
         st.wallet()
@@ -172,7 +173,7 @@ fn check_balance<DSF>(
                 &(*taddr).into(),
                 target_height,
                 confirmations_policy,
-                SpendPurpose::Shielding,
+                SpendPurpose::Payment,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
             )
@@ -4499,6 +4500,11 @@ where
     // Mine the transaction; the change output should then be spendable at the change address.
     let (h, _) = st.generate_next_block_including(txid);
     st.scan_cached_blocks(h, 1);
+    // Scanning the block does not record this transparent-only transaction as mined, so the test
+    // sets its status; a payment spends the change only once it is mined.
+    st.wallet_mut()
+        .set_transaction_status(txid, TransactionStatus::Mined(h))
+        .unwrap();
 
     let mut expected_balance = Balance::ZERO;
     expected_balance
@@ -4556,13 +4562,14 @@ where
     assert_eq!(step.balance().proposed_change(), []);
 }
 
-/// A transparent output of the wallet in [`transparent_confirmations_apply_per_output`],
-/// together with the facts of the output that decide the confirmations it requires.
+/// A transparent output of the wallet that [`setup_confirmations_test_wallet`] builds, together
+/// with the facts of the output that decide the confirmations it requires.
 #[derive(Clone, Debug)]
 struct ConfirmationsTestCoin {
     name: &'static str,
     outpoint: OutPoint,
     value: Zatoshis,
+    receiver: TransparentReceiver,
     receiving_key_scope: zip32::Scope,
     mined_height: Option<BlockHeight>,
     tx_trusted: bool,
@@ -4590,28 +4597,61 @@ impl ConfirmationsTestCoin {
             false,
         ) == 0
     }
+
+    /// Returns whether this coin is change: the wallet sent it to itself, or received it at an
+    /// internal receiver. An explicit trust mark does not make a coin change.
+    fn is_change(&self) -> bool {
+        self.sent_by_wallet_to_self || self.receiving_key_scope == zip32::Scope::Internal
+    }
+
+    /// Adds the value of this coin to the field of `balance` that a balance at `target_height`
+    /// under `confirmations_policy` reports it in: spendable once a payment may spend it; until
+    /// then, change pending confirmation if it is change, and pending spendability otherwise.
+    fn add_expected_value(
+        &self,
+        balance: &mut Balance,
+        confirmations_policy: ConfirmationsPolicy,
+        target_height: TargetHeight,
+    ) {
+        if self.spendable(confirmations_policy, target_height, SpendPurpose::Payment) {
+            balance.add_spendable_value(self.value).unwrap();
+        } else if self.is_change() {
+            balance.add_pending_change_value(self.value).unwrap();
+        } else {
+            balance.add_pending_spendable_value(self.value).unwrap();
+        }
+    }
 }
 
-/// Verifies that the transparent selectors apply the confirmations rule of
-/// [`ConfirmationsPolicy::confirmations_until_spendable`] to each output, from the facts of that
-/// output, for payments and for shielding.
+/// Builds a wallet with a single account that holds one transparent coin of each kind that the
+/// confirmations rule distinguishes.
 ///
-/// The wallet holds:
+/// Inputs: the data store factory and the block cache.
+///
+/// Outputs: the test state, the account, its external and internal receivers, and its coins:
 /// - `self-sent`: an output at an external receiver of a transaction that spends an output of the
-///   account, which is trusted;
-/// - `internal`: an output at an internal receiver, which is trusted;
-/// - `marked`: an output of a transaction that the user marked as trusted;
+///   account, which is trusted change;
+/// - `internal`: an output at an internal receiver, which is trusted change;
+/// - `marked`: an output of a transaction that the user marked as trusted, which is not change;
 /// - `third-party`: the most valuable output, at an external receiver and mined last, which is
 ///   untrusted;
 /// - `early third-party`: an untrusted output mined first;
-/// - `unmined`: an untrusted output of an unmined transaction.
+/// - `unmined`: an untrusted output of an unmined transaction that never expires.
 ///
-/// At each depth from the last coin's block through past the untrusted requirement, under the
-/// default policy and under the same policy without the zero-confirmation shielding allowance,
-/// the test checks that each selector returns exactly the outputs that the rule permits, and that
-/// a value-targeted payment gather returns the most valuable permitted output, so that a more
-/// valuable output that the rule excludes neither counts toward the target nor displaces it.
-pub fn transparent_confirmations_apply_per_output<DSF>(dsf: DSF, cache: impl TestCache)
+/// The third-party coin's block is the chain tip. The account holds no other unspent transparent
+/// output, and every coin is worth more than the ZIP 317 marginal fee.
+///
+/// Side effects: None outside the returned test state.
+#[allow(clippy::type_complexity)]
+fn setup_confirmations_test_wallet<DSF>(
+    dsf: DSF,
+    cache: impl TestCache,
+) -> (
+    TestState<impl TestCache, <DSF as DataStoreFactory>::DataStore, LocalNetwork>,
+    <DSF as DataStoreFactory>::AccountId,
+    [TransparentReceiver; 2],
+    [ConfirmationsTestCoin; 6],
+)
 where
     DSF: DataStoreFactory,
 {
@@ -4631,15 +4671,19 @@ where
         st.scan_cached_blocks(height, 1);
         (OutPoint::new(txid.into(), 0), height, txid)
     };
-    let coin = |name, outpoint, value, receiving_key_scope, mined_height| ConfirmationsTestCoin {
-        name,
-        outpoint,
-        value,
-        receiving_key_scope,
-        mined_height,
-        tx_trusted: false,
-        sent_by_wallet_to_self: false,
-    };
+    let coin =
+        |name, outpoint, value, receiver: TransparentAddress, receiving_key_scope, mined_height| {
+            ConfirmationsTestCoin {
+                name,
+                outpoint,
+                value,
+                receiver: receiver.into(),
+                receiving_key_scope,
+                mined_height,
+                tx_trusted: false,
+                sent_by_wallet_to_self: false,
+            }
+        };
 
     let early_value = Zatoshis::const_from_u64(50_000);
     let (early_outpoint, early_height, _) = receive(&mut st, &[], external, early_value);
@@ -4679,6 +4723,7 @@ where
             "early third-party",
             early_outpoint,
             early_value,
+            external,
             zip32::Scope::External,
             Some(early_height),
         ),
@@ -4688,6 +4733,7 @@ where
                 "self-sent",
                 self_sent_outpoint,
                 self_sent_value,
+                external,
                 zip32::Scope::External,
                 Some(self_sent_height),
             )
@@ -4696,6 +4742,7 @@ where
             "internal",
             internal_outpoint,
             internal_value,
+            internal,
             zip32::Scope::Internal,
             Some(internal_height),
         ),
@@ -4705,6 +4752,7 @@ where
                 "marked",
                 marked_outpoint,
                 marked_value,
+                external,
                 zip32::Scope::External,
                 Some(marked_height),
             )
@@ -4713,6 +4761,7 @@ where
             "third-party",
             third_party_outpoint,
             third_party_value,
+            external,
             zip32::Scope::External,
             Some(third_party_height),
         ),
@@ -4720,21 +4769,47 @@ where
             "unmined",
             unmined_outpoint,
             unmined_value,
+            external,
             zip32::Scope::External,
             None,
         ),
     ];
+    let receivers = [
+        TransparentReceiver::from(external),
+        TransparentReceiver::from(internal),
+    ];
 
+    (st, account_id, receivers, coins)
+}
+
+/// Returns the policies under which the confirmations tests run: the default policy, and the same
+/// policy without the zero-confirmation shielding allowance.
+fn confirmations_test_policies() -> [ConfirmationsPolicy; 2] {
     let default_policy = ConfirmationsPolicy::default();
     assert!(default_policy.allow_zero_conf_shielding());
     let no_allowance_policy =
         ConfirmationsPolicy::new(default_policy.trusted(), default_policy.untrusted(), false)
             .unwrap();
-    let untrusted = u32::from(default_policy.untrusted());
-    let receivers = [
-        TransparentReceiver::from(external),
-        TransparentReceiver::from(internal),
-    ];
+    [default_policy, no_allowance_policy]
+}
+
+/// Verifies that the transparent selectors apply the confirmations rule of
+/// [`ConfirmationsPolicy::confirmations_until_spendable`] to each output, from the facts of that
+/// output, for payments and for shielding.
+///
+/// The wallet holds the coins of [`setup_confirmations_test_wallet`]. At each depth from the last
+/// coin's block through past the untrusted requirement, under the default policy and under the
+/// same policy without the zero-confirmation shielding allowance, the test checks that each
+/// selector returns exactly the outputs that the rule permits, and that a value-targeted payment
+/// gather returns the most valuable permitted output, so that a more valuable output that the rule
+/// excludes neither counts toward the target nor displaces it.
+pub fn transparent_confirmations_apply_per_output<DSF>(dsf: DSF, cache: impl TestCache)
+where
+    DSF: DataStoreFactory,
+{
+    let (mut st, account_id, receivers, coins) = setup_confirmations_test_wallet(dsf, cache);
+    let policies = confirmations_test_policies();
+    let untrusted = u32::from(policies[0].untrusted());
     let lock_filter = LockFilter::Policy(&LockedInputPolicy::Exclude);
     let names = |outputs: &[WalletTransparentOutput<_>]| {
         let mut names = outputs
@@ -4756,7 +4831,7 @@ where
         let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
         let tx_version =
             TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height));
-        for policy in [default_policy, no_allowance_policy] {
+        for policy in policies {
             let expected = |spend_purpose| {
                 let mut expected = coins
                     .iter()
@@ -4842,6 +4917,116 @@ where
         }
         st.generate_and_scan_empty_blocks(1);
     }
+}
+
+/// Verifies that the wallet summary and [`WalletRead::get_transparent_balances`] report a
+/// transparent coin as spendable exactly when a payment may spend it under the confirmations
+/// rule of [`ConfirmationsPolicy::confirmations_until_spendable`], whatever the zero-confirmation
+/// shielding allowance.
+///
+/// The wallet holds the coins of [`setup_confirmations_test_wallet`]. At each depth from the last
+/// coin's block through past the untrusted requirement, under the default policy and under the
+/// same policy without the zero-confirmation shielding allowance, the test checks that:
+/// - the regular transparent balance of the account in the summary reports the value of each coin
+///   that a payment may spend as spendable; the value of each other change coin as change pending
+///   confirmation; and the value of each other coin as pending spendability;
+/// - [`WalletRead::get_transparent_balances`] reports the same classification for each receiver,
+///   so that its balances sum to the summary's balance.
+///
+/// Under the default policy, a third-party coin is therefore pending until it has the untrusted
+/// confirmations, and without the allowance, a trusted coin is spendable at the trusted depth.
+pub fn transparent_balances_follow_payment_rule<DSF>(dsf: DSF, cache: impl TestCache)
+where
+    DSF: DataStoreFactory,
+{
+    let (mut st, account_id, receivers, coins) = setup_confirmations_test_wallet(dsf, cache);
+    let policies = confirmations_test_policies();
+    let trusted = u32::from(policies[0].trusted());
+    let untrusted = u32::from(policies[0].untrusted());
+    assert!(trusted < untrusted);
+    let third_party = coins.iter().find(|c| c.name == "third-party").unwrap();
+    let self_sent = coins.iter().find(|c| c.name == "self-sent").unwrap();
+    let third_party_height = third_party.mined_height.unwrap();
+    let self_sent_height = self_sent.mined_height.unwrap();
+
+    let mut checked_pending_third_party = false;
+    let mut checked_trusted_depth = false;
+    for _ in 0..=untrusted {
+        let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
+        for policy in policies {
+            let context = format!(
+                "target height {target_height:?}, allowance {}",
+                policy.allow_zero_conf_shielding()
+            );
+            let expected_for = |receiver: Option<&TransparentReceiver>| {
+                let mut balance = Balance::ZERO;
+                for coin in coins
+                    .iter()
+                    .filter(|coin| receiver.is_none_or(|r| &coin.receiver == r))
+                {
+                    coin.add_expected_value(&mut balance, policy, target_height);
+                }
+                balance
+            };
+
+            let summary = st.wallet().get_wallet_summary(policy).unwrap().unwrap();
+            let account_balance = summary.account_balances().get(&account_id).unwrap();
+            assert_eq!(
+                account_balance.unshielded_regular_balance(),
+                &expected_for(None),
+                "summary, {context}",
+            );
+            assert_eq!(
+                account_balance.unshielded_coinbase_balance(),
+                &Balance::ZERO,
+                "{context}"
+            );
+
+            let per_receiver = st
+                .wallet()
+                .get_transparent_balances(account_id, target_height, policy)
+                .unwrap();
+            let mut total = Balance::ZERO;
+            for receiver in &receivers {
+                let balance = per_receiver
+                    .get(receiver)
+                    .map_or(Balance::ZERO, |(_, balance)| *balance);
+                assert_eq!(
+                    balance,
+                    expected_for(Some(receiver)),
+                    "{receiver:?}, {context}"
+                );
+                total = (total + balance).unwrap();
+            }
+            assert_eq!(
+                &total,
+                account_balance.unshielded_regular_balance(),
+                "{context}"
+            );
+
+            // The cases that the rule distinguishes from the reduction of the policy to a single
+            // minimum, which the balances previously applied.
+            let depth = |mined: BlockHeight| u32::from(target_height) - u32::from(mined);
+            if policy.allow_zero_conf_shielding() && depth(third_party_height) < untrusted {
+                assert!(
+                    !third_party.spendable(policy, target_height, SpendPurpose::Payment),
+                    "{context}"
+                );
+                checked_pending_third_party = true;
+            }
+            if !policy.allow_zero_conf_shielding()
+                && (trusted..untrusted).contains(&depth(self_sent_height))
+            {
+                assert!(
+                    self_sent.spendable(policy, target_height, SpendPurpose::Payment),
+                    "{context}"
+                );
+                checked_trusted_depth = true;
+            }
+        }
+        st.generate_and_scan_empty_blocks(1);
+    }
+    assert!(checked_pending_third_party && checked_trusted_depth);
 }
 
 /// Under [`ConfirmationsPolicy::default`], a payment whose [`SpendPolicy`] permits transparent
