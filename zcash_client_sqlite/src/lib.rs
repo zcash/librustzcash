@@ -2563,6 +2563,15 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
         )?;
+        #[cfg(feature = "pq-transparent")]
+        wallet::transparent::pq::provision_new_account(
+            self.conn.0,
+            &self.params,
+            &self.gap_limits,
+            account.internal_id(),
+            seed,
+            zip32_account_index,
+        )?;
 
         Ok((account.id(), usk))
     }
@@ -2603,6 +2612,15 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             birthday,
             #[cfg(feature = "transparent-inputs")]
             &self.gap_limits,
+        )?;
+        #[cfg(feature = "pq-transparent")]
+        wallet::transparent::pq::provision_new_account(
+            self.conn.0,
+            &self.params,
+            &self.gap_limits,
+            account.internal_id(),
+            seed,
+            account_index,
         )?;
 
         Ok((account, usk))
