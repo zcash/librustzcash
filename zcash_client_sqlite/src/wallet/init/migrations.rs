@@ -153,6 +153,7 @@ migration_modules!(
     orchard_shardtree,
     pq_address_history,
     pq_external_addresses,
+    pq_receiver_index_zero,
     pq_spending_keys,
     pq_transparent_coins,
     received_notes_nullable_nf,
@@ -352,6 +353,10 @@ pub(super) fn all_migrations<
     //                                                                                                                               |
     //                                                                                                                             /   \
     //                                                                                                          v_transactions_pq        pq_address_history
+    //                                                                                                                                      |
+    //                                                                                                                              pq_spending_keys
+    //                                                                                                                                      |
+    //                                                                                                                           pq_receiver_index_zero
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
@@ -395,7 +400,7 @@ pub(super) fn all_migrations<
             params: params.clone(),
         }),
         Box::new(full_account_ids::Migration {
-            seed,
+            seed: seed.clone(),
             params: params.clone(),
         }),
         Box::new(orchard_shardtree::Migration {
@@ -499,6 +504,10 @@ pub(super) fn all_migrations<
         Box::new(v_transactions_pq::Migration),
         Box::new(pq_address_history::Migration),
         Box::new(pq_spending_keys::Migration),
+        Box::new(pq_receiver_index_zero::Migration {
+            params: params.clone(),
+            seed,
+        }),
     ]
 }
 
