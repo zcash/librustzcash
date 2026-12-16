@@ -1528,7 +1528,7 @@ where
         input_selector: &InputsT,
         change_strategy: &ChangeT,
         shielding_threshold: Zatoshis,
-        from_addrs: &[TransparentAddress],
+        from_receivers: &[TransparentReceiver],
         to_account: <InputsT::InputSource as InputSource>::AccountId,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
@@ -1547,7 +1547,7 @@ where
             input_selector,
             change_strategy,
             shielding_threshold,
-            from_addrs,
+            from_receivers,
             to_account,
             confirmations_policy,
             output_filter,
@@ -1566,7 +1566,7 @@ where
         input_selector: &GreedyInputSelector<DbT>,
         fee_rule: &FeeRuleT,
         shielding_threshold: Zatoshis,
-        from_addrs: &[TransparentAddress],
+        from_receivers: &[TransparentReceiver],
         account: <DbT as InputSource>::AccountId,
         to_pool: ShieldedPool,
         mode: MaxSpendMode,
@@ -1593,7 +1593,7 @@ where
             input_selector,
             fee_rule,
             shielding_threshold,
-            from_addrs,
+            from_receivers,
             account,
             to_pool,
             mode,
@@ -1741,8 +1741,8 @@ where
         input_selector: &InputsT,
         change_strategy: &ChangeT,
         shielding_threshold: Zatoshis,
-        usk: &UnifiedSpendingKey,
-        from_addrs: &[TransparentAddress],
+        spending_keys: &SpendingKeys,
+        from_receivers: &[TransparentReceiver],
         to_account: <DbT as InputSource>::AccountId,
         confirmations_policy: ConfirmationsPolicy,
     ) -> Result<NonEmpty<TxId>, super::wallet::ShieldErrT<DbT, InputsT, ChangeT>>
@@ -1762,8 +1762,8 @@ where
             input_selector,
             change_strategy,
             shielding_threshold,
-            &SpendingKeys::from_unified_spending_key(usk.clone()),
-            from_addrs,
+            spending_keys,
+            from_receivers,
             to_account,
             confirmations_policy,
         )
@@ -4300,6 +4300,8 @@ pub struct FixedNotes {
 struct FixedTransparentOutputs {
     outputs: Vec<WalletTransparentOutput<u32>>,
     gathers: RefCell<Vec<Option<Vec<TransparentReceiver>>>>,
+    /// The number of calls of `InputSource::get_spendable_transparent_outputs`.
+    address_reads: Cell<usize>,
 }
 
 impl FixedNotes {
@@ -4343,8 +4345,15 @@ impl FixedNotes {
         self.transparent = Some(FixedTransparentOutputs {
             outputs,
             gathers: RefCell::default(),
+            address_reads: Cell::new(0),
         });
         self
+    }
+
+    /// Returns the number of calls of `InputSource::get_spendable_transparent_outputs` so far.
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn transparent_address_reads(&self) -> usize {
+        self.transparent.as_ref().unwrap().address_reads.get()
     }
 
     #[cfg(all(test, feature = "transparent-inputs"))]
@@ -4477,6 +4486,32 @@ impl InputSource for FixedNotes {
             }
         }
         Ok(selected)
+    }
+
+    /// Returns every held transparent output received at `address`, whatever its account. The
+    /// conditions on confirmations, coinbase status and locks are not modeled.
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    fn get_spendable_transparent_outputs(
+        &self,
+        address: &TransparentReceiver,
+        _target_height: TargetHeight,
+        _confirmations_policy: ConfirmationsPolicy,
+        _output_filter: CoinbaseFilter,
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        let transparent = self
+            .transparent
+            .as_ref()
+            .ok_or(FixedNotesError::Unsupported)?;
+        transparent
+            .address_reads
+            .set(transparent.address_reads.get() + 1);
+        Ok(transparent
+            .outputs
+            .iter()
+            .filter(|output| output.recipient() == *address)
+            .cloned()
+            .collect())
     }
 
     #[cfg(all(test, feature = "transparent-inputs"))]

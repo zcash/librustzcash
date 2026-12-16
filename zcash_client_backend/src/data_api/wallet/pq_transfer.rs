@@ -653,7 +653,9 @@ where
     check_ephemeral_input_linkability(&selected, !shielded.is_empty())?;
     check_shielding_inputs_owned(wallet_db, &candidates, &selected, &account, target_height)?;
     if let MaxSpendMode::Everything = mode {
-        check_shielding_complete(&candidates, &selected, marginal_fee)?;
+        check_shielding_complete(&candidates, &selected, |utxo| {
+            Ok(utxo.value() > marginal_fee)
+        })?;
     }
     Ok(selected)
 }

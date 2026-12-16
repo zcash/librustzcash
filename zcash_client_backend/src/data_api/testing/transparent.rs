@@ -43,10 +43,7 @@ use zip321::{Payment, TransactionRequest};
 #[cfg(feature = "transparent-key-import")]
 use {
     crate::{
-        data_api::{
-            AccountBirthday,
-            wallet::{self, SpendingKeys},
-        },
+        data_api::{AccountBirthday, wallet},
         wallet::TransparentAddressSource,
     },
     rand::{rand_core::UnwrapErr, rngs::SysRng},
@@ -71,7 +68,7 @@ use crate::{
             single_output_change_strategy,
         },
         wallet::{
-            ConfirmationsPolicy, TargetHeight, decrypt_and_store_transaction,
+            ConfirmationsPolicy, SpendingKeys, TargetHeight, decrypt_and_store_transaction,
             input_selection::{
                 GreedyInputSelector, LockFilter, LockedInputPolicy, SpendPolicy,
                 TransparentSpendPolicy,
@@ -464,13 +461,14 @@ where
     let input_selector = GreedyInputSelector::new();
     let change_strategy =
         single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Sapling);
+    let spending_keys = SpendingKeys::from_unified_spending_key(account.usk().clone());
     let txid = st
         .shield_transparent_funds(
             &input_selector,
             &change_strategy,
             value,
-            account.usk(),
-            &[*taddr],
+            &spending_keys,
+            &[TransparentReceiver::from(*taddr)],
             account.id(),
             ConfirmationsPolicy::MIN,
         )
@@ -608,13 +606,14 @@ where
     let input_selector = GreedyInputSelector::new();
     let change_strategy =
         single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Sapling);
+    let spending_keys = SpendingKeys::from_unified_spending_key(account.usk().clone());
     let txids = st
         .shield_transparent_funds(
             &input_selector,
             &change_strategy,
             value,
-            account.usk(),
-            &[*taddr],
+            &spending_keys,
+            &[TransparentReceiver::from(*taddr)],
             account.id(),
             ConfirmationsPolicy::MIN,
         )
@@ -833,7 +832,7 @@ where
             &input_selector,
             &change_strategy,
             Zatoshis::const_from_u64(BASE),
-            &[*taddr],
+            &[TransparentReceiver::from(*taddr)],
             account.id(),
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -2227,7 +2226,7 @@ where
         &change_strategy,
         value,
         &spending_keys,
-        &[taddr],
+        &[TransparentReceiver::from(taddr)],
         account_id,
         ConfirmationsPolicy::MIN,
     )
@@ -2589,7 +2588,7 @@ where
         &change_strategy,
         value,
         &spending_keys,
-        &[taddr],
+        &[TransparentReceiver::from(taddr)],
         account_id,
         ConfirmationsPolicy::MIN,
     )
