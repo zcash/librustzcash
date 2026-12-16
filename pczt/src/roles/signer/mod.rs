@@ -36,8 +36,8 @@
 //!
 //! Such an output carries explicit `recipient`, `value`, and `rseed` fields but no
 //! `user_address`, so a Signer reads a value of zero and recovers nothing from the
-//! ciphertext. The note and its commitment are unaffected, so `cmx` is derived and
-//! checked as for any other output.
+//! ciphertext. The note and its commitment are unaffected: a role that parses the PCZT
+//! derives an omitted `cmx` from these fields, as for any other output.
 //!
 //! # Signing before the anchor and witnesses are known
 //!
@@ -530,7 +530,9 @@ impl Signer {
     ///     of `network`;
     ///   - [`Error::UserAddress`] if an output has a `user_address` that is not an address
     ///     of `network` holding the receiver of the output, as [ZIP 374] requires a Signer
-    ///     to check;
+    ///     to check. Also if a shielded output has a `user_address`, and its note
+    ///     commitment is not the commitment to a note with the `recipient`, `value` and
+    ///     `rseed` of the output, or the output lacks one of these fields;
     ///   - [`Error::Extract`] if the transaction version, branch, v7 expiry height or
     ///     signature counts are unsupported, the shielded deltas of a v7 transaction
     ///     violate their pool-specific bounds, or a bundle cannot be extracted.
@@ -1146,7 +1148,7 @@ pub enum OutputIndex {
 }
 
 /// The reasons for which the Signer rejects the `user_address` of an output.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum UserAddressError {
     /// The `user_address` is not the encoding of a Zcash address.
@@ -1158,6 +1160,15 @@ pub enum UserAddressError {
     /// The address is not an address of the network of the signer, or it does not hold the
     /// receiver of the output.
     Mismatch,
+    /// The `cmu` of a Sapling output is not the commitment to a note with the `recipient`,
+    /// `value` and `rseed` of the output, or the output lacks its `value` or `rseed`. Holds
+    /// the error that [`::sapling::pczt::Output::verify_note_commitment`] returns.
+    SaplingNoteCommitment(::sapling::pczt::VerifyError),
+    /// The `cmx` of an Orchard or Ironwood output is not the commitment to a note with the
+    /// `recipient`, `value` and `rseed` of the output, or the output lacks its `value` or
+    /// `rseed`. Holds the error that [`::orchard::pczt::Output::verify_note_commitment`]
+    /// returns.
+    OrchardNoteCommitment(::orchard::pczt::VerifyError),
 }
 
 /// Checks the `user_address` of each output that has one, as [ZIP 374] requires a Signer to.
@@ -1166,8 +1177,10 @@ pub enum UserAddressError {
 /// - Inputs: `network` is the network of the signer. The bundles are the parsed bundles of
 ///   the PCZT.
 /// - Outputs: `Ok(())`, or [`Error::UserAddress`] for the first output, in the order of the
-///   bundles as listed, whose `user_address` is not an address of `network` that holds the
-///   receiver of the output.
+///   bundles as listed, whose `user_address` fails one of these checks:
+///   - the `user_address` is an address of `network` that holds the receiver of the output;
+///   - for a shielded output, the note commitment of the output is the commitment to a
+///     note with the `recipient`, `value` and `rseed` of the output.
 /// - Side effects: None.
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374
@@ -1198,33 +1211,55 @@ fn check_user_addresses(
         )?;
     }
     for (index, output) in sapling.outputs().iter().enumerate() {
+        let position = OutputIndex::Sapling(index);
+        let user_address = output.user_address().as_deref();
         let receiver = output.recipient().map(Receiver::Sapling);
-        check_user_address(
-            network,
-            OutputIndex::Sapling(index),
-            output.user_address().as_deref(),
-            receiver,
-        )?;
+        check_user_address(network, position, user_address, receiver)?;
+        if user_address.is_some() {
+            output
+                .verify_note_commitment()
+                .map_err(|e| Error::UserAddress {
+                    output: position,
+                    error: UserAddressError::SaplingNoteCommitment(e),
+                })?;
+        }
     }
-    for (index, action) in orchard.actions().iter().enumerate() {
+    check_orchard_user_addresses(network, orchard, OutputIndex::Orchard)?;
+    check_orchard_user_addresses(network, ironwood, OutputIndex::Ironwood)
+}
+
+/// Checks the `user_address` of each output of an Orchard-protocol bundle that has one.
+///
+/// - Preconditions: None.
+/// - Inputs: `network` is the network of the signer. `bundle` is a parsed Orchard or
+///   Ironwood bundle of the PCZT. `position` gives the position in the PCZT of the output
+///   of the action at an index in `bundle`.
+/// - Outputs: `Ok(())`, or [`Error::UserAddress`] for the first output whose
+///   `user_address` fails one of these checks:
+///   - the `user_address` is an address of `network` that holds the `recipient` of the
+///     output;
+///   - the `cmx` of the output is the commitment to a note with the `recipient`, `value`
+///     and `rseed` of the output.
+/// - Side effects: None.
+fn check_orchard_user_addresses(
+    network: NetworkType,
+    bundle: &::orchard::pczt::Bundle,
+    position: fn(usize) -> OutputIndex,
+) -> Result<(), Error> {
+    for (index, action) in bundle.actions().iter().enumerate() {
+        let position = position(index);
         let output = action.output();
+        let user_address = output.user_address().as_deref();
         let receiver = output.recipient().map(Receiver::Orchard);
-        check_user_address(
-            network,
-            OutputIndex::Orchard(index),
-            output.user_address().as_deref(),
-            receiver,
-        )?;
-    }
-    for (index, action) in ironwood.actions().iter().enumerate() {
-        let output = action.output();
-        let receiver = output.recipient().map(Receiver::Orchard);
-        check_user_address(
-            network,
-            OutputIndex::Ironwood(index),
-            output.user_address().as_deref(),
-            receiver,
-        )?;
+        check_user_address(network, position, user_address, receiver)?;
+        if user_address.is_some() {
+            output
+                .verify_note_commitment(action.spend())
+                .map_err(|e| Error::UserAddress {
+                    output: position,
+                    error: UserAddressError::OrchardNoteCommitment(e),
+                })?;
+        }
     }
     Ok(())
 }
@@ -1276,7 +1311,9 @@ pub enum Error {
         network: NetworkType,
     },
     /// The `user_address` of an output is not an address of the network of the signer
-    /// that holds the receiver of the output.
+    /// that holds the receiver of the output. Or the output is a shielded output, and its
+    /// note commitment is not the commitment to a note with the `recipient`, `value` and
+    /// `rseed` of the output, or the output lacks one of these fields.
     UserAddress {
         /// The output whose `user_address` the Signer rejects.
         output: OutputIndex,
@@ -1396,15 +1433,16 @@ mod tests {
         roles::{creator::Creator, io_finalizer::IoFinalizer, updater::Updater},
     };
 
-    /// Returns whether `result` rejects the `user_address` of `exp_output` for `exp_error`.
-    fn rejects(
-        result: &Result<(), Error>,
+    /// Returns whether `result` rejects the `user_address` of `exp_output` for a reason that
+    /// `is_exp_error` accepts.
+    fn rejects<T>(
+        result: &Result<T, Error>,
         exp_output: OutputIndex,
-        exp_error: &UserAddressError,
+        is_exp_error: impl Fn(&UserAddressError) -> bool,
     ) -> bool {
         matches!(
             result,
-            Err(Error::UserAddress { output, error }) if *output == exp_output && error == exp_error
+            Err(Error::UserAddress { output, error }) if *output == exp_output && is_exp_error(error)
         )
     }
 
@@ -1453,7 +1491,7 @@ mod tests {
 
             let result = check_user_address(network, output, Some(&encoded), None);
 
-            prop_assert!(rejects(&result, output, &UserAddressError::NoReceiver));
+            prop_assert!(rejects(&result, output, |e| matches!(e, UserAddressError::NoReceiver)));
         }
 
         #[test]
@@ -1485,9 +1523,9 @@ mod tests {
             let exp_own_accepted = address_network == signer_network;
             prop_assert_eq!(own.is_ok(), exp_own_accepted);
             if !exp_own_accepted {
-                prop_assert!(rejects(&own, output, &UserAddressError::Mismatch));
+                prop_assert!(rejects(&own, output, |e| matches!(e, UserAddressError::Mismatch)));
             }
-            prop_assert!(rejects(&other, output, &UserAddressError::Mismatch));
+            prop_assert!(rejects(&other, output, |e| matches!(e, UserAddressError::Mismatch)));
         }
 
         #[test]
@@ -1505,7 +1543,7 @@ mod tests {
             let exp_accepted = shares_transparent_encoding(address_network, signer_network);
             prop_assert_eq!(result.is_ok(), exp_accepted);
             if !exp_accepted {
-                prop_assert!(rejects(&result, output, &UserAddressError::Mismatch));
+                prop_assert!(rejects(&result, output, |e| matches!(e, UserAddressError::Mismatch)));
             }
         }
 
@@ -1941,6 +1979,334 @@ mod tests {
             crate::orchard::EncCiphertext::Encrypted(randomized_ciphertext)
         );
         assert_eq!(pczt.ironwood.actions[0].output.value, Some(0));
+    }
+
+    /// Tests of the check that the note commitment of a shielded output with a
+    /// `user_address` is the commitment to a note with the `recipient`, `value` and `rseed`
+    /// of the output.
+    #[cfg(feature = "zcp-builder")]
+    mod note_commitment {
+        use ::orchard::{
+            keys::{FullViewingKey, Scope, testing::arb_spending_key},
+            pczt::VerifyError as OrchardVerifyError,
+        };
+        use ::sapling::{pczt::VerifyError as SaplingVerifyError, testing::arb_payment_address};
+        use ::transparent::{
+            address::TransparentAddress,
+            bundle::{OutPoint, TxOut},
+        };
+        use proptest::prelude::*;
+        use rand::{rand_core::UnwrapErr, rngs::SysRng};
+        use zcash_keys::address::Receiver;
+        use zcash_primitives::transaction::{
+            builder::{BuildConfig, Builder, BundlePadding, PcztResult},
+            fees::zip317,
+        };
+        use zcash_protocol::{
+            ShieldedPool,
+            consensus::{BlockHeight, NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD},
+            local_consensus::LocalNetwork,
+            memo::MemoBytes,
+            value::{Zatoshis, testing::arb_zatoshis},
+        };
+
+        use super::{OutputIndex, Signer, UserAddressError, rejects};
+        use crate::{
+            Pczt,
+            roles::{creator::Creator, io_finalizer::IoFinalizer},
+        };
+
+        /// The height at which the test networks activate each network upgrade.
+        const ACTIVATION_HEIGHT: u32 = 1;
+
+        /// The height that the test transactions are built for: the first height at which
+        /// the test networks enforce ZIP 212, which a PCZT with Sapling outputs requires.
+        const TARGET_HEIGHT: BlockHeight =
+            BlockHeight::from_u32(ACTIVATION_HEIGHT + ZIP212_GRACE_PERIOD);
+
+        /// The value of the transparent coin that each test transaction spends.
+        const COIN_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+
+        /// The number of ZIP 317 logical actions of each test transaction: one for its
+        /// transparent input, and two for its shielded bundle, which the builder pads to two
+        /// outputs.
+        const LOGICAL_ACTIONS: u64 = 3;
+
+        /// A network on which the builder accepts an output in `pool`. NU6.2 is the latest
+        /// active upgrade for Sapling and Orchard, and NU6.3 for Ironwood.
+        fn params(pool: ShieldedPool) -> LocalNetwork {
+            let upgrade = match pool {
+                ShieldedPool::Sapling | ShieldedPool::Orchard => NetworkUpgrade::Nu6_2,
+                ShieldedPool::Ironwood => NetworkUpgrade::Nu6_3,
+            };
+            LocalNetwork::new(&[(upgrade, BlockHeight::from_u32(ACTIVATION_HEIGHT))])
+                .expect("a single step is in activation order")
+        }
+
+        /// A builder for a transaction in `pool` that spends one transparent coin, with an
+        /// empty anchor for `pool`.
+        fn builder(pool: ShieldedPool) -> Builder<LocalNetwork, ()> {
+            let mut builder = Builder::new(
+                params(pool),
+                TARGET_HEIGHT,
+                BuildConfig::Standard {
+                    sapling_anchor: matches!(pool, ShieldedPool::Sapling)
+                        .then(::sapling::Anchor::empty_tree),
+                    orchard_anchor: matches!(pool, ShieldedPool::Orchard)
+                        .then(::orchard::Anchor::empty_tree),
+                    ironwood_anchor: matches!(pool, ShieldedPool::Ironwood)
+                        .then(::orchard::Anchor::empty_tree),
+                    orchard_padding: BundlePadding::DEFAULT,
+                    ironwood_padding: BundlePadding::DEFAULT,
+                },
+            );
+            let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).expect("valid");
+            let pubkey = sk.public_key();
+            let coin = TxOut::new(
+                COIN_VALUE,
+                TransparentAddress::from_pubkey(&pubkey).script().into(),
+            );
+            builder
+                .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), coin)
+                .unwrap();
+            builder
+        }
+
+        /// The value of the shielded output in `pool`: the coin value less the ZIP 317 fee.
+        fn output_value(pool: ShieldedPool) -> Zatoshis {
+            (zip317::marginal_fee(&params(pool), TARGET_HEIGHT) * LOGICAL_ACTIONS)
+                .and_then(|fee| COIN_VALUE - fee)
+                .expect("the coin covers the fee")
+        }
+
+        /// The PCZT of `builder`, after the IO Finalizer.
+        fn finalize(builder: Builder<LocalNetwork, ()>) -> Pczt {
+            let PcztResult { pczt_parts, .. } = builder
+                .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+                .unwrap();
+            IoFinalizer::new(Creator::build_from_parts(pczt_parts).unwrap())
+                .finalize_io(UnwrapErr(SysRng))
+                .unwrap()
+        }
+
+        proptest! {
+            #[test]
+            fn a_sapling_user_address_is_accepted_only_for_the_note_of_the_cmu(
+                recipient in arb_payment_address(),
+                other in arb_payment_address(),
+                other_value in arb_zatoshis(),
+            ) {
+                prop_assume!(other != recipient);
+                prop_assume!(other_value != output_value(ShieldedPool::Sapling));
+                let mut builder = builder(ShieldedPool::Sapling);
+                builder
+                    .add_sapling_output::<zip317::FeeRule>(
+                        None,
+                        recipient,
+                        output_value(ShieldedPool::Sapling),
+                        MemoBytes::empty(),
+                    )
+                    .unwrap();
+                let pczt = finalize(builder);
+                let index = pczt
+                    .sapling
+                    .outputs
+                    .iter()
+                    .position(|output| output.recipient == Some(recipient.to_bytes()))
+                    .unwrap();
+                let network = params(ShieldedPool::Sapling).network_type();
+                let labelled = |paid: ::sapling::PaymentAddress| {
+                    let mut pczt = pczt.clone();
+                    let output = &mut pczt.sapling.outputs[index];
+                    output.recipient = Some(paid.to_bytes());
+                    output.user_address =
+                        Some(Receiver::Sapling(paid).to_zcash_address(network).encode());
+                    pczt
+                };
+                let edited = |edit: fn(&mut crate::sapling::Output, u64)| {
+                    let mut pczt = labelled(recipient);
+                    edit(&mut pczt.sapling.outputs[index], other_value.into_u64());
+                    pczt
+                };
+
+                let committed = Signer::new(labelled(recipient), network);
+                let redirected = Signer::new(labelled(other), network);
+                let revalued = Signer::new(edited(|o, v| o.value = Some(v)), network);
+                let without_value = Signer::new(edited(|o, _| o.value = None), network);
+                let without_rseed = Signer::new(edited(|o, _| o.rseed = None), network);
+                let without_recipient = Signer::new(edited(|o, _| o.recipient = None), network);
+
+                let exp_output = OutputIndex::Sapling(index);
+                prop_assert!(committed.is_ok(), "unexpected result: {:?}", committed.err());
+                prop_assert!(rejects(&redirected, exp_output, |e| matches!(
+                    e,
+                    UserAddressError::SaplingNoteCommitment(
+                        SaplingVerifyError::InvalidExtractedNoteCommitment
+                    )
+                )));
+                prop_assert!(rejects(&revalued, exp_output, |e| matches!(
+                    e,
+                    UserAddressError::SaplingNoteCommitment(
+                        SaplingVerifyError::InvalidExtractedNoteCommitment
+                    )
+                )));
+                prop_assert!(rejects(&without_value, exp_output, |e| matches!(
+                    e,
+                    UserAddressError::SaplingNoteCommitment(SaplingVerifyError::MissingValue)
+                )));
+                prop_assert!(rejects(&without_rseed, exp_output, |e| matches!(
+                    e,
+                    UserAddressError::SaplingNoteCommitment(SaplingVerifyError::MissingRandomSeed)
+                )));
+                prop_assert!(rejects(&without_recipient, exp_output, |e| matches!(
+                    e,
+                    UserAddressError::NoReceiver
+                )));
+            }
+
+            #[test]
+            fn an_orchard_user_address_is_accepted_only_for_the_note_of_the_cmx(
+                recipient_sk in arb_spending_key(),
+                other_sk in arb_spending_key(),
+                other_value in arb_zatoshis(),
+            ) {
+                check_orchard_protocol_output(
+                    ShieldedPool::Orchard,
+                    recipient_sk,
+                    other_sk,
+                    other_value,
+                )?;
+            }
+
+            #[test]
+            fn an_ironwood_user_address_is_accepted_only_for_the_note_of_the_cmx(
+                recipient_sk in arb_spending_key(),
+                other_sk in arb_spending_key(),
+                other_value in arb_zatoshis(),
+            ) {
+                check_orchard_protocol_output(
+                    ShieldedPool::Ironwood,
+                    recipient_sk,
+                    other_sk,
+                    other_value,
+                )?;
+            }
+        }
+
+        /// The Ironwood bundle of `pczt` if `pool` is Ironwood, and its Orchard bundle
+        /// otherwise.
+        fn orchard_protocol_bundle(
+            pczt: &mut Pczt,
+            pool: ShieldedPool,
+        ) -> &mut crate::orchard::Bundle {
+            match pool {
+                ShieldedPool::Ironwood => &mut pczt.ironwood,
+                ShieldedPool::Orchard | ShieldedPool::Sapling => &mut pczt.orchard,
+            }
+        }
+
+        /// Checks that the Signer accepts the `user_address` of an output in `pool` only for
+        /// the note that the `cmx` of the output commits to. The output pays the default
+        /// address of `recipient_sk`. The redirected output names the default address of
+        /// `other_sk`, and the revalued output has the value `other_value`.
+        fn check_orchard_protocol_output(
+            pool: ShieldedPool,
+            recipient_sk: ::orchard::keys::SpendingKey,
+            other_sk: ::orchard::keys::SpendingKey,
+            other_value: Zatoshis,
+        ) -> Result<(), TestCaseError> {
+            let recipient = FullViewingKey::from(&recipient_sk).address_at(0u32, Scope::External);
+            let other = FullViewingKey::from(&other_sk).address_at(0u32, Scope::External);
+            prop_assume!(other != recipient);
+            prop_assume!(other_value != output_value(pool));
+            let mut builder = builder(pool);
+            let value = output_value(pool);
+            match pool {
+                ShieldedPool::Orchard => builder.add_orchard_output::<zip317::FeeRule>(
+                    None,
+                    recipient,
+                    value,
+                    MemoBytes::empty(),
+                ),
+                ShieldedPool::Ironwood => builder.add_ironwood_output::<zip317::FeeRule>(
+                    None,
+                    recipient,
+                    value,
+                    MemoBytes::empty(),
+                ),
+                ShieldedPool::Sapling => {
+                    return Err(TestCaseError::fail(
+                        "Sapling is not an Orchard-protocol pool",
+                    ));
+                }
+            }
+            .unwrap();
+            let pczt = finalize(builder);
+            let network = params(pool).network_type();
+            let index = orchard_protocol_bundle(&mut pczt.clone(), pool)
+                .actions
+                .iter()
+                .position(|action| {
+                    action.output.recipient == Some(recipient.to_raw_address_bytes())
+                })
+                .unwrap();
+            let labelled = |paid: ::orchard::Address| {
+                let mut pczt = pczt.clone();
+                let output = &mut orchard_protocol_bundle(&mut pczt, pool).actions[index].output;
+                output.recipient = Some(paid.to_raw_address_bytes());
+                output.user_address =
+                    Some(Receiver::Orchard(paid).to_zcash_address(network).encode());
+                pczt
+            };
+            let edited = |edit: fn(&mut crate::orchard::Output, u64)| {
+                let mut pczt = labelled(recipient);
+                let output = &mut orchard_protocol_bundle(&mut pczt, pool).actions[index].output;
+                edit(output, other_value.into_u64());
+                pczt
+            };
+
+            let committed = Signer::new(labelled(recipient), network);
+            let redirected = Signer::new(labelled(other), network);
+            let revalued = Signer::new(edited(|o, v| o.value = Some(v)), network);
+            let without_value = Signer::new(edited(|o, _| o.value = None), network);
+            let without_rseed = Signer::new(edited(|o, _| o.rseed = None), network);
+            let without_recipient = Signer::new(edited(|o, _| o.recipient = None), network);
+
+            let exp_output = match pool {
+                ShieldedPool::Ironwood => OutputIndex::Ironwood(index),
+                ShieldedPool::Orchard | ShieldedPool::Sapling => OutputIndex::Orchard(index),
+            };
+            prop_assert!(
+                committed.is_ok(),
+                "unexpected result: {:?}",
+                committed.err()
+            );
+            prop_assert!(rejects(&redirected, exp_output, |e| matches!(
+                e,
+                UserAddressError::OrchardNoteCommitment(
+                    OrchardVerifyError::InvalidExtractedNoteCommitment
+                )
+            )));
+            prop_assert!(rejects(&revalued, exp_output, |e| matches!(
+                e,
+                UserAddressError::OrchardNoteCommitment(
+                    OrchardVerifyError::InvalidExtractedNoteCommitment
+                )
+            )));
+            prop_assert!(rejects(&without_value, exp_output, |e| matches!(
+                e,
+                UserAddressError::OrchardNoteCommitment(OrchardVerifyError::MissingValue)
+            )));
+            prop_assert!(rejects(&without_rseed, exp_output, |e| matches!(
+                e,
+                UserAddressError::OrchardNoteCommitment(OrchardVerifyError::MissingRandomSeed)
+            )));
+            prop_assert!(rejects(&without_recipient, exp_output, |e| matches!(
+                e,
+                UserAddressError::NoReceiver
+            )));
+            Ok(())
+        }
     }
 }
 

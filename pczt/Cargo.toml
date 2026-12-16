@@ -74,11 +74,13 @@ zcash_address = { workspace = true, optional = true }
 [dev-dependencies]
 hex.workspace = true
 incrementalmerkletree.workspace = true
+orchard = { workspace = true, features = ["test-dependencies"] }
 proptest.workspace = true
 rand = { workspace = true, features = ["sys_rng"] }
 rand_chacha.workspace = true
 redjubjub.workspace = true
 ripemd.workspace = true
+sapling = { workspace = true, features = ["test-dependencies"] }
 secp256k1.workspace = true
 sha2.workspace = true
 shardtree.workspace = true

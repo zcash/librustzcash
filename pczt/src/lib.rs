@@ -65,9 +65,16 @@
 //! user for that output. The [`Signer`] rejects a PCZT in which a `user_address` is not
 //! an address of the network of the signer that holds the receiver of its output. The
 //! Signer parses the address with `zcash_address`, and uses `zcash_keys` to compare it
-//! with the receiver. The other roles, and the low-level Signer, do not compare a
-//! `user_address` with its output. An application that shows a `user_address` to a user
-//! without the Signer must make that comparison first.
+//! with the receiver. For a shielded output with a `user_address`, the Signer also checks
+//! that the note commitment of the output is the commitment to a note with the
+//! `recipient`, `value` and `rseed` of the output. The signature covers the note
+//! commitment, but not these three fields.
+//!
+//! The other roles, and the low-level Signer, do not compare a `user_address` with its
+//! output. An application that shows a `user_address` to a user without the Signer must
+//! make these checks first. An application that shows the `recipient` or `value` of a
+//! shielded output without a `user_address` must first check the note commitment of the
+//! output, with `verify_note_commitment` of `sapling-crypto` or `orchard`.
 //!
 //! [`Combiner`]: roles::combiner::Combiner
 //! [`Redactor`]: roles::redactor::Redactor
