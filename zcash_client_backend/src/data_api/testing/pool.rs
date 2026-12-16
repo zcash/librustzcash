@@ -7939,11 +7939,13 @@ fn arb_model_address(marginal_fee: Zatoshis) -> impl Strategy<Value = ModelAddre
 ///   total less the eligible total, when there is any, and otherwise behaves as
 ///   [`MaxSpendMode::MaxSpendable`].
 ///
-/// Each case builds a fresh wallet from `ds_factory` and `cache`.
+/// Each case builds a fresh wallet from `ds_factory` and `cache`. `config` sets the number of
+/// cases and the other settings of the property test runner.
 #[cfg(feature = "transparent-inputs")]
 pub fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester, Dsf, C>(
     ds_factory: impl Fn() -> Dsf,
     cache: impl Fn() -> C,
+    config: ProptestConfig,
 ) where
     Dsf: DataStoreFactory,
     C: TestCache,
@@ -7970,7 +7972,7 @@ pub fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester, Dsf, C>(
     // block has one confirmation and is not eligible.
     let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
 
-    let mut runner = TestRunner::new(ProptestConfig::default());
+    let mut runner = TestRunner::new(config);
     runner
         .run(
             &vec(arb_model_address(marginal_fee), 1..=MODEL_MAX_ADDRESSES),

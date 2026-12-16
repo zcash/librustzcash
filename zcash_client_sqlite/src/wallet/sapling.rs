@@ -474,6 +474,8 @@ pub(crate) mod tests {
 
     use crate::testing;
 
+    #[cfg(feature = "transparent-inputs")]
+    use proptest::test_runner::Config as ProptestConfig;
     #[cfg(feature = "orchard")]
     use zcash_client_backend::data_api::testing::orchard::OrchardPoolTester;
 
@@ -876,7 +878,11 @@ pub(crate) mod tests {
     #[test]
     #[cfg(feature = "transparent-inputs")]
     fn shield_transparent_to_pool_matches_model() {
-        testing::pool::shield_transparent_to_pool_matches_model::<SaplingPoolTester>()
+        // The model concerns the transparent inputs, so the full run of cases uses the pool that
+        // every feature set supports.
+        testing::pool::shield_transparent_to_pool_matches_model::<SaplingPoolTester>(
+            ProptestConfig::default(),
+        )
     }
 
     #[test]
