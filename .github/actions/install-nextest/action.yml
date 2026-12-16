@@ -34,9 +34,10 @@ runs:
         esac
         archive="cargo-nextest-${NEXTEST_VERSION}-${target}.tar.gz"
         release="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}"
-        install_dir="$RUNNER_TEMP/cargo-nextest"
+        # The `bin` directory of Cargo is on the path of the GitHub-hosted runners.
+        install_dir="${CARGO_HOME:-$HOME/.cargo}/bin"
         mkdir -p "$install_dir"
-        # Relative paths from here on: GNU tar on Windows reads `D:\...` as a remote host.
+        # Relative paths from here on: GNU tar on Windows reads `C:\...` as a remote host.
         cd "$install_dir"
         curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 5 \
           --output "$archive" "$release/$archive"
@@ -51,4 +52,3 @@ runs:
         fi
         tar -xzf "$archive"
         rm "$archive"
-        echo "$install_dir" >> "$GITHUB_PATH"
