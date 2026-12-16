@@ -1,16 +1,17 @@
-# Configuration of `cargo nextest`. CI uses it only in the `test-timing` job, to measure the
-# run time of each test; the test jobs that gate a merge use `cargo test`.
+# Configuration of `cargo nextest`, which runs the workspace tests in CI. Doctests are run by
+# `cargo test --doc`, because nextest does not run them.
 
-[profile.timing]
-# Run every test, so that the report covers the whole suite even when a test fails.
+[profile.ci]
+# Run every test, so that one failure does not hide the others.
 fail-fast = false
-# The same number of concurrent tests as the `cargo test` jobs, so that the times compare.
+# Each test runs in its own process, with its own Rayon pool of `RAYON_NUM_THREADS` threads.
 test-threads = 2
 # Name each test that runs for longer than this in the log while the run is in progress.
 slow-timeout = { period = "60s" }
 # List the failed and the slow tests again at the end of the run.
 final-status-level = "slow"
 
-[profile.timing.junit]
-# Relative to `target/nextest/timing/`.
+[profile.ci.junit]
+# Relative to `target/nextest/ci/`. The CI jobs summarize it with
+# `.github/helpers/report-slowest-tests.py`.
 path = "junit.xml"
