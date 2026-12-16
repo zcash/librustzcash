@@ -1400,7 +1400,9 @@ pub(crate) mod tests {
 
     #[test]
     fn metadata_queries_exclude_unwanted_notes() {
-        testing::pool::metadata_queries_exclude_unwanted_notes::<OrchardPoolTester>()
+        // Sending funds would prove ten Orchard transactions. The queries that depend on prior
+        // sends do not depend on the pool, and the Sapling test checks them.
+        testing::pool::metadata_queries_exclude_unwanted_notes_without_sends::<OrchardPoolTester>()
     }
 
     #[test]

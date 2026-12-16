@@ -11950,9 +11950,53 @@ pub fn oldest_note_is_selected_first<T: ShieldedPoolTester, Dsf>(
     );
 }
 
+/// Whether [`metadata_queries`] sends funds to check the queries that depend on the
+/// account's prior sends.
+enum PriorSends {
+    /// Spend half of each note, then check [`NoteFilter::ExceedsPriorSendPercentile`].
+    Checked,
+    /// Stop before spending: the queries that depend on prior sends are not checked.
+    Unchecked,
+}
+
+/// Checks that the metadata queries of [`InputSource::get_account_metadata`] count only the
+/// notes of the pool of `T` that the note filter selects, including the
+/// [`NoteFilter::ExceedsPriorSendPercentile`] filter after the wallet has sent funds.
+///
+/// Sending funds creates a proof for each of ten transactions.
 pub fn metadata_queries_exclude_unwanted_notes<T: ShieldedPoolTester, Dsf, TC>(
     ds_factory: Dsf,
     cache: TC,
+) where
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+    TC: TestCache,
+{
+    metadata_queries::<T, _, _>(ds_factory, cache, PriorSends::Checked)
+}
+
+/// Checks the metadata queries of [`metadata_queries_exclude_unwanted_notes`] that do not
+/// depend on the account's prior sends, without sending any funds.
+///
+/// The threshold of [`NoteFilter::ExceedsPriorSendPercentile`] is computed from the sent notes
+/// of every pool, so a test of one pool that runs the full check covers it for the others.
+pub fn metadata_queries_exclude_unwanted_notes_without_sends<T: ShieldedPoolTester, Dsf, TC>(
+    ds_factory: Dsf,
+    cache: TC,
+) where
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+    TC: TestCache,
+{
+    metadata_queries::<T, _, _>(ds_factory, cache, PriorSends::Unchecked)
+}
+
+/// The checks of [`metadata_queries_exclude_unwanted_notes`]; `prior_sends` says whether to
+/// send funds and check the queries that depend on the account's prior sends.
+fn metadata_queries<T: ShieldedPoolTester, Dsf, TC>(
+    ds_factory: Dsf,
+    cache: TC,
+    prior_sends: PriorSends,
 ) where
     Dsf: DataStoreFactory,
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
@@ -12008,6 +12052,11 @@ pub fn metadata_queries_exclude_unwanted_notes<T: ShieldedPoolTester, Dsf, TC>(
         NoteFilter::ExceedsPriorSendPercentile(BoundedU8::new_const(50)),
         None,
     );
+
+    match prior_sends {
+        PriorSends::Checked => {}
+        PriorSends::Unchecked => return,
+    }
 
     // Spend half of each one of our notes, so that we can get a distribution of sent note values.
     // FIXME: This test is currently excessively specialized to the `zcash_client_sqlite::WalletDb`
