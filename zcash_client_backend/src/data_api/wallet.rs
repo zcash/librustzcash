@@ -1246,8 +1246,12 @@ where
     Ok(proposal)
 }
 
-/// Constructs a proposal to shield all of the funds belonging to the provided set of
-/// addresses.
+/// Constructs a proposal to shield all of the funds received at the provided transparent
+/// receivers.
+///
+/// Each of `from_receivers` is a legacy transparent address or a post-quantum P2SH receiver.
+/// A proposal that spends an output at a post-quantum receiver is built as a version 7
+/// transaction.
 ///
 /// The `output_filter` parameter controls which transparent outputs are eligible for
 /// inclusion in the proposal. See [`CoinbaseFilter`] for details.
@@ -1265,7 +1269,7 @@ pub fn propose_shielding<DbT, ParamsT, InputsT, ChangeT, CommitmentTreeErrT>(
     input_selector: &InputsT,
     change_strategy: &ChangeT,
     shielding_threshold: Zatoshis,
-    from_addrs: &[TransparentAddress],
+    from_receivers: &[TransparentReceiver],
     to_account: <DbT as InputSource>::AccountId,
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
@@ -1291,7 +1295,7 @@ where
             wallet_db,
             change_strategy,
             shielding_threshold,
-            from_addrs,
+            from_receivers,
             to_account,
             target_height,
             anchor_height,
@@ -1311,8 +1315,12 @@ where
     Ok(proposal)
 }
 
-/// Constructs a proposal to shield all of the funds held at the provided transparent
-/// addresses into a single note of `account` in the `to_pool` shielded pool.
+/// Constructs a proposal to shield all of the funds received at the provided transparent
+/// receivers into a single note of `account` in the `to_pool` shielded pool.
+///
+/// Each of `from_receivers` is a legacy transparent address or a post-quantum P2SH receiver.
+/// A proposal that spends an output at a post-quantum receiver is built as a version 7
+/// transaction.
 ///
 /// The value of that note is the total of the selected UTXOs less the fee, and must be at
 /// least `fee_rule`'s marginal fee, the dust limit. When the selected UTXOs are worth less
@@ -1327,18 +1335,18 @@ where
 /// target height: Sapling is withdrawal-only from NU8, Orchard is unavailable before NU5
 /// and withdrawal-only from NU6.3, and Ironwood is unavailable before NU6.3.
 ///
-/// Only funds of `account` are shielded: if `from_addrs` contains an address at which the
+/// Only funds of `account` are shielded: if `from_receivers` contains a receiver at which the
 /// wallet holds funds of another account, this returns
 /// [`ProposalError::ShieldingSourceNotOwned`].
 ///
-/// Spending outputs from several of `from_addrs` in one transaction links those addresses
-/// on chain. Pass a single address to shield its funds without linking it to the others. An
+/// Spending outputs from several of `from_receivers` in one transaction links those receivers
+/// on chain. Pass a single receiver to shield its funds without linking it to the others. An
 /// ephemeral address is never linked this way: if funds at an ephemeral address would be spent
 /// together with funds at any other address, this returns
 /// [`ProposalError::EphemeralAddressLinkability`], and the ephemeral address must be shielded
 /// on its own.
 ///
-/// `mode` states what happens to outputs at `from_addrs` that `output_filter` admits but the
+/// `mode` states what happens to outputs at `from_receivers` that `output_filter` admits but the
 /// proposal does not spend: those that lack the confirmations `confirmations_policy`
 /// requires, coinbase outputs that have not reached maturity, those locked by another
 /// proposal, and those beyond the number of inputs that fits in one transaction.
@@ -1361,7 +1369,7 @@ pub fn propose_shielding_to_pool<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
     input_selector: &GreedyInputSelector<DbT>,
     fee_rule: &FeeRuleT,
     shielding_threshold: Zatoshis,
-    from_addrs: &[TransparentAddress],
+    from_receivers: &[TransparentReceiver],
     account: <DbT as InputSource>::AccountId,
     to_pool: ShieldedPool,
     mode: MaxSpendMode,
@@ -1419,17 +1427,12 @@ where
         )));
     }
 
-    // Every output at `from_addrs` that `output_filter` admits, whatever its confirmation
+    // Every output at `from_receivers` that `output_filter` admits, whatever its confirmation
     // depth, lock state or coinbase maturity: the outputs that ownership and
     // `MaxSpendMode::Everything` are judged against.
-    let from_receivers = from_addrs
-        .iter()
-        .copied()
-        .map(TransparentReceiver::from)
-        .collect::<Vec<_>>();
     let candidate_utxos = transparent_spend_candidates(
         wallet_db,
-        &from_receivers,
+        from_receivers,
         target_height,
         &account,
         output_filter,
@@ -1454,7 +1457,7 @@ where
         TransparentReceiver::Legacy(_) => economic_at(suggested_version, utxo),
     };
 
-    // Under `MaxSpendMode::Everything`, any economic value at `from_addrs` that the
+    // Under `MaxSpendMode::Everything`, any economic value at `from_receivers` that the
     // selector cannot draw upon (locked, unconfirmed, or beyond the input cap) is left behind.
     // The selector reports the outputs it draws upon, so this is decided before selection,
     // whether or not selection would then succeed.
@@ -1478,7 +1481,7 @@ where
             .shielding_inputs(
                 params,
                 wallet_db,
-                &from_receivers,
+                from_receivers,
                 target_height,
                 confirmations_policy,
                 output_filter,
@@ -1500,7 +1503,7 @@ where
             wallet_db,
             &change_strategy,
             shielding_threshold,
-            from_addrs,
+            from_receivers,
             account,
             target_height,
             anchor_height,
@@ -5529,9 +5532,9 @@ where
 ///   receiver corresponding to this account, or if no shielded receiver can be used for this
 ///   account, this function will return an error. This procedure will return an error if the
 ///   USK does not correspond to an account known to the wallet.
-/// * `from_addrs`: The list of transparent addresses that will be used to filter transaparent
-///   UTXOs received by the wallet. Only UTXOs received at one of the provided addresses will
-///   be selected to be shielded.
+/// * `from_receivers`: The legacy transparent addresses and post-quantum P2SH receivers whose
+///   UTXOs may be shielded. Only UTXOs received at one of these receivers will be selected to
+///   be shielded.
 /// * `min_confirmations`: The minimum number of confirmations that a previously
 ///   received note must have in the blockchain in order to be considered for being
 ///   spent. A value of 10 confirmations is recommended and 0-conf transactions are
@@ -5553,7 +5556,7 @@ pub fn shield_transparent_funds<DbT, ParamsT, InputsT, ChangeT>(
     change_strategy: &ChangeT,
     shielding_threshold: Zatoshis,
     spending_keys: &SpendingKeys,
-    from_addrs: &[TransparentAddress],
+    from_receivers: &[TransparentReceiver],
     to_account: <DbT as InputSource>::AccountId,
     confirmations_policy: ConfirmationsPolicy,
 ) -> Result<NonEmpty<TxId>, ShieldErrT<DbT, InputsT, ChangeT>>
@@ -5569,7 +5572,7 @@ where
         input_selector,
         change_strategy,
         shielding_threshold,
-        from_addrs,
+        from_receivers,
         to_account,
         confirmations_policy,
         CoinbaseFilter::AllTransparentOutputs,

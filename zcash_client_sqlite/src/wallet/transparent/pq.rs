@@ -883,7 +883,7 @@ mod tests {
         },
         zcash_client_backend::{
             data_api::{
-                OutputLockStore,
+                MaxSpendMode, OutputLockStore,
                 error::Error,
                 wallet::{
                     SpendingKeys, create_proposed_transactions,
@@ -909,6 +909,9 @@ mod tests {
         zip32::Scope,
         zip321::{Payment, TransactionRequest},
     };
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    use zcash_client_backend::{fees::ChangeError, proposal::ProposalError};
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
     use {
@@ -3878,6 +3881,149 @@ mod tests {
         fixture.assert_spend(txid);
     }
 
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    #[test]
+    fn shielding_from_a_zip333_receiver_spends_its_coin_into_ironwood() {
+        let mut fixture = PqSpendFixture::receive();
+        let params = *fixture.state.network();
+        /// The actions of an Ironwood bundle with one output: the builder pads an Ironwood
+        /// bundle to two actions.
+        const IRONWOOD_SINGLE_OUTPUT_ACTIONS: u64 = 2;
+        let paid_pq_receiver = pq_receiver(&fixture.paid_key);
+        let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
+        let target_height = next_height(&fixture.state);
+        let height = BlockHeight::from(target_height);
+        let exp_actions = NU8_SINGLE_KEY_INPUT_ACTIONS + IRONWOOD_SINGLE_OUTPUT_ACTIONS;
+        let exp_fee = (marginal_fee(&params, height) * exp_actions).unwrap();
+        let exp_shielded = (fixture.value - exp_fee).unwrap();
+
+        let proposal = fixture
+            .state
+            .propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[paid_receiver],
+                fixture.account,
+                ShieldedPool::Ironwood,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+        let step = &proposal.steps().head;
+        assert_eq!(
+            step.transparent_inputs()
+                .iter()
+                .map(WalletTransparentOutput::outpoint)
+                .collect::<Vec<_>>(),
+            [&fixture.outpoint]
+        );
+        assert_eq!(step.balance().fee_required(), exp_fee);
+        let change = step.balance().proposed_change();
+        assert_eq!(change.len(), 1);
+        assert_eq!(change[0].output_pool(), PoolType::IRONWOOD);
+        assert_eq!(change[0].value(), exp_shielded);
+
+        let usk = fixture.state.test_account().unwrap().usk().clone();
+        let mut signer = PqSpendFixture::signer(&fixture.state);
+        signer.register(fixture.paid_origin, fixture.paid_key);
+        let keys = SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer);
+        let txid = create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
+            fixture.state.wallet_mut(),
+            &params,
+            &test_clock(),
+            &mut test_rng(),
+            &MockSpendProver,
+            &MockOutputProver,
+            &keys,
+            OvkPolicy::Sender,
+            &proposal,
+            None,
+        )
+        .unwrap()
+        .head;
+
+        let tx = fixture
+            .state
+            .wallet()
+            .get_transaction(txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tx.version(), TxVersion::V7);
+        let bundle = tx.transparent_bundle().unwrap();
+        assert_eq!(
+            bundle
+                .pq_inputs()
+                .iter()
+                .map(pq::Input::prevout)
+                .collect::<Vec<_>>(),
+            [&fixture.outpoint]
+        );
+        assert!(bundle.vin().is_empty());
+        assert!(bundle.vout().is_empty());
+        assert!(bundle.pq_outputs().is_empty());
+        assert!(tx.ironwood_bundle().is_some());
+        assert_eq!(
+            tx.fee_paid(|outpoint| Ok::<_, BalanceError>(
+                (outpoint == &fixture.outpoint).then_some(fixture.value)
+            ))
+            .unwrap(),
+            Some(exp_fee)
+        );
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    #[test]
+    fn shielding_everything_reports_a_locked_zip333_coin_as_left_behind() {
+        let mut fixture = PqSpendFixture::receive();
+        let target_height = next_height(&fixture.state);
+        let paid_pq_receiver = pq_receiver(&fixture.paid_key);
+        let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
+        let txid = TxId::from_bytes(*fixture.outpoint.hash());
+        let output = OutputRef::new(txid, PoolType::TRANSPARENT, fixture.outpoint.n());
+        let owner = LockOwner::random(&mut test_rng());
+        let lock_expiry = BlockHeight::from(target_height);
+        fixture
+            .state
+            .wallet_mut()
+            .lock_outputs(&[output], owner, lock_expiry)
+            .unwrap();
+        let account = fixture.account;
+        let mut propose = |mode| {
+            fixture.state.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[paid_receiver],
+                account,
+                ShieldedPool::Ironwood,
+                mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+
+        let everything = propose(MaxSpendMode::Everything);
+        let max_spendable = propose(MaxSpendMode::MaxSpendable);
+
+        assert_matches!(
+            everything,
+            Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+                if value_left == fixture.value
+        );
+        // Nothing is selectable, so nothing is available to shield.
+        assert_matches!(
+            max_spendable,
+            Err(Error::Change(ChangeError::InsufficientFunds { available, .. }))
+                if available == Zatoshis::ZERO
+        );
+    }
+
     #[cfg(feature = "pq-transparent-tests")]
     #[test]
     fn zip333_gather_honors_budget_confirmations_coinbase_filter_and_locks() {
@@ -3895,9 +4041,7 @@ mod tests {
                     coinbase,
                     Some(&[exp_receiver]),
                     &BTreeSet::new(),
-                    TargetValue::AllFunds(
-                        zcash_client_backend::data_api::MaxSpendMode::MaxSpendable,
-                    ),
+                    TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
                     budget,
                     lock_filter,
                 )

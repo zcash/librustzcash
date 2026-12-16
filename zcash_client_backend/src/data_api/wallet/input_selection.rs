@@ -327,7 +327,8 @@ pub trait ShieldingSelector {
     ///
     /// Implementations should return the maximum possible number of economically useful inputs
     /// required to supply at least the requested value, choosing only inputs received at the
-    /// specified source addresses. If insufficient funds are available to satisfy the required
+    /// specified source receivers. A source receiver is either a legacy transparent address or a
+    /// post-quantum P2SH receiver. If insufficient funds are available to satisfy the required
     /// outputs for the shielding request, this operation must fail and return
     /// [`InputSelectorError::InsufficientFunds`].
     ///
@@ -341,7 +342,7 @@ pub trait ShieldingSelector {
         wallet_db: &Self::InputSource,
         change_strategy: &ChangeT,
         shielding_threshold: Zatoshis,
-        source_addrs: &[TransparentAddress],
+        source_receivers: &[TransparentReceiver],
         to_account: <Self::InputSource as InputSource>::AccountId,
         target_height: TargetHeight,
         anchor_height: BlockHeight,
@@ -2712,7 +2713,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         wallet_db: &Self::InputSource,
         change_strategy: &ChangeT,
         shielding_threshold: Zatoshis,
-        source_addrs: &[TransparentAddress],
+        source_receivers: &[TransparentReceiver],
         to_account: <Self::InputSource as InputSource>::AccountId,
         target_height: TargetHeight,
         anchor_height: BlockHeight,
@@ -2727,17 +2728,12 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         ParamsT: consensus::Parameters,
         ChangeT: ChangeStrategy<MetaSource = Self::InputSource>,
     {
-        let source_receivers = source_addrs
-            .iter()
-            .copied()
-            .map(TransparentReceiver::from)
-            .collect::<Vec<_>>();
         self.propose_shielding_from_receivers(
             params,
             wallet_db,
             change_strategy,
             shielding_threshold,
-            &source_receivers,
+            source_receivers,
             to_account,
             target_height,
             anchor_height,
