@@ -59,10 +59,7 @@ use zcash_primitives::transaction::{
 };
 use zcash_protocol::{
     PoolType, TxId,
-    consensus::{
-        self, BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade,
-        default_tx_expiry_delta,
-    },
+    consensus::{self, BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade},
     value::{ZatBalance, Zatoshis},
 };
 use zcash_script::script;
@@ -3488,7 +3485,7 @@ pub(crate) fn notify_address_checked<P: consensus::Parameters>(
             update_observed_unspent_heights(conn, params, address, as_of_height)
         }
         TransparentReceiver::PqP2sh(receiver) => {
-            pq::complete_history_request(conn, receiver, request, as_of_height)
+            pq::complete_history_request(conn, params, receiver, request, as_of_height)
         }
     }
 }
@@ -3958,6 +3955,7 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
 
 /// Requests mined address history over at most one default expiry interval, inclusive of both
 /// endpoints, and ending no later than the chain tip.
+#[cfg(not(feature = "spend-index"))]
 fn mined_address_history_request<P: consensus::Parameters>(
     params: &P,
     receiver: TransparentReceiver,
@@ -3965,7 +3963,7 @@ fn mined_address_history_request<P: consensus::Parameters>(
     chain_tip: BlockHeight,
     request_at: Option<SystemTime>,
 ) -> TransactionDataRequest {
-    let expiry_delta = default_tx_expiry_delta(BranchId::for_height(params, start));
+    let expiry_delta = consensus::default_tx_expiry_delta(BranchId::for_height(params, start));
     let end = (chain_tip.min(start + expiry_delta)) + 1;
     TransactionDataRequest::transactions_involving_address(
         receiver,

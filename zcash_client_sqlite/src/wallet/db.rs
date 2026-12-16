@@ -220,10 +220,10 @@ CREATE TABLE zip48_account_descriptors (
 /// - `cached_pq_p2sh_receiver`: for a row with `key_scope = -2`, the post-quantum P2SH receiver
 ///   of `address`: the scheme byte followed by the 32-byte commitment. NULL on every other row.
 /// - `pq_history_end`: for a row with `key_scope = -2`, the exclusive end height of the
-///   contiguous range, from the account birthday, over which the receiver's mined history has
-///   been retrieved and stored. NULL when no such range is recorded, and on every other row. The
-///   trigger `reset_pq_history_on_birthday_change` sets it to NULL for each receiver of an
-///   account whose birthday height decreases.
+///   contiguous range, from the later of the account birthday and the NU8 activation height, over
+///   which the receiver's mined history has been retrieved and stored. NULL when no such range is
+///   recorded, and on every other row. The trigger `reset_pq_history_on_birthday_change` sets it
+///   to NULL for each receiver of an account whose birthday height decreases.
 ///
 /// At most one of `imported_transparent_receiver_pubkey` and
 /// `imported_transparent_receiver_script` may be set. An imported row (key_scope = -1) with
