@@ -4292,6 +4292,8 @@ pub struct FixedNotes {
     exclude_handling: FilterHandling,
     selection_limit: Option<usize>,
     selections: Cell<usize>,
+    /// The notes that another proposal holds locked.
+    locked: Vec<u32>,
     #[cfg(all(test, feature = "transparent-inputs"))]
     transparent: Option<FixedTransparentOutputs>,
 }
@@ -4330,8 +4332,20 @@ impl FixedNotes {
             exclude_handling: FilterHandling::Honored,
             selection_limit: None,
             selections: Cell::new(0),
+            locked: vec![],
             #[cfg(all(test, feature = "transparent-inputs"))]
             transparent: None,
+        }
+    }
+
+    /// Returns the source with the notes `ids` locked by another proposal. A selection under a
+    /// policy that admits no locked note leaves them out, and any other selection may return
+    /// them.
+    #[cfg(test)]
+    pub(crate) fn with_locked_notes(self, ids: &[u32]) -> Self {
+        Self {
+            locked: ids.to_vec(),
+            ..self
         }
     }
 
@@ -4551,7 +4565,7 @@ impl InputSource for FixedNotes {
         _target_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
         exclude: &[Self::NoteRef],
-        _lock_filter: LockFilter<'_>,
+        lock_filter: LockFilter<'_>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error> {
         let selections = self.selections.get() + 1;
         if self.selection_limit.is_some_and(|limit| selections > limit) {
@@ -4562,7 +4576,16 @@ impl InputSource for FixedNotes {
             TargetValue::AtLeast(target) => Some(target),
             TargetValue::AllFunds(_) => None,
         };
-        Ok(self.select(sources, exclude, target))
+        let admits_locked = match lock_filter {
+            LockFilter::Policy(policy) => policy.admits_locked(),
+            LockFilter::Unfiltered => true,
+        };
+        let exclude = if admits_locked {
+            exclude.to_vec()
+        } else {
+            exclude.iter().chain(&self.locked).copied().collect()
+        };
+        Ok(self.select(sources, &exclude, target))
     }
 
     fn select_unspent_notes(
