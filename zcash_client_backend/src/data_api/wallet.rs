@@ -1814,6 +1814,8 @@ pub type ProposeShieldingCoinbaseErrT<DbT, CommitmentTreeErrT, InputsT, FeeRuleT
 ///   most `n`, keeping the highest-value UTXOs (with a stable tiebreaker by
 ///   outpoint). `Some(0)` selects no inputs and therefore returns
 ///   [`InputSelectorError::InsufficientFunds`].
+/// - Returns [`ProposalError::TransactionTooLarge`] if the transaction would exceed the block
+///   size limit, before it locks any input.
 ///
 /// When `lock_inputs` is `Some(request)`, the coinbase inputs selected by the proposal are
 /// locked on behalf of the request's owner until `target_height + request.for_blocks()` to
@@ -1828,6 +1830,7 @@ pub type ProposeShieldingCoinbaseErrT<DbT, CommitmentTreeErrT, InputsT, FeeRuleT
 ///
 /// [`InputSelectorError::InsufficientFunds`]: crate::data_api::wallet::input_selection::InputSelectorError::InsufficientFunds
 /// [`ProposalError::ShieldingRequiresShieldedRecipient`]: crate::proposal::ProposalError::ShieldingRequiresShieldedRecipient
+/// [`ProposalError::TransactionTooLarge`]: crate::proposal::ProposalError::TransactionTooLarge
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
@@ -1871,6 +1874,7 @@ where
             anchor_height,
         )
         .map_err(Error::from)?;
+    proposal.check_transaction_size(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();

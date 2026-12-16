@@ -2262,7 +2262,8 @@ fn spend_count_exceeding_block_size(pool: ShieldedPool) -> usize {
 }
 
 /// Tests that a send-max proposal whose transaction would exceed the block size limit returns
-/// [`ProposalError::TransactionTooLarge`], and locks none of the notes it selected.
+/// [`ProposalError::TransactionTooLarge`] in both [`MaxSpendMode`]s, and locks none of the notes
+/// it selected.
 ///
 /// [`ProposalError::TransactionTooLarge`]: crate::proposal::ProposalError::TransactionTooLarge
 pub fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester>(
@@ -2283,43 +2284,46 @@ pub fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester
         crate::data_api::locking::LockOwner::new([0x13; 32]),
         10,
     );
-    let result = crate::data_api::wallet::propose_send_max_transfer::<_, _, _, Infallible>(
-        st.wallet_mut(),
-        &network,
-        account.id(),
-        &[T::SHIELDED_PROTOCOL],
-        &StandardFeeRule::Zip317,
-        to,
-        None,
-        MaxSpendMode::Everything,
-        ConfirmationsPolicy::MIN,
-        &crate::data_api::wallet::input_selection::LockedInputPolicy::Exclude,
-        Some(lock),
-    );
-    match result {
-        Err(Error::Proposal(crate::proposal::ProposalError::TransactionTooLarge {
-            estimated_size,
-            limit,
-            sapling_input_count,
-            #[cfg(feature = "orchard")]
-            orchard_input_count,
-            #[cfg(feature = "orchard")]
-            ironwood_input_count,
-        })) => {
-            #[cfg(feature = "orchard")]
-            let input_count = sapling_input_count + orchard_input_count + ironwood_input_count;
-            #[cfg(not(feature = "orchard"))]
-            let input_count = sapling_input_count;
-            assert!(estimated_size > limit);
-            assert_eq!(input_count, note_count);
+    // Every note is spendable, so both modes select all of them.
+    for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
+        let result = crate::data_api::wallet::propose_send_max_transfer::<_, _, _, Infallible>(
+            st.wallet_mut(),
+            &network,
+            account.id(),
+            &[T::SHIELDED_PROTOCOL],
+            &StandardFeeRule::Zip317,
+            to.clone(),
+            None,
+            mode,
+            ConfirmationsPolicy::MIN,
+            &crate::data_api::wallet::input_selection::LockedInputPolicy::Exclude,
+            Some(lock),
+        );
+        match result {
+            Err(Error::Proposal(crate::proposal::ProposalError::TransactionTooLarge {
+                estimated_size,
+                limit,
+                sapling_input_count,
+                #[cfg(feature = "orchard")]
+                orchard_input_count,
+                #[cfg(feature = "orchard")]
+                ironwood_input_count,
+            })) => {
+                #[cfg(feature = "orchard")]
+                let input_count = sapling_input_count + orchard_input_count + ironwood_input_count;
+                #[cfg(not(feature = "orchard"))]
+                let input_count = sapling_input_count;
+                assert!(estimated_size > limit);
+                assert_eq!(input_count, note_count);
+            }
+            other => panic!("{mode:?}: expected `TransactionTooLarge`, got {other:?}"),
         }
-        other => panic!("expected `TransactionTooLarge`, got {other:?}"),
+        assert!(
+            crate::data_api::OutputLockStore::get_locked_outputs(st.wallet(), account.id())
+                .unwrap()
+                .is_empty()
+        );
     }
-    assert!(
-        crate::data_api::OutputLockStore::get_locked_outputs(st.wallet(), account.id())
-            .unwrap()
-            .is_empty()
-    );
 }
 
 /// Tests that attempting to send all the spendable funds within the given shielded pool in a
