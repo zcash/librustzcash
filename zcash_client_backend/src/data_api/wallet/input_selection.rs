@@ -10,8 +10,7 @@ use {
     transparent::bundle::OutPoint,
     zcash_keys::keys::transparent::TransparentKeyScope,
     zcash_primitives::transaction::fees::{
-        transparent as transparent_fees,
-        transparent::{InputSize, InputView, max_legacy_input_size},
+        transparent as transparent_fees, transparent::InputSize,
     },
     zcash_protocol::constants::MAX_BLOCK_BYTES,
     zip321::Payment,
@@ -1818,10 +1817,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         matches!(input.recipient(), TransparentReceiver::Legacy(_))
                     });
                     let legacy_bytes = legacy_inputs.clone().fold(0usize, |total, input| {
-                        let size = match input.serialized_size(TxVersion::V7) {
-                            InputSize::Legacy(size) | InputSize::Pq(size) => size,
-                            InputSize::Unknown(_) => max_legacy_input_size(TxVersion::V7),
-                        };
+                        let size = estimated_transparent_input_bytes(input, TxVersion::V7);
                         total.saturating_add(size)
                     });
                     let budget = shielding_block_bytes(self.shielding_block_space_percent)
