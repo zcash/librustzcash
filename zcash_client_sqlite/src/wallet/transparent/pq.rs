@@ -1024,7 +1024,11 @@ mod tests {
             },
             zip317::marginal_fee,
         },
-        zcash_protocol::{ShieldedPool, consensus::NetworkUpgrade, value::BalanceError},
+        zcash_protocol::{
+            ShieldedPool,
+            consensus::{COINBASE_MATURITY_BLOCKS, NetworkUpgrade},
+            value::BalanceError,
+        },
         zip32::Scope,
         zip321::{Payment, TransactionRequest},
     };
@@ -4096,6 +4100,80 @@ mod tests {
         let keys = SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer);
         let txid = execute(&keys).unwrap().head;
         fixture.assert_spend(txid);
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn pq_receipt_requires_non_coinbase_evidence_before_maturity() {
+        let mut fixture = PqSpendFixture::receive();
+        let receiver = pq_receiver(&fixture.paid_key);
+        let height = fixture.state.wallet().chain_height().unwrap().unwrap();
+        // The UTXO stream supplies a mined height but no transaction or block index.
+        let outpoint = OutPoint::new([3; 32], 0);
+        let receipt = WalletTransparentOutput::from_pq_coin(
+            outpoint.clone(),
+            receiver_output(&receiver, fixture.value),
+            Some(height),
+            Some(fixture.account),
+            None,
+            None,
+        );
+        fixture
+            .state
+            .wallet_mut()
+            .put_received_transparent_utxo(&receipt)
+            .unwrap();
+        let wallet = fixture.state.wallet();
+        let receiver = TransparentReceiver::from(receiver);
+        let mature = height + COINBASE_MATURITY_BLOCKS;
+        let check = |height: BlockHeight, expected| {
+            let target = TargetHeight::from(height);
+            let direct = wallet
+                .get_unspent_transparent_output(&outpoint, target)
+                .unwrap();
+            assert_eq!(direct.is_some(), expected);
+            let by_address = wallet
+                .get_spendable_transparent_outputs(
+                    &receiver,
+                    target,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    LockFilter::Unfiltered,
+                )
+                .unwrap();
+            let gathered = wallet
+                .select_spendable_pq_outputs(
+                    fixture.account,
+                    target,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    Some(&[receiver]),
+                    &BTreeSet::new(),
+                    TargetValue::AllFunds(
+                        zcash_client_backend::data_api::MaxSpendMode::MaxSpendable,
+                    ),
+                    usize::MAX,
+                    LockFilter::Unfiltered,
+                )
+                .unwrap();
+            for selected in [by_address, gathered] {
+                assert_eq!(selected.iter().any(|u| u.outpoint() == &outpoint), expected);
+            }
+        };
+        check(mature - 1, false);
+        check(mature, true);
+        for (block_index, spendable_before_maturity) in [(0, false), (1, true)] {
+            wallet
+                .db()
+                .conn
+                .execute(
+                    "UPDATE transactions SET tx_index = ?1 WHERE txid = ?2",
+                    rusqlite::params![block_index, outpoint.hash()],
+                )
+                .unwrap();
+            check(mature - 1, spendable_before_maturity);
+            check(mature, true);
+        }
     }
 
     #[cfg(feature = "pq-transparent-tests")]
