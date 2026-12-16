@@ -1387,7 +1387,9 @@ mod tests {
         address::{Script, TransparentAddress},
         bundle::{
             Authorized as TransparentAuthorized, Bundle as TransparentBundle, OutPoint, TxIn,
-            TxOut, pq, testing::arb_outpoint,
+            TxOut,
+            pq::{self, bonsai::PublicKey},
+            testing::arb_outpoint,
         },
     };
     use zcash_address::unified::{
@@ -1456,10 +1458,7 @@ mod tests {
     #[cfg(feature = "pq-transparent")]
     use {
         secrecy::{ExposeSecret, SecretVec},
-        transparent::bundle::pq::{
-            Scheme,
-            bonsai::{KeyMode, PublicKey},
-        },
+        transparent::bundle::pq::{Scheme, bonsai::KeyMode},
         zcash_keys::keys::transparent::pq::{PqKeyOrigin, SeedPqSigner, pq_receiver},
         zip32::Scope,
     };
@@ -1760,6 +1759,56 @@ mod tests {
                 None,
             ),
         }
+    }
+
+    /// Returns the public key that an account registers, or `key` if the account registers
+    /// none.
+    ///
+    /// With the `pq-transparent` feature, the wallet registers the key of the receiver at key
+    /// index 0 of the test account when the wallet creates the test account.
+    ///
+    /// - Preconditions: the account registers no key other than the key at key index 0.
+    /// - Inputs: `st` holds the wallet, `account_id` names the account, and `key` is the key to
+    ///   use if the account registers none.
+    /// - Outputs: the registered key at key index 0, or `key`.
+    /// - Side effects: none.
+    fn key_index_zero_key_or(
+        st: &TestStateT,
+        account_id: AccountUuid,
+        key: PublicKey,
+    ) -> PublicKey {
+        let registered = st.wallet().get_pq_spending_key_origins(account_id).unwrap();
+        registered
+            .first()
+            .map_or(key, |(registered_key, _)| *registered_key)
+    }
+
+    /// Removes the public key that an account registers at key index 0.
+    ///
+    /// With the `pq-transparent` feature, the wallet registers the key of the receiver at key
+    /// index 0 of the test account when the wallet creates the test account. A test of a
+    /// receiver without a registered key removes that key.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `st` holds the wallet, and `account_id` names the account.
+    /// - Outputs: none.
+    /// - Side effects: clears the public key and the key mode of the account's external
+    ///   post-quantum row at key index 0, if the row exists.
+    fn unregister_key_index_zero(st: &TestStateT, account_id: AccountUuid) {
+        st.wallet()
+            .db()
+            .conn
+            .execute(
+                "UPDATE addresses SET pq_public_key = NULL, pq_key_mode = NULL
+                 WHERE key_scope = :key_scope
+                 AND pq_key_index = 0
+                 AND account_id = (SELECT id FROM accounts WHERE uuid = :account_uuid)",
+                named_params![
+                    ":key_scope": KeyScope::PqExternal.encode(),
+                    ":account_uuid": account_id.expose_uuid(),
+                ],
+            )
+            .unwrap();
     }
 
     /// Returns the public key of an account's [ZIP 333] key in the external scope, with the
@@ -2376,17 +2425,18 @@ mod tests {
         let account = st.test_account().unwrap().id();
         let exp_legacy =
             RECEIVER_FLAGS.map(|flags| split_transparent_receivers(&st, account, flags).0);
+        let first = key_index_zero_receiver_or(&st, account, receiver(0));
         // The default watch window holds key index 0 alone, so the wallet does not watch the
         // receiver at key index 1.
         st.wallet_mut()
-            .store_pq_p2sh_receivers(account, index(0), &[receiver(0), receiver(1)])
+            .store_pq_p2sh_receivers(account, index(0), &[first, receiver(1)])
             .unwrap();
 
         let exp_unexposed = TransparentAddressMetadata::pq_p2sh(index(0), Exposure::Unknown, None);
         for (flags, exp_legacy) in RECEIVER_FLAGS.iter().zip(&exp_legacy) {
             let (legacy, pq) = split_transparent_receivers(&st, account, *flags);
             assert_eq!(&legacy, exp_legacy);
-            assert_eq!(pq, HashMap::from([(receiver(0), exp_unexposed.clone())]));
+            assert_eq!(pq, HashMap::from([(first, exp_unexposed.clone())]));
         }
 
         st.wallet_mut()
@@ -2396,7 +2446,7 @@ mod tests {
         let chain_tip = st.wallet().chain_height().unwrap().unwrap();
         let exp_exposed = st
             .wallet()
-            .get_transparent_address_metadata(account, &receiver(0).into())
+            .get_transparent_address_metadata(account, &first.into())
             .unwrap()
             .unwrap();
         assert_eq!(exp_exposed.pq_key_index(), Some(index(0)));
@@ -2407,7 +2457,7 @@ mod tests {
         for (flags, exp_legacy) in RECEIVER_FLAGS.iter().zip(&exp_legacy) {
             let (legacy, pq) = split_transparent_receivers(&st, account, *flags);
             assert_eq!(&legacy, exp_legacy);
-            assert_eq!(pq, HashMap::from([(receiver(0), exp_exposed.clone())]));
+            assert_eq!(pq, HashMap::from([(first, exp_exposed.clone())]));
         }
     }
 
@@ -3241,7 +3291,8 @@ mod tests {
     impl CreatedPayment {
         /// Stores the receivers and the spent coin in `st`, and builds the transaction. The
         /// receivers must be distinct. If the test account stores a receiver at key index 0,
-        /// that receiver replaces the first of `receivers`.
+        /// that receiver replaces the first of `receivers`, and the test account no longer
+        /// registers its key.
         fn new(
             st: &mut TestStateT,
             receivers: [PqP2shReceiver; 3],
@@ -3250,6 +3301,7 @@ mod tests {
         ) -> Self {
             let sender = st.test_account().unwrap().id();
             let own = key_index_zero_receiver_or(st, sender, receivers[0]);
+            unregister_key_index_zero(st, sender);
             let receivers = [own, receivers[1], receivers[2]];
             let [own, other, unowned] = receivers;
             st.wallet_mut()
@@ -3594,6 +3646,7 @@ mod tests {
             let mut st = setup();
             let exp_account = st.test_account().unwrap().id();
             let generated = paying_key_index_zero_receiver(&st, exp_account, &generated);
+            unregister_key_index_zero(&st, exp_account);
             let receiver = paid_receiver(&generated);
             st.wallet_mut()
                 .store_pq_p2sh_receivers(exp_account, PqKeyIndex::ZERO, &[receiver])
@@ -3701,6 +3754,7 @@ mod tests {
             let mut st = setup();
             let account = st.test_account().unwrap().id();
             let receiver = key_index_zero_receiver_or(&st, account, receiver);
+            unregister_key_index_zero(&st, account);
             st.wallet_mut()
                 .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
                 .unwrap();
@@ -3983,6 +4037,7 @@ mod tests {
         ) {
             let mut st = setup_on(LATE_NU8_NETWORK);
             let account_id = st.test_account().unwrap().id();
+            let receivers = from_key_index_zero_receiver(&st, account_id, &receivers);
             st.wallet_mut()
                 .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, &receivers)
                 .unwrap();
@@ -4021,7 +4076,17 @@ mod tests {
             let tip = exp_start + 1_000;
             st.wallet_mut().update_chain_tip(tip).unwrap();
 
-            let requests = pq_history(&st);
+            // The test account also holds the receiver that account creation stored at key
+            // index 0, whose history starts from that account's birthday.
+            let exp_receivers = receivers
+                .iter()
+                .copied()
+                .map(TransparentReceiver::from)
+                .collect::<Vec<_>>();
+            let requests = pq_history(&st)
+                .into_iter()
+                .filter(|request| exp_receivers.contains(&request.address()))
+                .collect::<Vec<_>>();
 
             prop_assert_eq!(requests.len(), receivers.len());
             for request in requests {
@@ -4038,6 +4103,7 @@ mod tests {
             prop_assert_eq!(st.network().activation_height(NetworkUpgrade::Nu8), None);
             let account_id = st.test_account().unwrap().id();
             let birthday = st.test_account().unwrap().birthday().height();
+            let receivers = from_key_index_zero_receiver(&st, account_id, &receivers);
             st.wallet_mut()
                 .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, &receivers)
                 .unwrap();
@@ -4499,10 +4565,16 @@ mod tests {
             .account_index();
         let network = st.network().network_type();
         let keys = [1, 2, 3].map(|byte| PublicKey::from_bytes(&[byte; PUBLIC_KEY_BYTES]).unwrap());
+        let keys = [
+            key_index_zero_key_or(&st, account_id, keys[0]),
+            keys[1],
+            keys[2],
+        ];
         let receivers = keys.iter().map(pq_receiver).collect::<Vec<_>>();
         st.wallet_mut()
             .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, &receivers)
             .unwrap();
+        unregister_key_index_zero(&st, account_id);
         assert_eq!(
             st.wallet().get_pq_spending_key_origins(account_id).unwrap(),
             []
@@ -6396,7 +6468,8 @@ mod tests {
 
         let mut st = setup();
         let account = st.test_account().unwrap().id();
-        let public_key = PublicKey::from_bytes(&[7; PUBLIC_KEY_BYTES]).unwrap();
+        let fixed_key = PublicKey::from_bytes(&[7; PUBLIC_KEY_BYTES]).unwrap();
+        let public_key = key_index_zero_key_or(&st, account, fixed_key);
         let receiver = pq_receiver(&public_key);
         st.wallet_mut()
             .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
@@ -6562,6 +6635,17 @@ mod tests {
         let (h0, _) = st.generate_empty_block();
         st.scan_cached_blocks(h0, 1);
         let account = st.test_account().unwrap().id();
+
+        // Remove the receivers that the wallet stored when it created the account, as for an
+        // account that an application created before provisioning.
+        st.wallet()
+            .db()
+            .conn
+            .execute(
+                "DELETE FROM addresses WHERE key_scope = :key_scope",
+                named_params![":key_scope": KeyScope::PqExternal.encode()],
+            )
+            .unwrap();
 
         // Key index 0 holds the receiver that the seed derives; key index 1 holds a receiver
         // that the seed does not derive. Neither has a key.
