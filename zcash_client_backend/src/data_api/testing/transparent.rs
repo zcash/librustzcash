@@ -4946,3 +4946,180 @@ where
         [&outpoint]
     );
 }
+
+/// Returns the confirmations that `wallet` reports, through [`WalletRead::get_received_outputs`],
+/// that the transparent output at `outpoint` requires before it can be spent at `target_height`
+/// in a transaction of the kind `spend_purpose`.
+///
+/// Panics if the wallet reports no transparent output at `outpoint`.
+fn reported_confirmations_until_spendable<DbT: WalletRead>(
+    wallet: &DbT,
+    outpoint: &OutPoint,
+    target_height: TargetHeight,
+    confirmations_policy: ConfirmationsPolicy,
+    spend_purpose: SpendPurpose,
+) -> u32
+where
+    DbT::Error: core::fmt::Debug,
+{
+    let output_index = usize::try_from(outpoint.n()).unwrap();
+    wallet
+        .get_received_outputs(
+            zcash_protocol::TxId::from_bytes(*outpoint.hash()),
+            target_height,
+            confirmations_policy,
+            spend_purpose,
+        )
+        .unwrap()
+        .into_iter()
+        .find(|output| {
+            output.pool_type() == zcash_protocol::PoolType::Transparent
+                && output.output_index() == output_index
+        })
+        .expect("the wallet received the output")
+        .confirmations_until_spendable()
+}
+
+/// Verifies that [`WalletRead::get_received_outputs`] reports, for each transparent output and
+/// each [`SpendPurpose`], the confirmations that
+/// [`ConfirmationsPolicy::confirmations_until_spendable`] requires of the output, and that the
+/// payment gather of `propose_transaction` returns an output exactly when the report for
+/// [`SpendPurpose::Payment`] is zero.
+///
+/// The wallet holds a third-party output, which is untrusted, and, mined last, an output at an
+/// external receiver of a transaction that spends an output of the account, which the wallet
+/// sent to itself and which is therefore trusted. From one confirmation of the last output
+/// through the untrusted requirement, under the default policy and under the same policy without
+/// the zero-confirmation shielding allowance, the test checks that:
+/// - for a payment, the third-party output requires the untrusted confirmations, and the
+///   self-sent output requires the trusted confirmations;
+/// - for shielding, each output requires no confirmations under the allowance, and the same
+///   confirmations as for a payment without it;
+/// - each report equals the value of `confirmations_until_spendable` for the facts of the output.
+pub fn received_outputs_report_confirmations_for_spend_purpose<DSF>(dsf: DSF, cache: impl TestCache)
+where
+    DSF: DataStoreFactory,
+{
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(dsf)
+        .with_block_cache(cache)
+        .with_account_from_sapling_activation(BlockHash([0; 32]))
+        .build();
+    let account_id = st.test_account().cloned().unwrap().id();
+    let external = wallet_taddr(st.wallet(), account_id);
+
+    let receive =
+        |st: &mut TestState<_, DSF::DataStore, LocalNetwork>, vin: &[OutPoint], value: Zatoshis| {
+            let (height, _, txid) = st.generate_next_block_transparent(vin, &[(external, value)]);
+            st.scan_cached_blocks(height, 1);
+            (OutPoint::new(txid.into(), 0), height)
+        };
+    let (funding_outpoint, _) = receive(&mut st, &[], Zatoshis::const_from_u64(300_000));
+    let (third_party_outpoint, third_party_height) =
+        receive(&mut st, &[], Zatoshis::const_from_u64(500_000));
+    let (self_sent_outpoint, self_sent_height) = receive(
+        &mut st,
+        &[funding_outpoint],
+        Zatoshis::const_from_u64(200_000),
+    );
+    // (name, outpoint, mined height, whether the wallet sent the output to itself)
+    let coins = [
+        (
+            "third-party",
+            &third_party_outpoint,
+            third_party_height,
+            false,
+        ),
+        ("self-sent", &self_sent_outpoint, self_sent_height, true),
+    ];
+
+    let default_policy = ConfirmationsPolicy::default();
+    assert!(default_policy.allow_zero_conf_shielding());
+    let no_allowance_policy =
+        ConfirmationsPolicy::new(default_policy.trusted(), default_policy.untrusted(), false)
+            .unwrap();
+    let trusted = u32::from(default_policy.trusted());
+    let untrusted = u32::from(default_policy.untrusted());
+    assert!(trusted < untrusted);
+    let lock_filter = LockFilter::Policy(&LockedInputPolicy::Exclude);
+
+    // The self-sent output's block is the chain tip, so the first target height gives it one
+    // confirmation; the loop ends at the depth at which both outputs are spendable.
+    for _ in 0..untrusted {
+        let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
+        let tx_version =
+            TxVersion::suggested_for_height(st.network(), BlockHeight::from(target_height));
+        let depth = |mined_height: BlockHeight| u32::from(target_height) - u32::from(mined_height);
+        for policy in [default_policy, no_allowance_policy] {
+            let context = format!(
+                "target height {target_height:?}, allowance {}",
+                policy.allow_zero_conf_shielding()
+            );
+            let report = |outpoint, spend_purpose| {
+                reported_confirmations_until_spendable(
+                    st.wallet(),
+                    outpoint,
+                    target_height,
+                    policy,
+                    spend_purpose,
+                )
+            };
+            let gathered = st
+                .wallet()
+                .select_spendable_transparent_outputs(
+                    account_id,
+                    target_height,
+                    tx_version,
+                    policy,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    None,
+                    TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                    usize::MAX,
+                    &StandardFeeRule::Zip317,
+                    lock_filter,
+                )
+                .unwrap();
+
+            for (name, outpoint, mined_height, sent_by_wallet_to_self) in coins {
+                let payment_confirmations = if sent_by_wallet_to_self {
+                    trusted
+                } else {
+                    untrusted
+                }
+                .saturating_sub(depth(mined_height));
+                for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+                    let reported = report(outpoint, spend_purpose);
+                    let expected = if spend_purpose == SpendPurpose::Shielding
+                        && policy.allow_zero_conf_shielding()
+                    {
+                        0
+                    } else {
+                        payment_confirmations
+                    };
+                    assert_eq!(reported, expected, "{name} {spend_purpose:?}, {context}");
+                    assert_eq!(
+                        reported,
+                        policy.confirmations_until_spendable(
+                            target_height,
+                            spend_purpose,
+                            zcash_protocol::PoolType::Transparent,
+                            Some(zip32::Scope::External),
+                            Some(mined_height),
+                            false,
+                            sent_by_wallet_to_self,
+                            None,
+                            false,
+                        ),
+                        "{name} {spend_purpose:?} against the rule, {context}",
+                    );
+                }
+                assert_eq!(
+                    gathered.iter().any(|output| output.outpoint() == outpoint),
+                    payment_confirmations == 0,
+                    "{name} payment gather, {context}",
+                );
+            }
+        }
+        st.generate_and_scan_empty_blocks(1);
+    }
+}

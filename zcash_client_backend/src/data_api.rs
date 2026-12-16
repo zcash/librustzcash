@@ -97,7 +97,7 @@ use self::{
 use crate::{
     data_api::{
         error::RewindError,
-        wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
     },
     decrypt::DecryptedOutput,
     proto::service::TreeState,
@@ -107,9 +107,7 @@ use crate::{
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    crate::{
-        data_api::wallet::SpendPurpose, fees::StandardFeeRule, wallet::TransparentAddressMetadata,
-    },
+    crate::{fees::StandardFeeRule, wallet::TransparentAddressMetadata},
     getset::{CopyGetters, Getters},
     std::{ops::RangeInclusive, time::SystemTime},
     transparent::{
@@ -3074,14 +3072,30 @@ from its account's birthday; no compact-block rescan is needed to check it."
     fn transaction_data_requests(&self) -> Result<Vec<TransactionDataRequest>, Self::Error>;
 
     /// Returns a vector of [`ReceivedTransactionOutput`] values describing the outputs of the
-    /// specified transaction that were received by the wallet. The number of confirmations until
-    /// each received output will be considered spendable is determined based upon the specified
-    /// target height and confirmations policy.
+    /// specified transaction that were received by the wallet.
+    ///
+    /// # Parameters
+    /// - `txid`: The transaction whose received outputs the caller requests.
+    /// - `target_height`: The height at which the caller intends to spend the outputs.
+    /// - `confirmations_policy`: The confirmations policy under which the wallet evaluates each
+    ///   output.
+    /// - `spend_purpose`: The kind of transaction in which the caller intends to spend the
+    ///   outputs.
+    ///
+    /// # Returns
+    /// For each received output, the number of further confirmations that it requires before it
+    /// can be spent at `target_height` in a transaction of the kind `spend_purpose`, as
+    /// [`ConfirmationsPolicy::confirmations_until_spendable`] computes it from the facts of that
+    /// output. The wallet treats a transparent output that it sent to one of its own receivers as
+    /// trusted, and applies the zero-confirmation shielding allowance of `confirmations_policy`
+    /// only to [`SpendPurpose::Shielding`]. `spend_purpose` has no effect on the confirmations of
+    /// shielded outputs.
     fn get_received_outputs(
         &self,
         txid: TxId,
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
     ) -> Result<Vec<ReceivedTransactionOutput>, Self::Error>;
 }
 

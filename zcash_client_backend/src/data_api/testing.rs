@@ -13,7 +13,6 @@ use std::{
 
 #[cfg(all(test, feature = "transparent-inputs"))]
 use {
-    super::wallet::SpendPurpose,
     std::cell::RefCell,
     zcash_primitives::transaction::{TxVersion, fees::transparent as transparent_fees},
 };
@@ -122,7 +121,7 @@ use super::{
     error::Error,
     scanning::{ScanPriority, ScanRange},
     wallet::{
-        ConfirmationsPolicy, SpendingKeys, create_proposed_transactions,
+        ConfirmationsPolicy, SpendPurpose, SpendingKeys, create_proposed_transactions,
         input_selection::{
             GreedyInputSelector, InputSelector, LockFilter, LockedInputPolicy, SpendPolicy,
         },
@@ -3735,6 +3734,7 @@ impl WalletRead for MockWalletDb {
         _txid: TxId,
         _target_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
+        _spend_purpose: SpendPurpose,
     ) -> Result<Vec<ReceivedTransactionOutput>, Self::Error> {
         Ok(vec![])
     }
