@@ -1,7 +1,8 @@
 //! Types and functions used for parsing.
 
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
+use ens_normalize_rs::EnsNameNormalizer;
 use nom::{
     AsChar, Parser,
     branch::alt,
@@ -16,6 +17,10 @@ use sha3::{Digest, Keccak256};
 use snafu::{OptionExt, ResultExt};
 
 use crate::error::*;
+
+/// The ENS name normalizer, built once: building one parses the whole ENS normalization
+/// specification.
+static ENS_NORMALIZER: LazyLock<EnsNameNormalizer> = LazyLock::new(EnsNameNormalizer::default);
 
 /// Succeeds if all the input has been consumed by its child parser.
 ///
@@ -709,7 +714,9 @@ impl EnsName {
         snafu::ensure!(name.contains('.'), EnsDomainSnafu);
 
         // Now we have our name, normalize
-        let normalized_name = ens_normalize_rs::normalize(name).context(EnsNormalizationSnafu)?;
+        let normalized_name = ENS_NORMALIZER
+            .normalize(name)
+            .context(EnsNormalizationSnafu)?;
         // According to <https://eips.ethereum.org/EIPS/eip-137#name-syntax> each label in a name
         // must be a valid, normalized label, so the input `name` should match `normalized_name`.
         snafu::ensure!(
@@ -1620,9 +1627,6 @@ mod test {
     /// * includes unicode that doesn't pass normalization
     /// * only has one label, ie doesn't contain any '.' - eg "notadomain"
     /// * is zero length
-    ///
-    /// This produces a lot of cases, as a result `parse_arb_ens_name` takes about
-    /// 7 seconds on a mac M4Max machine.
     fn arb_any_ens_name() -> impl Strategy<Value = EnsName> {
         proptest::string::string_regex("[^\\s\\t@/?]{0,255}")
             .unwrap()
