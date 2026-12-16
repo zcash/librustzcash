@@ -6270,7 +6270,9 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
                 Infallible,
                 Infallible,
                 Infallible,
-            >(&candidates, spent, fee_rule_marginal_fee)
+            >(&candidates, spent, |utxo| {
+                Ok(utxo.value() > fee_rule_marginal_fee)
+            })
         }};
     }
 

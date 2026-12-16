@@ -4300,6 +4300,8 @@ pub struct FixedNotes {
 struct FixedTransparentOutputs {
     outputs: Vec<WalletTransparentOutput<u32>>,
     gathers: RefCell<Vec<Option<Vec<TransparentReceiver>>>>,
+    /// The number of calls of `InputSource::get_spendable_transparent_outputs`.
+    address_reads: Cell<usize>,
 }
 
 impl FixedNotes {
@@ -4343,8 +4345,15 @@ impl FixedNotes {
         self.transparent = Some(FixedTransparentOutputs {
             outputs,
             gathers: RefCell::default(),
+            address_reads: Cell::new(0),
         });
         self
+    }
+
+    /// Returns the number of calls of `InputSource::get_spendable_transparent_outputs` so far.
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn transparent_address_reads(&self) -> usize {
+        self.transparent.as_ref().unwrap().address_reads.get()
     }
 
     #[cfg(all(test, feature = "transparent-inputs"))]
@@ -4477,6 +4486,32 @@ impl InputSource for FixedNotes {
             }
         }
         Ok(selected)
+    }
+
+    /// Returns every held transparent output received at `address`, whatever its account. The
+    /// conditions on confirmations, coinbase status and locks are not modeled.
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    fn get_spendable_transparent_outputs(
+        &self,
+        address: &TransparentReceiver,
+        _target_height: TargetHeight,
+        _confirmations_policy: ConfirmationsPolicy,
+        _output_filter: CoinbaseFilter,
+        _lock_filter: LockFilter<'_>,
+    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        let transparent = self
+            .transparent
+            .as_ref()
+            .ok_or(FixedNotesError::Unsupported)?;
+        transparent
+            .address_reads
+            .set(transparent.address_reads.get() + 1);
+        Ok(transparent
+            .outputs
+            .iter()
+            .filter(|output| output.recipient() == *address)
+            .cloned()
+            .collect())
     }
 
     #[cfg(all(test, feature = "transparent-inputs"))]

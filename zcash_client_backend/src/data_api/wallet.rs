@@ -101,6 +101,7 @@ use {
     crate::{
         fees::{
             ChangeValue,
+            common::standalone_transparent_input_fee,
             zip317::{self, Zip317FeeRule},
         },
         proposal::StepOutput,
@@ -110,7 +111,7 @@ use {
         },
     },
     core::convert::Infallible,
-    input_selection::{LockFilter, ShieldingSelector},
+    input_selection::{LockFilter, ShieldingExclusions, ShieldingSelector},
     std::{
         cell::RefCell,
         collections::{BTreeSet, HashMap, hash_map::Entry},
@@ -1342,8 +1343,10 @@ where
 /// requires, coinbase outputs that have not reached maturity, those locked by another
 /// proposal, and those beyond the number of inputs that fits in one transaction.
 /// [`MaxSpendMode::MaxSpendable`] leaves them unspent; [`MaxSpendMode::Everything`] returns
-/// [`ProposalError::ShieldingIncomplete`] instead. Outputs worth no more than `fee_rule`'s
-/// marginal fee, which cost more to spend than they are worth, are not counted.
+/// [`ProposalError::ShieldingIncomplete`] instead. An output worth no more than the fee that
+/// `fee_rule` charges for spending it on its own costs more to spend than it is worth, and is
+/// not counted. That fee is the marginal fee times the logical actions of the input, so it is
+/// larger for a post-quantum input than for a P2PKH input.
 ///
 /// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
 /// `output_filter` and `lock_inputs` have the meaning they have for [`propose_shielding`].
@@ -1433,27 +1436,56 @@ where
         ConfirmationsPolicy::MIN,
     )?;
 
-    // The wallet only drops outputs worth no more than the standard marginal fee, but the change
-    // strategy also leaves out those worth no more than `fee_rule`'s, which cost more to spend
-    // than they are worth. `MaxSpendMode::Everything` does not count those as left behind.
+    // The change strategy leaves out an output worth no more than the fee that `fee_rule`
+    // charges for spending it on its own, which depends on the size of the input: such an output
+    // costs more to spend than it is worth. `MaxSpendMode::Everything` does not count those as
+    // left behind.
     let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
+    let suggested_version =
+        TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
+    let economic_at = |tx_version, utxo: &WalletTransparentOutput<_>| {
+        transparent_output_is_economic(params, fee_rule, target_height, tx_version, utxo)
+            .map_err(Error::Change)
+    };
+    // An output at a post-quantum receiver can be spent only in a version 7 transaction; any other
+    // output is judged in a transaction of the suggested version.
+    let is_economic = |utxo: &WalletTransparentOutput<_>| match utxo.recipient() {
+        TransparentReceiver::PqP2sh(_) => economic_at(TxVersion::V7, utxo),
+        TransparentReceiver::Legacy(_) => economic_at(suggested_version, utxo),
+    };
 
-    // Under `MaxSpendMode::Everything`, any economic value at `from_addrs` that the selector
-    // cannot draw upon (locked, unconfirmed, or beyond the input cap) is left behind. The
-    // selector reports the outputs it draws upon, so this is decided before selection, whether
-    // or not selection would then succeed.
+    // Under `MaxSpendMode::Everything`, any economic value at `from_addrs` that the
+    // selector cannot draw upon (locked, unconfirmed, or beyond the input cap) is left behind.
+    // The selector reports the outputs it draws upon, so this is decided before selection,
+    // whether or not selection would then succeed.
     if let MaxSpendMode::Everything = mode {
+        // The selector spends no output that costs more to spend than it is worth in the
+        // transaction it proposes, so no such output takes the block space of another.
+        let mut uneconomic = ShieldingExclusions::default();
+        for utxo in &candidate_utxos {
+            if !economic_at(TxVersion::V7, utxo)? {
+                uneconomic.at_v7.insert(utxo.outpoint().clone());
+            }
+            if matches!(utxo.recipient(), TransparentReceiver::Legacy(_))
+                && !economic_at(suggested_version, utxo)?
+            {
+                uneconomic
+                    .at_suggested_version
+                    .insert(utxo.outpoint().clone());
+            }
+        }
         let selectable = input_selector
             .shielding_inputs(
+                params,
                 wallet_db,
-                from_addrs,
+                &from_receivers,
                 target_height,
-                TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
                 confirmations_policy,
                 output_filter,
+                &uneconomic,
             )
             .map_err(Error::from)?;
-        check_shielding_complete(&candidate_utxos, &selectable, marginal_fee)?;
+        check_shielding_complete(&candidate_utxos, &selectable.inputs, is_economic)?;
     }
 
     let change_strategy = zip317::SingleOutputChangeStrategy::<FeeRuleT, DbT>::new(
@@ -1527,7 +1559,7 @@ where
             .steps()
             .iter()
             .flat_map(|step| step.transparent_inputs());
-        check_shielding_complete(&candidate_utxos, spent, marginal_fee)?;
+        check_shielding_complete(&candidate_utxos, spent, is_economic)?;
     }
 
     proposal.check_transaction_size(params)?;
@@ -1538,6 +1570,57 @@ where
     }
 
     Ok(proposal)
+}
+
+/// Returns whether `utxo` is worth more than the fee that `fee_rule` charges for spending it on
+/// its own, in a transaction of version `tx_version` expected to be mined at `target_height`.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `params`, `target_height`: the network, and the height at which the transaction is expected
+///   to be mined.
+/// - `fee_rule`: the fee rule of the transaction.
+/// - `tx_version`: the version of the transaction, which determines the serialized size of the
+///   input.
+/// - `utxo`: the transparent output to spend.
+///
+/// Outputs:
+/// - `Ok(true)` if the value of `utxo` exceeds the fee for its input alone, or if the serialized
+///   size of the input is unknown, so that the fee is unknown.
+/// - `Ok(false)` otherwise.
+/// - [`ChangeError::StrategyError`] if `fee_rule` fails.
+///
+/// Side effects: None.
+///
+/// [`ChangeError::StrategyError`]: crate::fees::ChangeError::StrategyError
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn transparent_output_is_economic<P, F, AccountId>(
+    params: &P,
+    fee_rule: &F,
+    target_height: TargetHeight,
+    tx_version: TxVersion,
+    utxo: &WalletTransparentOutput<AccountId>,
+) -> Result<bool, crate::fees::ChangeError<F::Error, Infallible>>
+where
+    P: consensus::Parameters,
+    F: Zip317FeeRule,
+    F::Error: From<BalanceError>,
+    AccountId: std::fmt::Debug,
+{
+    let height = BlockHeight::from(target_height);
+    let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
+    let grace_actions = Zip317FeeRule::grace_actions(fee_rule);
+    let input_fee = standalone_transparent_input_fee(
+        params,
+        fee_rule,
+        height,
+        marginal_fee,
+        grace_actions,
+        tx_version,
+        utxo,
+    )?;
+    Ok(input_fee.is_none_or(|fee| utxo.value() > fee))
 }
 
 /// Reads and validates ownership of the transparent outputs against which completeness is judged.
@@ -1588,7 +1671,9 @@ where
 }
 
 /// Returns [`ProposalError::ShieldingIncomplete`] if any of `candidates` that is not in
-/// `inputs` is worth more than `marginal_fee`, reporting the total value of those outputs.
+/// `inputs` is economic, reporting the total value of those outputs.
+///
+/// `is_economic` decides whether an output is worth more than the fee of spending it.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::type_complexity)]
 pub(crate) fn check_shielding_complete<
@@ -1603,16 +1688,24 @@ pub(crate) fn check_shielding_complete<
 >(
     candidates: &[WalletTransparentOutput<AccountId>],
     inputs: impl IntoIterator<Item = &'a WalletTransparentOutput<()>>,
-    marginal_fee: Zatoshis,
+    is_economic: impl Fn(
+        &WalletTransparentOutput<AccountId>,
+    ) -> Result<
+        bool,
+        Error<DbErrT, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, NoteRefT>,
+    >,
 ) -> Result<(), Error<DbErrT, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, NoteRefT>> {
     let covered: BTreeSet<_> = inputs.into_iter().map(|input| input.outpoint()).collect();
-    let value_left = candidates
+    let mut value_left = Zatoshis::ZERO;
+    for utxo in candidates
         .iter()
         .filter(|utxo| !covered.contains(utxo.outpoint()))
-        .map(|utxo| utxo.value())
-        .filter(|value| *value > marginal_fee)
-        .sum::<Option<Zatoshis>>()
-        .ok_or(Error::BalanceError(BalanceError::Overflow))?;
+    {
+        if is_economic(utxo)? {
+            value_left =
+                (value_left + utxo.value()).ok_or(Error::BalanceError(BalanceError::Overflow))?;
+        }
+    }
     if value_left > Zatoshis::ZERO {
         Err(Error::Proposal(ProposalError::ShieldingIncomplete {
             value_left,
