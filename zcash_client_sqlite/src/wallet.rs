@@ -6670,6 +6670,8 @@ pub(crate) fn get_received_outputs(
          LEFT OUTER JOIN transactions tt
             ON tt.id_tx = tro.transaction_id
          WHERE vto.txid = :txid
+         -- only the outputs that an account of the wallet received
+         AND vto.to_account_uuid IS NOT NULL
          GROUP BY vto.output_pool, vto.output_index",
         tx_spends_account_output_condition("vto.transaction_id", "to_account.id"),
     ))?;

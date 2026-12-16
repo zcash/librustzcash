@@ -793,6 +793,11 @@ pub(crate) mod tests {
     };
 
     #[test]
+    fn received_outputs_exclude_outputs_to_outside_recipients() {
+        testing::pool::received_outputs_exclude_outputs_to_outside_recipients::<OrchardPoolTester>()
+    }
+
+    #[test]
     fn send_single_step_proposed_transfer() {
         testing::pool::send_single_step_proposed_transfer::<OrchardPoolTester>()
     }
