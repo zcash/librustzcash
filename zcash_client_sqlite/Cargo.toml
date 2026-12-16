@@ -115,6 +115,8 @@ proptest.workspace = true
 rand = { workspace = true, features = ["sys_rng"] }
 rand_chacha.workspace = true
 rand_core.workspace = true
+# The test data store copies a migrated database image instead of migrating each wallet.
+rusqlite = { workspace = true, features = ["serialize"] }
 secp256k1.workspace = true
 tempfile = "3.5.0"
 zcash_keys = { workspace = true, features = ["test-dependencies"] }
@@ -166,6 +168,7 @@ test-dependencies = [
     "dep:rand_chacha",
     "dep:tempfile",
     "incrementalmerkletree/test-dependencies",
+    "rusqlite/serialize",
     "zcash_primitives/test-dependencies",
     "zcash_client_backend/test-dependencies",
 ]
@@ -177,6 +180,15 @@ transparent-inputs = [
   "transparent/transparent-inputs",
   "zcash_keys/transparent-inputs",
   "zcash_client_backend/transparent-inputs"
+]
+
+## When `init_wallet_db` or `WalletMigrator` receives the wallet seed, answers the
+## post-quantum receiver request of each account that the seed derives: stores each requested
+## post-quantum P2SH receiver, and records its public key. Under the initial restrictions of
+## ZIP 333, the request of an account without receivers is key index 0.
+pq-transparent = [
+  "transparent-inputs",
+  "zcash_keys/pq-transparent",
 ]
 
 ## Emits per-outpoint `TransactionDataRequest::SpendsOfTransparentOutput` requests
@@ -240,12 +252,8 @@ expensive-tests = []
 ## Marks expensive tests as ignored without removing them from compilation. Test-only.
 ignore-expensive-tests = []
 
-## Enables tests that derive post-quantum transparent keys from a seed, through
-## `zcash_keys/pq-transparent`. Test-only: the wallet never derives post-quantum keys.
-pq-transparent-tests = [
-    "transparent-inputs",
-    "zcash_keys/pq-transparent",
-]
+## Enables tests that derive post-quantum transparent keys from a seed. Test-only.
+pq-transparent-tests = ["pq-transparent"]
 
 ## A feature used to enable PCZT-specific tests. Test-only.
 ##

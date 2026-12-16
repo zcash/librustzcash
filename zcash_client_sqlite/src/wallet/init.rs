@@ -712,9 +712,9 @@ fn init_wallet_db_internal<
     // but unfortunately `schemer` does not currently expose its DAG of migrations. As a
     // consequence, the caller has to choose whether or not this check should be performed
     // based upon which migrations they're asking to apply.
-    if verify_seed_relevance && let Some(seed) = seed {
+    if verify_seed_relevance && let Some(seed) = &seed {
         match wdb
-            .seed_relevance_to_derived_accounts(&seed)
+            .seed_relevance_to_derived_accounts(seed)
             .map_err(sqlite_client_error_to_wallet_migration_error)?
         {
             SeedRelevance::Relevant { .. } => (),
@@ -726,6 +726,26 @@ fn init_wallet_db_internal<
                 return Err(WalletMigrationError::SeedNotRelevant.into());
             }
         }
+    }
+
+    // With the seed, answer the post-quantum receiver request of each account that the seed
+    // derives. This step runs on every call that passes the seed to a fully migrated database.
+    // A wallet that was migrated without the seed, or with an unrelated seed, therefore gets its
+    // requested receivers on a later call with the right seed. Under the initial restrictions of
+    // ZIP 333 (a window of size 1), the request of an account without receivers is key index 0.
+    #[cfg(feature = "pq-transparent")]
+    if target_migrations.is_empty()
+        && let Some(seed) = &seed
+    {
+        wdb.transactionally(|wdb| {
+            crate::wallet::transparent::pq::provision_requested_receivers_for_seed(
+                wdb.conn.0,
+                &wdb.params,
+                &wdb.gap_limits,
+                seed,
+            )
+        })
+        .map_err(|e| MigratorError::Adapter(sqlite_client_error_to_wallet_migration_error(e)))?;
     }
 
     Ok(())
@@ -1691,6 +1711,166 @@ mod tests {
                     tv.unified_addr
                 );
             }
+        }
+    }
+
+    /// Provisioning of the post-quantum receiver at key index 0 through [`WalletMigrator`].
+    #[cfg(feature = "pq-transparent")]
+    mod pq_provisioning {
+        use rusqlite::named_params;
+        use secrecy::{Secret, SecretVec};
+        use tempfile::NamedTempFile;
+        use transparent::bundle::pq::{Scheme, bonsai::KeyMode};
+        use zcash_client_backend::data_api::{AccountBirthday, WalletWrite};
+        use zcash_keys::keys::transparent::pq::{
+            PqKeyIndex, PqKeyOrigin, SeedPqSigner, pq_receiver,
+        };
+        use zcash_primitives::block::BlockHash;
+        use zcash_protocol::consensus::{Network, NetworkType};
+        use zip32::Scope;
+
+        use crate::{
+            WalletDb,
+            testing::db::{test_clock, test_rng},
+            wallet::{
+                encoding::KeyScope,
+                init::{WalletMigrationError, WalletMigrator},
+            },
+        };
+
+        const NETWORK: Network = Network::TestNetwork;
+        const SEED: [u8; 32] = [0x11; 32];
+        const OTHER_SEED: [u8; 32] = [0x22; 32];
+
+        /// A post-quantum row of the `addresses` table: its key index, its receiver, its
+        /// public key and its key mode.
+        type PqRow = (u32, Vec<u8>, Option<Vec<u8>>, Option<u8>);
+
+        /// A fully migrated wallet with one account that `SEED` derives at account index 0.
+        fn wallet_with_account(
+            data_file: &NamedTempFile,
+        ) -> WalletDb<
+            rusqlite::Connection,
+            Network,
+            crate::util::testing::FixedClock,
+            rand_chacha::ChaChaRng,
+        > {
+            let mut db_data =
+                WalletDb::for_path(data_file.path(), NETWORK, test_clock(), test_rng()).unwrap();
+            WalletMigrator::new().init_or_migrate(&mut db_data).unwrap();
+            let birthday = AccountBirthday::from_sapling_activation(&NETWORK, BlockHash([0; 32]));
+            db_data
+                .create_account("", &Secret::new(SEED.to_vec()), &birthday, None)
+                .unwrap();
+            db_data
+        }
+
+        fn pq_rows(conn: &rusqlite::Connection) -> Vec<PqRow> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT pq_key_index, cached_pq_p2sh_receiver, pq_public_key, pq_key_mode
+                     FROM addresses WHERE key_scope = :key_scope
+                     ORDER BY pq_key_index",
+                )
+                .unwrap();
+            stmt.query_map(
+                named_params![":key_scope": KeyScope::PqExternal.encode()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        }
+
+        /// The row for key index 0 of the account that `SEED` derives at account index 0.
+        fn expected_row() -> PqRow {
+            expected_row_at(0)
+        }
+
+        /// The row for `index` of the account that `SEED` derives at account index 0.
+        fn expected_row_at(index: u32) -> PqRow {
+            let signer = SeedPqSigner::new(SecretVec::new(SEED.to_vec())).unwrap();
+            let origin = PqKeyOrigin::zip333(
+                NetworkType::Test,
+                zip32::AccountId::ZERO,
+                Scope::External,
+                PqKeyIndex::from_u32(index).unwrap(),
+                Scheme::BONSAI,
+                KeyMode::Regular,
+            );
+            let public_key = signer.public_key(&origin).unwrap();
+            (
+                index,
+                pq_receiver(&public_key).to_bytes().to_vec(),
+                Some(public_key.as_bytes().to_vec()),
+                Some(KeyMode::Regular.to_byte()),
+            )
+        }
+
+        #[test]
+        fn with_a_larger_window_the_seed_provisions_each_requested_key_index() {
+            let data_file = NamedTempFile::new().unwrap();
+            let mut db_data = wallet_with_account(&data_file).with_gap_limits(
+                zcash_keys::keys::transparent::gap_limits::GapLimits::new(
+                    core::num::NonZeroU32::new(10).unwrap(),
+                    core::num::NonZeroU32::new(5).unwrap(),
+                    core::num::NonZeroU32::new(5).unwrap(),
+                    core::num::NonZeroU32::new(3).unwrap(),
+                ),
+            );
+
+            WalletMigrator::new()
+                .with_seed(Secret::new(SEED.to_vec()))
+                .init_or_migrate(&mut db_data)
+                .unwrap();
+            assert_eq!(
+                pq_rows(&db_data.conn),
+                vec![expected_row_at(0), expected_row_at(1), expected_row_at(2)]
+            );
+        }
+
+        #[test]
+        fn a_wallet_migrated_without_the_seed_is_provisioned_on_a_later_call_with_it() {
+            let data_file = NamedTempFile::new().unwrap();
+            let mut db_data = wallet_with_account(&data_file);
+
+            WalletMigrator::new().init_or_migrate(&mut db_data).unwrap();
+            assert_eq!(pq_rows(&db_data.conn), vec![]);
+
+            WalletMigrator::new()
+                .with_seed(Secret::new(SEED.to_vec()))
+                .init_or_migrate(&mut db_data)
+                .unwrap();
+            assert_eq!(pq_rows(&db_data.conn), vec![expected_row()]);
+
+            // A further call with the seed finds the receiver, and adds nothing.
+            WalletMigrator::new()
+                .with_seed(Secret::new(SEED.to_vec()))
+                .init_or_migrate(&mut db_data)
+                .unwrap();
+            assert_eq!(pq_rows(&db_data.conn), vec![expected_row()]);
+        }
+
+        #[test]
+        fn an_unrelated_seed_is_refused_and_the_right_seed_then_provisions_the_wallet() {
+            let data_file = NamedTempFile::new().unwrap();
+            let mut db_data = wallet_with_account(&data_file);
+
+            assert!(matches!(
+                WalletMigrator::new()
+                    .with_seed(Secret::new(OTHER_SEED.to_vec()))
+                    .init_or_migrate(&mut db_data),
+                Err(schemerz::MigratorError::Adapter(
+                    WalletMigrationError::SeedNotRelevant
+                ))
+            ));
+            assert_eq!(pq_rows(&db_data.conn), vec![]);
+
+            WalletMigrator::new()
+                .with_seed(Secret::new(SEED.to_vec()))
+                .init_or_migrate(&mut db_data)
+                .unwrap();
+            assert_eq!(pq_rows(&db_data.conn), vec![expected_row()]);
         }
     }
 }

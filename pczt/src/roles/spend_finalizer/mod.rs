@@ -280,6 +280,10 @@ mod v7_policy_tests {
 mod pq_policy_tests {
     use alloc::{collections::BTreeMap, string::ToString, vec::Vec};
     use core::error::Error as StdError;
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
 
     use ::transparent::{
         bundle::pq::{
@@ -317,35 +321,81 @@ mod pq_policy_tests {
     /// Bytes that are not a valid Bonsai signature for any key and digest.
     const INVALID_SIGNATURE: [u8; bonsai::SIGNATURE_BYTES] = [0; bonsai::SIGNATURE_BYTES];
 
-    /// The most keys of a threshold body in the finalization property test. Each key costs
-    /// a key generation and a signature per case.
+    /// The number of keys of the threshold body of the surplus test.
+    const SURPLUS_BODY_KEYS: usize = 3;
+
+    /// The number of keys that [`test_signing_keys`] returns. It is the most keys of a
+    /// threshold body in these tests.
     const MAX_TEST_KEYS: usize = 4;
 
-    /// The secret and the public seed of a Bonsai signing key.
-    type KeySeed = ([u8; bonsai::SECRET_BYTES], [u8; bonsai::PUBLIC_SEED_BYTES]);
+    /// The previous transaction of every PQ input in these tests. A PQ sighash depends on it,
+    /// and no result of these tests does, so one value lets [`signature`] reuse signatures.
+    const PREVOUT_TXID: [u8; 32] = [0x5a; 32];
 
-    /// Generates the secret and the public seed of a Bonsai signing key.
-    fn arb_key_seed() -> impl Strategy<Value = KeySeed> {
-        (
-            any::<[u8; bonsai::SECRET_BYTES]>(),
-            any::<[u8; bonsai::PUBLIC_SEED_BYTES]>(),
-        )
+    /// Returns [`MAX_TEST_KEYS`] distinct Bonsai signing keys. The values of the keys do not
+    /// change the result of any test in this module, and each key takes milliseconds to
+    /// generate, so all tests share the same keys.
+    fn test_signing_keys() -> &'static [SigningKey; MAX_TEST_KEYS] {
+        static KEYS: LazyLock<[SigningKey; MAX_TEST_KEYS]> = LazyLock::new(|| {
+            core::array::from_fn(|index| {
+                let seed_byte = u8::try_from(index).expect("`MAX_TEST_KEYS` is at most `u8::MAX`");
+                SigningKey::from_seed(
+                    KeyMode::Regular,
+                    &mut [seed_byte; bonsai::SECRET_BYTES],
+                    [seed_byte; bonsai::PUBLIC_SEED_BYTES],
+                )
+            })
+        });
+        &KEYS
     }
 
-    /// Generates the key seeds of a threshold body of [`MIN_KEYS`] to [`MAX_TEST_KEYS`]
-    /// keys, a threshold from 1 to the number of keys, and for each key whether it signs.
-    fn arb_threshold_signing() -> impl Strategy<Value = (Vec<KeySeed>, u8, Vec<bool>)> {
-        collection::vec(arb_key_seed(), MIN_KEYS..=MAX_TEST_KEYS).prop_flat_map(|seeds| {
-            let key_count =
-                u8::try_from(seeds.len()).expect("`MAX_TEST_KEYS` is at most `u8::MAX`");
-            let signs = collection::vec(any::<bool>(), seeds.len());
-            (Just(seeds), 1..=key_count, signs)
+    /// Returns the public keys of the first `count` keys of [`test_signing_keys`].
+    fn test_public_keys(count: usize) -> Vec<bonsai::PublicKey> {
+        test_signing_keys()[..count]
+            .iter()
+            .map(|key| bonsai::PublicKey::from_array(key.public_key()))
+            .collect()
+    }
+
+    /// Returns the signature of a key of [`test_signing_keys`] over a digest.
+    ///
+    /// Preconditions: `key_index` is less than [`MAX_TEST_KEYS`].
+    ///
+    /// Inputs:
+    /// - `key_index`: the index of the signing key in [`test_signing_keys`].
+    /// - `digest`: the PQ sighash to sign.
+    ///
+    /// Outputs: the Bonsai signature, in the [`SIGNING_CONTEXT`].
+    ///
+    /// Side effects: the first call for each key and digest signs, and keeps the signature for
+    /// the life of the test process, because a signature takes milliseconds to create.
+    fn signature(key_index: usize, digest: &[u8; 32]) -> [u8; bonsai::SIGNATURE_BYTES] {
+        type SignatureCache = HashMap<(usize, [u8; 32]), [u8; bonsai::SIGNATURE_BYTES]>;
+        static SIGNATURES: LazyLock<Mutex<SignatureCache>> =
+            LazyLock::new(|| Mutex::new(HashMap::new()));
+        if let Some(signature) = SIGNATURES.lock().unwrap().get(&(key_index, *digest)) {
+            return *signature;
+        }
+        let signature = test_signing_keys()[key_index]
+            .sign(digest, SIGNING_CONTEXT)
+            .unwrap();
+        *SIGNATURES
+            .lock()
+            .unwrap()
+            .entry((key_index, *digest))
+            .or_insert(signature)
+    }
+
+    /// Generates the number of keys of a threshold body, from [`MIN_KEYS`] to
+    /// [`MAX_TEST_KEYS`]; a threshold from 1 to the number of keys; and for each key whether it
+    /// signs.
+    fn arb_threshold_signing() -> impl Strategy<Value = (usize, u8, Vec<bool>)> {
+        (MIN_KEYS..=MAX_TEST_KEYS).prop_flat_map(|key_count| {
+            let max_required =
+                u8::try_from(key_count).expect("`MAX_TEST_KEYS` is at most `u8::MAX`");
+            let signs = collection::vec(any::<bool>(), key_count);
+            (Just(key_count), 1..=max_required, signs)
         })
-    }
-
-    /// Returns the signing key with the given secret and public seed.
-    fn signing_key((mut secret, public_seed): KeySeed) -> SigningKey {
-        SigningKey::from_seed(KeyMode::Regular, &mut secret, public_seed)
     }
 
     /// Returns an empty version 7 PCZT for the testnet.
@@ -422,102 +472,42 @@ mod pq_policy_tests {
         }
 
         #[test]
-        fn pq_finalization_respects_sighash_policy(
-            key_seed in arb_key_seed(),
-            prevout_txid in any::<[u8; 32]>(),
-        ) {
-            let key = signing_key(key_seed);
-            let exp_key = bonsai::PublicKey::from_array(key.public_key());
-            let body = exp_key.single_key_body();
-            let mut pczt = empty_v7_pczt();
-            pczt.transparent.pq_inputs.push(pq_input(prevout_txid, 0, body.to_vec()));
-
-            let unsigned = pczt.pq_signature_status().unwrap();
-
-            prop_assert_eq!(unsigned.len(), 1);
-            prop_assert_eq!(unsigned[0].required(), 1);
-            prop_assert!(unsigned[0].signed_keys().is_empty());
-            prop_assert_eq!(unsigned[0].missing_keys(), &[exp_key]);
-            prop_assert!(!unsigned[0].is_complete());
-
-            let digest = Signer::new(pczt.clone(), NetworkType::Test).unwrap().pq_sighash(0).unwrap();
-            let signature = key.sign(&digest, SIGNING_CONTEXT).unwrap();
-            pczt.transparent.pq_inputs[0]
-                .partial_signatures
-                .insert(key.public_key(), signature);
-            for policy in [
-                SighashPolicy::EMPTY,
-                SighashPolicy::EMPTY.permitting(SighashType::NONE),
-            ] {
-                let finalized = SpendFinalizer::new(pczt.clone())
-                    .with_sighash_policy(policy)
-                    .finalize_spends();
-                prop_assert!(matches!(
-                    finalized,
-                    Err(Error::TransparentFinalize(
-                        SpendFinalizerError::DisallowedSighashType(SighashType::ALL)
-                    ))
-                ));
-            }
-
-            let signed = pczt.pq_signature_status().unwrap();
-            let finalized = SpendFinalizer::new(pczt)
-                .with_sighash_policy(SighashPolicy::ANY)
-                .finalize_spends()
-                .unwrap();
-
-            prop_assert_eq!(signed[0].signed_keys(), &[exp_key]);
-            prop_assert!(signed[0].missing_keys().is_empty());
-            prop_assert!(signed[0].is_complete());
-            prop_assert!(finalized.transparent.pq_inputs[0].input_script.is_some());
-        }
-
-        #[test]
         fn pq_signature_status_verifies_surplus_signatures_for_each_input(
-            member_seeds in [arb_key_seed(), arb_key_seed(), arb_key_seed()],
-            outsider_seed in arb_key_seed(),
-            prevout_txid in any::<[u8; 32]>(),
+            outsider in arb_public_key(),
         ) {
-            let members = member_seeds.map(signing_key);
-            let member_keys = members
-                .iter()
-                .map(|key| bonsai::PublicKey::from_array(key.public_key()))
-                .collect::<Vec<_>>();
-            let threshold = ThresholdBody::new(REQUIRED_SIGNATURES, member_keys);
-            // Two equal keys among the three random ones are vanishingly rare.
-            prop_assume!(threshold.is_ok());
-            let threshold = threshold.unwrap();
-            let outsider = signing_key(outsider_seed);
+            let member_keys = test_public_keys(SURPLUS_BODY_KEYS);
+            prop_assume!(!member_keys.contains(&outsider));
+            let threshold = ThresholdBody::new(REQUIRED_SIGNATURES, member_keys.clone())
+                .expect("the test keys are distinct");
             let [_, _, surplus_key] = *threshold.keys() else {
                 unreachable!("the body has three keys");
             };
+            let surplus_index = member_keys
+                .iter()
+                .position(|key| *key == surplus_key)
+                .unwrap();
             let mut pczt = empty_v7_pczt();
             pczt.transparent.pq_inputs = vec![
-                pq_input(prevout_txid, 0, surplus_key.single_key_body().to_vec()),
-                pq_input(prevout_txid, 1, threshold.to_body().0),
+                pq_input(PREVOUT_TXID, 0, surplus_key.single_key_body().to_vec()),
+                pq_input(PREVOUT_TXID, 1, threshold.to_body().0),
             ];
             let signer = Signer::new(pczt.clone(), NetworkType::Test).unwrap();
             let first_digest = signer.pq_sighash(0).unwrap();
             let second_digest = signer.pq_sighash(1).unwrap();
             prop_assert_ne!(first_digest, second_digest);
-            for key in &members {
-                pczt.transparent.pq_inputs[1].partial_signatures.insert(
-                    key.public_key(),
-                    key.sign(&second_digest, SIGNING_CONTEXT).unwrap(),
-                );
+            for (index, key) in member_keys.iter().enumerate() {
+                pczt.transparent.pq_inputs[1]
+                    .partial_signatures
+                    .insert(*key.as_bytes(), signature(index, &second_digest));
             }
-            let surplus_signer = members
-                .iter()
-                .find(|key| &key.public_key() == surplus_key.as_bytes())
-                .unwrap();
-            let first_signature = surplus_signer.sign(&first_digest, SIGNING_CONTEXT).unwrap();
+            let first_signature = signature(surplus_index, &first_digest);
             pczt.transparent.pq_inputs[0]
                 .partial_signatures
                 .insert(*surplus_key.as_bytes(), first_signature);
             // An unrelated signature, even one that fails verification, does not count.
             pczt.transparent.pq_inputs[1]
                 .partial_signatures
-                .insert(outsider.public_key(), INVALID_SIGNATURE);
+                .insert(*outsider.as_bytes(), INVALID_SIGNATURE);
 
             let statuses = pczt.pq_signature_status().unwrap();
             let finalized = SpendFinalizer::new(pczt.clone()).finalize_spends();
@@ -574,29 +564,21 @@ mod pq_policy_tests {
 
         #[test]
         fn pq_signature_status_predicts_finalization(
-            (seeds, required, signs) in arb_threshold_signing(),
-            prevout_txid in any::<[u8; 32]>(),
+            (key_count, required, signs) in arb_threshold_signing(),
         ) {
-            let members = seeds.into_iter().map(signing_key).collect::<Vec<_>>();
-            let member_keys = members
-                .iter()
-                .map(|key| bonsai::PublicKey::from_array(key.public_key()))
-                .collect::<Vec<_>>();
-            let threshold = ThresholdBody::new(required, member_keys.clone());
-            // Two equal keys among the random ones are vanishingly rare.
-            prop_assume!(threshold.is_ok());
-            let threshold = threshold.unwrap();
+            let member_keys = test_public_keys(key_count);
+            let threshold = ThresholdBody::new(required, member_keys.clone())
+                .expect("the test keys are distinct, and the threshold is at most their number");
             let mut pczt = empty_v7_pczt();
             pczt.transparent
                 .pq_inputs
-                .push(pq_input(prevout_txid, 0, threshold.to_body().0));
+                .push(pq_input(PREVOUT_TXID, 0, threshold.to_body().0));
             let digest = Signer::new(pczt.clone(), NetworkType::Test).unwrap().pq_sighash(0).unwrap();
-            for (key, signs) in members.iter().zip(&signs) {
+            for (index, (key, signs)) in member_keys.iter().zip(&signs).enumerate() {
                 if *signs {
-                    let signature = key.sign(&digest, SIGNING_CONTEXT).unwrap();
                     pczt.transparent.pq_inputs[0]
                         .partial_signatures
-                        .insert(key.public_key(), signature);
+                        .insert(*key.as_bytes(), signature(index, &digest));
                 }
             }
             let signers = member_keys
@@ -675,6 +657,57 @@ mod pq_policy_tests {
                 finalized
             );
         }
+    }
+
+    #[test]
+    fn pq_finalization_respects_sighash_policy() {
+        let exp_key = test_public_keys(1)[0];
+        let body = exp_key.single_key_body();
+        let mut pczt = empty_v7_pczt();
+        pczt.transparent
+            .pq_inputs
+            .push(pq_input(PREVOUT_TXID, 0, body.to_vec()));
+
+        let unsigned = pczt.pq_signature_status().unwrap();
+
+        assert_eq!(unsigned.len(), 1);
+        assert_eq!(unsigned[0].required(), 1);
+        assert!(unsigned[0].signed_keys().is_empty());
+        assert_eq!(unsigned[0].missing_keys(), &[exp_key]);
+        assert!(!unsigned[0].is_complete());
+
+        let digest = Signer::new(pczt.clone(), NetworkType::Test)
+            .unwrap()
+            .pq_sighash(0)
+            .unwrap();
+        pczt.transparent.pq_inputs[0]
+            .partial_signatures
+            .insert(*exp_key.as_bytes(), signature(0, &digest));
+        for policy in [
+            SighashPolicy::EMPTY,
+            SighashPolicy::EMPTY.permitting(SighashType::NONE),
+        ] {
+            let finalized = SpendFinalizer::new(pczt.clone())
+                .with_sighash_policy(policy)
+                .finalize_spends();
+            assert!(matches!(
+                finalized,
+                Err(Error::TransparentFinalize(
+                    SpendFinalizerError::DisallowedSighashType(SighashType::ALL)
+                ))
+            ));
+        }
+
+        let signed = pczt.pq_signature_status().unwrap();
+        let finalized = SpendFinalizer::new(pczt)
+            .with_sighash_policy(SighashPolicy::ANY)
+            .finalize_spends()
+            .unwrap();
+
+        assert_eq!(signed[0].signed_keys(), &[exp_key]);
+        assert!(signed[0].missing_keys().is_empty());
+        assert!(signed[0].is_complete());
+        assert!(finalized.transparent.pq_inputs[0].input_script.is_some());
     }
 
     #[test]

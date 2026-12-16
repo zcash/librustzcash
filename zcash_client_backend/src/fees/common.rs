@@ -998,6 +998,115 @@ struct TransparentInputBytes {
     pq: usize,
 }
 
+impl TransparentInputBytes {
+    /// Returns the size of one input, or `None` if the size is unknown.
+    fn of_input(size: transparent::InputSize) -> Option<Self> {
+        match size {
+            transparent::InputSize::Legacy(legacy) => Some(Self { legacy, pq: 0 }),
+            transparent::InputSize::Pq(pq) => Some(Self { legacy: 0, pq }),
+            transparent::InputSize::Unknown(_) => None,
+        }
+    }
+}
+
+/// Returns the number of logical actions that `fee_rule` charges for transparent inputs and
+/// outputs of the given total sizes, in a transaction expected to be mined at `target_height`.
+///
+/// The fee rule decides how input bytes convert to actions, by the kind of input and by the
+/// target height. This function charges the grace actions as shielded actions, so that the
+/// minimum fee of the rule does not hide the transparent count. The count is the fee divided by
+/// `marginal_fee`, rounded down, less the grace actions; the ZIP 317 rule always charges a whole
+/// number of marginal fees.
+fn transparent_logical_actions<P, F, E, NoteRefT>(
+    params: &P,
+    fee_rule: &F,
+    target_height: BlockHeight,
+    marginal_fee: Zatoshis,
+    grace_actions: usize,
+    input_bytes: TransparentInputBytes,
+    output_bytes: usize,
+) -> Result<usize, ChangeError<E, NoteRefT>>
+where
+    P: consensus::Parameters,
+    F: FeeRule,
+    E: From<F::Error> + From<BalanceError>,
+{
+    let fee = fee_rule
+        .fee_required(
+            params,
+            target_height,
+            [
+                transparent::InputSize::Legacy(input_bytes.legacy),
+                transparent::InputSize::Pq(input_bytes.pq),
+            ],
+            [output_bytes],
+            0,
+            0,
+            grace_actions,
+            0,
+        )
+        .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
+    u64::from(fee)
+        .checked_div(u64::from(marginal_fee))
+        .and_then(|actions| usize::try_from(actions).ok())
+        .and_then(|actions| actions.checked_sub(grace_actions))
+        .ok_or(ChangeError::StrategyError(E::from(BalanceError::Underflow)))
+}
+
+/// Returns the fee that `fee_rule` charges for spending `input` on its own: the marginal fee
+/// times the number of logical actions that `input` adds to a transaction.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `params`, `target_height`: the network, and the height at which the transaction is
+///   expected to be mined.
+/// - `fee_rule`, `marginal_fee`, `grace_actions`: the fee rule, and its marginal fee and grace
+///   actions at `target_height`.
+/// - `tx_version`: the version of the transaction that spends `input`.
+/// - `input`: the transparent input.
+///
+/// Outputs:
+/// - `Ok(Some(fee))`, the fee for `input` alone.
+/// - `Ok(None)` if the serialized size of `input` is unknown.
+/// - [`ChangeError::StrategyError`] if `fee_rule` fails, or if its fee is less than the fee of
+///   the grace actions. A fee between two multiples of the marginal fee counts as the lower
+///   multiple.
+///
+/// Side effects: None.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn standalone_transparent_input_fee<P, F, E, NoteRefT>(
+    params: &P,
+    fee_rule: &F,
+    target_height: BlockHeight,
+    marginal_fee: Zatoshis,
+    grace_actions: usize,
+    tx_version: TxVersion,
+    input: &impl transparent::InputView,
+) -> Result<Option<Zatoshis>, ChangeError<E, NoteRefT>>
+where
+    P: consensus::Parameters,
+    F: FeeRule,
+    E: From<F::Error> + From<BalanceError>,
+{
+    let Some(input_bytes) = TransparentInputBytes::of_input(input.serialized_size(tx_version))
+    else {
+        return Ok(None);
+    };
+    let actions = transparent_logical_actions(
+        params,
+        fee_rule,
+        target_height,
+        marginal_fee,
+        grace_actions,
+        input_bytes,
+        0,
+    )?;
+    (marginal_fee * actions)
+        .map(Some)
+        .ok_or(ChangeError::StrategyError(E::from(BalanceError::Overflow)))
+}
+
 impl Add for TransparentInputBytes {
     type Output = Self;
 
@@ -1051,32 +1160,16 @@ pub(crate) fn check_for_uneconomic_inputs<
 where
     E: From<F::Error> + From<BalanceError>,
 {
-    // Returns the number of logical actions that the fee rule charges for transparent inputs
-    // and outputs of the given total sizes. The fee rule determines how input bytes convert to
-    // actions, which depends on the kind of input and on the target height. The grace actions
-    // are charged as shielded actions, so that the rule's minimum does not hide the transparent
-    // count.
     let transparent_actions = |input_bytes: TransparentInputBytes, output_bytes: usize| {
-        let fee = fee_rule
-            .fee_required(
-                params,
-                target_height,
-                [
-                    transparent::InputSize::Legacy(input_bytes.legacy),
-                    transparent::InputSize::Pq(input_bytes.pq),
-                ],
-                [output_bytes],
-                0,
-                0,
-                grace_actions,
-                0,
-            )
-            .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
-        u64::from(fee)
-            .checked_div(u64::from(marginal_fee))
-            .and_then(|actions| usize::try_from(actions).ok())
-            .and_then(|actions| actions.checked_sub(grace_actions))
-            .ok_or(ChangeError::StrategyError(E::from(BalanceError::Underflow)))
+        transparent_logical_actions(
+            params,
+            fee_rule,
+            target_height,
+            marginal_fee,
+            grace_actions,
+            input_bytes,
+            output_bytes,
+        )
     };
 
     // Partition the transparent inputs into those worth more than the fee they would add on
@@ -1087,15 +1180,22 @@ where
     }
     let mut t_dust = vec![];
     for input in transparent_inputs {
-        let mut size = TransparentInputBytes::default();
-        match input.serialized_size(tx_version) {
-            transparent::InputSize::Legacy(bytes) => size.legacy = bytes,
-            transparent::InputSize::Pq(bytes) => size.pq = bytes,
-            // Fee computation rejects an input with an unknown size.
-            transparent::InputSize::Unknown(_) => continue,
-        }
-        let cost = (marginal_fee * transparent_actions(size, 0)?)
-            .ok_or(ChangeError::StrategyError(E::from(BalanceError::Overflow)))?;
+        // Fee computation rejects an input with an unknown size.
+        let Some(size) = TransparentInputBytes::of_input(input.serialized_size(tx_version)) else {
+            continue;
+        };
+        let Some(cost) = standalone_transparent_input_fee(
+            params,
+            fee_rule,
+            target_height,
+            marginal_fee,
+            grace_actions,
+            tx_version,
+            input,
+        )?
+        else {
+            continue;
+        };
         if input.value() <= cost {
             t_dust.push((input.outpoint().clone(), size));
         } else {

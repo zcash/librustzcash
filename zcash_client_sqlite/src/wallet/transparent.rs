@@ -2873,8 +2873,10 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
 /// Returns a mapping from each transparent receiver associated with the specified account
 /// to its not-yet-shielded UTXO balance at `target_height`.
 ///
-/// Wallet-internal ephemeral outputs are excluded. Unlocked, economically relevant PQ coins
-/// are pending spendability regardless of their confirmations.
+/// Wallet-internal ephemeral outputs are excluded. An unlocked, economically relevant PQ coin
+/// with enough confirmations is spendable if the wallet has registered the public key of its
+/// receiver, because coin selection offers only such PQ coins; without a registered key, the
+/// coin is pending spendability.
 pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -2896,7 +2898,7 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
 
     let mut stmt_address_balances = conn.prepare(&format!(
         "SELECT u.address, u.script, u.coin_kind, u.value_zat, u.lock_expiry_height,
-                addresses.key_scope
+                addresses.key_scope, addresses.pq_public_key IS NOT NULL AS pq_signable
          FROM transparent_received_outputs u
          JOIN accounts ON accounts.id = u.account_id
          JOIN transactions t ON t.id_tx = u.transaction_id
@@ -2931,8 +2933,9 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
             entry.1.add_uneconomic_value(value)?;
         } else if is_locked_at(lock_expiry_height, target_height) {
             entry.1.add_locked_value(value)?;
-        } else if is_pq {
-            // TODO(#3540): Count a confirmed PQ coin as spendable once the wallet can spend it.
+        } else if is_pq && !row.get::<_, bool>("pq_signable")? {
+            // Coin selection offers a PQ coin only if the wallet holds the public key of its
+            // receiver.
             entry.1.add_pending_spendable_value(value)?;
         } else {
             entry.1.add_spendable_value(value)?;
@@ -3035,7 +3038,8 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
             u.coin_kind, (u.coin_kind = {pq_coin_kind} AND u.value_zat <= :threshold) AS pq_dust,
             (IFNULL(t.tx_index, 1) == 0) AS is_coinbase,
             (t.mined_height IS NOT NULL
-             AND :target_height - t.mined_height >= {COINBASE_MATURITY_BLOCKS}) AS is_mature
+             AND :target_height - t.mined_height >= {COINBASE_MATURITY_BLOCKS}) AS is_mature,
+            addresses.pq_public_key IS NOT NULL AS pq_signable
          FROM transparent_received_outputs u
          JOIN accounts ON accounts.id = u.account_id
          JOIN transactions t ON t.id_tx = u.transaction_id
@@ -3043,7 +3047,8 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
          WHERE ({}) -- the transaction is mined or unexpired with minconf 0
          AND u.id NOT IN ({}) -- and the received txo is unspent
          AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
-         GROUP BY accounts.uuid, u.coin_kind, pq_dust, lock_expiry_height, is_coinbase, is_mature",
+         GROUP BY accounts.uuid, u.coin_kind, pq_dust, lock_expiry_height, is_coinbase, is_mature,
+            pq_signable",
         tx_unexpired_condition_minconf_0("t"),
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
@@ -3071,14 +3076,17 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
             .or_insert(AccountBalance::ZERO);
         if kind == TransparentCoinKind::PqP2sh {
             let pq_dust: bool = row.get("pq_dust")?;
+            let pq_signable: bool = row.get("pq_signable")?;
             balance.with_pq_balance_mut(|bal| {
                 if pq_dust {
                     bal.add_uneconomic_value(value)
                 } else if is_locked_at(lock_expiry_height, target_height) {
                     bal.add_locked_value(value)
+                } else if pq_signable {
+                    bal.add_spendable_value(value)
                 } else {
-                    // TODO(#3540): Count a confirmed PQ coin as spendable once the wallet can
-                    // spend it.
+                    // Coin selection offers a PQ coin only if the wallet holds the public key
+                    // of its receiver.
                     bal.add_pending_spendable_value(value)
                 }
             })?;

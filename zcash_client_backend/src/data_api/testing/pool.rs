@@ -119,7 +119,8 @@ use {
     crate::{
         data_api::{
             CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionExpiry,
-            TransactionStatus, wallet::input_selection::TransparentSpendPolicy,
+            TransactionStatus,
+            wallet::{SpendingKeys, input_selection::TransparentSpendPolicy},
         },
         fees::ChangeValue,
         proposal::{Proposal, ProposalError, StepOutput, StepOutputIndex},
@@ -4961,13 +4962,14 @@ where
     let change_strategy =
         single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
 
+    let spending_keys = SpendingKeys::from_unified_spending_key(account.usk().clone());
     let txids = st
         .shield_transparent_funds(
             &input_selector,
             &change_strategy,
             Zatoshis::from_u64(10000).unwrap(),
-            account.usk(),
-            &[*taddr],
+            &spending_keys,
+            &[TransparentReceiver::from(*taddr)],
             account.id(),
             ConfirmationsPolicy::MIN,
         )
@@ -5255,7 +5257,7 @@ pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
             &GreedyInputSelector::new(),
             &StandardFeeRule::Zip317,
             Zatoshis::ZERO,
-            &[taddr],
+            &[TransparentReceiver::from(taddr)],
             account.id(),
             to_pool,
             MaxSpendMode::Everything,
@@ -5411,7 +5413,7 @@ pub fn shield_transparent_to_pool_follows_nu8_activation<Dsf, C>(
             &GreedyInputSelector::new(),
             &StandardFeeRule::Zip317,
             Zatoshis::ZERO,
-            &[taddr],
+            &[TransparentReceiver::from(taddr)],
             account.id(),
             ShieldedPool::Sapling,
             MaxSpendMode::Everything,
@@ -5494,7 +5496,7 @@ pub fn shield_transparent_to_pool_follows_nu5_activation<Dsf, C>(
             &GreedyInputSelector::new(),
             &StandardFeeRule::Zip317,
             Zatoshis::ZERO,
-            &[taddr],
+            &[TransparentReceiver::from(taddr)],
             account.id(),
             ShieldedPool::Orchard,
             MaxSpendMode::Everything,
@@ -5590,7 +5592,7 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
             &GreedyInputSelector::new(),
             &StandardFeeRule::Zip317,
             Zatoshis::ZERO,
-            &[taddr],
+            &[TransparentReceiver::from(taddr)],
             account_id,
             to_pool,
             MaxSpendMode::Everything,
@@ -5620,7 +5622,7 @@ pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTes
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account_id,
                 ShieldedPool::Sapling,
                 MaxSpendMode::Everything,
@@ -5675,7 +5677,10 @@ pub fn shield_transparent_to_pool_consolidates_source_addresses<T: ShieldedPoolT
             &GreedyInputSelector::new(),
             &StandardFeeRule::Zip317,
             Zatoshis::ZERO,
-            &[taddr1, taddr2],
+            &[
+                TransparentReceiver::from(taddr1),
+                TransparentReceiver::from(taddr2),
+            ],
             account.id(),
             T::SHIELDED_PROTOCOL,
             MaxSpendMode::Everything,
@@ -5739,7 +5744,7 @@ pub fn shield_transparent_to_pool_threshold_and_dust<T: ShieldedPoolTester, Dsf>
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 $threshold,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account_id,
                 T::SHIELDED_PROTOCOL,
                 $mode,
@@ -5796,7 +5801,7 @@ pub fn shield_transparent_to_pool_counts_locked_and_unconfirmed<T: ShieldedPoolT
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account_id,
                 T::SHIELDED_PROTOCOL,
                 $mode,
@@ -5898,7 +5903,7 @@ pub fn shield_transparent_to_pool_input_cap<T: ShieldedPoolTester, Dsf>(
                 &input_selector,
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account_id,
                 T::SHIELDED_PROTOCOL,
                 $mode,
@@ -5989,7 +5994,13 @@ pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, 
         };
     }
 
-    for from_addrs in [&[taddr, foreign_taddr][..], &[foreign_taddr][..]] {
+    for from_addrs in [
+        &[
+            TransparentReceiver::from(taddr),
+            TransparentReceiver::from(foreign_taddr),
+        ][..],
+        &[TransparentReceiver::from(foreign_taddr)][..],
+    ] {
         assert_matches!(
             propose!(from_addrs),
             Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
@@ -5998,7 +6009,7 @@ pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, 
         );
     }
     assert_eq!(
-        proposal_outpoints(&propose!(&[taddr]).unwrap()),
+        proposal_outpoints(&propose!(&[TransparentReceiver::from(taddr)]).unwrap()),
         BTreeSet::from([OutPoint::fake()])
     );
 }
@@ -6070,7 +6081,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
                 &GreedyInputSelector::new(),
                 &change_strategy,
                 Zatoshis::ZERO,
-                &[from_addr],
+                &[TransparentReceiver::from(from_addr)],
                 account_id,
                 ConfirmationsPolicy::MIN,
                 CoinbaseFilter::AllTransparentOutputs,
@@ -6164,7 +6175,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr, foreign_taddr],
+                &[TransparentReceiver::from(taddr), TransparentReceiver::from(foreign_taddr)],
                 account_id,
                 T::SHIELDED_PROTOCOL,
                 MaxSpendMode::MaxSpendable,
@@ -6219,7 +6230,13 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
     let change_strategy =
         single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
     let mut proposals = vec![];
-    for from_addrs in [&[taddr_a][..], &[taddr_a, taddr_b][..]] {
+    for from_addrs in [
+        &[TransparentReceiver::from(taddr_a)][..],
+        &[
+            TransparentReceiver::from(taddr_a),
+            TransparentReceiver::from(taddr_b),
+        ][..],
+    ] {
         proposals.push(
             st.propose_shielding(
                 &GreedyInputSelector::new(),
@@ -6270,7 +6287,9 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
                 Infallible,
                 Infallible,
                 Infallible,
-            >(&candidates, spent, fee_rule_marginal_fee)
+            >(&candidates, spent, |utxo| {
+                Ok(utxo.value() > fee_rule_marginal_fee)
+            })
         }};
     }
 
@@ -6317,7 +6336,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr_a, taddr_b],
+                &[TransparentReceiver::from(taddr_a), TransparentReceiver::from(taddr_b)],
                 account_id,
                 T::SHIELDED_PROTOCOL,
                 MaxSpendMode::Everything,
@@ -6368,7 +6387,7 @@ pub fn shield_transparent_to_pool_counts_immature_coinbase<T: ShieldedPoolTester
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account_id,
                 T::SHIELDED_PROTOCOL,
                 $mode,
@@ -6485,7 +6504,7 @@ where
             &GreedyInputSelector::new(),
             &StandardFeeRule::Zip317,
             Zatoshis::ZERO,
-            &[taddr],
+            &[TransparentReceiver::from(taddr)],
             account_id,
             to_pool,
             MaxSpendMode::Everything,
@@ -6564,7 +6583,7 @@ where
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[transparent_taddr],
+                &[TransparentReceiver::from(transparent_taddr)],
                 transparent_id,
                 to_pool,
                 MaxSpendMode::Everything,
@@ -6692,7 +6711,11 @@ pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
             &GreedyInputSelector::new(),
             &StandardFeeRule::Zip317,
             Zatoshis::ZERO,
-            &[taddr, second_taddr, internal_taddr],
+            &[
+                TransparentReceiver::from(taddr),
+                TransparentReceiver::from(second_taddr),
+                TransparentReceiver::from(internal_taddr),
+            ],
             account.id(),
             to_pool,
             MaxSpendMode::Everything,
@@ -6933,7 +6956,7 @@ pub fn shield_transparent_to_pool_with_custom_fee_rule<T: ShieldedPoolTester, Ds
                 &GreedyInputSelector::new(),
                 &fee_rule,
                 Zatoshis::ZERO,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account.id(),
                 to_pool,
                 MaxSpendMode::Everything,
@@ -7038,7 +7061,7 @@ pub fn shield_transparent_to_pool_ignores_fee_rule_dust<T: ShieldedPoolTester, D
                 &GreedyInputSelector::new(),
                 &fee_rule,
                 Zatoshis::ZERO,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account.id(),
                 T::SHIELDED_PROTOCOL,
                 mode,
@@ -7086,7 +7109,7 @@ pub fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPoolTester,
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account_id,
                 T::SHIELDED_PROTOCOL,
                 MaxSpendMode::MaxSpendable,
@@ -7120,7 +7143,7 @@ pub fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPoolTester,
                     &GreedyInputSelector::new(),
                     &StandardFeeRule::Zip317,
                     Zatoshis::ZERO,
-                    &[taddr],
+                    &[TransparentReceiver::from(taddr)],
                     account_id,
                     T::SHIELDED_PROTOCOL,
                     MaxSpendMode::MaxSpendable,
@@ -7197,7 +7220,7 @@ pub fn shield_transparent_to_pool_everything_reports_unselectable_funds<
                     &GreedyInputSelector::new(),
                     &StandardFeeRule::Zip317,
                     Zatoshis::ZERO,
-                    &[taddr],
+                    &[TransparentReceiver::from(taddr)],
                     account_id,
                     T::SHIELDED_PROTOCOL,
                     $mode,
@@ -7339,7 +7362,10 @@ pub fn shield_transparent_to_pool_drains_input_cap_across_addresses<T: ShieldedP
                 &input_selector,
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr1, taddr2],
+                &[
+                    TransparentReceiver::from(taddr1),
+                    TransparentReceiver::from(taddr2),
+                ],
                 account.id(),
                 T::SHIELDED_PROTOCOL,
                 $mode,
@@ -7435,7 +7461,7 @@ pub fn shield_transparent_to_pool_sums_funds_left_across_addresses<T: ShieldedPo
     }
 
     propose!(
-        &[locked_taddr],
+        &[TransparentReceiver::from(locked_taddr)],
         MaxSpendMode::MaxSpendable,
         ConfirmationsPolicy::MIN,
         Some(background_lock)
@@ -7456,7 +7482,8 @@ pub fn shield_transparent_to_pool_sums_funds_left_across_addresses<T: ShieldedPo
         2,
     );
 
-    let every_source = [locked_taddr, unconfirmed_taddr, ready_taddr];
+    let every_source =
+        [locked_taddr, unconfirmed_taddr, ready_taddr].map(TransparentReceiver::from);
     let left_unselectable = (SHIELD_TO_POOL_UTXO_VALUE + unconfirmed_value).unwrap();
     assert_matches!(
         propose!(&every_source, MaxSpendMode::Everything, two_confirmations, None),
@@ -7467,7 +7494,7 @@ pub fn shield_transparent_to_pool_sums_funds_left_across_addresses<T: ShieldedPo
     // left behind rather than as missing.
     assert_matches!(
         propose!(
-            &[locked_taddr, unconfirmed_taddr],
+            &[TransparentReceiver::from(locked_taddr), TransparentReceiver::from(unconfirmed_taddr)],
             MaxSpendMode::Everything,
             two_confirmations,
             None
@@ -7477,7 +7504,7 @@ pub fn shield_transparent_to_pool_sums_funds_left_across_addresses<T: ShieldedPo
     );
     assert_matches!(
         insufficient_funds_available!(propose!(
-            &[locked_taddr, unconfirmed_taddr],
+            &[TransparentReceiver::from(locked_taddr), TransparentReceiver::from(unconfirmed_taddr)],
             MaxSpendMode::MaxSpendable,
             two_confirmations,
             None
@@ -7554,7 +7581,7 @@ pub fn shield_transparent_to_pool_one_address_per_transaction<T: ShieldedPoolTes
                 &GreedyInputSelector::new(),
                 &StandardFeeRule::Zip317,
                 Zatoshis::ZERO,
-                &[taddr],
+                &[TransparentReceiver::from(taddr)],
                 account.id(),
                 T::SHIELDED_PROTOCOL,
                 MaxSpendMode::Everything,
@@ -7707,8 +7734,15 @@ pub fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses<
     }
 
     for from_addrs in [
-        &[taddr, internal_taddr, ephemeral_taddr][..],
-        &[internal_taddr, ephemeral_taddr][..],
+        &[
+            TransparentReceiver::from(taddr),
+            TransparentReceiver::from(internal_taddr),
+            TransparentReceiver::from(ephemeral_taddr),
+        ][..],
+        &[
+            TransparentReceiver::from(internal_taddr),
+            TransparentReceiver::from(ephemeral_taddr),
+        ][..],
     ] {
         assert_matches!(
             propose!(from_addrs),
@@ -7717,7 +7751,11 @@ pub fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses<
         );
     }
 
-    let proposal = propose!(&[taddr, internal_taddr]).unwrap();
+    let proposal = propose!(&[
+        TransparentReceiver::from(taddr),
+        TransparentReceiver::from(internal_taddr)
+    ])
+    .unwrap();
     assert_eq!(
         proposal_outpoints(&proposal),
         BTreeSet::from([OutPoint::fake(), at_internal])
@@ -7729,7 +7767,7 @@ pub fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses<
     );
     shield!(proposal);
 
-    let proposal = propose!(&[ephemeral_taddr]).unwrap();
+    let proposal = propose!(&[TransparentReceiver::from(ephemeral_taddr)]).unwrap();
     assert_eq!(
         proposal_outpoints(&proposal),
         BTreeSet::from([at_ephemeral])
@@ -7790,15 +7828,25 @@ pub fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoolTester
         };
     }
 
-    let expected = propose!(&[taddr], MaxSpendMode::Everything).unwrap();
+    let expected = propose!(
+        &[TransparentReceiver::from(taddr)],
+        MaxSpendMode::Everything
+    )
+    .unwrap();
     let every_legacy_address = every_receiver
         .into_iter()
-        .filter_map(|receiver| receiver.legacy().copied())
+        .filter(|receiver| receiver.legacy().is_some())
         .collect();
     for (case, from_addrs) in [
-        ("duplicate", vec![taddr, taddr]),
+        ("duplicate", vec![TransparentReceiver::from(taddr); 2]),
         ("every receiver", every_legacy_address),
-        ("unknown address", vec![unknown_taddr, taddr]),
+        (
+            "unknown address",
+            vec![
+                TransparentReceiver::from(unknown_taddr),
+                TransparentReceiver::from(taddr),
+            ],
+        ),
     ] {
         let proposal = propose!(&from_addrs, MaxSpendMode::Everything).unwrap();
         assert_eq!(
@@ -7814,7 +7862,7 @@ pub fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoolTester
     }
 
     for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
-        for from_addrs in [&[][..], &[unknown_taddr][..]] {
+        for from_addrs in [&[][..], &[TransparentReceiver::from(unknown_taddr)][..]] {
             assert_matches!(
                 insufficient_funds_available!(propose!(from_addrs, mode)),
                 Some(available) if available == Zatoshis::ZERO,
@@ -7891,11 +7939,13 @@ fn arb_model_address(marginal_fee: Zatoshis) -> impl Strategy<Value = ModelAddre
 ///   total less the eligible total, when there is any, and otherwise behaves as
 ///   [`MaxSpendMode::MaxSpendable`].
 ///
-/// Each case builds a fresh wallet from `ds_factory` and `cache`.
+/// Each case builds a fresh wallet from `ds_factory` and `cache`. `config` sets the number of
+/// cases and the other settings of the property test runner.
 #[cfg(feature = "transparent-inputs")]
 pub fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester, Dsf, C>(
     ds_factory: impl Fn() -> Dsf,
     cache: impl Fn() -> C,
+    config: ProptestConfig,
 ) where
     Dsf: DataStoreFactory,
     C: TestCache,
@@ -7922,7 +7972,7 @@ pub fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester, Dsf, C>(
     // block has one confirmation and is not eligible.
     let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
 
-    let mut runner = TestRunner::new(ProptestConfig::default());
+    let mut runner = TestRunner::new(config);
     runner
         .run(
             &vec(arb_model_address(marginal_fee), 1..=MODEL_MAX_ADDRESSES),
@@ -7998,7 +8048,7 @@ pub fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester, Dsf, C>(
                             SHIELD_TO_POOL_LOCK_BLOCKS,
                         );
                         if let Ok(proposal) = propose!(
-                            &[taddrs[index]],
+                            &[TransparentReceiver::from(taddrs[index])],
                             MaxSpendMode::MaxSpendable,
                             ConfirmationsPolicy::MIN,
                             Some(lock)
@@ -8012,7 +8062,7 @@ pub fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester, Dsf, C>(
                     .iter()
                     .zip(&taddrs)
                     .filter(|(address, _)| address.is_source)
-                    .map(|(_, taddr)| *taddr)
+                    .map(|(_, taddr)| TransparentReceiver::from(*taddr))
                     .collect::<Vec<_>>();
                 let economic = utxos
                     .iter()
@@ -12443,7 +12493,7 @@ pub fn wallet_recovery_computes_fees<T: ShieldedPoolTester, DsF: DataStoreFactor
             &input_selector,
             &change_strategy,
             Zatoshis::const_from_u64(10000),
-            &[to],
+            &[TransparentReceiver::from(to)],
             dest_account_id,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -12671,7 +12721,7 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL),
             Zatoshis::from_u64(10000).unwrap(),
-            &[t_addr],
+            &[TransparentReceiver::from(t_addr)],
             account,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::AllTransparentOutputs,
@@ -12805,7 +12855,7 @@ where
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL),
             Zatoshis::from_u64(10000).unwrap(),
-            &[t_addr],
+            &[TransparentReceiver::from(t_addr)],
             account,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::CoinbaseOnly,
@@ -12826,7 +12876,7 @@ where
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL),
             Zatoshis::from_u64(10000).unwrap(),
-            &[t_addr],
+            &[TransparentReceiver::from(t_addr)],
             account,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::NonCoinbaseOnly,
@@ -12847,7 +12897,7 @@ where
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL),
             Zatoshis::from_u64(10000).unwrap(),
-            &[t_addr],
+            &[TransparentReceiver::from(t_addr)],
             account,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::AllTransparentOutputs,

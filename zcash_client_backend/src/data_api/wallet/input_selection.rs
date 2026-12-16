@@ -328,7 +328,8 @@ pub trait ShieldingSelector {
     ///
     /// Implementations should return the maximum possible number of economically useful inputs
     /// required to supply at least the requested value, choosing only inputs received at the
-    /// specified source addresses. If insufficient funds are available to satisfy the required
+    /// specified source receivers. A source receiver is either a legacy transparent address or a
+    /// post-quantum P2SH receiver. If insufficient funds are available to satisfy the required
     /// outputs for the shielding request, this operation must fail and return
     /// [`InputSelectorError::InsufficientFunds`].
     ///
@@ -342,7 +343,7 @@ pub trait ShieldingSelector {
         wallet_db: &Self::InputSource,
         change_strategy: &ChangeT,
         shielding_threshold: Zatoshis,
-        source_addrs: &[TransparentAddress],
+        source_receivers: &[TransparentReceiver],
         to_account: <Self::InputSource as InputSource>::AccountId,
         target_height: TargetHeight,
         anchor_height: BlockHeight,
@@ -1013,8 +1014,15 @@ impl<DbT> GreedyInputSelector<DbT> {
 /// The bound counts each input at the standard P2PKH input size for `tx_version`.
 #[cfg(feature = "transparent-inputs")]
 pub(crate) fn shielding_max_inputs(block_space_percent: u32, tx_version: TxVersion) -> usize {
-    (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100)
+    shielding_block_bytes(block_space_percent)
         / transparent_fees::standard_p2pkh_input_size(tx_version)
+}
+
+/// Returns the number of bytes in `block_space_percent` percent of a block: the space that the
+/// transparent inputs of one transaction may occupy.
+#[cfg(feature = "transparent-inputs")]
+fn shielding_block_bytes(block_space_percent: u32) -> usize {
+    MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100
 }
 
 impl<DbT> Default for GreedyInputSelector<DbT> {
@@ -1822,8 +1830,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         };
                         total.saturating_add(size)
                     });
-                    let budget = (MAX_BLOCK_BYTES * self.shielding_block_space_percent as usize
-                        / 100)
+                    let budget = shielding_block_bytes(self.shielding_block_space_percent)
                         .saturating_sub(legacy_bytes);
                     let covered = legacy_inputs
                         .map(WalletTransparentOutput::value)
@@ -2501,49 +2508,56 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
 
 #[cfg(feature = "transparent-inputs")]
 impl<DbT: InputSource> GreedyInputSelector<DbT> {
-    /// Returns the transparent outputs at `source_addrs` that
-    /// [`ShieldingSelector::propose_shielding`] draws upon: those that `confirmations_policy`,
-    /// `output_filter` and this selector's locked-input policy admit, at most as many as fit in
-    /// its share of a block, the most valuable first.
+    /// Returns the transparent outputs at `source_receivers` that
+    /// [`ShieldingSelector::propose_shielding`] draws upon, and the transaction version that
+    /// spending them requires.
+    ///
+    /// The outputs are those that `confirmations_policy`, `output_filter` and this selector's
+    /// locked-input policy admit, and that `exclusions` does not exclude, at most as many as fit
+    /// in its share of a block. See [`select_shielding_inputs`] for the order in which outputs
+    /// fill that share.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    pub(crate) fn shielding_inputs<ChangeErrT, NoteRefT>(
+    pub(crate) fn shielding_inputs<ParamsT, ChangeErrT, NoteRefT>(
         &self,
+        params: &ParamsT,
         wallet_db: &DbT,
-        source_addrs: &[TransparentAddress],
+        source_receivers: &[TransparentReceiver],
         target_height: TargetHeight,
-        tx_version: TxVersion,
         confirmations_policy: ConfirmationsPolicy,
         output_filter: CoinbaseFilter,
+        exclusions: &ShieldingExclusions,
     ) -> Result<
-        Vec<WalletTransparentOutput<()>>,
+        ShieldingInputs,
         InputSelectorError<DbT::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
-    > {
-        gather_shielding_inputs::<DbT, ChangeErrT, NoteRefT>(
+    >
+    where
+        ParamsT: consensus::Parameters,
+    {
+        gather_shielding_inputs::<DbT, ParamsT, ChangeErrT, NoteRefT>(
             wallet_db,
-            source_addrs,
+            params,
+            source_receivers,
             target_height,
             confirmations_policy,
             output_filter,
-            shielding_max_inputs(self.shielding_block_space_percent, tx_version),
+            exclusions,
+            self.shielding_block_space_percent,
+            None,
             &self.locked_input_policy,
         )
     }
-}
 
-#[cfg(feature = "transparent-inputs")]
-impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
-    type Error = GreedyInputSelectorError;
-    type InputSource = DbT;
-
-    #[allow(clippy::type_complexity)]
-    fn propose_shielding<ParamsT, ChangeT>(
+    /// Proposes a shielding transaction that spends the transparent outputs at
+    /// `source_receivers`. See [`ShieldingSelector::propose_shielding`].
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn propose_shielding_from_receivers<ParamsT, ChangeT>(
         &self,
         params: &ParamsT,
-        wallet_db: &Self::InputSource,
+        wallet_db: &DbT,
         change_strategy: &ChangeT,
         shielding_threshold: Zatoshis,
-        source_addrs: &[TransparentAddress],
-        to_account: <Self::InputSource as InputSource>::AccountId,
+        source_receivers: &[TransparentReceiver],
+        to_account: <DbT as InputSource>::AccountId,
         target_height: TargetHeight,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
@@ -2551,34 +2565,79 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         output_filter: CoinbaseFilter,
     ) -> Result<
         Proposal<<ChangeT as ChangeStrategy>::FeeRule, Infallible>,
-        InputSelectorError<<DbT as InputSource>::Error, Self::Error, ChangeT::Error, Infallible>,
+        InputSelectorError<
+            <DbT as InputSource>::Error,
+            GreedyInputSelectorError,
+            ChangeT::Error,
+            Infallible,
+        >,
     >
     where
         ParamsT: consensus::Parameters,
-        ChangeT: ChangeStrategy<MetaSource = Self::InputSource>,
+        ChangeT: ChangeStrategy<MetaSource = DbT>,
     {
-        let mut transparent_inputs = self.shielding_inputs::<ChangeT::Error, Infallible>(
-            wallet_db,
-            source_addrs,
-            target_height,
-            TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
-            confirmations_policy,
-            output_filter,
-        )?;
-
+        let suggested_version =
+            TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
         let wallet_meta = change_strategy
             .fetch_wallet_meta(params, wallet_db, to_account, target_height, &[])
             .map_err(InputSelectorError::DataSource)?;
 
-        let balance = compute_shielding_balance_with_dust_retry::<DbT, ChangeT, ParamsT>(
-            change_strategy,
-            params,
+        // The change strategy names the inputs that cost more to spend than they are worth,
+        // under its fee rule, in a transaction of the version that it was given. Each named input
+        // is excluded for that version, and the outputs are selected again from the candidates
+        // read once, so that the block space the input took goes to the next most valuable
+        // output, and the version follows from the inputs that remain. Each pass excludes at
+        // least one more output for one of the two versions, so the loop ends.
+        let candidates = read_shielding_candidates::<DbT, ChangeT::Error, Infallible>(
+            wallet_db,
+            source_receivers,
             target_height,
-            anchor_height,
-            zip318,
-            &mut transparent_inputs,
-            &wallet_meta,
+            confirmations_policy,
+            output_filter,
+            &self.locked_input_policy,
         )?;
+        let mut exclusions = ShieldingExclusions::default();
+        let (transparent_inputs, required_version, balance) = loop {
+            let ShieldingInputs {
+                inputs,
+                required_version,
+            } = select_shielding_inputs::<_, _, DbT::Error, ChangeT::Error, Infallible>(
+                &candidates,
+                &exclusions,
+                params,
+                target_height,
+                self.shielding_block_space_percent,
+                None,
+            )?;
+            let tx_version = required_version.unwrap_or(suggested_version);
+            match compute_shielding_balance::<DbT, ChangeT, ParamsT>(
+                change_strategy,
+                params,
+                target_height,
+                tx_version,
+                anchor_height,
+                zip318,
+                &inputs,
+                &wallet_meta,
+            ) {
+                Ok(balance) => break (inputs, required_version, balance),
+                Err(ChangeError::DustInputs { transparent, .. }) => {
+                    let selected = inputs
+                        .iter()
+                        .map(|input| input.outpoint())
+                        .collect::<BTreeSet<_>>();
+                    if transparent.is_empty()
+                        || !transparent.iter().all(|dust| selected.contains(dust))
+                    {
+                        return Err(InputSelectorError::Selection(
+                            GreedyInputSelectorError::DustInputsNotGiven,
+                        ));
+                    }
+                    exclusions.exclude(required_version, transparent);
+                }
+                Err(other) => return Err(InputSelectorError::Change(other)),
+            }
+        };
 
         if balance.total() >= shielding_threshold {
             Proposal::single_step(
@@ -2595,6 +2654,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
                 #[cfg(feature = "orchard")]
                 ironwood_active_at(params, target_height),
             )
+            .map(|proposal| proposal.with_proposed_version(required_version))
             .map_err(InputSelectorError::Proposal)
         } else {
             Err(InputSelectorError::InsufficientFunds {
@@ -2602,6 +2662,91 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
                 required: shielding_threshold,
             })
         }
+    }
+}
+
+/// The transparent outputs that a shielding transaction spends.
+#[cfg(feature = "transparent-inputs")]
+pub(crate) struct ShieldingInputs {
+    /// The outputs to spend.
+    pub(crate) inputs: Vec<WalletTransparentOutput<()>>,
+    /// The transaction version that spending `inputs` requires, or `None` if the version
+    /// suggested for the target height can spend them.
+    pub(crate) required_version: Option<TxVersion>,
+}
+
+/// The transparent outputs that a shielding selection does not select, by the version of the
+/// transaction that would spend them.
+///
+/// The serialized size of an input, and so its fee, depends on the transaction version, so an
+/// output can cost more to spend than it is worth in a version 7 transaction and not in a
+/// transaction of the suggested version.
+#[cfg(feature = "transparent-inputs")]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ShieldingExclusions {
+    /// The outputs not to select for a version 7 transaction.
+    pub(crate) at_v7: BTreeSet<OutPoint>,
+    /// The outputs not to select for a transaction of the version suggested for the target
+    /// height.
+    pub(crate) at_suggested_version: BTreeSet<OutPoint>,
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl ShieldingExclusions {
+    /// Excludes `outpoints` for the transaction version `required_version`: version 7 if it is
+    /// `Some`, and the suggested version otherwise.
+    pub(crate) fn exclude(
+        &mut self,
+        required_version: Option<TxVersion>,
+        outpoints: impl IntoIterator<Item = OutPoint>,
+    ) {
+        match required_version {
+            Some(_) => self.at_v7.extend(outpoints),
+            None => self.at_suggested_version.extend(outpoints),
+        }
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
+    type Error = GreedyInputSelectorError;
+    type InputSource = DbT;
+
+    #[allow(clippy::type_complexity)]
+    fn propose_shielding<ParamsT, ChangeT>(
+        &self,
+        params: &ParamsT,
+        wallet_db: &Self::InputSource,
+        change_strategy: &ChangeT,
+        shielding_threshold: Zatoshis,
+        source_receivers: &[TransparentReceiver],
+        to_account: <Self::InputSource as InputSource>::AccountId,
+        target_height: TargetHeight,
+        anchor_height: BlockHeight,
+        zip318: &PoolMigrationParams,
+        confirmations_policy: ConfirmationsPolicy,
+        output_filter: CoinbaseFilter,
+    ) -> Result<
+        Proposal<<ChangeT as ChangeStrategy>::FeeRule, Infallible>,
+        InputSelectorError<<DbT as InputSource>::Error, Self::Error, ChangeT::Error, Infallible>,
+    >
+    where
+        ParamsT: consensus::Parameters,
+        ChangeT: ChangeStrategy<MetaSource = Self::InputSource>,
+    {
+        self.propose_shielding_from_receivers(
+            params,
+            wallet_db,
+            change_strategy,
+            shielding_threshold,
+            source_receivers,
+            to_account,
+            target_height,
+            anchor_height,
+            zip318,
+            confirmations_policy,
+            output_filter,
+        )
     }
 
     #[allow(clippy::type_complexity)]
@@ -2634,21 +2779,31 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         // of transparent inputs; `gather_shielding_inputs` applies the more restrictive of the two,
         // keeping the highest-value UTXOs first. When `limit` is `Some(0)` this empties the set, and
         // the subsequent `InsufficientFunds` check fires; this is the documented behavior.
-        let tx_version = TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
-        let transparent_inputs = gather_shielding_inputs::<DbT, FeeRuleT::Error, Infallible>(
+        let source_receivers = source_addrs
+            .iter()
+            .copied()
+            .map(TransparentReceiver::from)
+            .collect::<Vec<_>>();
+        let ShieldingInputs {
+            inputs: transparent_inputs,
+            required_version,
+        } = gather_shielding_inputs::<DbT, ParamsT, FeeRuleT::Error, Infallible>(
             wallet_db,
-            source_addrs,
+            params,
+            &source_receivers,
             target_height,
             // It doesn't matter here if we pass a 100 confirmations or 1 confirmations policy,
             // as coinbase txs require 100, which will be enforced by note selection.
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::CoinbaseOnly,
-            limit.unwrap_or(usize::MAX).min(shielding_max_inputs(
-                self.shielding_block_space_percent,
-                tx_version,
-            )),
+            &ShieldingExclusions::default(),
+            self.shielding_block_space_percent,
+            limit,
             &self.locked_input_policy,
         )?;
+        let tx_version = required_version.unwrap_or_else(|| {
+            TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
+        });
 
         let destination_pool = resolve_shielded_destination::<DbT, FeeRuleT::Error, ParamsT>(
             &to_address,
@@ -2775,27 +2930,68 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             #[cfg(feature = "orchard")]
             ironwood_active_at(params, target_height),
         )
+        .map(|proposal| proposal.with_proposed_version(required_version))
         .map_err(InputSelectorError::Proposal)
     }
 }
 
-/// Gathers spendable transparent UTXOs from each source address, applying the
-/// supplied [`CoinbaseFilter`] and rejecting input sets that would
-/// link activity on an ephemeral address to other wallet activity.
+/// Reads and selects the spendable transparent outputs at the source receivers that one
+/// shielding transaction spends: [`read_shielding_candidates`], then [`select_shielding_inputs`].
 ///
-/// Shared between `propose_shielding` and `propose_shielding_coinbase`.
+/// Shared between `propose_shielding` (for its `MaxSpendMode::Everything` check) and
+/// `propose_shielding_coinbase`.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn gather_shielding_inputs<DbT, ChangeErrT, NoteRefT>(
+fn gather_shielding_inputs<DbT, ParamsT, ChangeErrT, NoteRefT>(
     wallet_db: &DbT,
-    source_addrs: &[TransparentAddress],
+    params: &ParamsT,
+    source_receivers: &[TransparentReceiver],
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
-    max_inputs: usize,
+    exclusions: &ShieldingExclusions,
+    block_space_percent: u32,
+    input_limit: Option<usize>,
     locked_input_policy: &LockedInputPolicy,
 ) -> Result<
-    Vec<WalletTransparentOutput<()>>,
+    ShieldingInputs,
+    InputSelectorError<<DbT as InputSource>::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
+>
+where
+    DbT: InputSource,
+    ParamsT: consensus::Parameters,
+{
+    let candidates = read_shielding_candidates::<DbT, ChangeErrT, NoteRefT>(
+        wallet_db,
+        source_receivers,
+        target_height,
+        confirmations_policy,
+        output_filter,
+        locked_input_policy,
+    )?;
+    select_shielding_inputs(
+        &candidates,
+        exclusions,
+        params,
+        target_height,
+        block_space_percent,
+        input_limit,
+    )
+}
+
+/// Reads the spendable transparent outputs at `source_receivers` that `confirmations_policy`,
+/// `output_filter` and `locked_input_policy` admit, in one query.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+fn read_shielding_candidates<DbT, ChangeErrT, NoteRefT>(
+    wallet_db: &DbT,
+    source_receivers: &[TransparentReceiver],
+    target_height: TargetHeight,
+    confirmations_policy: ConfirmationsPolicy,
+    output_filter: CoinbaseFilter,
+    locked_input_policy: &LockedInputPolicy,
+) -> Result<
+    Vec<WalletTransparentOutput<DbT::AccountId>>,
     InputSelectorError<<DbT as InputSource>::Error, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
 >
 where
@@ -2809,28 +3005,131 @@ where
     // `GreedyInputSelector::with_locked_input_policy`): by default (`Exclude`) a locked output is
     // never drawn upon, since it belongs to another in-flight proposal and spending it would
     // recreate the conflict that locking exists to prevent.
-    let source_receivers = source_addrs
-        .iter()
-        .copied()
-        .map(TransparentReceiver::from)
-        .collect::<Vec<_>>();
-    let mut utxos = wallet_db
+    wallet_db
         .get_spendable_transparent_outputs_for_addresses(
-            &source_receivers,
+            source_receivers,
             target_height,
             confirmations_policy,
             output_filter,
             LockFilter::Policy(locked_input_policy),
         )
-        .map_err(InputSelectorError::DataSource)?;
+        .map_err(InputSelectorError::DataSource)
+}
 
-    cap_transparent_inputs(&mut utxos, max_inputs, None);
+/// Selects the outputs of `candidates` that one shielding transaction spends.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `candidates`: the spendable outputs, from [`read_shielding_candidates`].
+/// - `exclusions`: the outputs not to select, for each transaction version.
+/// - `params`, `target_height`: the network, and the height at which the transaction is expected
+///   to be mined.
+/// - `block_space_percent`: the percentage of a block that the transparent inputs of the
+///   transaction may occupy, from 0 to 100.
+/// - `input_limit`: an optional further bound on the number of inputs.
+///
+/// Outputs:
+/// - The selected outputs, and the transaction version that spending them requires. The
+///   function first selects for a version 7 transaction, from the candidates that
+///   `exclusions.at_v7` does not name, if a post-quantum output is among them. The most valuable
+///   outputs are selected first, of either kind, within the input count and the total
+///   serialized size that the share of the block allows; an output that does not fit is
+///   skipped, and a less valuable output that fits is still selected. If no post-quantum output
+///   is selected that way, the function selects the most valuable legacy outputs that
+///   `exclusions.at_suggested_version` does not name, within the input count of the suggested
+///   version, each counted at the standard P2PKH input size.
+/// - [`InputSelectorError::Proposal`] with [`ProposalError::IncompatibleTxVersion`] if a
+///   post-quantum output is a candidate for version 7, but a version 7 transaction is not valid
+///   at `target_height`.
+/// - [`InputSelectorError::Proposal`] with [`ProposalError::EphemeralAddressLinkability`] if
+///   the selected outputs combine an ephemeral address with another receiver.
+///
+/// Side effects: None.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+fn select_shielding_inputs<AccountId, ParamsT, DbErrT, ChangeErrT, NoteRefT>(
+    candidates: &[WalletTransparentOutput<AccountId>],
+    exclusions: &ShieldingExclusions,
+    params: &ParamsT,
+    target_height: TargetHeight,
+    block_space_percent: u32,
+    input_limit: Option<usize>,
+) -> Result<
+    ShieldingInputs,
+    InputSelectorError<DbErrT, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
+>
+where
+    AccountId: Clone + Debug,
+    ParamsT: consensus::Parameters,
+{
+    let height = BlockHeight::from(target_height);
+    // The input count bounds a set of legacy outputs, each counted at the standard P2PKH input
+    // size of `version`. A post-quantum input is many times that size, so a set with a
+    // post-quantum output is also bounded by the serialized size of each input.
+    let cap = |mut outputs: Vec<WalletTransparentOutput<AccountId>>, version| {
+        let max_inputs = input_limit
+            .unwrap_or(usize::MAX)
+            .min(shielding_max_inputs(block_space_percent, version));
+        let byte_limit = outputs
+            .iter()
+            .any(is_pq_input)
+            .then(|| (TxVersion::V7, shielding_block_bytes(block_space_percent)));
+        cap_transparent_inputs(&mut outputs, max_inputs, byte_limit);
+        outputs
+    };
+
+    let v7_candidates = candidates
+        .iter()
+        .filter(|utxo| !exclusions.at_v7.contains(utxo.outpoint()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut v7_selection = None;
+    if v7_candidates.iter().any(is_pq_input) {
+        if !pq_receivers_supported(params, target_height) {
+            let branch_id = consensus::BranchId::for_height(params, height);
+            return Err(InputSelectorError::Proposal(
+                ProposalError::IncompatibleTxVersion(branch_id),
+            ));
+        }
+        let selected = cap(v7_candidates, TxVersion::V7);
+        if selected.iter().any(is_pq_input) {
+            v7_selection = Some(selected);
+        }
+    }
+    // When no post-quantum output is selected, the transaction is not version 7, and the legacy
+    // outputs are selected for the suggested version, which can admit more of them.
+    let (utxos, required_version) = match v7_selection {
+        Some(selected) => (selected, Some(TxVersion::V7)),
+        None => {
+            let legacy = candidates
+                .iter()
+                .filter(|utxo| {
+                    !is_pq_input(utxo) && !exclusions.at_suggested_version.contains(utxo.outpoint())
+                })
+                .cloned()
+                .collect();
+            let suggested_version = TxVersion::suggested_for_height(params, height);
+            (cap(legacy, suggested_version), None)
+        }
+    };
+
     check_ephemeral_input_linkability(&utxos, false).map_err(InputSelectorError::Proposal)?;
 
-    Ok(utxos
+    let inputs = utxos
         .into_iter()
         .map(|utxo| utxo.redact_account_data())
-        .collect())
+        .collect();
+    Ok(ShieldingInputs {
+        inputs,
+        required_version,
+    })
+}
+
+/// Returns whether `utxo` was received at a post-quantum P2SH receiver.
+#[cfg(feature = "transparent-inputs")]
+fn is_pq_input<AccountId>(utxo: &WalletTransparentOutput<AccountId>) -> bool {
+    matches!(utxo.recipient(), TransparentReceiver::PqP2sh(_))
 }
 
 /// Keeps the most valuable inputs that fit the input count and optional byte budget.
@@ -2935,68 +3234,6 @@ where
     }
 }
 
-/// Helper that performs the dust-input retry pattern used by `propose_shielding`.
-///
-/// On the first call to [`ChangeStrategy::compute_balance`], if the strategy
-/// reports [`ChangeError::DustInputs`], those inputs are removed from
-/// `transparent_inputs` and the balance is recomputed. The resulting proposal
-/// directs all available value into change (the legacy `propose_shielding`
-/// "all-change" shape).
-#[cfg(feature = "transparent-inputs")]
-#[allow(clippy::type_complexity)]
-fn compute_shielding_balance_with_dust_retry<DbT, ChangeT, ParamsT>(
-    change_strategy: &ChangeT,
-    params: &ParamsT,
-    target_height: TargetHeight,
-    anchor_height: BlockHeight,
-    zip318: &PoolMigrationParams,
-    transparent_inputs: &mut Vec<WalletTransparentOutput<()>>,
-    wallet_meta: &<ChangeT as ChangeStrategy>::AccountMetaT,
-) -> Result<
-    TransactionBalance,
-    InputSelectorError<
-        <DbT as InputSource>::Error,
-        GreedyInputSelectorError,
-        ChangeT::Error,
-        Infallible,
-    >,
->
-where
-    DbT: InputSource,
-    ChangeT: ChangeStrategy<MetaSource = DbT>,
-    ParamsT: consensus::Parameters,
-{
-    let trial = compute_shielding_balance::<DbT, ChangeT, ParamsT>(
-        change_strategy,
-        params,
-        target_height,
-        anchor_height,
-        zip318,
-        transparent_inputs,
-        wallet_meta,
-    );
-
-    match trial {
-        Ok(balance) => Ok(balance),
-        Err(ChangeError::DustInputs { transparent, .. }) => {
-            let exclusions: BTreeSet<OutPoint> = transparent.into_iter().collect();
-            transparent_inputs.retain(|i| !exclusions.contains(i.outpoint()));
-
-            compute_shielding_balance::<DbT, ChangeT, ParamsT>(
-                change_strategy,
-                params,
-                target_height,
-                anchor_height,
-                zip318,
-                transparent_inputs,
-                wallet_meta,
-            )
-            .map_err(InputSelectorError::Change)
-        }
-        Err(other) => Err(InputSelectorError::Change(other)),
-    }
-}
-
 /// Helper for `propose_shielding`'s balance computation that calls
 /// `change_strategy.compute_balance` with empty shielded bundle views, allowing
 /// the change strategy to direct all available transparent input value into
@@ -3007,11 +3244,12 @@ where
 /// directs into a shielded pool is charged against that pool's bundle under its
 /// version's action-count policy.
 #[cfg(feature = "transparent-inputs")]
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn compute_shielding_balance<DbT, ChangeT, ParamsT>(
     change_strategy: &ChangeT,
     params: &ParamsT,
     target_height: TargetHeight,
+    tx_version: TxVersion,
     anchor_height: BlockHeight,
     zip318: &PoolMigrationParams,
     transparent_inputs: &[WalletTransparentOutput<()>],
@@ -3038,7 +3276,7 @@ where
     change_strategy.compute_balance(
         params,
         target_height,
-        TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
+        tx_version,
         anchor_height,
         zip318,
         transparent_inputs,
@@ -4262,6 +4500,599 @@ mod greedy_selection_tests {
             assert!(propose_value(dust, DustAction::AllowDustChange).is_ok());
             assert!(propose_value(dust, DustAction::AddDustToFee).is_ok());
             assert!(propose_value(PQ_OUTPUT_DUST_THRESHOLD, DustAction::Reject).is_ok());
+        }
+    }
+
+    /// Shielding from legacy transparent addresses and post-quantum P2SH receivers together.
+    #[cfg(feature = "transparent-inputs")]
+    mod pq_shielding {
+        use assert_matches::assert_matches;
+        use proptest::prelude::*;
+        use transparent::{
+            address::{Script, TransparentAddress},
+            bundle::{pq, testing::arb_outpoint},
+        };
+        use zcash_address::unified::{PqP2shReceiver, PqScheme};
+        use zcash_primitives::transaction::fees::{
+            transparent::testing::{NU8_SINGLE_KEY_INPUT_ACTIONS, SINGLE_KEY_INPUT_BYTES},
+            zip317::marginal_fee,
+        };
+
+        use super::*;
+        use crate::{
+            data_api::wallet::{check_shielding_complete, transparent_output_is_economic},
+            proposal::estimated_transparent_input_bytes,
+        };
+
+        #[cfg(feature = "non-standard-fees")]
+        use zcash_primitives::transaction::fees::zip317::{
+            GRACE_ACTIONS, REVISION_3_INPUT_BYTES_PER_ACTION,
+        };
+
+        /// The share of a block that the selectors of these tests give the transparent inputs.
+        const BLOCK_SPACE_PERCENT: u32 = 1;
+        /// The address of every legacy output of these tests.
+        const LEGACY_ADDRESS: TransparentAddress = TransparentAddress::PublicKeyHash([1; 20]);
+        /// The commitment of the post-quantum receiver of these tests.
+        const PQ_COMMITMENT: [u8; pq::COMMITMENT_BYTES] = [2; pq::COMMITMENT_BYTES];
+        /// More legacy outputs than fit the input count of `BLOCK_SPACE_PERCENT`.
+        const MAX_LEGACY_OUTPUTS: usize = 150;
+        /// More post-quantum outputs than fit the space of `BLOCK_SPACE_PERCENT`.
+        const MAX_PQ_OUTPUTS: usize = 4;
+        /// An output value larger than the standard fee for any input of these tests, so that the
+        /// generated values fall on both sides of that fee.
+        const MAX_GENERATED_VALUE: u64 = 200_000;
+
+        fn pq_receiver() -> PqP2shReceiver {
+            PqP2shReceiver::from_parts(PqScheme::BONSAI, PQ_COMMITMENT)
+        }
+
+        fn sources() -> [TransparentReceiver; 2] {
+            [
+                TransparentReceiver::from(LEGACY_ADDRESS),
+                TransparentReceiver::from(pq_receiver()),
+            ]
+        }
+
+        fn legacy_output(outpoint: OutPoint, value: Zatoshis) -> WalletTransparentOutput<u32> {
+            let script = Script::from(LEGACY_ADDRESS.script());
+            let txout = TxOut::new(value, script);
+            WalletTransparentOutput::from_parts(outpoint, txout, None, Some(ACCOUNT), None, None)
+                .unwrap()
+        }
+
+        fn pq_output(outpoint: OutPoint, value: Zatoshis) -> WalletTransparentOutput<u32> {
+            let commitment = pq::Commitment::from_bytes(PQ_COMMITMENT);
+            let coin = pq::Output::new(value, pq::Scheme::BONSAI, commitment);
+            WalletTransparentOutput::from_pq_parts(
+                outpoint,
+                coin,
+                pq_receiver(),
+                None,
+                Some(ACCOUNT),
+                None,
+                None,
+            )
+            .unwrap()
+            .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
+        }
+
+        /// Distinct outpoints for `count` legacy outputs and `count` post-quantum outputs.
+        fn outpoint(kind: u8, index: u32) -> OutPoint {
+            OutPoint::new([kind; 32], index)
+        }
+
+        /// The serialized size of the input that spends `utxo` in a version 7 transaction.
+        fn bytes<AccountId: Debug>(utxo: &WalletTransparentOutput<AccountId>) -> usize {
+            estimated_transparent_input_bytes(utxo, TxVersion::V7)
+        }
+
+        fn nu8_target_height(params: &Network) -> TargetHeight {
+            TargetHeight::from(params.activation_height(NetworkUpgrade::Nu8).unwrap())
+        }
+
+        /// Returns whether `utxo` is economic under `fee_rule`, in the transaction version that
+        /// spends an output of its kind: version 7 for a post-quantum output, and the suggested
+        /// version for a legacy output.
+        fn is_economic(
+            params: &Network,
+            fee_rule: &Zip317FeeRule,
+            target_height: TargetHeight,
+            utxo: &WalletTransparentOutput<impl Debug>,
+        ) -> bool {
+            let tx_version = if is_pq_input(utxo) {
+                TxVersion::V7
+            } else {
+                TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
+            };
+            transparent_output_is_economic(params, fee_rule, target_height, tx_version, utxo)
+                .unwrap()
+        }
+
+        /// Legacy and post-quantum outputs with distinct outpoints and values on both sides of
+        /// the standard fee for their inputs, and a subset of their outpoints to exclude.
+        fn arb_outputs()
+        -> impl Strategy<Value = (Vec<WalletTransparentOutput<u32>>, BTreeSet<OutPoint>)> {
+            (0..=MAX_LEGACY_OUTPUTS, 0..=MAX_PQ_OUTPUTS)
+                .prop_flat_map(|(legacy_count, pq_count)| {
+                    let count = legacy_count + pq_count;
+                    (
+                        prop::collection::btree_set(arb_outpoint(), count),
+                        prop::collection::vec(0..=MAX_GENERATED_VALUE, count),
+                        prop::collection::vec(any::<bool>(), count),
+                        Just(legacy_count),
+                    )
+                })
+                .prop_map(|(outpoints, values, exclude, legacy_count)| {
+                    let excluded = outpoints
+                        .iter()
+                        .zip(&exclude)
+                        .filter(|(_, exclude)| **exclude)
+                        .map(|(outpoint, _)| outpoint.clone())
+                        .collect();
+                    let outputs = outpoints
+                        .into_iter()
+                        .zip(values)
+                        .enumerate()
+                        .map(|(i, (outpoint, value))| {
+                            let value = Zatoshis::const_from_u64(value);
+                            if i < legacy_count {
+                                legacy_output(outpoint, value)
+                            } else {
+                                pq_output(outpoint, value)
+                            }
+                        })
+                        .collect();
+                    (outputs, excluded)
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn the_gather_selects_the_most_valuable_outputs_within_the_block_share(
+                (outputs, excluded) in arb_outputs(),
+            ) {
+                let params = Network::TestNetwork;
+                let target_height = nu8_target_height(&params);
+                let wallet = FixedNotes::new(&[]).with_transparent_outputs(outputs.clone());
+
+                let ShieldingInputs { inputs, required_version } =
+                    gather_shielding_inputs::<_, _, Infallible, Infallible>(
+                        &wallet,
+                        &params,
+                        &sources(),
+                        target_height,
+                        ConfirmationsPolicy::MIN,
+                        CoinbaseFilter::AllTransparentOutputs,
+                        &ShieldingExclusions {
+                            at_v7: excluded.clone(),
+                            at_suggested_version: excluded.clone(),
+                        },
+                        BLOCK_SPACE_PERCENT,
+                        None,
+                        &LockedInputPolicy::Exclude,
+                    )
+                    .unwrap();
+
+                let selects_pq = inputs.iter().any(is_pq_input);
+                prop_assert_eq!(required_version, selects_pq.then_some(TxVersion::V7));
+                let version = required_version.unwrap_or_else(|| {
+                    TxVersion::suggested_for_height(&params, BlockHeight::from(target_height))
+                });
+                let max_inputs = shielding_max_inputs(BLOCK_SPACE_PERCENT, version);
+                let selected_bytes = inputs.iter().map(bytes).sum::<usize>();
+                let remaining_bytes =
+                    shielding_block_bytes(BLOCK_SPACE_PERCENT).saturating_sub(selected_bytes);
+
+                // No selected output is excluded, and the selection fits the block share.
+                prop_assert!(inputs.iter().all(|input| !excluded.contains(input.outpoint())));
+                prop_assert!(inputs.len() <= max_inputs);
+                if selects_pq {
+                    prop_assert!(selected_bytes <= shielding_block_bytes(BLOCK_SPACE_PERCENT));
+                }
+
+                let selected = inputs.iter().map(|input| input.outpoint()).collect::<BTreeSet<_>>();
+                for left_out in outputs
+                    .iter()
+                    .filter(|utxo| !selected.contains(utxo.outpoint()))
+                    .filter(|utxo| !excluded.contains(utxo.outpoint()))
+                {
+                    // An output that is not excluded is left out only when it does not fit.
+                    let fits = inputs.len() < max_inputs
+                        && (!selects_pq && !is_pq_input(left_out)
+                            || bytes(left_out) <= remaining_bytes);
+                    prop_assert!(!fits);
+                    // A selected output that is less valuable than a left-out output is smaller.
+                    for input in &inputs {
+                        prop_assert!(
+                            input.value() >= left_out.value() || bytes(input) < bytes(left_out)
+                        );
+                    }
+                }
+            }
+        }
+
+        /// Proposes shielding `outputs` under `fee_rule`, with a 1% block share and Ironwood
+        /// change.
+        fn propose(
+            outputs: Vec<WalletTransparentOutput<u32>>,
+            fee_rule: &Zip317FeeRule,
+        ) -> Proposal<Zip317FeeRule, Infallible> {
+            let params = Network::TestNetwork;
+            let target_height = nu8_target_height(&params);
+            let anchor_height = BlockHeight::from(target_height) - 1;
+            let zip318 = PoolMigrationParams::new(
+                zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                AnchorRetentionInterval::ZIP_318,
+            );
+            #[cfg(feature = "orchard")]
+            let change_pool = ShieldedPool::Ironwood;
+            #[cfg(not(feature = "orchard"))]
+            let change_pool = ShieldedPool::Sapling;
+            let change_strategy = SingleOutputChangeStrategy::new(
+                fee_rule.clone(),
+                None,
+                change_pool,
+                DustOutputPolicy::default(),
+            );
+            let wallet = FixedNotes::new(&[]).with_transparent_outputs(outputs);
+            GreedyInputSelector::new()
+                .with_shielding_block_space_percent(BLOCK_SPACE_PERCENT)
+                .propose_shielding_from_receivers(
+                    &params,
+                    &wallet,
+                    &change_strategy,
+                    Zatoshis::ZERO,
+                    &sources(),
+                    ACCOUNT,
+                    target_height,
+                    anchor_height,
+                    &zip318,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                )
+                .unwrap()
+        }
+
+        /// Checks that adding `pq_outputs`, each worth no more than the fee for its input under
+        /// `fee_rule`, leaves the proposal for `legacy_outputs` unchanged.
+        fn assert_uneconomic_pq_outputs_change_nothing_under(
+            fee_rule: &Zip317FeeRule,
+            legacy_outputs: Vec<WalletTransparentOutput<u32>>,
+            pq_outputs: Vec<WalletTransparentOutput<u32>>,
+        ) {
+            let exp_proposal = propose(legacy_outputs.clone(), fee_rule);
+            let all_outputs = legacy_outputs.into_iter().chain(pq_outputs).collect();
+
+            let proposal = propose(all_outputs, fee_rule);
+
+            let step = &proposal.steps().head;
+            let exp_step = &exp_proposal.steps().head;
+            assert_eq!(proposal.proposed_version(), None);
+            assert_eq!(step.transparent_inputs(), exp_step.transparent_inputs());
+            assert_eq!(
+                step.balance().fee_required(),
+                exp_step.balance().fee_required()
+            );
+            assert_eq!(
+                step.balance().proposed_change(),
+                exp_step.balance().proposed_change()
+            );
+        }
+
+        /// As `assert_uneconomic_pq_outputs_change_nothing_under`, with the standard rule.
+        fn assert_uneconomic_pq_outputs_change_nothing(
+            legacy_outputs: Vec<WalletTransparentOutput<u32>>,
+            pq_outputs: Vec<WalletTransparentOutput<u32>>,
+        ) {
+            assert_uneconomic_pq_outputs_change_nothing_under(
+                &Zip317FeeRule::standard(),
+                legacy_outputs,
+                pq_outputs,
+            );
+        }
+
+        fn nu8_pq_input_fee() -> Zatoshis {
+            let params = Network::TestNetwork;
+            let height = BlockHeight::from(nu8_target_height(&params));
+            (marginal_fee(&params, height) * NU8_SINGLE_KEY_INPUT_ACTIONS).unwrap()
+        }
+
+        /// An uneconomic post-quantum output does not make the legacy inputs pay the version 7
+        /// fee, which can leave too little change.
+        #[test]
+        fn an_uneconomic_pq_output_does_not_raise_the_fee_of_legacy_inputs() {
+            /// At NU8, so many P2PKH inputs cost one action more at version 7 than at version 6.
+            const LEGACY_INPUT_COUNT: u32 = 16;
+            /// A value that leaves change above the dust threshold at version 6 only.
+            const LEGACY_VALUE: Zatoshis = Zatoshis::const_from_u64(1_150);
+            let legacy_outputs = (0..LEGACY_INPUT_COUNT)
+                .map(|index| legacy_output(outpoint(3, index), LEGACY_VALUE))
+                .collect();
+            let pq_outputs = vec![pq_output(outpoint(4, 0), nu8_pq_input_fee())];
+
+            assert_uneconomic_pq_outputs_change_nothing(legacy_outputs, pq_outputs);
+        }
+
+        /// Uneconomic post-quantum outputs do not take the block space of economic legacy
+        /// outputs.
+        #[test]
+        fn uneconomic_pq_outputs_take_no_block_space() {
+            /// More legacy inputs than fit beside two post-quantum inputs in 1% of a block.
+            const LEGACY_INPUT_COUNT: u32 = 50;
+            const LEGACY_VALUE: Zatoshis = Zatoshis::const_from_u64(9_000);
+            let legacy_outputs = (0..LEGACY_INPUT_COUNT)
+                .map(|index| legacy_output(outpoint(3, index), LEGACY_VALUE))
+                .collect();
+            let pq_outputs = (0..2)
+                .map(|index| pq_output(outpoint(4, index), nu8_pq_input_fee()))
+                .collect();
+
+            assert_uneconomic_pq_outputs_change_nothing(legacy_outputs, pq_outputs);
+        }
+
+        /// An uneconomic post-quantum output does not lower the input count of legacy inputs to
+        /// the count of version 7.
+        #[test]
+        fn an_uneconomic_pq_output_does_not_lower_the_legacy_input_count() {
+            /// One more P2PKH input than 1% of a block holds at version 7, and no more than it
+            /// holds at version 6.
+            const LEGACY_INPUT_COUNT: u32 = 133;
+            const LEGACY_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            let legacy_outputs = (0..LEGACY_INPUT_COUNT)
+                .map(|index| legacy_output(outpoint(3, index), LEGACY_VALUE))
+                .collect();
+            let pq_outputs = vec![pq_output(outpoint(4, 0), nu8_pq_input_fee())];
+
+            assert_uneconomic_pq_outputs_change_nothing(legacy_outputs, pq_outputs);
+        }
+
+        /// A fee rule that charges more than the standard rule: a marginal fee of 2,000
+        /// zatoshis, under which a single-key post-quantum input costs 20,000 zatoshis.
+        #[cfg(feature = "non-standard-fees")]
+        fn costly_fee_rule() -> Zip317FeeRule {
+            /// The marginal fee of the rule.
+            const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(2_000);
+            Zip317FeeRule::non_standard(
+                MARGINAL_FEE,
+                GRACE_ACTIONS,
+                REVISION_3_INPUT_BYTES_PER_ACTION,
+                P2PKH_STANDARD_OUTPUT_SIZE,
+            )
+            .unwrap()
+        }
+
+        /// The legacy and post-quantum outputs of the tests of `costly_fee_rule`: 50 P2PKH outputs
+        /// that fit beside no post-quantum input in 1% of a block, and two post-quantum outputs
+        /// that the standard rule finds economic and `costly_fee_rule` does not.
+        #[cfg(feature = "non-standard-fees")]
+        fn costly_fee_outputs() -> (
+            Vec<WalletTransparentOutput<u32>>,
+            Vec<WalletTransparentOutput<u32>>,
+        ) {
+            const LEGACY_INPUT_COUNT: u32 = 50;
+            const LEGACY_VALUE: Zatoshis = Zatoshis::const_from_u64(9_000);
+            const PQ_VALUE: Zatoshis = Zatoshis::const_from_u64(15_000);
+            let legacy_outputs = (0..LEGACY_INPUT_COUNT)
+                .map(|index| legacy_output(outpoint(3, index), LEGACY_VALUE))
+                .collect();
+            let pq_outputs = (0..2)
+                .map(|index| pq_output(outpoint(4, index), PQ_VALUE))
+                .collect();
+            (legacy_outputs, pq_outputs)
+        }
+
+        /// Post-quantum outputs that the fee rule of the change strategy rejects take no block
+        /// space, even when the standard rule finds them economic.
+        #[cfg(feature = "non-standard-fees")]
+        #[test]
+        fn pq_outputs_that_the_fee_rule_rejects_take_no_block_space() {
+            let fee_rule = costly_fee_rule();
+            let (legacy_outputs, pq_outputs) = costly_fee_outputs();
+            let params = Network::TestNetwork;
+            let target_height = nu8_target_height(&params);
+            let standard_rule = Zip317FeeRule::standard();
+            assert!(pq_outputs.iter().all(|output| {
+                is_economic(&params, &standard_rule, target_height, output)
+                    && !is_economic(&params, &fee_rule, target_height, output)
+            }));
+
+            assert_uneconomic_pq_outputs_change_nothing_under(
+                &fee_rule,
+                legacy_outputs,
+                pq_outputs,
+            );
+        }
+
+        /// The selection that the completeness check of `MaxSpendMode::Everything` relies on:
+        /// with the outputs that the fee rule rejects excluded, every other output is selectable,
+        /// and nothing economic is left behind.
+        #[cfg(feature = "non-standard-fees")]
+        #[test]
+        fn outputs_that_the_fee_rule_rejects_are_not_left_behind() {
+            let fee_rule = costly_fee_rule();
+            let (legacy_outputs, pq_outputs) = costly_fee_outputs();
+            let params = Network::TestNetwork;
+            let target_height = nu8_target_height(&params);
+            let candidates = legacy_outputs
+                .iter()
+                .chain(&pq_outputs)
+                .cloned()
+                .collect::<Vec<_>>();
+            let uneconomic_outpoints = candidates
+                .iter()
+                .filter(|utxo| !is_economic(&params, &fee_rule, target_height, *utxo))
+                .map(|utxo| utxo.outpoint().clone())
+                .collect::<BTreeSet<_>>();
+            let uneconomic = ShieldingExclusions {
+                at_v7: uneconomic_outpoints.clone(),
+                at_suggested_version: uneconomic_outpoints,
+            };
+            let wallet = FixedNotes::new(&[]).with_transparent_outputs(candidates.clone());
+
+            let selectable = GreedyInputSelector::new()
+                .with_shielding_block_space_percent(BLOCK_SPACE_PERCENT)
+                .shielding_inputs::<_, Infallible, Infallible>(
+                    &params,
+                    &wallet,
+                    &sources(),
+                    target_height,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    &uneconomic,
+                )
+                .unwrap();
+            let result = check_shielding_complete::<
+                _,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+            >(&candidates, &selectable.inputs, |utxo| {
+                Ok(is_economic(&params, &fee_rule, target_height, utxo))
+            });
+
+            let exp_selected = legacy_outputs
+                .iter()
+                .map(|output| output.outpoint())
+                .collect::<BTreeSet<_>>();
+            let selected = selectable
+                .inputs
+                .iter()
+                .map(|input| input.outpoint())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(selected, exp_selected);
+            assert_matches!(result, Ok(()));
+        }
+
+        /// A legacy output that is uneconomic in a version 7 transaction, and economic in a
+        /// transaction of the suggested version, is spent when the transaction falls back to
+        /// the suggested version.
+        #[cfg(feature = "non-standard-fees")]
+        #[test]
+        fn a_legacy_output_rejected_for_version_7_is_spent_at_the_suggested_version() {
+            /// A legacy input byte count per action at which a version 6 P2PKH input (150 bytes)
+            /// costs one action, and a version 7 P2PKH input (151 bytes) costs two.
+            const LEGACY_INPUT_BYTES_PER_ACTION: usize = 150;
+            /// The marginal fee of the rule.
+            const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(2_000);
+            /// A value between the fee of a P2PKH input at version 6 and at version 7.
+            const VERSION_SENSITIVE_VALUE: Zatoshis = Zatoshis::const_from_u64(3_000);
+            const LARGE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            const PQ_VALUE: Zatoshis = Zatoshis::const_from_u64(15_000);
+            let fee_rule = Zip317FeeRule::non_standard(
+                MARGINAL_FEE,
+                GRACE_ACTIONS,
+                LEGACY_INPUT_BYTES_PER_ACTION,
+                P2PKH_STANDARD_OUTPUT_SIZE,
+            )
+            .unwrap();
+            let legacy_outputs = vec![
+                legacy_output(outpoint(3, 0), LARGE_VALUE),
+                legacy_output(outpoint(3, 1), VERSION_SENSITIVE_VALUE),
+            ];
+            let pq_outputs = vec![pq_output(outpoint(4, 0), PQ_VALUE)];
+
+            assert_uneconomic_pq_outputs_change_nothing_under(
+                &fee_rule,
+                legacy_outputs,
+                pq_outputs,
+            );
+        }
+
+        /// Excluding uneconomic outputs does not read the wallet again: the selector reads the
+        /// candidates once, however many of them it excludes.
+        #[test]
+        fn the_selector_reads_the_candidates_once() {
+            /// Many more uneconomic post-quantum outputs than fit in one selection.
+            const PQ_OUTPUT_COUNT: u32 = 40;
+            const LEGACY_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            let params = Network::TestNetwork;
+            let target_height = nu8_target_height(&params);
+            let anchor_height = BlockHeight::from(target_height) - 1;
+            let zip318 = PoolMigrationParams::new(
+                zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                AnchorRetentionInterval::ZIP_318,
+            );
+            let outputs = std::iter::once(legacy_output(outpoint(3, 0), LEGACY_VALUE))
+                .chain(
+                    (0..PQ_OUTPUT_COUNT)
+                        .map(|index| pq_output(outpoint(4, index), nu8_pq_input_fee())),
+                )
+                .collect();
+            let wallet = FixedNotes::new(&[]).with_transparent_outputs(outputs);
+            let change_strategy = SingleOutputChangeStrategy::new(
+                Zip317FeeRule::standard(),
+                None,
+                ShieldedPool::Sapling,
+                DustOutputPolicy::default(),
+            );
+            let exp_reads = sources().len();
+
+            GreedyInputSelector::new()
+                .with_shielding_block_space_percent(BLOCK_SPACE_PERCENT)
+                .propose_shielding_from_receivers(
+                    &params,
+                    &wallet,
+                    &change_strategy,
+                    Zatoshis::ZERO,
+                    &sources(),
+                    ACCOUNT,
+                    target_height,
+                    anchor_height,
+                    &zip318,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                )
+                .unwrap();
+
+            assert_eq!(wallet.transparent_address_reads(), exp_reads);
+        }
+
+        #[test]
+        fn an_output_is_economic_when_worth_more_than_the_fee_of_its_own_input() {
+            const LEGACY_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+            let params = Network::TestNetwork;
+            let target_height = nu8_target_height(&params);
+            let marginal = marginal_fee(&params, BlockHeight::from(target_height));
+            let pq_input_fee = nu8_pq_input_fee();
+            let above = |value: Zatoshis| (value + Zatoshis::const_from_u64(1)).unwrap();
+            let fee_rule = Zip317FeeRule::standard();
+            let economic = |utxo: &WalletTransparentOutput<u32>| {
+                is_economic(&params, &fee_rule, target_height, utxo)
+            };
+
+            assert!(!economic(&pq_output(outpoint(4, 0), pq_input_fee)));
+            assert!(economic(&pq_output(outpoint(4, 0), above(pq_input_fee))));
+            assert!(!economic(&legacy_output(outpoint(3, 0), marginal)));
+            assert!(economic(&legacy_output(outpoint(3, 0), above(marginal))));
+
+            // Neither input is spent. Only the economic legacy output is left behind.
+            let candidates = [
+                pq_output(outpoint(4, 0), pq_input_fee),
+                legacy_output(outpoint(3, 0), LEGACY_VALUE),
+            ];
+            let result = check_shielding_complete::<
+                _,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+            >(
+                &candidates,
+                std::iter::empty::<&WalletTransparentOutput<()>>(),
+                |utxo| Ok(economic(utxo)),
+            );
+            assert_matches!(
+                result,
+                Err(crate::data_api::error::Error::Proposal(
+                    ProposalError::ShieldingIncomplete { value_left }
+                )) if value_left == LEGACY_VALUE
+            );
         }
     }
 }

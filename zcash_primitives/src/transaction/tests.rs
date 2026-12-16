@@ -2211,7 +2211,14 @@ fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// The number of cases of `legacy_streaming_writers_match_owned_bytes`. Each case generates
+/// a whole NU5 or NU7 transaction, as in the serialization round-trip properties.
+#[cfg(test)]
+const STREAMING_WRITER_CASES: u32 = 10;
+
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(STREAMING_WRITER_CASES))]
+
     #[test]
     fn legacy_streaming_writers_match_owned_bytes(
         tx in prop_oneof![arb_tx(BranchId::Nu5), arb_tx(BranchId::Nu7)],
@@ -2228,7 +2235,9 @@ proptest! {
         ).write(&mut expected).unwrap();
         prop_assert_eq!(transparent, expected);
     }
+}
 
+proptest! {
     #[test]
     #[cfg(all(feature = "expensive-tests", not(feature = "no-expensive-tests")))]
     fn tx_serialization_roundtrip_sprout(tx in arb_tx(BranchId::Sprout)) {

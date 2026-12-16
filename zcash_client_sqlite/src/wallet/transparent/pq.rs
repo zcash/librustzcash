@@ -496,6 +496,144 @@ pub(crate) fn register_spending_key(
     Ok(())
 }
 
+/// Answers the post-quantum receiver request of each account that `seed` derives: derives,
+/// stores and registers the receivers that [`receiver_request`] names for the account.
+///
+/// - Preconditions: the wallet database is fully migrated.
+/// - Inputs: `conn` holds the write. `params` names the network. `gap_limits` gives the size of
+///   the ZIP 333 window ([`GapLimits::pq_external`]). `seed` is the wallet seed.
+/// - Outputs: `Ok(())`, or the errors of [`provision_requested_receivers`]. A seed that is not
+///   a ZIP 32 seed derives no account, and changes nothing.
+/// - Side effects: those of [`provision_requested_receivers`], for each account whose
+///   `hd_seed_fingerprint` is the fingerprint of `seed` and that is not a zcashd legacy account.
+///   After an error, some rows may remain in `conn`; the caller must roll the transaction back.
+#[cfg(feature = "pq-transparent")]
+pub(crate) fn provision_requested_receivers_for_seed<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    gap_limits: &GapLimits,
+    seed: &secrecy::SecretVec<u8>,
+) -> Result<(), SqliteClientError> {
+    use secrecy::ExposeSecret;
+    use zcash_keys::keys::transparent::pq::SeedPqSigner;
+
+    let Ok(signer) = SeedPqSigner::new(secrecy::SecretVec::new(seed.expose_secret().clone()))
+    else {
+        return Ok(());
+    };
+
+    // A zcashd legacy account has a `zcashd_legacy_address_index` other than -1. Several such
+    // accounts can share one ZIP 32 account index, and so one ZIP 333 key.
+    let mut stmt_accounts = conn.prepare(
+        "SELECT id, hd_account_index FROM accounts
+         WHERE hd_seed_fingerprint = :fingerprint
+         AND hd_account_index IS NOT NULL
+         AND zcashd_legacy_address_index = -1",
+    )?;
+    let accounts = stmt_accounts
+        .query_map(
+            named_params![":fingerprint": signer.seed_fingerprint().to_bytes()],
+            |row| Ok((AccountRef(row.get(0)?), row.get::<_, u32>(1)?)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for (account_id, account_index) in accounts {
+        let account_index = zip32::AccountId::try_from(account_index).map_err(|_| {
+            SqliteClientError::CorruptedData(format!(
+                "Invalid ZIP 32 account index {account_index}"
+            ))
+        })?;
+        provision_requested_receivers(
+            conn,
+            params,
+            gap_limits,
+            account_id,
+            account_index,
+            &signer,
+        )?;
+    }
+    Ok(())
+}
+
+/// Derives, stores and registers the post-quantum receivers that [`receiver_request`] names for
+/// an account.
+///
+/// - Preconditions: `signer` holds the seed that derives `account_id` at the ZIP 32 account
+///   index `account_index`.
+/// - Inputs: `conn` holds the write. `params` names the network. `gap_limits` gives the size of
+///   the ZIP 333 window ([`GapLimits::pq_external`]). `account_id` and `account_index` name the
+///   account. `signer` derives the keys.
+/// - Outputs: `Ok(())`, [`SqliteClientError::CorruptedData`] if the account records an invalid
+///   key mode, [`SqliteClientError::KeyDerivationError`] if a key cannot be derived, or the
+///   errors of [`receiver_request`], [`store_receivers`] and [`register_spending_key`].
+/// - Side effects: if the account has a receiver request, stores the receiver of each requested
+///   key index with [`store_receivers`], and registers its public key with
+///   [`register_spending_key`], in the key mode that the account's post-quantum rows record, or
+///   in the regular mode. Without a request, changes nothing. After an error, some rows may
+///   remain in `conn`; the caller must roll the transaction back.
+#[cfg(feature = "pq-transparent")]
+pub(crate) fn provision_requested_receivers<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    gap_limits: &GapLimits,
+    account_id: AccountRef,
+    account_index: zip32::AccountId,
+    signer: &zcash_keys::keys::transparent::pq::SeedPqSigner,
+) -> Result<(), SqliteClientError> {
+    use transparent::bundle::pq::Scheme;
+    use zcash_keys::keys::transparent::pq::PqKeyOrigin;
+
+    let Some(request) = receiver_request(conn, account_id, gap_limits.pq_external())? else {
+        return Ok(());
+    };
+    let mode = conn
+        .query_row(
+            "SELECT pq_key_mode FROM addresses
+             WHERE account_id = :account_id AND pq_key_mode IS NOT NULL
+             LIMIT 1",
+            named_params![":account_id": account_id.0],
+            |row| row.get::<_, u8>(0),
+        )
+        .optional()?
+        .map(|byte| {
+            KeyMode::from_byte(byte).ok_or_else(|| {
+                SqliteClientError::CorruptedData(format!("Invalid post-quantum key mode {byte}"))
+            })
+        })
+        .transpose()?
+        .unwrap_or_default();
+
+    let keys = (request.start().to_u32()..=request.end().to_u32())
+        .map(|index| {
+            let index = PqKeyIndex::from_u32(index).ok_or_else(|| {
+                SqliteClientError::CorruptedData(format!("Invalid post-quantum key index {index}"))
+            })?;
+            let origin = PqKeyOrigin::zip333(
+                params.network_type(),
+                account_index,
+                zip32::Scope::External,
+                index,
+                Scheme::BONSAI,
+                mode,
+            );
+            let public_key = signer
+                .public_key(&origin)
+                .map_err(|_| SqliteClientError::KeyDerivationError(account_index))?;
+            Ok((index, public_key))
+        })
+        .collect::<Result<Vec<_>, SqliteClientError>>()?;
+
+    let receivers = keys
+        .iter()
+        .map(|(_, public_key)| pq_receiver(public_key))
+        .collect::<Vec<_>>();
+    store_receivers(conn, params, account_id, *request.start(), &receivers)?;
+    for (index, public_key) in keys {
+        register_spending_key(conn, account_id, index, public_key, mode)?;
+    }
+    Ok(())
+}
+
 /// Returns the wallet account that stores `receiver`, if any.
 pub(crate) fn account_for_receiver(
     conn: &rusqlite::Connection,
@@ -883,7 +1021,7 @@ mod tests {
         },
         zcash_client_backend::{
             data_api::{
-                OutputLockStore,
+                MaxSpendMode, OutputLockStore,
                 error::Error,
                 wallet::{
                     SpendingKeys, create_proposed_transactions,
@@ -909,6 +1047,9 @@ mod tests {
         zip32::Scope,
         zip321::{Payment, TransactionRequest},
     };
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    use zcash_client_backend::{fees::ChangeError, proposal::ProposalError};
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
     use {
@@ -3894,6 +4035,149 @@ mod tests {
         fixture.assert_spend(txid);
     }
 
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    #[test]
+    fn shielding_from_a_zip333_receiver_spends_its_coin_into_ironwood() {
+        let mut fixture = PqSpendFixture::receive();
+        let params = *fixture.state.network();
+        /// The actions of an Ironwood bundle with one output: the builder pads an Ironwood
+        /// bundle to two actions.
+        const IRONWOOD_SINGLE_OUTPUT_ACTIONS: u64 = 2;
+        let paid_pq_receiver = pq_receiver(&fixture.paid_key);
+        let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
+        let target_height = next_height(&fixture.state);
+        let height = BlockHeight::from(target_height);
+        let exp_actions = NU8_SINGLE_KEY_INPUT_ACTIONS + IRONWOOD_SINGLE_OUTPUT_ACTIONS;
+        let exp_fee = (marginal_fee(&params, height) * exp_actions).unwrap();
+        let exp_shielded = (fixture.value - exp_fee).unwrap();
+
+        let proposal = fixture
+            .state
+            .propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[paid_receiver],
+                fixture.account,
+                ShieldedPool::Ironwood,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+        let step = &proposal.steps().head;
+        assert_eq!(
+            step.transparent_inputs()
+                .iter()
+                .map(WalletTransparentOutput::outpoint)
+                .collect::<Vec<_>>(),
+            [&fixture.outpoint]
+        );
+        assert_eq!(step.balance().fee_required(), exp_fee);
+        let change = step.balance().proposed_change();
+        assert_eq!(change.len(), 1);
+        assert_eq!(change[0].output_pool(), PoolType::IRONWOOD);
+        assert_eq!(change[0].value(), exp_shielded);
+
+        let usk = fixture.state.test_account().unwrap().usk().clone();
+        let mut signer = PqSpendFixture::signer(&fixture.state);
+        signer.register(fixture.paid_origin, fixture.paid_key);
+        let keys = SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer);
+        let txid = create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
+            fixture.state.wallet_mut(),
+            &params,
+            &test_clock(),
+            &mut test_rng(),
+            &MockSpendProver,
+            &MockOutputProver,
+            &keys,
+            OvkPolicy::Sender,
+            &proposal,
+            None,
+        )
+        .unwrap()
+        .head;
+
+        let tx = fixture
+            .state
+            .wallet()
+            .get_transaction(txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tx.version(), TxVersion::V7);
+        let bundle = tx.transparent_bundle().unwrap();
+        assert_eq!(
+            bundle
+                .pq_inputs()
+                .iter()
+                .map(pq::Input::prevout)
+                .collect::<Vec<_>>(),
+            [&fixture.outpoint]
+        );
+        assert!(bundle.vin().is_empty());
+        assert!(bundle.vout().is_empty());
+        assert!(bundle.pq_outputs().is_empty());
+        assert!(tx.ironwood_bundle().is_some());
+        assert_eq!(
+            tx.fee_paid(|outpoint| Ok::<_, BalanceError>(
+                (outpoint == &fixture.outpoint).then_some(fixture.value)
+            ))
+            .unwrap(),
+            Some(exp_fee)
+        );
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "orchard"))]
+    #[test]
+    fn shielding_everything_reports_a_locked_zip333_coin_as_left_behind() {
+        let mut fixture = PqSpendFixture::receive();
+        let target_height = next_height(&fixture.state);
+        let paid_pq_receiver = pq_receiver(&fixture.paid_key);
+        let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
+        let txid = TxId::from_bytes(*fixture.outpoint.hash());
+        let output = OutputRef::new(txid, PoolType::TRANSPARENT, fixture.outpoint.n());
+        let owner = LockOwner::random(&mut test_rng());
+        let lock_expiry = BlockHeight::from(target_height);
+        fixture
+            .state
+            .wallet_mut()
+            .lock_outputs(&[output], owner, lock_expiry)
+            .unwrap();
+        let account = fixture.account;
+        let mut propose = |mode| {
+            fixture.state.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[paid_receiver],
+                account,
+                ShieldedPool::Ironwood,
+                mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+
+        let everything = propose(MaxSpendMode::Everything);
+        let max_spendable = propose(MaxSpendMode::MaxSpendable);
+
+        assert_matches!(
+            everything,
+            Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+                if value_left == fixture.value
+        );
+        // Nothing is selectable, so nothing is available to shield.
+        assert_matches!(
+            max_spendable,
+            Err(Error::Change(ChangeError::InsufficientFunds { available, .. }))
+                if available == Zatoshis::ZERO
+        );
+    }
+
     #[cfg(feature = "pq-transparent-tests")]
     #[test]
     fn zip333_gather_honors_budget_confirmations_coinbase_filter_and_locks() {
@@ -3911,9 +4195,7 @@ mod tests {
                     coinbase,
                     Some(&[exp_receiver]),
                     &BTreeSet::new(),
-                    TargetValue::AllFunds(
-                        zcash_client_backend::data_api::MaxSpendMode::MaxSpendable,
-                    ),
+                    TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
                     budget,
                     lock_filter,
                 )
@@ -4303,5 +4585,56 @@ mod tests {
                 .iter()
                 .all(|r| r.block_range_start() == second_height + 1)
         );
+    }
+
+    #[test]
+    fn a_confirmed_pq_coin_at_a_receiver_with_a_registered_key_is_spendable() {
+        use transparent::bundle::pq::bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey};
+        use zcash_keys::keys::transparent::pq::pq_receiver;
+
+        let mut st = setup();
+        let account = st.test_account().unwrap().id();
+        let public_key = PublicKey::from_bytes(&[7; PUBLIC_KEY_BYTES]).unwrap();
+        let receiver = pq_receiver(&public_key);
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+            .unwrap();
+        st.wallet_mut()
+            .register_pq_spending_key(account, PqKeyIndex::ZERO, public_key, KeyMode::Regular)
+            .unwrap();
+
+        let target_height = next_height(&st);
+        let value = economic_value(&st, target_height, Zatoshis::const_from_u64(10_000));
+        let mined_height = st.wallet().chain_height().unwrap();
+        let output = WalletTransparentOutput::from_pq_coin(
+            OutPoint::new([3; 32], 0),
+            receiver_output(&receiver, value),
+            mined_height,
+            None,
+            None,
+            None,
+        );
+        st.wallet_mut()
+            .put_received_transparent_utxo(&output)
+            .unwrap();
+
+        // The coin has one confirmation at the target height.
+        let require_two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+        for (policy, exp_spendable, exp_pending) in [
+            (ConfirmationsPolicy::MIN, value, Zatoshis::ZERO),
+            (require_two_confirmations, Zatoshis::ZERO, value),
+        ] {
+            let summary = st.wallet().get_wallet_summary(policy).unwrap().unwrap();
+            let balance = summary.account_balances()[&account].pq_balance();
+            assert_eq!(balance.spendable_value(), exp_spendable);
+            assert_eq!(balance.value_pending_spendability(), exp_pending);
+
+            let per_receiver = st
+                .wallet()
+                .get_transparent_balances(account, target_height, policy)
+                .unwrap();
+            let (_, receiver_balance) = per_receiver[&TransparentReceiver::from(receiver)];
+            assert_eq!(&receiver_balance, balance);
+        }
     }
 }

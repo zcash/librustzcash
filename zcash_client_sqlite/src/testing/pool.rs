@@ -20,8 +20,6 @@ use zcash_client_backend::data_api::{
     },
 };
 
-#[cfg(feature = "transparent-inputs")]
-use rusqlite::named_params;
 use zcash_protocol::{
     consensus::{NetworkUpgrade, Parameters},
     value::Zatoshis,
@@ -32,6 +30,8 @@ use {
     zcash_client_backend::data_api::testing::orchard::OrchardPoolTester,
     zcash_protocol::ShieldedPool,
 };
+#[cfg(feature = "transparent-inputs")]
+use {proptest::test_runner::Config as ProptestConfig, rusqlite::named_params};
 
 pub(crate) trait ShieldedPoolPersistence {
     const TABLES_PREFIX: &'static str;
@@ -599,10 +599,13 @@ pub(crate) fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoo
 }
 
 #[cfg(feature = "transparent-inputs")]
-pub(crate) fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester>() {
+pub(crate) fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester>(
+    config: ProptestConfig,
+) {
     zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_matches_model::<T, _, _>(
         TestDbFactory::default,
         BlockCache::new,
+        config,
     )
 }
 
