@@ -5,7 +5,6 @@ version = "0.1.0"
 authors = [
     "Schell Scivally <schell@zodl.com>"
 ]
-homepage = "https://github.com/zcash/librustzcash"
 edition.workspace = true
 readme = "README.md"
 rust-version.workspace = true

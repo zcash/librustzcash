@@ -7,7 +7,6 @@ authors = [
     "John Boyd <john@coldnoise.net>",
     "Michal Fousek <michal.fousek@chlup.info>",
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true

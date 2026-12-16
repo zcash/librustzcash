@@ -8,7 +8,6 @@ edition.workspace = true
 rust-version.workspace = true
 description = "Zcash Rust APIs"
 readme = "README.md"
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 license.workspace = true
 categories.workspace = true

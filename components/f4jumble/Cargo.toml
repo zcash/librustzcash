@@ -7,7 +7,6 @@ authors = [
     "Kris Nuttycombe <kris@electriccoin.co>",
     "Daira Hopwood <daira@electriccoin.co>",
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository = "https://github.com/zcash/librustzcash"
 readme = "README.md"
 license = "MIT OR Apache-2.0"

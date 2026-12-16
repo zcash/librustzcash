@@ -5,7 +5,6 @@ version = "0.15.0"
 authors = [
     "Jack Grigg <jack@electriccoin.co>",
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true

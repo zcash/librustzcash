@@ -3,7 +3,6 @@ name = "payment_uri"
 description = "Parsing and validation for cross-chain payment request URIs"
 version = "0.1.0"
 authors = ["Harry <110472914+Cosmos-Harry@users.noreply.github.com>"]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true

@@ -5,7 +5,6 @@ version = "0.32.0"
 authors = [
     "Jack Grigg <jack@z.cash>",
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true
