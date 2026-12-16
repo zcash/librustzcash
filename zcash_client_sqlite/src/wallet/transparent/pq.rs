@@ -3896,6 +3896,16 @@ mod tests {
         let exp_actions = NU8_SINGLE_KEY_INPUT_ACTIONS + IRONWOOD_SINGLE_OUTPUT_ACTIONS;
         let exp_fee = (marginal_fee(&params, height) * exp_actions).unwrap();
         let exp_shielded = (fixture.value - exp_fee).unwrap();
+        let account = fixture.account;
+        let balance = |state: &TestStateT| {
+            let summary = state
+                .wallet()
+                .get_wallet_summary(ConfirmationsPolicy::MIN)
+                .unwrap()
+                .unwrap();
+            summary.account_balances()[&account]
+        };
+        let balance_before = balance(&fixture.state);
 
         let proposal = fixture
             .state
@@ -3946,7 +3956,16 @@ mod tests {
         )
         .unwrap()
         .head;
+        let balance_after = balance(&fixture.state);
 
+        assert_eq!(balance_before.pq_balance().total(), fixture.value);
+        assert_eq!(balance_before.ironwood_balance().total(), Zatoshis::ZERO);
+        assert_eq!(balance_after.pq_balance().total(), Zatoshis::ZERO);
+        assert_eq!(balance_after.ironwood_balance().total(), exp_shielded);
+        assert_eq!(
+            balance_after.ironwood_balance().spendable_value(),
+            Zatoshis::ZERO
+        );
         let tx = fixture
             .state
             .wallet()
