@@ -98,6 +98,12 @@
 // Catch documentation errors caused by code changes.
 #![deny(rustdoc::broken_intra_doc_links)]
 
+// `test-dependencies` enables `zcash_proofs` for the test helpers that create proofs, and
+// those helpers also need the `pczt` feature. Cargo cannot enable a dependency only when two
+// features are enabled, so with `test-dependencies` alone the crate is linked but unused.
+#[cfg(feature = "zcash_proofs")]
+use zcash_proofs as _;
+
 pub mod data_api;
 mod decrypt;
 pub mod fees;

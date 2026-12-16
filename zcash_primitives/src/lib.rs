@@ -47,7 +47,7 @@
 //! [ZIP 317]: https://zips.z.cash/zip-0317
 //!
 //! ## Feature flags
-#![cfg_attr(feature = "std", doc = document_features::document_features!())]
+#![cfg_attr(feature = "document-features", doc = document_features::document_features!())]
 //!
 //! ## Protocol domains and the byte layer
 //!
