@@ -9,7 +9,10 @@
 use std::{collections::BTreeSet, num::NonZeroU32, ops::RangeInclusive};
 
 use rusqlite::{OptionalExtension, named_params};
-use transparent::bundle::pq::bonsai::{KeyMode, PublicKey};
+use transparent::bundle::pq::{
+    Scheme,
+    bonsai::{KeyMode, PublicKey},
+};
 use zcash_address::unified::PqP2shReceiver;
 use zcash_client_backend::{
     data_api::{
@@ -24,12 +27,12 @@ use zcash_keys::{
         AddressGenerationError, UnifiedIncomingViewingKey,
         transparent::{
             gap_limits::GapLimits,
-            pq::{PqKeyIndex, pq_receiver},
+            pq::{PqKeyIndex, PqKeyOrigin, pq_receiver},
             window::Window,
         },
     },
 };
-use zcash_protocol::consensus::{self, BlockHeight};
+use zcash_protocol::consensus::{self, BlockHeight, NetworkType};
 use zip32::DiversifierIndex;
 
 use super::{
@@ -632,6 +635,105 @@ pub(crate) fn provision_requested_receivers<P: consensus::Parameters>(
         register_spending_key(conn, account_id, index, public_key, mode)?;
     }
     Ok(())
+}
+
+/// Returns the public key and the [ZIP 333] key origin of each post-quantum spending key
+/// registered for an account, ordered by key index.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `conn`: the database connection.
+/// - `network`: the network of the wallet.
+/// - `account`: the account.
+///
+/// Outputs: one entry for each external receiver of the account with a registered public key.
+/// Each entry holds the public key and the origin [`PqKeyOrigin::zip333`]`(network,
+/// zip32_account, External, index, Scheme::BONSAI, mode)`. In that origin:
+/// - `zip32_account` is the ZIP 32 account index of the account;
+/// - `index` is the key index of the receiver;
+/// - `mode` is the key mode registered with the public key.
+///
+/// The errors are:
+/// - [`SqliteClientError::AccountUnknown`] if the wallet has no such account;
+/// - [`SqliteClientError::UnknownZip32Derivation`] if the wallet stores no ZIP 32 account
+///   index for the account;
+/// - [`SqliteClientError::CorruptedData`] if a stored account index, key index, public key or
+///   key mode is invalid;
+/// - [`SqliteClientError::DbError`] if the query fails.
+///
+/// Side effects: None.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333#key-origin
+pub(crate) fn spending_key_origins(
+    conn: &rusqlite::Connection,
+    network: NetworkType,
+    account: AccountUuid,
+) -> Result<Vec<(PublicKey, PqKeyOrigin)>, SqliteClientError> {
+    // The left join yields a row for an account without registered keys, so the query
+    // distinguishes an unknown account from an account without registered keys.
+    let mut stmt = conn.prepare_cached(
+        "SELECT accounts.hd_account_index, addresses.pq_key_index,
+                addresses.pq_public_key, addresses.pq_key_mode
+         FROM accounts
+         LEFT JOIN addresses
+             ON addresses.account_id = accounts.id
+             AND addresses.key_scope = :key_scope
+             AND addresses.pq_public_key IS NOT NULL
+         WHERE accounts.uuid = :account
+         ORDER BY addresses.pq_key_index",
+    )?;
+    let rows = stmt
+        .query_map(
+            named_params![
+                ":key_scope": KeyScope::PqExternal.encode(),
+                ":account": account.0,
+            ],
+            |row| {
+                let account_index = row.get::<_, Option<u32>>(0)?;
+                let key_index = row.get::<_, Option<i64>>(1)?;
+                let public_key = row.get::<_, Option<Vec<u8>>>(2)?;
+                let mode = row.get::<_, Option<u8>>(3)?;
+                Ok((account_index, key_index, public_key, mode))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let (account_index, _, _, _) = rows.first().ok_or(SqliteClientError::AccountUnknown)?;
+    let zip32_account = account_index
+        .ok_or(SqliteClientError::UnknownZip32Derivation)
+        .and_then(|index| {
+            zip32::AccountId::try_from(index).map_err(|_| {
+                SqliteClientError::CorruptedData("ZIP-32 account ID is out of range.".to_string())
+            })
+        })?;
+
+    rows.into_iter()
+        .filter_map(|(_, key_index, public_key, mode)| {
+            key_index.map(|key_index| (key_index, public_key, mode))
+        })
+        .map(|(key_index, public_key, mode)| {
+            let invalid = || {
+                SqliteClientError::CorruptedData(format!(
+                    "Invalid registered post-quantum spending key at key index {key_index}"
+                ))
+            };
+            let index = decode_key_index::<PqKeyIndex>(key_index)?;
+            let public_key = public_key
+                .and_then(|bytes| PublicKey::from_bytes(&bytes).ok())
+                .ok_or_else(invalid)?;
+            let mode = mode.and_then(KeyMode::from_byte).ok_or_else(invalid)?;
+            let origin = PqKeyOrigin::zip333(
+                network,
+                zip32_account,
+                zip32::Scope::External,
+                index,
+                Scheme::BONSAI,
+                mode,
+            );
+            Ok((public_key, origin))
+        })
+        .collect()
 }
 
 /// Returns the wallet account that stores `receiver`, if any.
@@ -3535,6 +3637,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn registered_pq_keys_are_returned_with_their_origins_in_key_index_order() {
+        use transparent::bundle::pq::{
+            Scheme,
+            bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey},
+        };
+        use zcash_keys::keys::transparent::pq::{PqKeyOrigin, pq_receiver};
+
+        let mut st = setup();
+        let account = st.test_account().unwrap();
+        let account_id = account.id();
+        let zip32_account = account
+            .account()
+            .source()
+            .key_derivation()
+            .unwrap()
+            .account_index();
+        let network = st.network().network_type();
+        let keys = [1, 2, 3].map(|byte| PublicKey::from_bytes(&[byte; PUBLIC_KEY_BYTES]).unwrap());
+        let receivers = keys.iter().map(pq_receiver).collect::<Vec<_>>();
+        st.wallet_mut()
+            .store_pq_p2sh_receivers(account_id, PqKeyIndex::ZERO, &receivers)
+            .unwrap();
+        assert_eq!(
+            st.wallet().get_pq_spending_key_origins(account_id).unwrap(),
+            []
+        );
+
+        // The key at index 2 stays unregistered; registration order does not affect the result.
+        for i in [1, 0] {
+            st.wallet_mut()
+                .register_pq_spending_key(account_id, index(i), keys[i as usize], KeyMode::Regular)
+                .unwrap();
+        }
+
+        let origin = |i| {
+            PqKeyOrigin::zip333(
+                network,
+                zip32_account,
+                zip32::Scope::External,
+                index(i),
+                Scheme::BONSAI,
+                KeyMode::Regular,
+            )
+        };
+        assert_eq!(
+            st.wallet().get_pq_spending_key_origins(account_id).unwrap(),
+            [(keys[0], origin(0)), (keys[1], origin(1))]
+        );
+    }
+
+    #[test]
+    fn spending_key_origins_of_unknown_account_or_account_without_zip32_index_fail() {
+        use transparent::bundle::pq::bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey};
+        use zcash_keys::keys::transparent::pq::pq_receiver;
+
+        let mut st = setup();
+        assert_matches!(
+            st.wallet()
+                .get_pq_spending_key_origins(AccountUuid::from_uuid(uuid::Uuid::nil())),
+            Err(SqliteClientError::AccountUnknown)
+        );
+
+        let key = PublicKey::from_bytes(&[7; PUBLIC_KEY_BYTES]).unwrap();
+        let uivk = pq_only_uivk(&st, &[pq_receiver(&key)]);
+        let imported = import_uivk_account(&mut st, uivk);
+        st.wallet_mut()
+            .register_pq_spending_key(imported, PqKeyIndex::ZERO, key, KeyMode::Regular)
+            .unwrap();
+        assert_matches!(
+            st.wallet().get_pq_spending_key_origins(imported),
+            Err(SqliteClientError::UnknownZip32Derivation)
+        );
+    }
+
     #[cfg(feature = "pq-transparent-tests")]
     #[test]
     fn receivers_of_signer_derived_public_keys_are_stored() {
@@ -4160,6 +4337,57 @@ mod tests {
             Err(Error::Change(ChangeError::InsufficientFunds { available, .. }))
                 if available == Zatoshis::ZERO
         );
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn signer_registered_with_returned_origins_spends_zip333_coin() {
+        let mut fixture = PqSpendFixture::receive();
+        let paid_origin = fixture.paid_origin;
+        let change_origin = PqKeyOrigin::zip333(
+            paid_origin.network(),
+            paid_origin.account(),
+            Scope::External,
+            PqKeyIndex::ZERO,
+            paid_origin.scheme(),
+            paid_origin.mode(),
+        );
+        let origins = fixture
+            .state
+            .wallet()
+            .get_pq_spending_key_origins(fixture.account)
+            .unwrap();
+        assert_eq!(
+            origins,
+            [
+                (fixture.change_key, change_origin),
+                (fixture.paid_key, paid_origin)
+            ]
+        );
+
+        let proposal = fixture.proposal();
+        let params = *fixture.state.network();
+        let usk = fixture.state.test_account().unwrap().usk().clone();
+        let mut signer = PqSpendFixture::signer(&fixture.state);
+        for (public_key, origin) in origins {
+            signer.register(origin, public_key);
+        }
+        let keys = SpendingKeys::from_unified_spending_key(usk).with_pq_signer(signer);
+        let txid = create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
+            fixture.state.wallet_mut(),
+            &params,
+            &test_clock(),
+            &mut test_rng(),
+            &MockSpendProver,
+            &MockOutputProver,
+            &keys,
+            OvkPolicy::Sender,
+            &proposal,
+            None,
+        )
+        .unwrap()
+        .head;
+        fixture.assert_spend(txid);
     }
 
     #[cfg(feature = "pq-transparent-tests")]

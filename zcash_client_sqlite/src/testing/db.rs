@@ -64,7 +64,9 @@ use {
     zcash_keys::{
         address::TransparentReceiver,
         keys::transparent::{
-            NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex,
+            NonHardenedChildIndex, TransparentKeyScope,
+            gap_limits::GapLimits,
+            pq::{PqKeyIndex, PqKeyOrigin},
         },
     },
 };
