@@ -109,7 +109,8 @@ jobs:
           # Unstable cfg states have distinct RUSTFLAGS-derived cache keys.
           save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
       - name: Install cargo-nextest
-        uses: $/.github/actions/install-nextest
+        shell: bash
+        run: bash .github/helpers/install-nextest.sh
       - name: Build and archive the tests
         shell: bash
         env:
@@ -188,7 +189,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-nextest
-        uses: $/.github/actions/install-nextest
+        shell: bash
+        run: bash .github/helpers/install-nextest.sh
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: nextest-archive-${{ matrix.state }}
@@ -340,7 +342,8 @@ jobs:
           shared-key: msrv
           save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
       - name: Install cargo-nextest
-        uses: $/.github/actions/install-nextest
+        shell: bash
+        run: bash .github/helpers/install-nextest.sh
       - name: Run tests
         shell: bash
         env:
@@ -403,7 +406,8 @@ jobs:
           shared-key: msrv
           save-if: "false"
       - name: Install cargo-nextest
-        uses: $/.github/actions/install-nextest
+        shell: bash
+        run: bash .github/helpers/install-nextest.sh
       - name: Run slow tests
         shell: bash
         env:

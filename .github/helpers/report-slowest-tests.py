@@ -12,11 +12,29 @@ library parser is enough: the input is not untrusted XML.
 """
 
 import argparse
+import enum
 import sys
 import xml.etree.ElementTree as ElementTree
 
 # The number of slowest tests that the report lists, unless `--top` says otherwise.
 DEFAULT_TOP = 30
+
+
+class Outcome(enum.Enum):
+    """The outcome of a test case, as the JUnit report records it."""
+
+    PASSED = 'passed'
+    FAILED = 'failed'
+    SKIPPED = 'skipped'
+
+    @classmethod
+    def of(cls, case):
+        """Returns the outcome of a JUnit `testcase` element."""
+        if case.find('failure') is not None or case.find('error') is not None:
+            return cls.FAILED
+        if case.find('skipped') is not None:
+            return cls.SKIPPED
+        return cls.PASSED
 
 
 def read_cases(path):
@@ -26,14 +44,8 @@ def read_cases(path):
     for suite in root.iter('testsuite'):
         binary = suite.get('name', '')
         for case in suite.iter('testcase'):
-            if case.find('failure') is not None or case.find('error') is not None:
-                outcome = 'failed'
-            elif case.find('skipped') is not None:
-                outcome = 'skipped'
-            else:
-                outcome = 'passed'
             seconds = float(case.get('time', '0'))
-            cases.append((binary, case.get('name', ''), seconds, outcome))
+            cases.append((binary, case.get('name', ''), seconds, Outcome.of(case)))
     return cases
 
 
@@ -64,7 +76,7 @@ def report(cases, top):
     for binary, name, seconds, outcome in slowest:
         share = seconds / total if total else 0.0
         lines.append(
-            f'| {seconds:.1f} | {share:.1%} | {outcome} | `{binary}` | `{name}` |'
+            f'| {seconds:.1f} | {share:.1%} | {outcome.value} | `{binary}` | `{name}` |'
         )
     lines += [
         '',
