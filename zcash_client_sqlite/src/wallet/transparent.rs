@@ -60,7 +60,7 @@ use zcash_primitives::transaction::{
 use zcash_protocol::{
     PoolType, TxId,
     consensus::{self, BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade},
-    value::{ZatBalance, Zatoshis},
+    value::{BalanceError, ZatBalance, Zatoshis},
 };
 use zcash_script::script;
 use zip32::Scope;
@@ -2121,27 +2121,22 @@ pub(crate) fn spent_utxos_clause<P: consensus::Parameters>(params: &P) -> String
     )
 }
 
-/// Generates an SQL condition that a transaction is mined with at least a required number of
-/// confirmations, or is unexpired if UTXOS are spendable with zero confirmations.
+/// Generates an SQL condition that a transaction is mined, or is unexpired as of the target
+/// height.
+///
+/// An output of such a transaction counts toward the transparent balances. This condition holds
+/// for every output that [`transparent_confirmations_condition`] admits under any requirement.
 ///
 /// # Usage requirements
 /// - `tx` must be set to the SQL variable name for the transaction in the parent.
 /// - The parent must provide `:target_height` as a named argument.
-/// - The parent must provide `:min_confirmations` as a named argument.
 /// - The parent is responsible for enclosing this condition in parentheses as appropriate.
-pub(crate) fn tx_unexpired_condition_minconf_0(tx: &str) -> String {
+fn tx_mined_or_unexpired_condition(tx: &str) -> String {
     format!(
         r#"
-        -- tx is mined and has at least min_confirmations
-        (
-            {tx}.mined_height < :target_height -- tx is mined
-            AND :target_height - {tx}.mined_height >= :min_confirmations
-        )
-        -- or outputs may be spent with zero confirmations and the transaction is unexpired
-        OR (
-            :min_confirmations = 0
-            AND ({tx}.expiry_height = 0 OR {tx}.expiry_height >= :target_height)
-        )
+        {tx}.mined_height < :target_height -- tx is mined
+        OR {tx}.expiry_height = 0 -- or the tx will not expire
+        OR {tx}.expiry_height >= :target_height -- or the tx is unexpired
         "#
     )
 }
@@ -2196,11 +2191,13 @@ impl RequiredConfirmations {
     }
 }
 
-/// Generates an SQL condition that a transparent output is trusted in the sense of
-/// [`ConfirmationsPolicy::confirmations_until_spendable`]: it was received at a receiver of
-/// internal key scope, or its transaction spends an output of the account that received it (so
-/// that the wallet sent the output to itself), or the user explicitly marked its transaction as
-/// trusted.
+/// Generates an SQL condition that a transparent output is change of the account that received
+/// it: it was received at a receiver of internal key scope, or its transaction spends an output
+/// of that account (so that the wallet sent the output to itself).
+///
+/// This is the meaning of `is_change` for a received shielded note. The balance functions report
+/// the value of such an output that lacks its required confirmations as change pending
+/// confirmation.
 ///
 /// # Usage requirements
 /// - `transparent_received_outputs` must be set to the alias of the
@@ -2210,7 +2207,7 @@ impl RequiredConfirmations {
 /// - `tx` must be set to the alias of the `transactions` table in the enclosing scope such that
 ///   `tx.id_tx = transparent_received_outputs.transaction_id`.
 /// - The parent is responsible for enclosing this condition in parentheses as appropriate.
-fn transparent_output_trusted_condition(
+fn transparent_output_change_condition(
     transparent_received_outputs: &str,
     addresses: &str,
     tx: &str,
@@ -2227,9 +2224,31 @@ fn transparent_output_trusted_condition(
             WHERE wallet_spends.transaction_id = {tx}.id_tx
             AND wallet_spends.account_id = {transparent_received_outputs}.account_id
         )
+        "#
+    )
+}
+
+/// Generates an SQL condition that a transparent output is trusted in the sense of
+/// [`ConfirmationsPolicy::confirmations_until_spendable`]: it is change of the account that
+/// received it (see [`transparent_output_change_condition`]), or the user explicitly marked its
+/// transaction as trusted.
+///
+/// # Usage requirements
+/// - `transparent_received_outputs`, `addresses` and `tx` are as for
+///   [`transparent_output_change_condition`].
+/// - The parent is responsible for enclosing this condition in parentheses as appropriate.
+fn transparent_output_trusted_condition(
+    transparent_received_outputs: &str,
+    addresses: &str,
+    tx: &str,
+) -> String {
+    format!(
+        r#"
+        ({})
         -- or the user explicitly marked the output's transaction as trusted
         OR IFNULL({tx}.trust_status, 0) != 0
-        "#
+        "#,
+        transparent_output_change_condition(transparent_received_outputs, addresses, tx),
     )
 }
 
@@ -3059,13 +3078,62 @@ pub(crate) fn select_spendable_transparent_outputs<P: consensus::Parameters>(
     Ok(utxos)
 }
 
+/// The facts of a transparent output, or of a group of outputs that share them, from which the
+/// balance functions choose the field of a [`Balance`] to which they add its value.
+#[derive(Clone, Copy, Debug)]
+struct TransparentBalanceFacts {
+    /// The value does not exceed the ZIP 317 marginal fee at the target height.
+    uneconomic: bool,
+    /// A transaction proposal or PCZT has locked the output as of the target height.
+    locked: bool,
+    /// The output awaits a condition other than confirmations before coin selection offers it:
+    /// a PQ coin whose receiver's public key the wallet has not registered, or an immature
+    /// coinbase output.
+    awaits_other_condition: bool,
+    /// The output has the confirmations that a payment requires of it (see
+    /// [`transparent_confirmations_condition`]).
+    payment_confirmations_met: bool,
+    /// The output is change of the account that received it (see
+    /// [`transparent_output_change_condition`]).
+    is_change: bool,
+}
+
+impl TransparentBalanceFacts {
+    /// Adds `value` to the field of `balance` for an output with these facts.
+    ///
+    /// The value of an output is spendable once a payment can spend the output. Until then, the
+    /// value of change that lacks only confirmations is change pending confirmation, as for a
+    /// shielded change note; any other value that is not yet spendable is pending spendability.
+    fn add_value(self, balance: &mut Balance, value: Zatoshis) -> Result<(), BalanceError> {
+        if self.uneconomic {
+            balance.add_uneconomic_value(value)
+        } else if self.locked {
+            balance.add_locked_value(value)
+        } else if self.awaits_other_condition {
+            balance.add_pending_spendable_value(value)
+        } else if !self.payment_confirmations_met {
+            if self.is_change {
+                balance.add_pending_change_value(value)
+            } else {
+                balance.add_pending_spendable_value(value)
+            }
+        } else {
+            balance.add_spendable_value(value)
+        }
+    }
+}
+
 /// Returns a mapping from each transparent receiver associated with the specified account
 /// to its not-yet-shielded UTXO balance at `target_height`.
 ///
-/// Wallet-internal ephemeral outputs are excluded. An unlocked, economically relevant PQ coin
-/// with enough confirmations is spendable if the wallet has registered the public key of its
-/// receiver, because coin selection offers only such PQ coins; without a registered key, the
-/// coin is pending spendability.
+/// Wallet-internal ephemeral outputs are excluded. An unlocked, economically relevant output is
+/// spendable once a payment can spend it: it has the confirmations that `confirmations_policy`
+/// requires of it for [`SpendPurpose::Payment`], evaluated from the facts of that output as the
+/// transparent selectors evaluate them; for a PQ coin, the wallet has registered the public key
+/// of its receiver; and for a legacy coinbase output, the output has reached coinbase maturity.
+/// Until then, its value is change pending confirmation if the output is change (see
+/// [`transparent_output_change_condition`]) and lacks only confirmations, and pending
+/// spendability otherwise.
 pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
@@ -3073,133 +3141,85 @@ pub(crate) fn get_transparent_balances<P: consensus::Parameters>(
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
 ) -> Result<TransparentBalances, SqliteClientError> {
-    // We treat all transparent UTXOs as untrusted; however, if zero-conf shielding
-    // is enabled, we set the minimum number of confirmations to zero.
-    let min_confirmations = if confirmations_policy.allow_zero_conf_shielding() {
-        0u32
-    } else {
-        u32::from(confirmations_policy.untrusted())
-    };
-
+    let required_confirmations = RequiredConfirmations::for_spend(
+        confirmations_policy,
+        SpendPurpose::Payment,
+        target_height,
+    );
     let uneconomic_threshold = zip317::marginal_fee(params, target_height.into());
 
     let mut result = HashMap::new();
 
     let mut stmt_address_balances = conn.prepare(&format!(
         "SELECT u.address, u.script, u.coin_kind, u.value_zat, u.lock_expiry_height,
-                addresses.key_scope, addresses.pq_public_key IS NOT NULL AS pq_signable
+                addresses.key_scope, addresses.pq_public_key IS NOT NULL AS pq_signable,
+                (IFNULL(t.tx_index, 1) == 0) AS is_coinbase,
+                (t.mined_height IS NOT NULL
+                 AND :target_height - t.mined_height >= {COINBASE_MATURITY_BLOCKS}) AS is_mature,
+                IFNULL(({}), 0) AS payment_confirmations_met,
+                IFNULL(({}), 0) AS is_change
          FROM transparent_received_outputs u
          JOIN accounts ON accounts.id = u.account_id
          JOIN transactions t ON t.id_tx = u.transaction_id
          JOIN addresses ON addresses.id = u.address_id
          WHERE accounts.uuid = :account_uuid
          AND u.value_zat > 0
-         AND ({}) -- the output is mined with sufficient confirmations, or is unexpired and minconf is 0
+         AND ({}) -- the transaction is mined or unexpired
          AND u.id NOT IN ({}) -- and the output is unspent
          AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs",
-        tx_unexpired_condition_minconf_0("t"),
+        transparent_confirmations_condition("u", "addresses", "t"),
+        transparent_output_change_condition("u", "addresses", "t"),
+        tx_mined_or_unexpired_condition("t"),
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
     ))?;
 
-    let mut rows = stmt_address_balances.query(named_params![
-        ":account_uuid": account_uuid.0,
-        ":target_height": u32::from(target_height),
-        ":min_confirmations": min_confirmations,
-    ])?;
+    let account_uuid_arg = account_uuid.0;
+    let target_height_arg = u32::from(target_height);
+    let mut sql_params: Vec<(&str, &dyn ToSql)> = vec![
+        (":account_uuid", &account_uuid_arg),
+        (":target_height", &target_height_arg),
+    ];
+    push_required_confirmations_params(&mut sql_params, &required_confirmations);
 
+    let mut rows = stmt_address_balances.query(&sql_params[..])?;
     while let Some(row) = rows.next()? {
         let receiver = decode_coin_receiver(params, row)?;
         let is_pq = matches!(receiver, TransparentReceiver::PqP2sh(_));
         let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
         let lock_expiry_height: Option<u32> = row.get("lock_expiry_height")?;
         let key_origin = KeyScope::decode(row.get("key_scope")?)?.as_key_origin();
+        let facts = TransparentBalanceFacts {
+            uneconomic: value <= uneconomic_threshold,
+            locked: is_locked_at(lock_expiry_height, target_height),
+            // Coin selection offers a PQ coin only if the wallet holds the public key of its
+            // receiver, and a coinbase output only once it has reached maturity.
+            awaits_other_condition: if is_pq {
+                !row.get::<_, bool>("pq_signable")?
+            } else {
+                row.get::<_, bool>("is_coinbase")? && !row.get::<_, bool>("is_mature")?
+            },
+            payment_confirmations_met: row.get("payment_confirmations_met")?,
+            is_change: row.get("is_change")?,
+        };
 
         let entry = result
             .entry(receiver)
             .or_insert((key_origin, Balance::ZERO));
-        if value <= uneconomic_threshold {
-            entry.1.add_uneconomic_value(value)?;
-        } else if is_locked_at(lock_expiry_height, target_height) {
-            entry.1.add_locked_value(value)?;
-        } else if is_pq && !row.get::<_, bool>("pq_signable")? {
-            // Coin selection offers a PQ coin only if the wallet holds the public key of its
-            // receiver.
-            entry.1.add_pending_spendable_value(value)?;
-        } else {
-            entry.1.add_spendable_value(value)?;
-        }
-    }
-
-    // Compute pending spendable balance.
-    //
-    // Pending spendable balance for transparent UTXOs is only relevant for min_confirmations > 0;
-    // with min_confirmations == 0, zero-conf spends are allowed and therefore the value will
-    // already be counted above.
-    //
-    // For legacy outputs, this branch does not consider locks.
-    if min_confirmations > 0 {
-        let mut stmt_address_balances = conn.prepare(&format!(
-            "SELECT u.address, u.script, u.coin_kind, u.value_zat, u.lock_expiry_height,
-                    addresses.key_scope
-             FROM transparent_received_outputs u
-             JOIN accounts ON accounts.id = u.account_id
-             JOIN transactions t ON t.id_tx = u.transaction_id
-             JOIN addresses ON addresses.id = u.address_id
-             WHERE accounts.uuid = :account_uuid
-             AND u.value_zat > 0
-             -- the transaction that created the output is mined or is definitely unexpired
-             AND (
-                 -- the transaction that created the output is mined with not enough confirmations
-                (
-                    t.mined_height < :target_height
-                    AND :target_height - t.mined_height < :min_confirmations
-                )
-                -- or the tx is unmined but definitely not expired
-                OR (
-                    t.mined_height IS NULL
-                    AND (t.expiry_height = 0 OR t.expiry_height >= :target_height)
-                )
-             )
-             AND u.id NOT IN ({}) -- and the output is unspent
-             AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs",
-            spent_utxos_clause(params),
-            excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts")
-        ))?;
-
-        let mut rows = stmt_address_balances.query(named_params![
-            ":account_uuid": account_uuid.0,
-            ":target_height": u32::from(target_height),
-            ":min_confirmations": min_confirmations
-        ])?;
-
-        while let Some(row) = rows.next()? {
-            let receiver = decode_coin_receiver(params, row)?;
-            let is_pq = matches!(receiver, TransparentReceiver::PqP2sh(_));
-            let value = Zatoshis::from_nonnegative_i64(row.get("value_zat")?)?;
-            let key_origin = KeyScope::decode(row.get("key_scope")?)?.as_key_origin();
-
-            let entry = result
-                .entry(receiver)
-                .or_insert((key_origin, Balance::ZERO));
-            if value <= uneconomic_threshold {
-                entry.1.add_uneconomic_value(value)?;
-            } else if is_pq {
-                let lock_expiry_height = row.get("lock_expiry_height")?;
-                if is_locked_at(lock_expiry_height, target_height) {
-                    entry.1.add_locked_value(value)?;
-                } else {
-                    entry.1.add_pending_spendable_value(value)?;
-                }
-            } else {
-                entry.1.add_spendable_value(value)?;
-            }
-        }
+        facts.add_value(&mut entry.1, value)?;
     }
 
     Ok(result)
 }
 
+/// Adds the transparent and PQ balances of each account at `target_height` to
+/// `account_balances`.
+///
+/// This function classifies outputs as [`get_transparent_balances`] does: an output is
+/// spendable once a payment can spend it under `confirmations_policy`. It reports legacy
+/// coinbase outputs in the account's coinbase balance. It classifies legacy outputs that share
+/// their [`TransparentBalanceFacts`] as uneconomic by their total value, and each PQ coin by its
+/// own value.
 #[tracing::instrument(skip(conn, params, account_balances))]
 pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
@@ -3208,47 +3228,50 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
     confirmations_policy: ConfirmationsPolicy,
     account_balances: &mut HashMap<AccountUuid, AccountBalance>,
 ) -> Result<(), SqliteClientError> {
-    // We treat all transparent UTXOs as untrusted; however, if zero-conf shielding
-    // is enabled, we set the minimum number of confirmations to zero.
-    let min_confirmations = if confirmations_policy.allow_zero_conf_shielding() {
-        0u32
-    } else {
-        u32::from(confirmations_policy.untrusted())
-    };
-
+    let required_confirmations = RequiredConfirmations::for_spend(
+        confirmations_policy,
+        SpendPurpose::Payment,
+        target_height,
+    );
     let uneconomic_threshold = zip317::marginal_fee(params, target_height.into());
     let pq_coin_kind = TransparentCoinKind::PqP2sh.encode();
     let threshold_zat = i64::from(ZatBalance::from(uneconomic_threshold));
 
     // Group PQ coins by their individual fee status, as in the receiver balances.
     // Legacy balances retain their existing aggregate fee classification.
-    let mut stmt_account_spendable_balances = conn.prepare(&format!(
+    let mut stmt_account_balances = conn.prepare(&format!(
         "SELECT accounts.uuid, u.lock_expiry_height, SUM(u.value_zat),
             u.coin_kind, (u.coin_kind = {pq_coin_kind} AND u.value_zat <= :threshold) AS pq_dust,
             (IFNULL(t.tx_index, 1) == 0) AS is_coinbase,
             (t.mined_height IS NOT NULL
              AND :target_height - t.mined_height >= {COINBASE_MATURITY_BLOCKS}) AS is_mature,
-            addresses.pq_public_key IS NOT NULL AS pq_signable
+            addresses.pq_public_key IS NOT NULL AS pq_signable,
+            IFNULL(({}), 0) AS payment_confirmations_met,
+            IFNULL(({}), 0) AS is_change
          FROM transparent_received_outputs u
          JOIN accounts ON accounts.id = u.account_id
          JOIN transactions t ON t.id_tx = u.transaction_id
          JOIN addresses ON addresses.id = u.address_id
-         WHERE ({}) -- the transaction is mined or unexpired with minconf 0
+         WHERE ({}) -- the transaction is mined or unexpired
          AND u.id NOT IN ({}) -- and the received txo is unspent
          AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
          GROUP BY accounts.uuid, u.coin_kind, pq_dust, lock_expiry_height, is_coinbase, is_mature,
-            pq_signable",
-        tx_unexpired_condition_minconf_0("t"),
+            pq_signable, payment_confirmations_met, is_change",
+        transparent_confirmations_condition("u", "addresses", "t"),
+        transparent_output_change_condition("u", "addresses", "t"),
+        tx_mined_or_unexpired_condition("t"),
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
     ))?;
 
-    let mut rows = stmt_account_spendable_balances.query(named_params![
-        ":target_height": u32::from(target_height),
-        ":min_confirmations": min_confirmations,
-        ":threshold": threshold_zat,
-    ])?;
+    let target_height_arg = u32::from(target_height);
+    let mut sql_params: Vec<(&str, &dyn ToSql)> = vec![
+        (":target_height", &target_height_arg),
+        (":threshold", &threshold_zat),
+    ];
+    push_required_confirmations_params(&mut sql_params, &required_confirmations);
 
+    let mut rows = stmt_account_balances.query(&sql_params[..])?;
     while let Some(row) = rows.next()? {
         let account = AccountUuid(row.get(0)?);
         let lock_expiry_height: Option<u32> = row.get(1)?;
@@ -3257,131 +3280,39 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
             SqliteClientError::CorruptedData(format!("Negative UTXO value {raw_value:?}"))
         })?;
         let is_coinbase: bool = row.get("is_coinbase")?;
-        let is_mature: bool = row.get("is_mature")?;
         let kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
+        let is_pq = kind == TransparentCoinKind::PqP2sh;
+        let facts = TransparentBalanceFacts {
+            uneconomic: if is_pq {
+                row.get("pq_dust")?
+            } else {
+                value <= uneconomic_threshold
+            },
+            locked: is_locked_at(lock_expiry_height, target_height),
+            // Coin selection offers a PQ coin only if the wallet holds the public key of its
+            // receiver, and a coinbase output only once it has reached maturity.
+            awaits_other_condition: if is_pq {
+                !row.get::<_, bool>("pq_signable")?
+            } else {
+                is_coinbase && !row.get::<_, bool>("is_mature")?
+            },
+            payment_confirmations_met: row.get("payment_confirmations_met")?,
+            is_change: row.get("is_change")?,
+        };
 
         let balance = account_balances
             .entry(account)
             .or_insert(AccountBalance::ZERO);
-        if kind == TransparentCoinKind::PqP2sh {
-            let pq_dust: bool = row.get("pq_dust")?;
-            let pq_signable: bool = row.get("pq_signable")?;
-            balance.with_pq_balance_mut(|bal| {
-                if pq_dust {
-                    bal.add_uneconomic_value(value)
-                } else if is_locked_at(lock_expiry_height, target_height) {
-                    bal.add_locked_value(value)
-                } else if pq_signable {
-                    bal.add_spendable_value(value)
-                } else {
-                    // Coin selection offers a PQ coin only if the wallet holds the public key
-                    // of its receiver.
-                    bal.add_pending_spendable_value(value)
-                }
-            })?;
+        let add_value = |bal: &mut Balance| facts.add_value(bal, value);
+        if is_pq {
+            balance.with_pq_balance_mut(add_value)?;
         } else if is_coinbase {
-            balance.with_unshielded_coinbase_balance_mut(|bal| {
-                if value <= uneconomic_threshold {
-                    bal.add_uneconomic_value(value)
-                } else if is_locked_at(lock_expiry_height, target_height) {
-                    // A locked coinbase output (selected by an in-flight shielding
-                    // proposal) is excluded from the spendable balance, exactly like a
-                    // locked non-coinbase output.
-                    bal.add_locked_value(value)
-                } else if is_mature {
-                    bal.add_spendable_value(value)
-                } else {
-                    // Immature coinbase value may not yet be spent (by shielding); report it
-                    // as pending until the coinbase output reaches maturity.
-                    bal.add_pending_spendable_value(value)
-                }
-            })?;
+            balance.with_unshielded_coinbase_balance_mut(add_value)?;
         } else {
-            balance.with_unshielded_regular_balance_mut(|bal| {
-                if value <= uneconomic_threshold {
-                    bal.add_uneconomic_value(value)
-                } else if is_locked_at(lock_expiry_height, target_height) {
-                    bal.add_locked_value(value)
-                } else {
-                    bal.add_spendable_value(value)
-                }
-            })?;
+            balance.with_unshielded_regular_balance_mut(add_value)?;
         }
     }
 
-    // Pending spendable balance for transparent UTXOs is only relevant for min_confirmations > 0;
-    // with min_confirmations == 0, zero-conf spends are allowed and therefore the value will
-    // already be counted above.
-    // TODO (#1592): Ability to distinguish between Transparent pending change and pending non-change
-    if min_confirmations > 0 {
-        let mut stmt_account_unconfirmed_balances = conn.prepare(&format!(
-            "SELECT accounts.uuid, u.lock_expiry_height, SUM(u.value_zat),
-                u.coin_kind, (u.coin_kind = {pq_coin_kind} AND u.value_zat <= :threshold) AS pq_dust,
-                (IFNULL(t.tx_index, 1) == 0) AS is_coinbase
-             FROM transparent_received_outputs u
-             JOIN accounts ON accounts.id = u.account_id
-             JOIN transactions t ON t.id_tx = u.transaction_id
-             JOIN addresses ON addresses.id = u.address_id
-             WHERE (
-                 -- the transaction that created the output is mined with not enough confirmations
-                (
-                    t.mined_height < :target_height
-                    AND :target_height - t.mined_height < :min_confirmations
-                )
-                -- or the tx is unmined but definitely not expired
-                OR (
-                    t.mined_height IS NULL
-                    AND (t.expiry_height = 0 OR t.expiry_height >= :target_height)
-                )
-             )
-             AND u.id NOT IN ({}) -- and the received txo is unspent
-             AND ({}) -- exclude likely-spent wallet-internal ephemeral outputs
-              GROUP BY accounts.uuid, u.coin_kind, pq_dust, lock_expiry_height, is_coinbase",
-            spent_utxos_clause(params),
-            excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
-        ))?;
-
-        let mut rows = stmt_account_unconfirmed_balances.query(named_params![
-            ":target_height": u32::from(target_height),
-            ":min_confirmations": min_confirmations,
-            ":threshold": threshold_zat,
-        ])?;
-
-        while let Some(row) = rows.next()? {
-            let account = AccountUuid(row.get(0)?);
-            let lock_expiry_height: Option<u32> = row.get(1)?;
-            let raw_value = row.get(2)?;
-            let value = Zatoshis::from_nonnegative_i64(raw_value).map_err(|_| {
-                SqliteClientError::CorruptedData(format!("Negative UTXO value {raw_value:?}"))
-            })?;
-            let is_coinbase: bool = row.get("is_coinbase")?;
-            let kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
-            let is_uneconomic = match kind {
-                TransparentCoinKind::Legacy => value <= uneconomic_threshold,
-                TransparentCoinKind::PqP2sh => row.get("pq_dust")?,
-            };
-
-            let add_pending = |bal: &mut Balance| {
-                if is_uneconomic {
-                    bal.add_uneconomic_value(value)
-                } else if is_locked_at(lock_expiry_height, target_height) {
-                    bal.add_locked_value(value)
-                } else {
-                    bal.add_pending_spendable_value(value)
-                }
-            };
-            let balance = account_balances
-                .entry(account)
-                .or_insert(AccountBalance::ZERO);
-            if kind == TransparentCoinKind::PqP2sh {
-                balance.with_pq_balance_mut(add_pending)?;
-            } else if is_coinbase {
-                balance.with_unshielded_coinbase_balance_mut(add_pending)?;
-            } else {
-                balance.with_unshielded_regular_balance_mut(add_pending)?;
-            }
-        }
-    }
     Ok(())
 }
 
@@ -5639,6 +5570,14 @@ mod tests {
     #[test]
     fn transparent_confirmations_apply_per_output() {
         zcash_client_backend::data_api::testing::transparent::transparent_confirmations_apply_per_output(
+            TestDbFactory::default(),
+            BlockCache::new(),
+        );
+    }
+
+    #[test]
+    fn transparent_balances_follow_payment_rule() {
+        zcash_client_backend::data_api::testing::transparent::transparent_balances_follow_payment_rule(
             TestDbFactory::default(),
             BlockCache::new(),
         );

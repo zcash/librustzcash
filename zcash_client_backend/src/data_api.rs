@@ -300,8 +300,9 @@ impl Balance {
         Ok(())
     }
 
-    /// Returns the value in the account of shielded change notes that do not yet have sufficient
-    /// confirmations to be spendable.
+    /// Returns the value in the account of change that does not yet have sufficient
+    /// confirmations to be spendable: shielded change notes, and transparent change outputs,
+    /// which are outputs that the wallet sent to itself or received at an internal receiver.
     pub fn change_pending_confirmation(&self) -> Zatoshis {
         self.change_pending_confirmation
     }
@@ -313,8 +314,9 @@ impl Balance {
         Ok(())
     }
 
-    /// Returns the value in the account of all remaining received notes that either do not have
-    /// sufficient confirmations to be spendable, or for which witnesses cannot yet be constructed
+    /// Returns the value in the account of all remaining received notes and transparent outputs
+    /// that either do not have sufficient confirmations to be spendable, or that the wallet cannot
+    /// yet spend for another reason, such as notes for which witnesses cannot yet be constructed
     /// without additional scanning.
     pub fn value_pending_spendability(&self) -> Zatoshis {
         self.value_pending_spendability
@@ -469,21 +471,27 @@ impl AccountBalance {
     /// Returns the combined [`Balance`] of legacy transparent funds in the account, computed as
     /// the sum of the [`unshielded_regular_balance`] and the [`unshielded_coinbase_balance`].
     ///
-    /// The [`spendable_value`] field of the returned [`Balance`] contains funds that may be spent
-    /// in a shielding transaction: transparent funds that satisfy the wallet's confirmation
-    /// policy, including coinbase funds that have reached maturity. The
-    /// [`value_pending_spendability`] field contains transparent funds that are not yet
-    /// spendable: funds that do not yet have the number of confirmations required by the
-    /// wallet's confirmation policy, and coinbase funds that have not yet reached maturity. The
-    /// [`change_pending_confirmation`] field is currently always zero, because this crate does
-    /// not yet distinguish transparent change from other transparent value awaiting
-    /// confirmation.
+    /// The [`spendable_value`] field of the returned [`Balance`] contains funds that a payment may
+    /// spend: transparent outputs that have the confirmations that the wallet's
+    /// [`ConfirmationsPolicy`] requires of each for [`SpendPurpose::Payment`] (see
+    /// [`ConfirmationsPolicy::confirmations_until_spendable`]), including coinbase outputs that
+    /// have also reached maturity. The policy's zero-confirmation shielding allowance does not make
+    /// an output spendable in this balance, although a shielding transaction may spend an output
+    /// that the allowance covers before this balance reports it as spendable.
+    ///
+    /// The [`change_pending_confirmation`] field contains transparent change outputs that do not
+    /// yet have the confirmations that a payment requires of them; a change output is one that
+    /// the wallet sent to itself, or that it received at an internal receiver. The
+    /// [`value_pending_spendability`] field contains the other transparent funds that are not yet
+    /// spendable: outputs that do not yet have the confirmations that a payment requires of them,
+    /// and coinbase funds that have not yet reached maturity.
     ///
     /// [`unshielded_regular_balance`]: AccountBalance::unshielded_regular_balance
     /// [`unshielded_coinbase_balance`]: AccountBalance::unshielded_coinbase_balance
     /// [`spendable_value`]: Balance::spendable_value
     /// [`change_pending_confirmation`]: Balance::change_pending_confirmation
     /// [`value_pending_spendability`]: Balance::value_pending_spendability
+    /// [`SpendPurpose::Payment`]: wallet::SpendPurpose::Payment
     pub fn unshielded_balance(&self) -> Balance {
         (self.unshielded_regular_balance + self.unshielded_coinbase_balance)
             .expect("Account balance cannot overflow MAX_MONEY")
@@ -539,13 +547,23 @@ impl AccountBalance {
 
     /// Returns the [`Balance`] of post-quantum transparent funds in the account.
     ///
-    /// The wallet does not yet select post-quantum coins as inputs, so the
-    /// [`spendable_value`] of this balance is zero. Its [`value_pending_spendability`]
-    /// includes the value of confirmed coins, which waiting for more confirmations does not
-    /// make spendable.
+    /// The [`spendable_value`] field of this balance contains post-quantum coins that a payment
+    /// may spend: coins that have the confirmations that the wallet's [`ConfirmationsPolicy`]
+    /// requires of each for [`SpendPurpose::Payment`], and whose receivers' public keys the wallet
+    /// holds. As for [`unshielded_balance`], the policy's zero-confirmation shielding allowance
+    /// does not make a coin spendable in this balance.
+    ///
+    /// The [`change_pending_confirmation`] field contains change coins, such as the wallet's own
+    /// ZIP 333 change, that do not yet have the confirmations that a payment requires of them.
+    /// The [`value_pending_spendability`] field contains the other coins that are not yet
+    /// spendable, including coins whose receivers' public keys the wallet does not hold, which
+    /// waiting for more confirmations does not make spendable.
     ///
     /// [`spendable_value`]: Balance::spendable_value
+    /// [`change_pending_confirmation`]: Balance::change_pending_confirmation
     /// [`value_pending_spendability`]: Balance::value_pending_spendability
+    /// [`unshielded_balance`]: AccountBalance::unshielded_balance
+    /// [`SpendPurpose::Payment`]: wallet::SpendPurpose::Payment
     pub fn pq_balance(&self) -> &Balance {
         &self.pq_balance
     }
@@ -2604,6 +2622,13 @@ pub trait WalletRead {
     /// while the wallet scans the blocks it missed when it was offline for `min_confirmations`
     /// blocks or more, the summary reports no shielded value as spendable. It reports the value
     /// of such notes in [`Balance::value_pending_spendability`].
+    ///
+    /// The summary reports a transparent or post-quantum output as spendable once a payment may
+    /// spend it, under the confirmations that `confirmations_policy` requires of that output for
+    /// [`SpendPurpose::Payment`]; see [`AccountBalance::unshielded_balance`] and
+    /// [`AccountBalance::pq_balance`].
+    ///
+    /// [`SpendPurpose::Payment`]: wallet::SpendPurpose::Payment
     fn get_wallet_summary(
         &self,
         confirmations_policy: ConfirmationsPolicy,
@@ -2933,6 +2958,14 @@ pub trait WalletRead {
     /// Returns a mapping from each transparent receiver associated with the specified account
     /// to the key scope for that address and the balance of funds given the specified target
     /// height and confirmations policy.
+    ///
+    /// Each balance classifies the outputs received at its receiver as the
+    /// [`AccountBalance::unshielded_balance`] and [`AccountBalance::pq_balance`] of the
+    /// [`WalletSummary`] do: an output is spendable once a payment may spend it, under the
+    /// confirmations that `confirmations_policy` requires of that output for
+    /// [`SpendPurpose::Payment`].
+    ///
+    /// [`SpendPurpose::Payment`]: wallet::SpendPurpose::Payment
     #[cfg(feature = "transparent-inputs")]
     fn get_transparent_balances(
         &self,
