@@ -5590,6 +5590,73 @@ mod tests {
         );
     }
 
+    /// A test birthday with empty commitment trees through the preceding block.
+    fn empty_birthday_at(height: consensus::BlockHeight) -> AccountBirthday {
+        AccountBirthday::from_parts(ChainState::empty(height - 1, BlockHash([0; 32])), None)
+    }
+
+    #[test]
+    fn import_account_ufvk_checks_birthday() {
+        // Start scanning at the key birthday or one block earlier.
+        for blocks_earlier in [0u32, 1] {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .build();
+            let key_height = st.sapling_activation_height() + 1;
+            let birthday = empty_birthday_at(key_height - blocks_earlier);
+            let late = empty_birthday_at(key_height + 1);
+            let ufvk = UnifiedSpendingKey::from_seed(
+                st.network(),
+                &[FIRST_ACCOUNT_SEED_BYTE; SET_ACCOUNT_NAME_SEED_LEN],
+                zip32::AccountId::ZERO,
+            )
+            .unwrap()
+            .to_unified_full_viewing_key()
+            .with_birthday_height(Some(key_height))
+            .unwrap();
+
+            // A later birthday must abort the transaction, including a preceding valid import.
+            let db = st.wallet_mut().db_mut();
+            let result = db.transactionally(|wdb| {
+                wdb.import_account_ufvk(
+                    EMPTY_ACCOUNT_NAME,
+                    &ufvk,
+                    &birthday,
+                    AccountPurpose::ViewOnly,
+                    None,
+                )?;
+                wdb.import_account_ufvk(
+                    EMPTY_ACCOUNT_NAME,
+                    &ufvk,
+                    &late,
+                    AccountPurpose::ViewOnly,
+                    None,
+                )
+            });
+            assert_matches!(
+                result,
+                Err(SqliteClientError::AccountBirthdayAfterKeyBirthday { account_birthday, key_birthday })
+                    if account_birthday == late.height() && key_birthday == key_height
+            );
+            assert!(db.get_account_ids().unwrap().is_empty());
+            assert!(db.suggest_scan_ranges().unwrap().is_empty());
+
+            let account = db
+                .import_account_ufvk(
+                    EMPTY_ACCOUNT_NAME,
+                    &ufvk,
+                    &birthday,
+                    AccountPurpose::ViewOnly,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(
+                db.get_account_birthday(account.id()).unwrap(),
+                birthday.height()
+            );
+        }
+    }
+
     #[test]
     pub(crate) fn import_account_ufvk_then_conflicts() {
         let mut st = TestBuilder::new()
@@ -5825,10 +5892,7 @@ mod tests {
             .with_data_store_factory(TestDbFactory::default())
             .build();
 
-        let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
-            None,
-        );
+        let birthday = empty_birthday_at(st.sapling_activation_height() + 1);
 
         let seed = vec![0u8; 32];
         let usk =
@@ -5888,6 +5952,32 @@ mod tests {
                 )
             }),
             Err(SqliteClientError::AccountCollision(id)) if id == ivk_account.id()
+        );
+
+        // Even with a matching argument, the upgrade would retain the later stored birthday.
+        let earlier = empty_birthday_at(birthday.height() - 1);
+        let earlier_key = ufvk
+            .clone()
+            .with_birthday_height(Some(earlier.height()))
+            .unwrap();
+        assert_matches!(
+            st.wallet_mut().import_account_ufvk(
+                EMPTY_ACCOUNT_NAME,
+                &earlier_key,
+                &earlier,
+                AccountPurpose::ViewOnly,
+                None,
+            ),
+            Err(SqliteClientError::AccountBirthdayAfterKeyBirthday { account_birthday, key_birthday })
+                if account_birthday == birthday.height() && key_birthday == earlier.height()
+        );
+        assert!(
+            st.wallet()
+                .get_account(ivk_account.id())
+                .unwrap()
+                .unwrap()
+                .ufvk()
+                .is_none()
         );
 
         // (b) UFVK that subsumes the existing IVK should succeed as an upgrade.

@@ -487,9 +487,24 @@ pub(crate) fn add_account<P: consensus::Parameters>(
     birthday: &AccountBirthday,
     #[cfg(feature = "transparent-inputs")] gap_limits: &GapLimits,
 ) -> Result<Account, SqliteClientError> {
-    // Check whether any IVK component collides with an existing account.
     let uivk = viewing_key.uivk();
+    let check_birthday = |account_birthday| {
+        if let Some(key_birthday) = uivk.birthday_height()
+            && account_birthday > key_birthday
+        {
+            return Err(SqliteClientError::AccountBirthdayAfterKeyBirthday {
+                account_birthday,
+                key_birthday,
+            });
+        }
+        Ok(())
+    };
+    check_birthday(birthday.height())?;
+
+    // Check whether any IVK component collides with an existing account.
     if let Some(existing_account) = get_account_for_uivk(conn, params, &uivk)? {
+        // Upgrading the key leaves the account's scan start unchanged.
+        check_birthday(existing_account.birthday())?;
         match (&viewing_key, existing_account.ufvk()) {
             (ViewingKey::Full(new_ufvk), _) => {
                 // FVK import over an existing account. The upgrade function

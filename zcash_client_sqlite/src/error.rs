@@ -135,6 +135,14 @@ pub enum SqliteClientError {
     /// The collision can be on the seed and ZIP-32 account index, or a shared IVK component.
     AccountCollision(AccountUuid),
 
+    /// The account would begin scanning after the viewing key's birthday.
+    AccountBirthdayAfterKeyBirthday {
+        /// The supplied or retained account birthday.
+        account_birthday: BlockHeight,
+        /// The first block the viewing key recommends scanning.
+        key_birthday: BlockHeight,
+    },
+
     /// The account was imported, and ZIP-32 derivation information is not known for it.
     UnknownZip32Derivation,
 
@@ -649,6 +657,13 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::Zip32AccountIndexOutOfRange => write!(
                 f,
                 "ZIP 32 account identifiers must be less than 0x7FFFFFFF."
+            ),
+            SqliteClientError::AccountBirthdayAfterKeyBirthday {
+                account_birthday,
+                key_birthday,
+            } => write!(
+                f,
+                "Account birthday {account_birthday} is later than viewing key birthday {key_birthday}."
             ),
             SqliteClientError::AccountCollision(account_uuid) => write!(
                 f,

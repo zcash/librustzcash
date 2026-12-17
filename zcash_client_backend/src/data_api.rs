@@ -4340,13 +4340,24 @@ pub trait WalletWrite:
     /// # Arguments
     /// - `account_name`: A human-readable name for the account.
     /// - `unified_key`: The UFVK used to detect transactions involving the account.
-    /// - `birthday`: Metadata about where to start scanning blocks to find transactions intended
-    ///   for the account.
+    /// - `birthday`: The first block to scan and the preceding chain state. If
+    ///   [`UnifiedFullViewingKey::birthday_height`] is present, use that height or an earlier
+    ///   one. Obtain the tree state for the block immediately preceding the chosen height
+    ///   and construct the birthday with [`AccountBirthday::from_treestate`].
     /// - `purpose`: Metadata describing whether or not data required for spending should be
     ///   tracked by the wallet.
     /// - `key_source`: A string identifier or other metadata describing the source of the seed.
     ///   This is treated as opaque metadata by the wallet backend; it is provided for use by
     ///   applications which need to track additional identifying information for an account.
+    ///
+    /// # Errors
+    ///
+    /// Implementations must reject the import if the supplied [`AccountBirthday::height`]
+    /// or an existing account birthday retained on upgrade is later than the key's birthday
+    /// height, when present.
+    ///
+    /// Implementations must apply the entire import atomically. On error the caller may
+    /// assume that no changes from the import have persisted.
     fn import_account_ufvk(
         &mut self,
         account_name: &str,
