@@ -27,13 +27,13 @@ use zcash_primitives::{
 };
 use zcash_protocol::{
     ShieldedPool,
-    consensus::{
-        self, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, BlockHeight, BranchId, NU7_DEFAULT_TX_EXPIRY_DELTA,
-        NetworkUpgrade, Parameters, default_tx_expiry_delta,
-    },
+    consensus::{self, BlockHeight, BranchId, NetworkUpgrade, Parameters},
     local_consensus::LocalNetwork,
     memo::{Memo, MemoBytes},
     value::{COIN, MAX_MONEY, Zatoshis},
+    zip315::{
+        BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA, default_tx_expiry_delta,
+    },
 };
 use zip32::Scope;
 use zip321::{Payment, TransactionRequest};

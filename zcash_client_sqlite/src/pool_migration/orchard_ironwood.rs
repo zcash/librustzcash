@@ -31,8 +31,7 @@ use {
     zcash_client_backend::{
         data_api::{
             Account as _, SentTransaction, SentTransactionOutput,
-            anchor_retention::PoolMigrationParams, wallet::TargetHeight,
-            zip318::classify_decrypted_tx,
+            anchor_retention::PoolMigrationParams, zip318::classify_decrypted_tx,
         },
         decrypt_transaction,
         wallet::{Note, Recipient},
@@ -521,10 +520,11 @@ where
             .cloned()
             .ok_or(Error::ViewingKeyUnavailable)?;
         let ufvks = HashMap::from([(self.account, ufvk)]);
+        // The transaction is broadcast from the chain tip one below its scheduled target height.
         let decrypted = decrypt_transaction(
             &self.params,
             None,
-            Some(row.scheduled_height()),
+            Some(row.scheduled_height().saturating_sub(1)),
             &tx,
             &ufvks,
         );
@@ -551,9 +551,8 @@ where
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        // The transaction is built to be broadcast at its scheduled height, so the block it aims
-        // to mine in — the standard flow's construction target — is that height's successor.
-        let target_height = TargetHeight::from(u32::from(row.scheduled_height()) + 1);
+        // The scheduled height is the target height the transaction was built to be mined at.
+        let target_height = row.scheduled_height();
         let created = time::OffsetDateTime::from(self.clock.now());
         let sent = SentTransaction::new(
             &tx,
@@ -582,7 +581,7 @@ where
             // Record how the transaction classifies against ZIP 318, in the same database
             // transaction as the record itself. The enhance path stamps this for transactions the
             // wallet learns about by scanning, but a scheduled migration transaction sits stored
-            // and UNMINED from proving until its broadcast height — up to days — and during that
+            // and UNMINED from proving until its scheduled height — up to days — and during that
             // window a wallet that wants to label (or hold back) its own migration traffic would
             // otherwise read "not classified". This is the same one-moment argument the enhance
             // path documents: the parsed transaction and its decrypted outputs are both in hand
@@ -809,6 +808,7 @@ mod check_step_satisfiability {
     use zcash_protocol::consensus::{BlockHeight, BranchId};
     use zcash_protocol::local_consensus::LocalNetwork;
     use zcash_protocol::value::Zatoshis;
+    use zcash_protocol::zip315::TargetHeight;
 
     use super::{Error, PoolMigrations};
     use crate::AccountUuid;
@@ -969,7 +969,7 @@ mod check_step_satisfiability {
                 TxId::from_bytes([0; 32]),
             )),
             Vec::new(),
-            BlockHeight::from_u32(0),
+            TargetHeight::from(0),
             BlockHeight::from_u32(expiry),
             None,
             MigrationTxState::Signed,
@@ -999,7 +999,7 @@ mod check_step_satisfiability {
                 TxId::from_bytes([9; 32]),
             )),
             Vec::new(),
-            BlockHeight::from_u32(0),
+            TargetHeight::from(0),
             BlockHeight::from_u32(0),
             None,
             MigrationTxState::Mined {
@@ -1065,7 +1065,7 @@ mod check_step_satisfiability {
             kind,
             Some(BuiltTransaction::from_parts(pczt_anchored_at(anchor), txid)),
             Vec::new(),
-            BlockHeight::from_u32(0),
+            TargetHeight::from(0),
             BlockHeight::from_u32(0),
             boundary,
             state,
@@ -2101,6 +2101,7 @@ mod truncation_follows_the_wallet {
     use zcash_protocol::TxId;
     use zcash_protocol::consensus::BlockHeight;
     use zcash_protocol::value::Zatoshis;
+    use zcash_protocol::zip315::TargetHeight;
 
     use super::PoolMigrations;
     use crate::testing::{BlockCache, db::TestDbFactory};
@@ -2132,7 +2133,7 @@ mod truncation_follows_the_wallet {
             },
             Some(BuiltTransaction::from_parts(vec![0xAB], txid)),
             Vec::new(),
-            BlockHeight::from_u32(0),
+            TargetHeight::from(0),
             BlockHeight::from_u32(0),
             None,
             state,
@@ -2331,6 +2332,7 @@ mod truncation_follows_the_wallet {
 mod tests {
     use super::{Error, PoolMigrations, init_migration_tables};
     use zcash_protocol::TxId;
+    use zcash_protocol::zip315::TargetHeight;
 
     use proptest::prelude::*;
     use rusqlite::Connection;
@@ -2538,7 +2540,7 @@ mod tests {
                     MigrationTxKind::Transfer { crossing: 0 },
                     Some(BuiltTransaction::from_parts(vec![0xAB; 4], txid)),
                     Vec::new(),
-                    BlockHeight::from_u32(10),
+                    TargetHeight::from(10),
                     BlockHeight::from_u32(0),
                     None,
                     tx_state,
@@ -2759,7 +2761,7 @@ mod tests {
                     TxId::from_bytes([0xB0; 32]),
                 )),
                 Vec::new(),
-                BlockHeight::from_u32(5),
+                TargetHeight::from(5),
                 BlockHeight::from_u32(0),
                 None,
                 MigrationTxState::Broadcast {
@@ -2782,7 +2784,7 @@ mod tests {
                     TxId::from_bytes([0xC0; 32]),
                 )),
                 Vec::new(),
-                BlockHeight::from_u32(5),
+                TargetHeight::from(5),
                 BlockHeight::from_u32(0),
                 None,
                 mined_state,
@@ -3130,7 +3132,7 @@ mod tests {
                 TxId::from_bytes([0; 32]),
             )),
             depends_on.clone(),
-            BlockHeight::from_u32(100),
+            TargetHeight::from(100),
             BlockHeight::from_u32(200),
             anchor_boundary,
             MigrationTxState::Signed,
@@ -3149,7 +3151,7 @@ mod tests {
                 TxId::from_bytes([1; 32]),
             )),
             depends_on,
-            BlockHeight::from_u32(100),
+            TargetHeight::from(100),
             BlockHeight::from_u32(200),
             anchor_boundary,
             MigrationTxState::Signed,
@@ -3226,7 +3228,7 @@ mod tests {
                     TxId::from_bytes([0; 32]),
                 )),
                 Vec::new(),
-                BlockHeight::from_u32(100),
+                TargetHeight::from(100),
                 BlockHeight::from_u32(200),
                 None,
                 MigrationTxState::Signed,
@@ -3325,7 +3327,7 @@ mod tests {
                         TxId::from_bytes([0; 32]),
                     )),
                     Vec::new(),
-                    BlockHeight::from_u32(100),
+                    TargetHeight::from(100),
                     BlockHeight::from_u32(200),
                     None,
                     MigrationTxState::Signed,
@@ -3421,7 +3423,7 @@ mod tests {
                     TxId::from_bytes([0; 32]),
                 )),
                 depends_on,
-                BlockHeight::from_u32(100),
+                TargetHeight::from(100),
                 BlockHeight::from_u32(0),
                 None,
                 MigrationTxState::Signed,
@@ -3454,7 +3456,7 @@ mod tests {
         );
         let as_of_height = BlockHeight::from_u32(500);
         state.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(600)),
+            DuenessTargets::at(TargetHeight::from(600)),
             &[(
                 MigrationTransferId::new(0),
                 StepSatisfiability::Unsatisfiable {

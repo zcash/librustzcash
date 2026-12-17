@@ -62,6 +62,7 @@ pub mod local_consensus;
 pub mod memo;
 pub mod value;
 pub mod zip218;
+pub mod zip315;
 pub mod zip318;
 
 mod txid;
