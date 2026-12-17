@@ -1,6 +1,34 @@
 
 # cargo-vet imports lock
 
+[[unpublished.pczt]]
+version = "0.11.0"
+audited_as = "0.10.0"
+
+[[unpublished.zcash_address]]
+version = "0.15.1"
+audited_as = "0.15.0"
+
+[[unpublished.zcash_client_backend]]
+version = "0.26.0"
+audited_as = "0.25.0"
+
+[[unpublished.zcash_client_sqlite]]
+version = "0.24.0"
+audited_as = "0.23.0"
+
+[[unpublished.zcash_keys]]
+version = "0.18.1"
+audited_as = "0.18.0"
+
+[[unpublished.zcash_pool_migration]]
+version = "0.3.0"
+audited_as = "0.2.0"
+
+[[unpublished.zcash_primitives]]
+version = "0.32.1"
+audited_as = "0.32.0"
+
 [[unpublished.zcash_proofs]]
 version = "0.32.0-pre.0"
 audited_as = "0.31.0"
@@ -9,9 +37,13 @@ audited_as = "0.31.0"
 version = "0.32.0"
 audited_as = "0.32.0-pre.0"
 
-[[unpublished.zip321]]
-version = "0.11.0"
-audited_as = "0.10.0"
+[[unpublished.zcash_protocol]]
+version = "0.12.1"
+audited_as = "0.12.0"
+
+[[unpublished.zcash_transparent]]
+version = "0.13.1"
+audited_as = "0.13.0"
 
 [[publisher.addchain]]
 version = "0.3.0"
@@ -600,11 +632,11 @@ user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
 
 [[publisher.zip321]]
-version = "0.10.0"
-when = "2026-10-21"
-user-id = 6289
-user-login = "str4d"
-user-name = "Jack Grigg"
+version = "0.11.0"
+when = "2026-12-15"
+user-id = 169181
+user-login = "nuttycom"
+user-name = "Kris Nuttycombe"
 
 [[audits.bytecode-alliance.wildcard-audits.bumpalo]]
 who = "Nick Fitzgerald <fitzgen@gmail.com>"

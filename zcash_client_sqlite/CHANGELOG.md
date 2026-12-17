@@ -10,6 +10,226 @@ workspace.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-16
+
+### Added
+- `zcash_client_sqlite::error`:
+  - `SqliteClientError::{PqHistoryFilterMismatch, PqReceiverConflict, PqReceiverGap,
+    PqReceiverMismatch, PqReceiversNotProvisioned, PqSpendingKeyMismatch,
+    PqSpendingKeyModeMismatch, PqWindowFull, PruneAboveWalletBirthday,
+    UnparsableRedeemScript, UnsupportedStoredAddressScope, Zip48Address}`
+  - `SqliteClientError::{InvalidStoredPublicKeyLength, StandaloneAddressesNotSupported}`,
+    with the `transparent-inputs` feature
+  - `SqliteClientError::{MultipleChangeAddresses, Zip48}` and `Zip48Error`, with the
+    `zip-48` feature
+  - `Zip48AddressError`
+- `zcash_client_sqlite::wallet::init::WalletMigrationError::{RepeatedP2shPublicKey,
+  UnparsableViewingKey}`
+- `zcash_client_sqlite::WalletDb::anchor_retention`
+- `pq_spent` and `pq_received` columns on `v_transactions` and
+  `v_transactions_with_pending_migrations`.
+- A `zip-48` feature, under which `WalletDb` implements the `zip-48` methods of
+  `WalletRead` and `WalletWrite`.
+- The `pq-transparent` feature. With it, when `init_wallet_db` or `WalletMigrator`
+  receives the wallet seed, it answers the post-quantum receiver request of each account
+  that the seed derives: it stores each requested post-quantum P2SH receiver, and records
+  the public key of that receiver. It also registers the public key of each stored
+  post-quantum receiver of a seed-derived account that has none, so that coins sent to
+  that receiver become spendable; a stored receiver that the seed does not derive at its
+  key index remains without a key, and the call logs a warning for it and completes.
+  `WalletDb::create_account` and `WalletDb::import_account_hd` answer the post-quantum
+  receiver request of the account that they add in the same way.
+- The test-only `pq-transparent-tests` feature, which enables tests that derive
+  post-quantum transparent keys.
+
+### Changed
+- Migrated to `orchard 0.17.0`, `pczt 0.11.0`, `sapling-crypto 0.10.0`,
+  `zcash_address 0.15.1`, `zcash_client_backend 0.26.0`, `zcash_encoding 0.6.0`,
+  `zcash_keys 0.18.1`, `zcash_pool_migration 0.3.0`, `zcash_primitives 0.32.1`,
+  `zcash_protocol 0.12.1`, `zcash_script 0.7.1`, and `zcash_transparent 0.13.1`.
+- MSRV is now 1.91.
+- The `transparent-key-import` feature now enables `zcash_script/descriptor` and
+  `bip32/secp256k1-ffi`.
+- `zcash_client_sqlite::pool_migration::orchard_ironwood::FinalizeError` no longer
+  implements `UnwindSafe` or `RefUnwindSafe`.
+- `WalletDb`'s `WalletWrite::prune_scan_queue_below` returns
+  `SqliteClientError::PruneAboveWalletBirthday`, and leaves the scan queue
+  unchanged, when `height` is above the wallet birthday.
+- `WalletDb`'s implementation of `WalletWrite::put_blocks` reports a note
+  commitment tree conflict as `PutBlocksError::Continuity` rather than as
+  `SqliteClientError::PutBlocksCommitmentTree`, which now carries only other
+  note commitment tree errors.
+- `WalletDb`'s implementation of `WalletWrite::put_blocks` reports a block at
+  an already-scanned height whose hash differs from the stored hash as
+  `PutBlocksError::Continuity(ScanError::BlockHashMismatch)` rather than as
+  `SqliteClientError::BlockConflict`, so
+  `zcash_client_backend::data_api::chain::scan_cached_blocks` reports it as
+  `Error::Scan(ScanError::BlockHashMismatch)`.
+- `WalletWrite::update_chain_tip`, and any operation that disturbs the wallet's
+  anchor — `rewind_to_chain_state`, `truncate_to_height`,
+  `truncate_to_chain_state`, or importing an account whose birthday is below the
+  prior wallet birthday — gives the queued ranges of the chain-tip pruning
+  window `ScanPriority::Anchor` priority, so `suggest_scan_ranges` returns them
+  ahead of every range other than `Verify` ranges. `Scanned`, `Verify`, and
+  `Ignored` ranges keep their priority.
+- The spendability rule for shielded notes now uses a per-note
+  `witness_settled_height` column on `*_received_notes` (replacing the prior
+  boolean `witness_stabilized` flag). The stored value is the note's settled
+  height: every block from the note's own block through it has been scanned. A
+  note is spendable when it has a settled height; no `scan_queue` range above
+  `Scanned` priority overlaps the portion of the chain-tip pruning window at or
+  below the anchor height the confirmations policy implies at the current chain
+  tip (a not-yet-scanned tip extension strictly above that anchor does not
+  suspend spendability); no such range overlaps the blocks above the settled
+  height, through the earlier of the chosen anchor height and the end of the
+  note's shard; the chosen anchor's tree root is constructable; and the note has
+  met its confirmations-policy threshold. A truncation of wallet data (`rewind_to_chain_state`,
+  `truncate_to_height`, or `truncate_to_chain_state`) clears any settled height
+  above the truncation height; affected notes become spendable again once the
+  wallet rescans the blocks above their remaining settled height.
+  `rewind_to_chain_state` first advances each settled height through the blocks
+  already scanned. Migration to this schema is automatic.
+- `WalletWrite::put_blocks` creates note commitment tree checkpoints only within
+  `PRUNING_DEPTH` blocks of the chain tip, and creates one at every scanned
+  height in that window whether or not the block carries a shielded output.
+  Scanning older blocks no longer creates checkpoints, and a wallet that is
+  synced to the tip always holds a checkpoint at the anchor height its
+  confirmations policy implies.
+- `WalletRead::get_target_and_anchor_heights`, and the anchor used by
+  `get_wallet_summary`, `propose_transfer`, and `propose_shielding`, now
+  returns the highest checkpoint at or below `min_confirmations` below the
+  target only when every block between that checkpoint and that depth has
+  been scanned, so that the anchor's tree state is the state at that depth;
+  otherwise it returns `None`. It previously returned that checkpoint
+  unconditionally. A wallet whose scanned height lags the chain tip by
+  `min_confirmations` blocks or more therefore reports no spendable shielded
+  balance, and proposals fail with `ScanRequired`, until it has scanned to
+  that depth.
+- Public items of `zcash_client_sqlite` that take or return
+  `TransparentKeyScope`, `NonHardenedChildIndex` or other transparent key
+  types now use the types in `zcash_keys::keys::transparent` instead of the
+  types of the same names in `zcash_transparent::keys`. Update imports from
+  `zcash_transparent::keys::X` to `zcash_keys::keys::transparent::X`.
+- `WalletDb`'s note and transparent output selection, `get_wallet_summary`'s
+  uneconomic balance buckets, and `check_witnesses` classify a note or output as
+  uneconomic when its value is at or below the ZIP 317 marginal fee in effect at
+  the target height (`zcash_primitives::transaction::fees::zip317::marginal_fee`:
+  1000 zatoshis once the ZIP 2009 fee reduction is in effect). Previously the
+  threshold was always 5000 zatoshis.
+- The Orchard -> Ironwood migration store persists
+  `zcash_pool_migration::engine::MigrationTransaction::orchard_change`; rows that
+  predate the column read back as `None`. For a pending migration transfer,
+  `v_migration_transactions`' `value_received` and
+  `v_transactions_with_pending_migrations`' `total_received` include that change, `fee`
+  and `fee_paid` are the per-note fee buffer net of it, and `has_change` is `1` when it
+  is present. Previously the received value was the crossing value, the fee the whole
+  buffer, and `has_change` always `0`.
+- For an account whose unified viewing key has a P2SH viewing key item:
+  - `WalletDb` reports derived transparent addresses with the source `TransparentAddressSource::Zip48`.
+  - `WalletWrite::reserve_next_n_ephemeral_addresses` returns `SqliteClientError::AddressGeneration(AddressGenerationError::UnsupportedTransparentKeyScope(_))`.
+- For an account whose unified viewing key has a P2SH viewing key item:
+  - `WalletDb` generates and tracks the external and internal ZIP 48 gap addresses of the account. Before, it tracked only the default address of the account.
+  - `WalletWrite::get_next_available_address` returns the next unexposed external ZIP 48 address.
+  - `WalletRead::get_last_generated_address_matching` accepts a P2SH receiver where the request requires a transparent receiver.
+  - If two accounts carry the same P2SH viewing key item, only the account that was added first generates and tracks its addresses.
+- `WalletDb::select_spendable_transparent_outputs` and `WalletDb::get_spendable_transparent_outputs` report the serialized size of an input that spends an output received at a ZIP 48 address of an account, from the redeem script that the P2SH viewing key item of the account derives for the address. Before, they left the input size unknown. They return `SqliteClientError::Zip48Address` if that redeem script cannot be derived.
+- The `zip48_account_descriptors` migration fails with `WalletMigrationError::RepeatedP2shPublicKey` if the unified viewing key of an account has a P2SH viewing key item that holds the same public key more than once. `zcash_keys` no longer decodes such a key. Remove the account with an earlier version of this crate before the upgrade.
+- The functions that read the metadata of a stored standalone transparent address return `SqliteClientError::UnparsableRedeemScript`, `SqliteClientError::InvalidStoredPublicKeyLength` or `SqliteClientError::StandaloneAddressesNotSupported` in place of `SqliteClientError::CorruptedData`.
+- The wallet issues and reserves transparent addresses of every key scope only within the ZIP 333 window over payments with `zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH` confirmations. A mined payment that is not yet settled no longer lets `WalletWrite::get_next_available_address`, `WalletWrite::reserve_next_n_ephemeral_addresses` or `WalletWrite::reserve_next_n_internal_addresses` issue addresses past the previous window; they return `SqliteClientError::ReachedGapLimit` until the payment settles. The `GapMetadata` that the wallet reports for an exposed transparent address now places it relative to that settled window. The index at `NonHardenedChildIndex::MAX` can now be issued.
+- The wallet releases a reserved internal or ephemeral address once no mined transaction pays it, the block at the expiry height of its reserving transaction has `zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH` confirmations, and every stored transaction that pays it has a non-zero expiry height with `SETTLEMENT_DEPTH` confirmations and was reported unmined, through `WalletWrite::set_transaction_status`, at a chain tip at or above that expiry height. To obtain these reports, `WalletRead::transaction_data_requests` returns `TransactionDataRequest::GetStatus` for each such unmined transaction once the chain tip reaches its expiry height. A reservation made before this release is never released. An address passed to `WalletWrite::mark_transparent_addresses_exposed` is never released.
+- `WalletWrite::get_next_available_address` with a request that requires a post-quantum P2SH receiver now issues the first unissued receiver of the ZIP 333 issue window among those stored with `WalletWrite::store_pq_p2sh_receivers`, as a post-quantum-only Unified Address, whether or not the account's UIVK carries a post-quantum list; it previously returned `AddressGeneration(ReceiverTypeNotSupported(PQ_P2SH))` for an account whose UIVK has no such list. It returns `SqliteClientError::PqReceiversNotProvisioned` when the wallet lacks receivers of the window, `SqliteClientError::PqWindowFull` when every receiver of the window is issued, and `AddressGeneration(ReceiverTypeNotSupported(ORCHARD))` for a request that also requires an Orchard receiver. `WalletRead::get_last_generated_address_matching` now also selects among the issued post-quantum-only Unified Addresses, and returns the key index of such an address as its diversifier index. For a request that requires a post-quantum P2SH receiver, it no longer returns `BadAccountData` for an account whose UIVK has no post-quantum list. `WalletRead::list_addresses` now includes exposed post-quantum-only addresses.
+- `zcash_client_sqlite::WalletDb` implementations of transparent receiver-facing `InputSource` and `WalletRead` methods now accept or return `zcash_keys::address::TransparentReceiver`.
+- `zcash_client_sqlite::SqliteClientError::AddressNotRecognized` now carries a `zcash_keys::address::TransparentReceiver` instead of a `TransparentAddress`.
+- `zcash_client_sqlite::WalletDb`: `WalletWrite::put_received_transparent_utxo` previously returned `SqliteClientError::AddressNotRecognized` for every post-quantum output. It now stores an output that pays a post-quantum P2SH receiver of the wallet. The unshielded balances of `WalletRead::get_wallet_summary`, `WalletRead::get_transparent_balances` (with `TransparentKeyOrigin::Pq`) and the `v_transactions` and `v_tx_outputs` views include such outputs. `InputSource::get_unspent_transparent_output` does not return them, and `InputSource::select_spendable_transparent_outputs` does not select them.
+- `WalletDb::get_wallet_summary` and `WalletDb::get_transparent_balances` report
+  post-quantum transparent funds separately from legacy transparent funds. A confirmed
+  post-quantum coin counts as spendable when the wallet holds the public key of its
+  receiver; otherwise an economically relevant, unlocked post-quantum coin is reported as
+  pending spendability. Spending a post-quantum P2SH receipt before coinbase maturity
+  requires evidence that its funding transaction was not coinbase; a UTXO reply alone
+  does not establish this.
+- `zcash_client_sqlite::WalletDb`:
+  - `WalletRead::transaction_data_requests` now also returns a `TransactionsInvolvingAddress` request for the mined history of each watched post-quantum receiver, from the account birthday or the end of the history already checked. With the `spend-index` feature it also returns a `GetSpendingTx` request for each stored post-quantum coin whose spend is unknown.
+  - `WalletRead::transaction_data_requests` requests no history of a post-quantum receiver below the NU8 activation height, and none on a network where NU8 does not activate. Each `TransactionsInvolvingAddress` request for a post-quantum receiver runs from the first unchecked height at or above the later of the account birthday and the NU8 activation height to the chain tip.
+  - `WalletRead::get_transparent_receivers` returns the post-quantum P2SH receivers that the wallet watches for the account.
+  - `WalletWrite::schedule_next_check` previously returned `None` for a post-quantum receiver. It now schedules the next check of the receiver's history.
+  - `WalletWrite::notify_address_checked` previously made no update for a post-quantum receiver. It now records that the receiver's history is checked up to `as_of_height`, if the request starts at or before the first unchecked block. It returns `SqliteClientError::PqHistoryFilterMismatch` for a request that is not for mined transactions and all outputs.
+- ZIP 333 outputs are selectable after the signer’s public key and mode are registered. Receiver-only wallets continue to track these outputs without selecting them for spending. Sent transactions record ZIP 333 change and spend links, and immediately credit outputs that pay a known post-quantum receiver of any wallet account.
+- `WalletDb::get_address_for_index`, with the `transparent-inputs` feature: a request that requires a post-quantum P2SH receiver, which the account's UIVK lacks at the given index, now returns the post-quantum-only address of the receiver stored at that key index with `store_pq_p2sh_receivers`, instead of an error. The issue window does not apply: the receiver of any stored key index is given out.
+
+### Removed
+- The `zip-233` feature flag. The ZIP 233 APIs of `zcash_primitives` no longer require it.
+
+### Fixed
+- `WalletWrite::put_blocks`, `WalletWrite::store_decrypted_tx`,
+  `WalletWrite::set_transaction_status`, and
+  `WalletWrite::put_received_transparent_utxo` now extend the scan queue when
+  they learn of a block above the known chain tip, so the queue stays
+  contiguous from the wallet birthday to the tip. Previously a range scanned
+  above the queue's coverage, or a transaction or transparent output mined
+  above the known tip, left the intervening heights absent from the queue and
+  from `suggest_scan_ranges`.
+- `WalletDb`'s implementation of `WalletRead::find_account_for_address` now
+  returns the account whose viewing key derives a given Sapling address, even
+  if the wallet has not generated that address. Previously it returned
+  `Ok(None)` unless the address was a receiver of an address that the wallet
+  had generated.
+- `WalletDb`'s implementation of `WalletRead::find_account_for_address` now
+  returns the account that controls the P2PKH address with the same public key
+  hash as a given TEX address. Previously it returned `Ok(None)` for every TEX
+  address.
+- `WalletWrite::put_received_transparent_utxo` now queues the transaction that
+  created the output for enhancement, where the wallet does not hold its data,
+  and queues the output for spend detection.
+- With `transparent-inputs`, the wallet now detects transparent funds received
+  at, or spent from, an address that was added to the wallet after the
+  transaction was stored. Previously a transaction was checked only against
+  the addresses that the wallet held when it stored the transaction. A
+  migration applies the check to the transactions that an existing wallet
+  already stores.
+- With `transparent-inputs`, when the wallet detects that an account received
+  or spent transparent funds in a block below the account's birthday, it now
+  lowers the birthday to that block's height.
+  `WalletRead::suggest_scan_ranges` then returns the blocks from the new
+  birthday (or Sapling activation, if later) up to the previous birthday,
+  including blocks that were already scanned. The migration that checks stored
+  transactions can lower a birthday in this way.
+- The wallet now records the sending account for the outputs of a transaction
+  that it stored before learning that one of its accounts funded it.
+  Previously `v_tx_outputs.from_account_uuid` and
+  `v_received_outputs.sent_note_id` stayed `NULL` for such outputs, so a
+  transfer between two accounts of one wallet appeared as a receipt from an
+  unknown sender. A migration corrects the transactions that an existing
+  wallet already stores.
+- `WalletDb`'s implementations of `WalletRead::get_transaction` and
+  `LowLevelWalletRead::get_unknown_fee_spenders_of` now return an unmined
+  transaction exactly as stored when its stored expiry height is missing or
+  zero. Previously they rebuilt such a transaction from its parts, which
+  dropped the Ironwood bundle of a v6 transaction and replaced the consensus
+  branch ID that a v5 or later transaction commits to. The returned
+  transaction then had a different txid, and `WalletWrite::store_decrypted_tx`
+  could record a wrong fee for it.
+- A one-time migration queues missing transaction enhancement and spend detection for transparent outputs already stored by the wallet.
+- `WalletDb::select_spendable_transparent_outputs` reports the serialized size of an input that spends an output received at a standalone P2SH address, as `get_spendable_transparent_outputs` does. Before, a proposal that spent such an output failed with `FeeError::UnknownP2shInputs`. Both functions now return `SqliteClientError::UnparsableRedeemScript` if the stored redeem script of the address cannot be parsed. Before, they left the input size unknown.
+- `WalletDb`'s implementation of `WalletWrite::get_next_available_address` now
+  returns the next unexposed address of an account whose viewing key has only a
+  transparent item when the request allows, but does not require, a transparent
+  receiver, as `UnifiedAddressRequest::ALLOW_ALL` does. Previously it returned
+  `AddressGenerationError::NoSatisfiableReceiver` for such a request.
+- `zcash_client_sqlite::zewif` seed fingerprint decoding now rejects Bech32m encodings with nonzero or excess (> 4 bits) trailing padding bits.
+- When the lowest used transparent address index of an account and key scope is at or above the gap limit, the gap now starts at index 0, as BIP 44 specifies: the wallet issues addresses only below the gap limit and no longer derives addresses after that used index. Previously the gap started after the used index.
+- Transparent addresses past the end of the gap are now reported with `GapMetadata::BeyondGap` instead of `GapMetadata::InGap` with a position at or past the gap limit.
+- Without the `spend-index` feature, `WalletRead::transaction_data_requests` now requests a search for the spend of a transparent output only when that output is due for one. Before, another wallet output of the same transaction could make it due, also when its address was ephemeral.
+- `zcash_client_sqlite::zewif::import_wallet` now checks every seed and every standalone transparent spending key in the secret store before it delivers any entry to the `SecretSink`. If one of these entries is invalid, or does not match the fingerprint or public key that the document records for it, the sink receives no entry.
+- `zcash_client_sqlite::zewif::import_wallet` now returns `ZewifImportError::TransparentKeyMismatch` for a standalone transparent key whose recorded public key is compressed but whose WIF encoding marks the key as uncompressed. It previously registered the compressed address of such a key.
+- `zcash_client_sqlite::WalletDb` selects transparent and ZIP 333 outputs for a payment only once each output has the trusted or untrusted confirmations that `ConfirmationsPolicy` requires of it, even when `allow_zero_conf_shielding` is `true`. A transparent output is trusted if it was received at an internal receiver, if its transaction spends an output of the same account, or if its transaction is marked as trusted; trusted outputs, such as the wallet's own ZIP 333 change, no longer wait for the untrusted confirmations.
+- `zcash_client_sqlite::WalletDb`'s `WalletRead::get_wallet_summary`, `WalletRead::get_transparent_balances` and `WalletDb::get_wallet_snapshot` report a transparent or post-quantum output as spendable only once a payment can spend it, that is, once the output has the confirmations that `ConfirmationsPolicy` requires of it for `SpendPurpose::Payment`, whatever `allow_zero_conf_shielding`; they previously reported every such output as spendable at once when `allow_zero_conf_shielding` was `true`, and a trusted output only at the untrusted depth otherwise.
+- `zcash_client_sqlite::WalletDb`'s `WalletRead::get_wallet_summary`, `WalletRead::get_transparent_balances` and `WalletDb::get_wallet_snapshot` report the value of a transparent or post-quantum change output (an output that the wallet sent to itself, or received at an internal receiver) that lacks only the confirmations that a payment requires of it in `Balance::change_pending_confirmation`, which was previously zero for transparent funds, and the value of any other output that is not yet spendable in `Balance::value_pending_spendability`.
+- `zcash_client_sqlite::WalletDb`'s `WalletRead::get_transparent_balances` no longer reports a legacy transparent output that lacks the required confirmations as spendable.
+- `zcash_client_sqlite::WalletDb`'s `WalletRead::get_transparent_balances` reports the value of a coinbase output that has not reached coinbase maturity as `Balance::value_pending_spendability`, as the wallet summary does, rather than as spendable.
+- `zcash_client_sqlite::WalletDb`'s implementation of `WalletRead::get_received_outputs` reports the confirmations that a transparent or ZIP 333 output requires for the requested `SpendPurpose`; it previously reported them for a shielding transaction only, and treated every transparent output as one that the wallet had not sent to itself. An output whose transaction spends an output of the same account is trusted, so a payment requires the trusted confirmations of it.
+- `WalletDb`'s implementation of `WalletRead::get_received_outputs` no longer returns the outputs of a transaction that the wallet sent to recipients outside the wallet.
+
 ## [0.23.0] - 2026-10-21
 
 ### Added
