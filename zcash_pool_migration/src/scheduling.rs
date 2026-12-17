@@ -2010,6 +2010,45 @@ mod tests {
         }
     }
 
+    /// The smallest input `proptest` found against the two properties below: the funding note is
+    /// mined at the activation height itself, on the finest grid, one block per bucket.
+    #[test]
+    fn earliest_target_at_activation_on_the_finest_grid_has_an_anchor() {
+        const ACTIVATION_HEIGHT: u32 = 0;
+        const FUNDING_HEIGHT: u32 = ACTIVATION_HEIGHT;
+        const BLOCKS_PER_BUCKET: u32 = 1;
+        const SEED: u64 = 0;
+        let grid = AnchorGrid::new(interval(BLOCKS_PER_BUCKET), BlockSpacing::UNIFORM);
+        let earliest = earliest_scheduled_height(grid, bh(ACTIVATION_HEIGHT), bh(FUNDING_HEIGHT));
+        let below_earliest = TargetHeight::from(earliest - 1);
+
+        let at_earliest = draw_anchor_boundary(
+            grid,
+            bh(ACTIVATION_HEIGHT),
+            bh(FUNDING_HEIGHT),
+            earliest,
+            &mut rng(SEED),
+        );
+        let at_below_earliest = draw_anchor_boundary(
+            grid,
+            bh(ACTIVATION_HEIGHT),
+            bh(FUNDING_HEIGHT),
+            below_earliest,
+            &mut rng(SEED),
+        );
+        let first_target = cumulative_scheduled_heights(
+            &BlockSpacing::UNIFORM,
+            earliest,
+            1,
+            |_| 0,
+            &mut rng(SEED),
+        )[0];
+
+        assert!(at_earliest.is_some());
+        assert!(at_below_earliest.is_none());
+        assert_eq!(first_target, earliest);
+    }
+
     proptest! {
         /// [`earliest_scheduled_height`] is the exact viability threshold: a transfer scheduled at
         /// that target height always draws an anchor, and one scheduled a block earlier never does.
