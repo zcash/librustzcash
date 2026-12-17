@@ -323,6 +323,8 @@ impl Payment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionRequest {
     payments: BTreeMap<usize, Payment>,
+    /// The amount that the transaction removes from circulation under ZIP 233.
+    zip233_amount: Zatoshis,
 }
 
 impl TransactionRequest {
@@ -330,6 +332,7 @@ impl TransactionRequest {
     pub fn empty() -> Self {
         Self {
             payments: BTreeMap::new(),
+            zip233_amount: Zatoshis::ZERO,
         }
     }
 
@@ -342,6 +345,7 @@ impl TransactionRequest {
 
         let request = TransactionRequest {
             payments: payments.into_iter().enumerate().collect(),
+            zip233_amount: Zatoshis::ZERO,
         };
 
         // Enforce validity requirements.
@@ -364,7 +368,22 @@ impl TransactionRequest {
             return Err(Zip321Error::TooManyPayments(*k));
         }
 
-        Ok(TransactionRequest { payments })
+        Ok(TransactionRequest {
+            payments,
+            zip233_amount: Zatoshis::ZERO,
+        })
+    }
+
+    /// Sets the amount that the transaction removes from circulation under [ZIP 233], in
+    /// addition to its payments. The amount of a new request is zero.
+    ///
+    /// ZIP 321 defines no URI parameter for this amount: [`Self::to_uri`] renders the payments
+    /// only, and a request from [`Self::from_uri`] has an amount of zero.
+    ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
+    pub fn with_zip233_amount(mut self, zip233_amount: Zatoshis) -> Self {
+        self.zip233_amount = zip233_amount;
+        self
     }
 
     /// Returns the map of payments that make up this request.
@@ -375,7 +394,16 @@ impl TransactionRequest {
         &self.payments
     }
 
-    /// Returns the total value of payments to be made.
+    /// Returns the amount that the transaction removes from circulation under [ZIP 233], in
+    /// addition to its payments.
+    ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
+    pub fn zip233_amount(&self) -> Zatoshis {
+        self.zip233_amount
+    }
+
+    /// Returns the total value of payments to be made. The ZIP 233 amount is not a payment,
+    /// and is not part of this total.
     ///
     /// Returns Ok(None) if any payment does not specify an amount, as the total of the request is
     /// not well-defined in this circumstance.
@@ -415,6 +443,9 @@ impl TransactionRequest {
     /// Convert this request to a URI string.
     ///
     /// Returns None if the payment request is empty.
+    ///
+    /// The URI holds the payments only: ZIP 321 defines no parameter for
+    /// [`Self::zip233_amount`].
     pub fn to_uri(&self) -> String {
         fn payment_params(
             payment: &Payment,
@@ -532,7 +563,10 @@ impl TransactionRequest {
             .into_iter()
             .map(|(i, params)| parse::to_payment(params, i).map(|payment| (i, payment)))
             .collect::<Result<BTreeMap<usize, Payment>, _>>()
-            .map(|payments| TransactionRequest { payments })
+            .map(|payments| TransactionRequest {
+                payments,
+                zip233_amount: Zatoshis::ZERO,
+            })
     }
 }
 
@@ -1003,7 +1037,7 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::{any, proptest};
+    use proptest::prelude::{any, prop_assert_eq, proptest};
     use std::str::FromStr;
 
     use zcash_address::{ZcashAddress, testing::arb_address};
@@ -1353,6 +1387,36 @@ mod tests {
             assert_eq!(rest, "");
             assert_eq!(iparam.param, Param::Memo(Box::new(memo)));
             assert_eq!(iparam.payment_index, i.unwrap_or(0));
+        }
+
+        #[test]
+        fn zip233_amount_is_set_and_the_payments_are_kept(
+            request in arb_zip321_request(NetworkType::Test),
+            exp_zip233_amount in arb_zatoshis(),
+        ) {
+            let exp_payments = request.payments().clone();
+            let exp_total = request.total();
+
+            let request = request.with_zip233_amount(exp_zip233_amount);
+
+            prop_assert_eq!(request.zip233_amount(), exp_zip233_amount);
+            prop_assert_eq!(request.payments(), &exp_payments);
+            prop_assert_eq!(request.total(), exp_total);
+        }
+
+        #[test]
+        fn uri_holds_the_payments_without_the_zip233_amount(
+            exp_request in arb_zip321_request(NetworkType::Test),
+            zip233_amount in arb_zatoshis(),
+        ) {
+            let exp_uri = exp_request.to_uri();
+
+            let uri = exp_request.clone().with_zip233_amount(zip233_amount).to_uri();
+            let mut request = TransactionRequest::from_uri(&uri).unwrap();
+            request.normalize();
+
+            prop_assert_eq!(uri, exp_uri);
+            prop_assert_eq!(request, exp_request);
         }
 
         #[test]
