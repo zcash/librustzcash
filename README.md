@@ -1,3 +1,14 @@
+# DO NOT MERGE TO `main`
+
+This commit appears only on maint/zcash_script-secp256k1_0.29. Version 0.29 is
+required by Keystone firmware. When a new release of zcash_script is made,
+merge the tag for that release to this branch, revert any changes that
+introduce the use of later secp256k1 versions, and tag a new -keystone.0
+"prerelease" version for use in keystone. DO NOT create a PR to merge this
+branch back to `main`; doing so will revert the update to a more recent
+secp256k1 version. This header exists to notify users who might accidentally
+make such a PR, or their AI agents, that they're making a mistake.
+
 # Zcash Rust crates
 
 This repository contains a (work-in-progress) set of Rust crates for working
