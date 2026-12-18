@@ -341,6 +341,20 @@ impl ZcashAddress {
         }
     }
 
+    /// Returns whether this address is a Sapling address, or a Unified Address that holds a
+    /// Sapling receiver.
+    pub fn can_receive_sapling(&self) -> bool {
+        self.can_receive_as(PoolType::SAPLING)
+    }
+
+    /// Returns whether this address is a Unified Address that holds an Orchard receiver.
+    ///
+    /// A payment to an Orchard receiver can be made in the Orchard pool or in the Ironwood
+    /// pool.
+    pub fn can_receive_orchard(&self) -> bool {
+        self.can_receive_as(PoolType::ORCHARD)
+    }
+
     /// Returns whether this address can receive a memo.
     pub fn can_receive_memo(&self) -> bool {
         use AddressKind::*;
@@ -492,7 +506,13 @@ mod tests {
     use proptest::{array::uniform20, collection::vec, prelude::*};
     use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
 
-    use crate::{ToAddress, ZcashAddress, unified::Receiver};
+    use crate::{
+        ToAddress, ZcashAddress,
+        unified::{
+            Address, DataTypecode, Encoding, Receiver, Revision,
+            address::testing::{arb_typecodes, arb_unified_address_for_typecodes},
+        },
+    };
 
     /// The length of a raw Sapling payment address.
     const SAPLING_ADDRESS_BYTES: usize = 43;
@@ -532,6 +552,48 @@ mod tests {
 
             let exp_matches = net == address_net;
             prop_assert_eq!(matches, exp_matches);
+        }
+
+        #[test]
+        fn a_unified_address_can_receive_in_the_shielded_protocols_of_its_receivers(
+            net in arb_network_type(),
+            (typecodes, items) in arb_typecodes().prop_flat_map(|typecodes| {
+                (Just(typecodes.clone()), arb_unified_address_for_typecodes(typecodes))
+            }),
+        ) {
+            let unified = Address::try_from_items(Revision::R0, items).unwrap();
+            let address = ZcashAddress::from_unified(net, unified);
+
+            let can_receive_sapling = address.can_receive_sapling();
+            let can_receive_orchard = address.can_receive_orchard();
+
+            let exp_sapling = typecodes.contains(&DataTypecode::Sapling);
+            let exp_orchard = typecodes.contains(&DataTypecode::Orchard);
+            prop_assert_eq!(can_receive_sapling, exp_sapling);
+            prop_assert_eq!(can_receive_orchard, exp_orchard);
+        }
+
+        #[test]
+        fn a_sapling_address_can_receive_only_sapling(
+            net in arb_network_type(),
+            raw in vec(any::<u8>(), SAPLING_ADDRESS_BYTES),
+        ) {
+            let raw: [u8; SAPLING_ADDRESS_BYTES] = raw.try_into().unwrap();
+            let address = ZcashAddress::from_sapling(net, raw);
+
+            prop_assert!(address.can_receive_sapling());
+            prop_assert!(!address.can_receive_orchard());
+        }
+
+        #[test]
+        fn a_transparent_address_can_receive_in_no_shielded_protocol(
+            net in arb_network_type(),
+            key_hash in uniform20(any::<u8>()),
+        ) {
+            let address = ZcashAddress::from_transparent_p2pkh(net, key_hash);
+
+            prop_assert!(!address.can_receive_sapling());
+            prop_assert!(!address.can_receive_orchard());
         }
     }
 }
