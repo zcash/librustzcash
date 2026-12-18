@@ -1159,6 +1159,10 @@ where
 /// The wallet must have been scanned far enough to establish target and anchor heights;
 /// otherwise [`InputSelectorError::SyncRequired`] is returned.
 ///
+/// From NU8 no transaction may add value to the Sapling pool, so a payment to a Sapling receiver
+/// that is worth more than the Sapling notes spent returns [`Error::Proposal`] wrapping
+/// [`ProposalError::ShieldingPoolUnavailable`] with [`ShieldedPool::Sapling`], and locks no inputs.
+///
 /// If a transaction of the proposal would exceed `max_transaction_size`, this returns
 /// [`Error::Proposal`] wrapping [`ProposalError::TransactionTooLarge`], and locks no inputs.
 ///
