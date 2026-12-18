@@ -12182,15 +12182,15 @@ pub fn metadata_queries_exclude_unwanted_notes<T: ShieldedPoolTester, Dsf, TC>(
         .first_block_height()
         .unwrap();
 
-    let target_height = TargetHeight::from(h0 + 10);
     let account = st.test_account().cloned().unwrap();
     let test_meta = |st: &TestState<TC, Dsf::DataStore, LocalNetwork>, query, expected_count| {
+        let next_block_height = st.wallet().chain_height().unwrap().unwrap() + 1;
         let metadata = st
             .wallet()
             .get_account_metadata(
                 account.id(),
                 &query,
-                target_height,
+                TargetHeight::from(next_block_height),
                 &[],
                 LockFilter::Unfiltered,
             )

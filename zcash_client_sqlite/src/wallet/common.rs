@@ -1207,7 +1207,7 @@ pub(crate) fn unspent_notes_meta<P: consensus::Parameters>(
                  WHERE a.uuid = :account_uuid
                  AND a.ufvk IS NOT NULL
                  AND rn.value > :min_value
-                 AND transactions.mined_height IS NOT NULL
+                 AND transactions.mined_height < :target_height
                  AND rn.id NOT IN rarray(:exclude)
                  AND rn.id NOT IN ({}) -- the note is unspent
                  AND ({eligible_condition}) -- the note is eligible under the lock filter",
@@ -1280,7 +1280,7 @@ pub(crate) fn unspent_notes_meta<P: consensus::Parameters>(
                          INNER JOIN transactions ON transactions.id_tx = rn.transaction_id
                          WHERE a.uuid = :account_uuid
                          AND a.ufvk IS NOT NULL
-                         AND transactions.mined_height IS NOT NULL
+                         AND transactions.mined_height < :target_height
                          AND rn.pool != :transparent_pool
                          AND (rn.pool, rn.id_within_pool_table) NOT IN (
                             SELECT rns.pool, rns.received_output_id
