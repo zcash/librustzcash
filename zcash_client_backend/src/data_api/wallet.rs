@@ -47,7 +47,7 @@ use crate::{
         Account, MaxSpendMode, NoteCommitmentTree, SentTransaction, SentTransactionOutput,
         WalletCommitmentTrees, WalletRead, WalletWrite,
         error::{AddressExpiryError, Error},
-        wallet::input_selection::propose_send_max,
+        wallet::input_selection::{PaymentReceiver, propose_send_max},
     },
     decrypt_transaction,
     fees::{
@@ -108,7 +108,10 @@ use {
         },
     },
     core::convert::Infallible,
-    input_selection::{LockFilter, ShieldingExclusions, ShieldingSelector},
+    input_selection::{
+        CoinbasePolicy, LockFilter, LockedInputPolicy, ShieldingExclusions, ShieldingSelector,
+        TransparentSpendPolicy, TransparentSweepSource, send_max_outputs_version,
+    },
     std::{
         cell::RefCell,
         collections::{BTreeSet, HashMap, hash_map::Entry},
@@ -1224,6 +1227,60 @@ where
     ParamsT: consensus::Parameters + Clone,
     FeeRuleT: FeeRule + Clone,
 {
+    let (target_height, anchor_height) = send_max_heights::<_, CommitmentTreeErrT, FeeRuleT>(
+        wallet_db,
+        confirmations_policy,
+        &recipient,
+        memo.as_ref(),
+    )?;
+
+    let proposal = {
+        let payment_receiver = PaymentReceiver::Preferred;
+        // This function spends shielded notes only.
+        #[cfg(feature = "transparent-inputs")]
+        let transparent = None;
+        propose_send_max(
+            params,
+            wallet_db,
+            fee_rule,
+            spend_from_account,
+            spend_pools,
+            target_height,
+            anchor_height,
+            mode,
+            confirmations_policy,
+            recipient,
+            payment_receiver,
+            memo,
+            locked_input_policy,
+            #[cfg(feature = "transparent-inputs")]
+            transparent,
+        )?
+    };
+    proposal.check_transaction_size(params, max_transaction_size)?;
+    proposal.check_shielded_action_limits(params)?;
+
+    lock_requested_inputs(wallet_db, &proposal, target_height, lock_inputs)?;
+
+    Ok(proposal)
+}
+
+/// Returns the target and anchor heights of a send-max proposal under `confirmations_policy`.
+///
+/// Returns [`InputSelectorError::SyncRequired`] if the wallet has not been scanned far enough,
+/// and [`zip321::PaymentError::TransparentMemo`] if `memo` is given and `recipient` cannot
+/// receive a memo.
+#[allow(clippy::type_complexity)]
+fn send_max_heights<DbT, CommitmentTreeErrT, FeeRuleT>(
+    wallet_db: &DbT,
+    confirmations_policy: ConfirmationsPolicy,
+    recipient: &ZcashAddress,
+    memo: Option<&MemoBytes>,
+) -> Result<(TargetHeight, BlockHeight), ProposeSendMaxErrT<DbT, CommitmentTreeErrT, FeeRuleT>>
+where
+    DbT: WalletRead + InputSource<Error = <DbT as WalletRead>::Error>,
+    FeeRuleT: FeeRule,
+{
     let (target_height, anchor_height) = wallet_db
         .get_target_and_anchor_heights(confirmations_policy.trusted())
         .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
@@ -1233,7 +1290,151 @@ where
         return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
     }
 
-    let proposal = propose_send_max(
+    Ok((target_height, anchor_height))
+}
+
+/// Constructs a proposal to send the spendable value of an account's shielded pools and
+/// transparent outputs to a single recipient, net of fees.
+///
+/// This is [`propose_send_max_transfer`], with two more parameters:
+///
+/// - `transparent` names the transparent outputs that may also be spent: the non-coinbase
+///   outputs at the legacy addresses and post-quantum receivers of `spend_from_account` that the
+///   policy admits. With `None`, only notes are spent.
+/// - `payment_receiver` chooses the receiver of `recipient` that is paid, and so the pool that
+///   the funds go to. The payment never goes to another receiver than the one requested.
+///
+/// The proposal is a version 7 transaction if it spends an output at a post-quantum receiver or
+/// pays one.
+///
+/// A transparent output worth no more than the fee for spending it on its own is not spent, nor
+/// is an output whose funding transaction the wallet does not know to be non-coinbase, nor an
+/// output at an ephemeral address unless `transparent` names that address. Transparent inputs
+/// occupy at most a tenth of a block, the share that shielding uses, and no more than the room
+/// that the notes and the outputs leave below `max_transaction_size`. Under
+/// [`MaxSpendMode::Everything`], a transparent output worth spending that the proposal leaves
+/// out, for any of these reasons or because it lacks confirmations or is locked, returns
+/// [`ProposalError::ShieldingIncomplete`] with the total value of such outputs, and no input
+/// is locked. This holds as well when funds are insufficient, except for the outputs that the
+/// proposal would spend.
+///
+/// Spending outputs at several transparent receivers links them on chain.
+///
+/// # Errors
+///
+/// In addition to the errors of [`propose_send_max_transfer`]:
+/// - [`Error::ProposalNotSupported`] if `transparent` spends coinbase outputs. Use
+///   [`propose_shielding_coinbase`] to send them.
+/// - [`ProposalError::PaymentReceiverUnavailable`] if `recipient` does not have the receiver that
+///   `payment_receiver` requests, or if it cannot be paid at the target height.
+/// - [`ProposalError::ShieldingSourceNotOwned`] if `transparent` names a receiver at which
+///   the wallet holds outputs of another account.
+/// - [`ProposalError::EphemeralAddressLinkability`] if the proposal would spend an output at
+///   an ephemeral address together with any other input.
+/// - [`ProposalError::ShieldingIncomplete`] as described above.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn propose_send_max_transfer_with_transparent<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
+    wallet_db: &mut DbT,
+    params: &ParamsT,
+    spend_from_account: <DbT as InputSource>::AccountId,
+    spend_pools: &[ShieldedPool],
+    transparent: Option<&TransparentSpendPolicy>,
+    fee_rule: &FeeRuleT,
+    recipient: ZcashAddress,
+    payment_receiver: PaymentReceiver,
+    memo: Option<MemoBytes>,
+    mode: MaxSpendMode,
+    confirmations_policy: ConfirmationsPolicy,
+    locked_input_policy: &LockedInputPolicy,
+    max_transaction_size: MaxTransactionSize,
+    lock_inputs: Option<LockRequest>,
+) -> Result<
+    Proposal<FeeRuleT, <DbT as InputSource>::NoteRef>,
+    ProposeSendMaxErrT<DbT, CommitmentTreeErrT, FeeRuleT>,
+>
+where
+    DbT: WalletWrite
+        + InputSource<Error = <DbT as WalletRead>::Error, AccountId = <DbT as WalletRead>::AccountId>,
+    <DbT as InputSource>::NoteRef: Copy + Eq + Ord,
+    ParamsT: consensus::Parameters + Clone,
+    FeeRuleT: Zip317FeeRule + Clone,
+    <FeeRuleT as FeeRule>::Error: From<BalanceError>,
+{
+    let coinbase_supported: Result<(), ProposeSendMaxErrT<DbT, CommitmentTreeErrT, FeeRuleT>> =
+        match transparent.map(TransparentSpendPolicy::coinbase) {
+            None | Some(CoinbasePolicy::NonCoinbase) => Ok(()),
+            Some(CoinbasePolicy::OnlyCoinbase) => Err(Error::ProposalNotSupported),
+        };
+    coinbase_supported?;
+
+    let (target_height, anchor_height) = send_max_heights::<_, CommitmentTreeErrT, FeeRuleT>(
+        wallet_db,
+        confirmations_policy,
+        &recipient,
+        memo.as_ref(),
+    )?;
+
+    let (receivers, ephemeral_addresses) = match transparent {
+        None => (vec![], vec![]),
+        Some(policy) => {
+            let receivers = policy
+                .selectable_receivers(wallet_db, spend_from_account)
+                .map_err(Error::DataSource)?;
+            let ephemeral_addresses = policy
+                .unselected_ephemeral_addresses(wallet_db, spend_from_account)
+                .map_err(Error::DataSource)?;
+            (receivers, ephemeral_addresses)
+        }
+    };
+    // Every output at the candidate receivers that the filter admits, whatever its confirmation
+    // depth or lock state: the outputs that ownership and `MaxSpendMode::Everything` are judged
+    // against.
+    let candidates = {
+        // The outputs at the ephemeral addresses are judged for completeness, and never selected.
+        let ephemeral_receivers = ephemeral_addresses
+            .into_iter()
+            .map(TransparentReceiver::from);
+        let candidate_receivers = receivers
+            .iter()
+            .copied()
+            .chain(ephemeral_receivers)
+            .collect::<Vec<_>>();
+        let output_filter = CoinbaseFilter::NonCoinbaseOnly;
+        let confirmations_policy = ConfirmationsPolicy::MIN;
+        transparent_spend_candidates(
+            wallet_db,
+            &candidate_receivers,
+            target_height,
+            &spend_from_account,
+            output_filter,
+            confirmations_policy,
+        )?
+    };
+    let economics = TransparentEconomics::new(params, fee_rule, target_height);
+    let mut exclusions =
+        ShieldingExclusions::uneconomic(&economics, &candidates).map_err(Error::Change)?;
+    // A payment has transparent outputs, which a transaction spending a coinbase output cannot
+    // have, so an output is spent only if its funding transaction is known to be non-coinbase.
+    for utxo in &candidates {
+        let known_non_coinbase = utxo
+            .funding_known_non_coinbase(wallet_db)
+            .map_err(Error::DataSource)?;
+        if !known_non_coinbase {
+            exclusions.exclude_at_every_version(utxo.outpoint().clone());
+        }
+    }
+    let outputs_version =
+        send_max_outputs_version(params, target_height, &recipient, payment_receiver)
+            .map_err(Error::from)?;
+    let source = TransparentSweepSource {
+        receivers: &receivers,
+        exclusions: &exclusions,
+        max_transaction_size,
+    };
+
+    let proposal = match propose_send_max(
         params,
         wallet_db,
         fee_rule,
@@ -1244,11 +1445,69 @@ where
         mode,
         confirmations_policy,
         recipient,
+        payment_receiver,
         memo,
         locked_input_policy,
-    )?;
+        Some(source),
+    ) {
+        Ok(proposal) => proposal,
+        Err(error) => {
+            // Funds can be insufficient because outputs worth spending are unselectable. Under
+            // `MaxSpendMode::Everything`, those are reported as funds left behind; the outputs
+            // that the selection would take are not, whatever the room that notes leave.
+            if let (MaxSpendMode::Everything, InputSelectorError::InsufficientFunds { .. }) =
+                (mode, &error)
+            {
+                let selectable = {
+                    let room_beside_notes = None;
+                    source
+                        .select(
+                            wallet_db,
+                            params,
+                            target_height,
+                            confirmations_policy,
+                            locked_input_policy,
+                            outputs_version,
+                            room_beside_notes,
+                        )
+                        .map_err(Error::from)?
+                };
+                let proposed_version = selectable
+                    .required_version
+                    .or(outputs_version.required_version());
+                let is_economic = |utxo: &WalletTransparentOutput<_>| {
+                    economics
+                        .in_transaction(proposed_version, utxo)
+                        .map_err(Error::Change)
+                };
+                check_shielding_complete(&candidates, &selectable.inputs, is_economic)?;
+            }
+            return Err(Error::from(error));
+        }
+    };
     proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
+
+    {
+        let spent_inputs = proposal.transparent_inputs();
+        check_shielding_inputs_owned(
+            wallet_db,
+            &candidates,
+            spent_inputs,
+            &spend_from_account,
+            target_height,
+        )?;
+    }
+    if let MaxSpendMode::Everything = mode {
+        let proposed_version = proposal.proposed_version();
+        let is_economic = |utxo: &WalletTransparentOutput<_>| {
+            economics
+                .in_transaction(proposed_version, utxo)
+                .map_err(Error::Change)
+        };
+        let spent_inputs = proposal.transparent_inputs();
+        check_shielding_complete(&candidates, spent_inputs, is_economic)?;
+    }
 
     lock_requested_inputs(wallet_db, &proposal, target_height, lock_inputs)?;
 
