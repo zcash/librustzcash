@@ -170,6 +170,67 @@ proptest! {
 - **Apply these rules to the tests that you add or change.** Do not rewrite or rename
   unrelated tests to match.
 
+### Wallet Flows
+
+A wallet flow is a test that performs a user's task from start to finish, through the calls
+that a wallet application makes. It checks that the public API is sufficient for the task,
+and it is the example that application developers and agents read. The flows are in
+`zcash_client_sqlite/tests/wallet_flows/`.
+
+Add or update a flow in each change that adds or changes a task that a wallet application
+performs, such as sending, shielding, syncing, or restoring a wallet. Write the flow before
+you settle the public API: a flow that is hard to write shows that the API is hard to use.
+
+- **Use only public API.** The flows are a separate crate, so a private item does not
+  compile. If a step needs one, the API is incomplete: change the API, not the flow. The
+  test harness behind `test-dependencies` is for the setup only.
+- **Write the calls in the body of the test, in the order in which an application makes
+  them.** Use helpers only to set up the chain and its funds. The steps of
+  [Writing Tests](#writing-tests) still apply, but a flow repeats the computation step for
+  each action of the user.
+- **Remember that many applications call these crates through a foreign function interface
+  (FFI).** See [Wallets That Use an FFI](#wallets-that-use-an-ffi). In a flow, encode a value
+  that the application holds between two calls, such as a proposal, and decode it before the
+  next call.
+- **Follow the task to its end.** Build the transaction, mine it, sync, and check what the
+  user sees: balances, amounts, fees, and errors.
+- **Name the file and the test for the user's task**, not for a platform, an application, or
+  a function. Begin the test with a comment that lists the steps.
+- **Keep the exhaustive cases apart.** Put combinations and error cases in a `variations`
+  submodule, where helpers may make the calls.
+- **Name the flow in the rustdoc of the main function that it uses.**
+
+#### Wallets That Use an FFI
+
+The [Kotlin](https://github.com/zodl-inc/zodl-android-wallet-sdk) and
+[Swift](https://github.com/zodl-inc/zodl-swift-wallet-sdk) SDKs call these crates through
+bindings that are written in Rust. The bindings convert each value at the boundary, so the
+public API keeps its semantic types (see [Code Conventions](#code-conventions)). The table
+shows how values cross the boundary today. It is a baseline for the design of an API, and
+not a rule: an API can need more, but then say in the pull request how a binding would
+expose it.
+
+| Value | How it crosses the boundary |
+| --- | --- |
+| Wallet database | Its path. Each call opens the database, and keeps nothing open after it returns |
+| Account ID, `TxId`, memo, spending key | Bytes |
+| Address, payment request URI | A string |
+| `Zatoshis`, `BlockHeight` | An integer |
+| Proposal, PCZT | Its versioned encoding, as bytes |
+| Balances, wallet summary | A flat record of integers and bytes |
+| `enum` as an input | A numeric code or a C `enum`, sometimes a `bool` |
+| `enum` with data as a result | A sealed class in Kotlin, a tagged `enum` in Swift |
+| `Option` | Null, or a reserved value such as `-1` |
+| Error | An exception or a message. The bindings classify the errors that a user can act on |
+| Clock, random number generator, prover | Not passed: the binding constructs them |
+
+An API fits this baseline when:
+
+- a binding can build each input from these values, and can read each result as these values;
+- no step needs the application to keep a Rust borrow or a database transaction between two
+  calls, or to implement a trait or a closure in the other language;
+- each error that a user can act on is a separate variant that carries the values to show.
+
 ## Lint & Format
 
 ```sh
