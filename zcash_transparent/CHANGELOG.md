@@ -53,6 +53,22 @@ workspace.
   unchanged when it returns an error. Before, each PQ input before the failing input
   had its `input_script` set.
 - `zcash_transparent::pczt::{PqInput::parse, PqOutput::parse}` now return `ParseError::WrongPqBody` when the body is present and the commitment of the coin is not the commitment to the body. They accepted such a coin before.
+## [0.13.1-keystone.0] - 2026-12-17
+
+This is a backport of `zcash_transparent 0.13.1` for Keystone.
+
+### Changed
+- Migrated to `secp256k1 0.29`, `bip32 =0.6.0-pre.1`,
+  and `zcash_script =0.7.1-keystone.0`.
+- `builder::TransparentSignatureContext` borrows the verification context.
+  Pass a `&secp256k1::Secp256k1<secp256k1::VerifyOnly>` as the final argument
+  to `Bundle::prepare_transparent_signatures`.
+- `pczt::Input::{sign, sign_with_sighash_policy, try_sign_with_sighash_policy}`
+  take a signing context after the secret key. The corresponding
+  `append_signature`, `append_signature_with_sighash_policy`, and
+  `try_append_signature_with_sighash_policy` methods take a verification
+  context after the signature. Each method has a new first type parameter
+  for the context.
 ## [0.13.0] - 2026-12-14
 
 ### Added
