@@ -27,7 +27,7 @@ use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight, BranchId},
     constants::MAX_BLOCK_BYTES,
-    value::Zatoshis,
+    value::{BalanceError, Zatoshis},
     zip218::{self, ShieldedCounts, ShieldedLimitExceeded},
 };
 use zip321::{TransactionRequest, Zip321Error};
@@ -714,6 +714,43 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
     /// be generated as a result of this proposal.
     pub fn steps(&self) -> &NonEmpty<Step<NoteRef>> {
         &self.steps
+    }
+
+    /// Returns the total value that the proposal pays to its recipients: the sum of the payments
+    /// of every step, except a payment that a later step of the proposal spends. The value that
+    /// a ZIP 320 proposal forwards to a TEX address is therefore counted once.
+    ///
+    /// Returns `Err` if the sum is outside the range `0..=MAX_MONEY` zatoshis.
+    pub fn payment_total(&self) -> Result<Zatoshis, BalanceError> {
+        let spent_payments = self
+            .steps
+            .iter()
+            .flat_map(|step| step.prior_step_inputs())
+            .filter_map(|input| match input.output_index() {
+                StepOutputIndex::Payment(index) => Some((input.step_index(), index)),
+                StepOutputIndex::Change(_) => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let mut received_values = self
+            .steps
+            .iter()
+            .enumerate()
+            .flat_map(|(step_index, step)| {
+                let spent_payments = &spent_payments;
+                step.transaction_request()
+                    .payments()
+                    .iter()
+                    .filter(move |(index, _)| !spent_payments.contains(&(step_index, **index)))
+                    .map(|(_, payment)| {
+                        // `Step::from_parts` rejects a payment without an amount.
+                        payment
+                            .amount()
+                            .expect("all payments of a step have amount values")
+                    })
+            });
+        received_values
+            .try_fold(Zatoshis::ZERO, |total, value| total + value)
+            .ok_or(BalanceError::Overflow)
     }
 
     /// Returns the transparent inputs of every step of the proposal, in step order.
@@ -3518,6 +3555,77 @@ mod tests {
             Err(ProposalError::ShieldedActionLimitExceeded(exceeded))
                 if exceeded.counts().ironwood_actions() == exp_actions
         );
+    }
+
+    #[test]
+    fn payment_total_excludes_a_payment_that_a_later_step_spends() {
+        const NOTE_VALUE: u64 = 1;
+        let height = {
+            let params = Network::TestNetwork;
+            params.activation_height(NetworkUpgrade::Nu7).unwrap()
+        };
+        let ironwood_active = true;
+        let prior = orchard_payment_step(PoolType::IRONWOOD, ironwood_active).unwrap();
+        let prior_value = prior.transaction_request().total().unwrap().unwrap();
+        let notes = {
+            let no_orchard_notes = (0, 0);
+            let one_ironwood_note = (1, NOTE_VALUE);
+            orchard_and_ironwood_notes(no_orchard_notes, one_ironwood_note)
+        };
+        let fee = {
+            let note_value = Zatoshis::from_u64(NOTE_VALUE).unwrap();
+            (prior_value + note_value).unwrap()
+        };
+        let prior_steps = [prior];
+        let spender = {
+            let transaction_request = TransactionRequest::empty();
+            let payment_pools = BTreeMap::new();
+            let transparent_inputs = vec![];
+            let shielded_inputs = shielded_inputs_for(notes);
+            let anchor_height = Some(height - 1);
+            let prior_payment = {
+                let step_index = 0;
+                let output_index = StepOutputIndex::Payment(0);
+                StepOutput::new(step_index, output_index)
+            };
+            let prior_step_inputs = vec![prior_payment];
+            let balance = {
+                let proposed_change = vec![];
+                TransactionBalance::new(proposed_change, fee).unwrap()
+            };
+            let is_shielding = false;
+            Step::from_parts(
+                &prior_steps,
+                transaction_request,
+                payment_pools,
+                transparent_inputs,
+                shielded_inputs,
+                anchor_height,
+                prior_step_inputs,
+                balance,
+                is_shielding,
+                ironwood_active,
+            )
+            .unwrap()
+        };
+        let [prior] = prior_steps;
+        let single_step = Proposal::multi_step(
+            (),
+            TargetHeight::from(height),
+            ConfirmationsPolicy::default(),
+            NonEmpty::singleton(prior.clone()),
+        )
+        .unwrap();
+        let two_steps = Proposal::multi_step(
+            (),
+            TargetHeight::from(height),
+            ConfirmationsPolicy::default(),
+            NonEmpty::from_vec(vec![prior, spender]).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(single_step.payment_total(), Ok(prior_value));
+        assert_eq!(two_steps.payment_total(), Ok(Zatoshis::ZERO));
     }
 
     proptest! {
