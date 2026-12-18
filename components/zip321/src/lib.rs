@@ -43,6 +43,9 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 
+/// The name of the URI parameter that holds [`TransactionRequest::zip233_amount`].
+const ZIP233_AMOUNT_PARAM: &str = "req-zip233-amount";
+
 /// Errors that may be produced in constructing a [`Payment`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaymentError {
@@ -102,7 +105,11 @@ pub enum Zip321Error {
     /// transaction. The wrapped value is the number of payments in the request.
     TooManyPayments(usize),
     /// Parsing encountered a duplicate ZIP 321 URI parameter for the returned payment index.
+    /// The index of a parameter of the whole request is 0.
     DuplicateParameter(parse::Param, usize),
+    /// The ZIP 233 amount parameter had the wrapped payment index. The ZIP 233 amount is a
+    /// parameter of the whole request, and takes no payment index.
+    IndexedZip233Amount(usize),
     /// The payment at the wrapped index attempted to include a memo when sending to a
     /// transparent recipient address, which is not supported by the protocol.
     TransparentMemo(usize),
@@ -143,6 +150,10 @@ impl Display for Zip321Error {
                 "There is a duplicate {} parameter at index {}",
                 param.name(),
                 idx
+            ),
+            Zip321Error::IndexedZip233Amount(idx) => write!(
+                f,
+                "The {ZIP233_AMOUNT_PARAM} parameter has the payment index {idx}, and takes none"
             ),
             Zip321Error::TransparentMemo(idx) => write!(
                 f,
@@ -377,8 +388,8 @@ impl TransactionRequest {
     /// Sets the amount that the transaction removes from circulation under [ZIP 233], in
     /// addition to its payments. The amount of a new request is zero.
     ///
-    /// ZIP 321 defines no URI parameter for this amount: [`Self::to_uri`] renders the payments
-    /// only, and a request from [`Self::from_uri`] has an amount of zero.
+    /// A nonzero amount is the `req-zip233-amount` parameter of the URI of the request. See
+    /// [`Self::to_uri`].
     ///
     /// [ZIP 233]: https://zips.z.cash/zip-0233
     pub fn with_zip233_amount(mut self, zip233_amount: Zatoshis) -> Self {
@@ -396,6 +407,9 @@ impl TransactionRequest {
 
     /// Returns the amount that the transaction removes from circulation under [ZIP 233], in
     /// addition to its payments.
+    ///
+    /// For a request from [`Self::from_uri`], this is the value of the `req-zip233-amount`
+    /// parameter of the URI, or zero for a URI without the parameter.
     ///
     /// [ZIP 233]: https://zips.z.cash/zip-0233
     pub fn zip233_amount(&self) -> Zatoshis {
@@ -442,10 +456,13 @@ impl TransactionRequest {
 
     /// Convert this request to a URI string.
     ///
-    /// Returns None if the payment request is empty.
+    /// A nonzero [`Self::zip233_amount`] is the last parameter of the URI,
+    /// `req-zip233-amount`, in the syntax of the `amount` parameter and without a payment
+    /// index. A URI parser without support for the parameter rejects the URI, as ZIP 321
+    /// requires for a `req-` parameter that the parser does not recognize.
     ///
-    /// The URI holds the payments only: ZIP 321 defines no parameter for
-    /// [`Self::zip233_amount`].
+    /// The URI of a request with no payments is `zcash:`, followed by `?` and the
+    /// `req-zip233-amount` parameter if the amount is nonzero.
     pub fn to_uri(&self) -> String {
         fn payment_params(
             payment: &Payment,
@@ -483,12 +500,21 @@ impl TransactionRequest {
                 )
         }
 
+        let zip233_amount_param = self
+            .zip233_amount
+            .is_positive()
+            .then(|| render::zip233_amount_param(self.zip233_amount));
+
         match self.payments.len() {
-            0 => "zcash:".to_string(),
+            0 => match zip233_amount_param {
+                Some(param) => format!("zcash:?{param}"),
+                None => "zcash:".to_string(),
+            },
             1 if *self.payments.iter().next().unwrap().0 == 0 => {
                 let (_, payment) = self.payments.iter().next().unwrap();
                 let query_params = payment_params(payment, None)
                     .into_iter()
+                    .chain(zip233_amount_param)
                     .collect::<Vec<String>>();
 
                 format!(
@@ -509,6 +535,7 @@ impl TransactionRequest {
                             .chain(Some(render::addr_param(&primary_address, idx)))
                             .chain(payment_params(payment, idx))
                     })
+                    .chain(zip233_amount_param)
                     .collect::<Vec<String>>();
 
                 format!("zcash:?{}", query_params.join("&"))
@@ -517,6 +544,18 @@ impl TransactionRequest {
     }
 
     /// Parse the provided URI to a payment request value.
+    ///
+    /// The `req-zip233-amount` parameter, in the syntax of the `amount` parameter, is the
+    /// [`Self::zip233_amount`] of the request. A URI may have a nonzero `req-zip233-amount`
+    /// and no payment.
+    ///
+    /// A URI with no payment and no `req-zip233-amount` parameter, such as `zcash:`, is parsed
+    /// as [`Self::empty`]. ZIP 321 defines no payment request for such a URI.
+    ///
+    /// Returns [`Zip321Error::IndexedZip233Amount`] if the `req-zip233-amount` parameter has
+    /// a payment index, [`Zip321Error::DuplicateParameter`] if the parameter occurs more than
+    /// once, and [`Zip321Error::ParseError`] if the URI has a `req-zip233-amount` of zero and
+    /// no payment.
     pub fn from_uri(uri: &str) -> Result<Self, Zip321Error> {
         // Parse the leading zcash:<address>
         let (rest, primary_addr_param) = parse::lead_addr(uri)
@@ -541,22 +580,52 @@ impl TransactionRequest {
             params_by_index.insert(p.payment_index, vec![p.param]);
         }
 
+        // The ZIP 233 amount is a parameter of the whole request.
+        let mut zip233_amount: Option<Zatoshis> = None;
+
         // Group the remaining parameters by payment index
         for p in xs {
-            match params_by_index.get_mut(&p.payment_index) {
-                None => {
-                    params_by_index.insert(p.payment_index, vec![p.param]);
+            match p.param {
+                parse::Param::Zip233Amount(_) if p.payment_index != 0 => {
+                    return Err(Zip321Error::IndexedZip233Amount(p.payment_index));
                 }
-
-                Some(current) => {
-                    if parse::has_duplicate_param(current, &p.param) {
-                        return Err(Zip321Error::DuplicateParameter(p.param, p.payment_index));
-                    } else {
-                        current.push(p.param);
+                parse::Param::Zip233Amount(_) if zip233_amount.is_some() => {
+                    return Err(Zip321Error::DuplicateParameter(p.param, p.payment_index));
+                }
+                parse::Param::Zip233Amount(amount) => zip233_amount = Some(amount),
+                parse::Param::Addr(_)
+                | parse::Param::Amount(_)
+                | parse::Param::Memo(_)
+                | parse::Param::Label(_)
+                | parse::Param::Message(_)
+                | parse::Param::Other(_, _) => match params_by_index.get_mut(&p.payment_index) {
+                    None => {
+                        params_by_index.insert(p.payment_index, vec![p.param]);
                     }
-                }
+
+                    Some(current) => {
+                        if parse::has_duplicate_param(current, &p.param) {
+                            return Err(Zip321Error::DuplicateParameter(p.param, p.payment_index));
+                        } else {
+                            current.push(p.param);
+                        }
+                    }
+                },
             }
         }
+
+        // A URI with no payments is a request only if it removes a nonzero amount from
+        // circulation (ZIP 321). The bare `zcash:` of an empty request is still accepted,
+        // because the proposal protobuf of `zcash_client_backend` encodes the request of a
+        // shielding step that way.
+        let zip233_amount = match zip233_amount {
+            Some(amount) if amount.is_zero() && params_by_index.is_empty() => {
+                Err(Zip321Error::ParseError(format!(
+                    "A URI with no payments must have a nonzero {ZIP233_AMOUNT_PARAM}"
+                )))
+            }
+            amount => Ok(amount.unwrap_or(Zatoshis::ZERO)),
+        }?;
 
         // Build the actual payment values from the index.
         params_by_index
@@ -565,7 +634,7 @@ impl TransactionRequest {
             .collect::<Result<BTreeMap<usize, Payment>, _>>()
             .map(|payments| TransactionRequest {
                 payments,
-                zip233_amount: Zatoshis::ZERO,
+                zip233_amount,
             })
     }
 }
@@ -578,7 +647,7 @@ mod render {
         value::{COIN, Zatoshis},
     };
 
-    use super::memo_to_base64;
+    use super::{ZIP233_AMOUNT_PARAM, memo_to_base64};
 
     /// The set of ASCII characters that must be percent-encoded according
     /// to the definition of ZIP 321. This is the complement of the subset of
@@ -642,6 +711,12 @@ mod render {
         format!("amount{}={}", param_index(idx), amount_str(amount))
     }
 
+    /// Constructs the key/value pair for the ZIP 233 amount of a request, containing the
+    /// encoded ZEC amount. The parameter takes no payment index.
+    pub fn zip233_amount_param(amount: Zatoshis) -> String {
+        format!("{ZIP233_AMOUNT_PARAM}={}", amount_str(amount))
+    }
+
     /// Constructs a "memo" key/value pair containing the base64URI-encoded memo
     /// at the specified parameter index.
     pub fn memo_param(value: &MemoBytes, idx: Option<usize>) -> String {
@@ -678,7 +753,7 @@ mod parse {
         value::{COIN, Zatoshis},
     };
 
-    use super::{Payment, Zip321Error, memo_from_base64};
+    use super::{Payment, ZIP233_AMOUNT_PARAM, Zip321Error, memo_from_base64};
 
     /// A data type that defines the possible parameter types which may occur within a
     /// ZIP 321 URI.
@@ -690,6 +765,8 @@ mod parse {
         Label(String),
         Message(String),
         Other(String, String),
+        /// The ZIP 233 amount: a parameter of the whole request, with no payment index.
+        Zip233Amount(Zatoshis),
     }
 
     impl Param {
@@ -702,6 +779,7 @@ mod parse {
                 Param::Label(_) => "label".to_owned(),
                 Param::Message(_) => "message".to_owned(),
                 Param::Other(name, _) => name.clone(),
+                Param::Zip233Amount(_) => ZIP233_AMOUNT_PARAM.to_owned(),
             }
         }
     }
@@ -726,6 +804,7 @@ mod parse {
                 (Param::Label(_), Param::Label(_)) => return true,
                 (Param::Message(_), Param::Message(_)) => return true,
                 (Param::Other(n, _), Param::Other(n0, _)) if (n == n0) => return true,
+                (Param::Zip233Amount(_), Param::Zip233Amount(_)) => return true,
                 _otherwise => continue,
             }
         }
@@ -916,6 +995,10 @@ mod parse {
                 .map(Param::Memo)
                 .map_err(|e| format!("Decoded memo was invalid: {e:?}")),
 
+            ZIP233_AMOUNT_PARAM => parse_amount(value)
+                .map_err(|e| e.to_string())
+                .map(|(_, a)| Param::Zip233Amount(a)),
+
             other if other.starts_with("req-") => {
                 Err(format!("Required parameter {other} not recognized"))
             }
@@ -1037,7 +1120,7 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::{any, prop_assert_eq, proptest};
+    use proptest::prelude::{any, prop_assert_eq, prop_assume, proptest};
     use std::str::FromStr;
 
     use zcash_address::{ZcashAddress, testing::arb_address};
@@ -1047,12 +1130,12 @@ mod tests {
         value::{Zatoshis, testing::arb_zatoshis},
     };
 
-    use crate::{PaymentError, Zip321Error};
+    use crate::{PaymentError, ZIP233_AMOUNT_PARAM, Zip321Error};
 
     use super::{
         Payment, TransactionRequest, memo_from_base64, memo_to_base64,
         parse::{Param, parse_amount, zcashparam},
-        render::{amount_str, memo_param, str_param},
+        render::{amount_str, memo_param, str_param, zip233_amount_param},
         testing::{arb_addr_str, arb_valid_memo, arb_zip321_request, arb_zip321_uri},
     };
 
@@ -1350,6 +1433,60 @@ mod tests {
         ));
     }
 
+    /// The ZIP 233 amount of the example URIs, `req-zip233-amount=1.5`: a value with a
+    /// fractional part.
+    const EXAMPLE_ZIP233_AMOUNT: Zatoshis = Zatoshis::const_from_u64(150_000_000);
+
+    #[test]
+    fn zip233_amount_uri_examples() {
+        let exp_zip233_amount = EXAMPLE_ZIP233_AMOUNT;
+        let exp_uris = [
+            // No payment.
+            "zcash:?req-zip233-amount=1.5",
+            // One payment, to the lead address.
+            "zcash:ztestsapling10yy2ex5dcqkclhc7z7yrnjq2z6feyjad56ptwlfgmy77dmaqqrl9gyhprdx59qgmsnyfska2kez?amount=1&req-zip233-amount=1.5",
+            // Two payments.
+            "zcash:?address=tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU&amount=123.456&address.1=ztestsapling10yy2ex5dcqkclhc7z7yrnjq2z6feyjad56ptwlfgmy77dmaqqrl9gyhprdx59qgmsnyfska2kez&amount.1=0.789&req-zip233-amount=1.5",
+        ];
+
+        for exp_uri in exp_uris {
+            let request = TransactionRequest::from_uri(exp_uri).unwrap();
+
+            assert_eq!(request.zip233_amount(), exp_zip233_amount);
+            assert_eq!(request.to_uri(), exp_uri);
+        }
+    }
+
+    #[test]
+    fn zip233_amount_parameter_before_the_payment_parameters_is_parsed() {
+        let exp_zip233_amount = EXAMPLE_ZIP233_AMOUNT;
+        let uri = "zcash:?req-zip233-amount=1.5&address=tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU&amount=123.456";
+
+        let request = TransactionRequest::from_uri(uri).unwrap();
+
+        assert_eq!(request.zip233_amount(), exp_zip233_amount);
+        assert_eq!(request.payments().len(), 1);
+    }
+
+    #[test]
+    fn zip233_amount_parameter_of_zero_without_payments_is_rejected() {
+        let result = TransactionRequest::from_uri("zcash:?req-zip233-amount=0");
+
+        assert!(matches!(result, Err(Zip321Error::ParseError(_))));
+    }
+
+    #[test]
+    fn zip233_amount_parameter_of_zero_with_a_payment_is_the_request_without_the_parameter() {
+        let uri_without_parameter = "zcash:tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU?amount=123.456";
+        let uri_with_zero = format!("{uri_without_parameter}&req-zip233-amount=0");
+        let exp_request = TransactionRequest::from_uri(uri_without_parameter).unwrap();
+
+        let request = TransactionRequest::from_uri(&uri_with_zero).unwrap();
+
+        assert_eq!(request, exp_request);
+        assert_eq!(request.to_uri(), uri_without_parameter);
+    }
+
     proptest! {
         #[test]
         fn prop_zip321_roundtrip_address(addr in arb_address(NetworkType::Test)) {
@@ -1405,18 +1542,75 @@ mod tests {
         }
 
         #[test]
-        fn uri_holds_the_payments_without_the_zip233_amount(
-            exp_request in arb_zip321_request(NetworkType::Test),
+        fn zip233_amount_round_trips_through_the_uri(
+            request in arb_zip321_request(NetworkType::Test),
             zip233_amount in arb_zatoshis(),
         ) {
-            let exp_uri = exp_request.to_uri();
+            let exp_request = request.with_zip233_amount(zip233_amount);
 
-            let uri = exp_request.clone().with_zip233_amount(zip233_amount).to_uri();
+            let uri = exp_request.to_uri();
             let mut request = TransactionRequest::from_uri(&uri).unwrap();
             request.normalize();
 
-            prop_assert_eq!(uri, exp_uri);
             prop_assert_eq!(request, exp_request);
+        }
+
+        #[test]
+        fn zip233_amount_round_trips_through_the_uri_without_payments(
+            zip233_amount in arb_zatoshis(),
+        ) {
+            let exp_request = TransactionRequest::empty().with_zip233_amount(zip233_amount);
+
+            let uri = exp_request.to_uri();
+            let request = TransactionRequest::from_uri(&uri).unwrap();
+
+            prop_assert_eq!(request, exp_request);
+        }
+
+        #[test]
+        fn zip233_amount_with_a_payment_index_is_rejected(
+            request in arb_zip321_request(NetworkType::Test),
+            zip233_amount in arb_zatoshis(),
+        ) {
+            // The parameter has the index of the last payment of the request. A request
+            // whose only payment has the empty index has no index to give.
+            let exp_index = *request.payments().keys().next_back().unwrap();
+            prop_assume!(exp_index != 0);
+            let uri = format!(
+                "{}&{}.{}={}",
+                request.to_uri(),
+                ZIP233_AMOUNT_PARAM,
+                exp_index,
+                amount_str(zip233_amount),
+            );
+
+            let result = TransactionRequest::from_uri(&uri);
+
+            prop_assert_eq!(result, Err(Zip321Error::IndexedZip233Amount(exp_index)));
+        }
+
+        #[test]
+        fn duplicate_zip233_amount_is_rejected(
+            first_amount in arb_zatoshis(),
+            exp_amount in arb_zatoshis(),
+        ) {
+            // A duplicate parameter of the whole request is reported with index 0.
+            let exp_index = 0;
+            let uri = format!(
+                "zcash:?{}&{}",
+                zip233_amount_param(first_amount),
+                zip233_amount_param(exp_amount),
+            );
+
+            let result = TransactionRequest::from_uri(&uri);
+
+            prop_assert_eq!(
+                result,
+                Err(Zip321Error::DuplicateParameter(
+                    Param::Zip233Amount(exp_amount),
+                    exp_index,
+                ))
+            );
         }
 
         #[test]
