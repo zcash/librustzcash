@@ -120,6 +120,9 @@ pub type PqTransferError<DbT> = ProposeSendMaxErrT<DbT, Infallible, StandardFeeR
 /// multiple transparent addresses links them on chain. An ephemeral address cannot be combined
 /// with another address or with shielded inputs. The proposal does not modify the wallet.
 ///
+/// The `send_max_to_pq` wallet flow of `zcash_client_sqlite`, in its `tests/wallet_flows`
+/// directory, shows the calls that a wallet application makes around this one.
+///
 /// # Errors
 ///
 /// Returns [`ProposalError::IncompatibleTxVersion`] before NU8,

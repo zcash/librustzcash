@@ -1320,6 +1320,9 @@ where
 ///
 /// Spending outputs at several transparent receivers links them on chain.
 ///
+/// The `send_max_to_pq` wallet flow of `zcash_client_sqlite`, in its `tests/wallet_flows`
+/// directory, shows the calls that a wallet application makes around this one.
+///
 /// # Errors
 ///
 /// In addition to the errors of [`propose_send_max_transfer`]:
