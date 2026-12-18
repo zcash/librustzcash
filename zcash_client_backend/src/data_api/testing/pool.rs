@@ -5358,9 +5358,7 @@ fn proposal_outpoints<FeeRuleT, NoteRef>(
     proposal: &Proposal<FeeRuleT, NoteRef>,
 ) -> BTreeSet<OutPoint> {
     proposal
-        .steps()
-        .iter()
-        .flat_map(|step| step.transparent_inputs())
+        .transparent_inputs()
         .map(|utxo| utxo.outpoint().clone())
         .collect()
 }
@@ -6273,10 +6271,7 @@ pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedP
             >(
                 st.wallet(),
                 $candidates,
-                $proposal
-                    .steps()
-                    .iter()
-                    .flat_map(|step| step.transparent_inputs()),
+                $proposal.transparent_inputs(),
                 &account_id,
                 target_height,
             )
@@ -6441,10 +6436,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
         .unwrap();
     macro_rules! check {
         ($proposal:expr) => {{
-            let spent = $proposal
-                .steps()
-                .iter()
-                .flat_map(|step| step.transparent_inputs());
+            let spent = $proposal.transparent_inputs();
             crate::data_api::wallet::check_shielding_complete::<
                 _,
                 Infallible,
